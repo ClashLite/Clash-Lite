@@ -7,11 +7,11 @@
 
 <p align="center">
   A lightweight desktop proxy client.<br>
-  Close the window and the UI process exits. The proxy in the tray keeps forwarding.
+  Close the window and the interface hides. The proxy in the tray keeps forwarding.
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/tag/v0.2.6"><strong>Download v0.2.6</strong></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.0"><strong>Download v0.3.0</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">Guide</a>
   &nbsp;·&nbsp;
@@ -28,7 +28,7 @@
 
 ## Why it stays light
 
-The panel, tray, and core are separate. A [GPUI](https://gpui.rs/) window starts only while you are looking at the UI. Closing it exits that renderer. A Rust tray host keeps managing subscriptions, recovery, and the [Concord](https://github.com/concord-net/concord) child process. Application traffic is forwarded by Concord directly.
+The window and tray share a process. Concord runs separately. The interface is drawn with [NSH](https://nsh.dev/). Closing the window hides it, and forwarding continues from the tray. A Rust service manages subscriptions, recovery, and the [Concord](https://github.com/concord-net/concord) child process. Application traffic is forwarded by Concord directly. Quit from the tray stops the core.
 
 | After you close the window | When you open it again | Where config lives |
 | --- | --- | --- |
@@ -38,17 +38,17 @@ System proxy and TUN controls exist on Windows only. macOS and Linux packages in
 
 ## Download
 
-**[v0.2.6 · Release notes](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.2.6)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/SHA256SUMS.txt)
+**[v0.3.0 · Release notes](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.0)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/SHA256SUMS.txt)
 
 | Platform | Installer | Portable |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.zip) |
-| Linux x64 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.tar.gz) |
+| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-windows-x64.zip) |
+| macOS Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-macos-arm64.zip) |
+| Linux x64 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.tar.gz) |
 
 Packages include Concord and GeoData. Extract ZIP archives in full before running them. The Windows installer is unsigned, and the macOS app is not notarized by Apple. The Source code asset GitHub attaches automatically is a source archive.
 
-Quit the previous build from the tray before upgrading. Closing the window releases the UI.
+Quit the previous build from the tray before upgrading. Closing the window hides the UI. Windows Setup uninstalls the previous version after confirmation and reuses the existing subscriptions, rules and preferences.
 
 ## Start here
 
@@ -73,6 +73,8 @@ Sidebar:
 Local profiles can be edited in the built-in editor. The file is checked before it is saved. Ports, recovery, and edge cases are in the [guide](docs/GUIDE.md).
 
 ## Comparison
+
+These measurements cover the earlier GPUI build. The NSH release has not yet been benchmarked.
 
 On the same subscription, Clash Lite 0.2.0 used about **94%** less tray memory than FlClash and **92%** less than Clash Verge. The table is a 16 Dec 2026 Windows 11 loopback run of version 0.2.0.
 
@@ -103,7 +105,7 @@ python scripts/package.py
 cargo test --locked
 ```
 
-`cargo dev` watches the tree. Panel-only edits usually reopen the window and leave the tray and core running. Backend edits restart the dev instance and stop the dev core. Dev data is kept apart from a normal install. The ZIP is written under `target/`. Formatting, tests, and Clippy before a pull request are in [Contributing](CONTRIBUTING.md).
+`cargo dev` watches the tree. Saving changes rebuilds and restarts the development process, which can briefly interrupt connections. Dev data is kept apart from a normal install. The ZIP is written under `target/`. Formatting, tests, and Clippy before a pull request are in [Contributing](CONTRIBUTING.md).
 
 ## Community
 

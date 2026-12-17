@@ -130,7 +130,10 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertTrue((root / "opt/clashlite/clashlite").is_file())
             self.assertTrue((root / "opt/clashlite/concord").is_file())
             self.assertTrue((root / "usr/bin/clashlite").is_file())
-            self.assertTrue((root / "usr/share/icons/hicolor/512x512/apps/clashlite.png").is_file())
+            for sz in (16, 32, 48, 128, 256, 512):
+                self.assertTrue(
+                    (root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png").is_file()
+                )
             self.assertTrue((root / "usr/share/doc/clashlite/copyright").is_file())
             if os.name != "nt":
                 self.assertEqual((root / "usr/bin/clashlite").stat().st_mode & 0o777, 0o755)
@@ -144,7 +147,7 @@ class InstallerBuilderTests(unittest.TestCase):
 
             control = installer.render_deb_control("0.2.5", "amd64", installer.directory_size_kib(root))
             self.assertIn("Package: clashlite", control)
-            self.assertIn("libgtk-3-0t64 | libgtk-3-0", control)
+            self.assertIn("libgtk-4-1", control)
             self.assertIn("Homepage:", control)
             self.assertIn("Installed-Size:", control)
 
@@ -152,7 +155,7 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn("BuildArch:      x86_64", spec)
             self.assertIn("AutoReqProv:    no", spec)
             self.assertIn("/usr/bin/clashlite", spec)
-            self.assertIn("/usr/share/icons/hicolor/512x512/apps/clashlite.png", spec)
+            self.assertIn("/usr/share/icons/hicolor/*/apps/clashlite.png", spec)
 
     def test_linux_tarball_build_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,7 +206,11 @@ class InstallerBuilderTests(unittest.TestCase):
     def test_windows_iss_contains_expected_guards(self):
         iss = (package.ROOT / "scripts/windows.iss").read_text(encoding="utf-8")
         self.assertIn("AppId=app.clashlite.desktop", iss)
-        self.assertIn("Local\\app.clashlite.desktop.gpui", iss)
+        self.assertIn("Local\\app.clashlite.desktop", iss)
+        self.assertIn(r"Local\app.clashlite.desktop.gpui", iss)
+        self.assertIn("PrepareToInstall", iss)
+        self.assertIn("ExecAsOriginalUser(Uninstaller", iss)
+        self.assertNotIn("[UninstallDelete]", iss)
         self.assertIn("InitializeSetup", iss)
         self.assertIn("InitializeUninstall", iss)
         self.assertIn("App Paths\\clashlite.exe", iss)

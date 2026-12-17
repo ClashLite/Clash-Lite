@@ -1,4 +1,4 @@
-use super::*;
+use nsh_core::element::ImageSrc;
 use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg,
@@ -31,6 +31,21 @@ macro_rules! mark {
 }
 
 const SITES: &[Site] = &[
+    mark!(
+        "web/workbuddy.svg",
+        None,
+        "workbuddy.qq.com",
+        "workbuddy.cn"
+    ),
+    mark!(
+        "web/codebuddy.svg",
+        None,
+        "codebuddy.cn",
+        "codebuddy.qq.com",
+        "codebuddy.ai"
+    ),
+    mark!("qq.png", None, "qq.com", "qzone.com"),
+    mark!("web/qqmusic.png", None, "y.qq.com", "qqmusic.qq.com"),
     Site {
         hosts: &["work.weixin.qq.com", "wxwork.qq.com", "wecom.work"],
         data: include_bytes!("../../assets/marks/wecom.ico"),
@@ -808,7 +823,120 @@ pub(super) fn process_brand(name: &str, path: &str) -> Option<&'static str> {
         ),
         ("feishu.cn", &["Feishu.exe", "Lark.exe", "FeishuHelper.exe"]),
         ("x.com", &["Twitter.exe"]),
-        ("steamcommunity.com", &["steamwebhelper.exe"]),
+        (
+            "workbuddy.cn",
+            &["workbuddy.exe", "workbuddy", "workbuddy helper.exe"],
+        ),
+        (
+            "codebuddy.cn",
+            &[
+                "codebuddy.exe",
+                "codebuddy",
+                "codebuddy cn.exe",
+                "codebuddy helper.exe",
+            ],
+        ),
+        (
+            "qq.com",
+            &[
+                "qq.exe",
+                "qqnt.exe",
+                "qqprotect.exe",
+                "qqexternal.exe",
+                "qqapp.exe",
+                "qqsclauncher.exe",
+            ],
+        ),
+        (
+            "y.qq.com",
+            &["qqmusic.exe", "qqmusichelper.exe", "qqmusicexternal.exe"],
+        ),
+        (
+            "openai.com",
+            &[
+                "codex.exe",
+                "codex",
+                "codex-cli.exe",
+                "chatgpt.exe",
+                "codexmanager.exe",
+                "codex-app-server.exe",
+            ],
+        ),
+        ("claude.ai", &["claude.exe", "claude", "claude-code.exe"]),
+        ("cursor.com", &["cursor.exe", "cursorhelper.exe"]),
+        (
+            "vscode.dev",
+            &["code.exe", "code - insiders.exe", "code-tunnel.exe"],
+        ),
+        ("chrome.google.com", &["chrome.exe", "chrome_proxy.exe"]),
+        ("firefox.com", &["firefox.exe"]),
+        ("github.com", &["githubdesktop.exe", "gh.exe"]),
+        (
+            "docker.com",
+            &["docker.exe", "docker desktop.exe", "com.docker.backend.exe"],
+        ),
+        (
+            "jetbrains.com",
+            &[
+                "idea64.exe",
+                "goland64.exe",
+                "pycharm64.exe",
+                "webstorm64.exe",
+                "rustrover64.exe",
+                "clion64.exe",
+                "rider64.exe",
+            ],
+        ),
+        ("ollama.com", &["ollama.exe", "ollama app.exe"]),
+        ("nodejs.org", &["node.exe"]),
+        ("python.org", &["python.exe", "pythonw.exe"]),
+        ("figma.com", &["figma.exe"]),
+        ("notion.so", &["notion.exe"]),
+        ("teams.microsoft.com", &["teams.exe", "ms-teams.exe"]),
+        (
+            "office.com",
+            &[
+                "winword.exe",
+                "excel.exe",
+                "powerpnt.exe",
+                "outlook.exe",
+                "onenote.exe",
+            ],
+        ),
+        ("zoom.us", &["zoom.exe", "cpthost.exe"]),
+        ("whatsapp.com", &["whatsapp.exe"]),
+        ("signal.org", &["signal.exe"]),
+        ("bilibili.com", &["bilibili.exe", "bilibili-livehime.exe"]),
+        ("douyin.com", &["douyin.exe", "douyinlive.exe"]),
+        (
+            "pan.baidu.com",
+            &["baidunetdisk.exe", "baidunetdiskhost.exe"],
+        ),
+        (
+            "wps.cn",
+            &[
+                "wps.exe",
+                "wpp.exe",
+                "et.exe",
+                "wpscloudsvr.exe",
+                "wpspdf.exe",
+            ],
+        ),
+        ("quark.cn", &["quark.exe", "quarkclouddrive.exe"]),
+        ("xunlei.com", &["thunder.exe", "xunlei.exe"]),
+        ("kugou.com", &["kugou.exe", "kugoumusic.exe"]),
+        ("iqiyi.com", &["qiyiclient.exe", "iqiyi.exe"]),
+        ("youku.com", &["youku.exe"]),
+        (
+            "epicgames.com",
+            &["epicgameslauncher.exe", "epicwebhelper.exe"],
+        ),
+        ("brave.com", &["brave.exe"]),
+        ("deepseek.com", &["deepseek.exe"]),
+        (
+            "steamcommunity.com",
+            &["steam.exe", "steamwebhelper.exe", "steamservice.exe"],
+        ),
         ("dingtalk.com", &["DingTalk.exe", "DingTalkApp.exe"]),
         ("meeting.tencent.com", &["wemeetapp.exe"]),
         ("discord.com", &["Discord.exe", "DiscordCanary.exe"]),
@@ -826,77 +954,43 @@ pub(super) fn process_brand(name: &str, path: &str) -> Option<&'static str> {
 
 // One 48px texture per mark per open panel. No DNS, favicon requests or disk cache.
 #[derive(Default)]
-pub(super) struct SiteIcons(Vec<std::cell::OnceCell<Option<Arc<RenderImage>>>>);
+pub(super) struct SiteIcons(Vec<std::cell::OnceCell<Option<ImageSrc>>>);
 
 impl SiteIcons {
     pub fn preload() -> Self {
         let marks = Self(SITES.iter().map(|_| Default::default()).collect());
-        for (_, host) in diagnostics::SITES {
+        for (_, host) in crate::ui::pages::SITES {
             let _ = marks.image(host);
         }
         marks
     }
 
-    fn image(&self, host: &str) -> Option<Arc<RenderImage>> {
+    fn image(&self, host: &str) -> Option<ImageSrc> {
         let id = identify(host)?;
         self.0.get(id)?.get_or_init(|| raster(&SITES[id])).clone()
     }
-
-    pub fn get(&self, host: &str, size: f32) -> Option<gpui::Div> {
-        let image = self.image(host)?;
-        Some(
-            div()
-                .size(px(size))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .items_center()
-                .rounded(px(size * 0.28))
-                .bg(rgb(0xffffff))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |b, _, w, _| {
-                            let _ = w.paint_image(b, b, Default::default(), image, 0, false);
-                        },
-                    )
-                    .size(px((size * 0.72).round()))
-                    .flex_none(),
-                ),
-        )
-    }
-
-    pub fn rule(&self, host: &str, t: Theme) -> gpui::AnyElement {
-        let host = if host == crate::routing::GITHUB {
-            "github.com"
-        } else {
-            host
-        };
-        self.get(host, 19.).map_or_else(
-            || icon(Icon::Links, t.muted).into_any_element(),
-            |el| el.into_any_element(),
-        )
-    }
 }
 
-fn raster(site: &Site) -> Option<Arc<RenderImage>> {
+thread_local! { static MARKS: SiteIcons = SiteIcons::preload(); }
+pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
+    let host = if host == crate::routing::GITHUB {
+        "github.com"
+    } else {
+        host
+    };
+    MARKS.with(|marks| marks.image(host))
+}
+fn raster(site: &Site) -> Option<ImageSrc> {
     const SIZE: u32 = 48;
     if site.data.starts_with(b"\x00\x00\x01\x00") || site.data.starts_with(b"\x89PNG") {
-        let mut pixels = image::load_from_memory(site.data)
+        let pixels = image::load_from_memory(site.data)
             .ok()?
             .resize_exact(SIZE, SIZE, image::imageops::FilterType::Triangle)
             .into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        return Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])));
+
+        return Some(ImageSrc::rgba(SIZE, SIZE, pixels.into_raw()));
     }
-    let tree = usvg::Tree::from_data(
-        site.data,
-        &usvg::Options::default(),
-        &usvg::Resolvers::default(),
-    )
-    .ok()?;
+    let tree = usvg::Tree::from_data(site.data, &usvg::Options::default()).ok()?;
     let mut pixmap = Pixmap::new(SIZE, SIZE)?;
     let scale = SIZE as f32 / tree.size().width();
     resvg::render(
@@ -912,9 +1006,9 @@ fn raster(site: &Site) -> Option<Arc<RenderImage>> {
             .map_or([color.red(), color.green(), color.blue()], |v| {
                 [(v >> 16) as u8, (v >> 8) as u8, v as u8]
             });
-        dst.0 = [b, g, r, color.alpha()];
+        dst.0 = [r, g, b, color.alpha()];
     }
-    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+    Some(ImageSrc::rgba(SIZE, SIZE, pixels.into_raw()))
 }
 
 #[cfg(test)]
@@ -935,12 +1029,26 @@ mod tests {
         for host in ["muse.ai", "www.meta.com", "www.amazon.co.jp"] {
             assert!(marks.image(host).is_some(), "{host}");
         }
-        for (_, host) in diagnostics::SITES {
-            assert!(marks.get(host, 32.).is_some(), "{host}");
+        for (_, host) in crate::ui::pages::SITES {
+            assert!(marks.image(host).is_some(), "{host}");
         }
     }
     #[test]
     fn service_domains_and_helpers() {
+        for (exe, host, sub) in [
+            (
+                "WorkBuddy.exe",
+                "workbuddy.qq.com",
+                "assets.workbuddy.cn:443",
+            ),
+            ("CodeBuddy.exe", "codebuddy.cn", "download.codebuddy.cn:443"),
+        ] {
+            assert!(lookup(host).is_some());
+            assert_eq!(identify(host), identify(sub));
+            assert_eq!(identify(host), identify(process_brand(exe, "").unwrap()));
+            assert_ne!(identify(host), identify("qq.com"));
+        }
+        assert_ne!(identify("workbuddy.qq.com"), identify("codebuddy.cn"));
         for (host, brand) in [
             ("res.wx.qq.com:443", "wechat.com"),
             ("slardar-bd.feishu.cn:443", "feishu.cn"),
@@ -952,8 +1060,21 @@ mod tests {
             assert!(identify(host).is_some());
             assert_eq!(identify(host), identify(brand));
         }
-        assert_eq!(identify("qq.com"), None);
-        assert_eq!(identify("y.qq.com"), None);
+        assert_ne!(identify("qq.com"), identify("tencent.com"));
+        assert_ne!(identify("y.qq.com"), identify("qq.com"));
+        for exe in [
+            "QQ.exe",
+            "QQNT.exe",
+            "QQMusic.exe",
+            "Codex.exe",
+            "Claude.exe",
+            "Code.exe",
+            "Chrome.exe",
+            "wps.exe",
+            "Steam.exe",
+        ] {
+            assert!(process_brand(exe, "").and_then(lookup).is_some(), "{exe}");
+        }
         assert_eq!(
             process_brand("", r"C:\test\WXWorkWeb.exe"),
             Some("work.weixin.qq.com")

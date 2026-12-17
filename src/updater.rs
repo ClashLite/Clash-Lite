@@ -673,7 +673,7 @@ impl Manager {
                 Some(package)
             }
             Action::Open if matches!(self.state, State::Ready(_)) => {
-                crate::tray::reveal_folder(&self.dir);
+                crate::commands::reveal_folder(&self.dir);
                 return;
             }
             _ => return,

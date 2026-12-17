@@ -4,6 +4,7 @@
 
 [Setup]
 AppId=app.clashlite.desktop
+SetupMutex=Local\app.clashlite.desktop.setup
 AppName=Clash Lite
 AppVersion={#AppVersion}
 AppVerName=Clash Lite {#AppVersion}
@@ -45,30 +46,42 @@ Filename: "{app}\clashlite.exe"; WorkingDir: "{app}"; Description: "安装完成
 
 [Code]
 const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\app.clashlite.desktop_is1';
   SYNCHRONIZE = $00100000;
 
 var
   DesktopBox, LaunchBox: TNewCheckBox;
+  HadDesktopLink: Boolean;
 
 function OpenEventW(dwDesiredAccess: Cardinal; bInheritHandle: LongBool; lpName: String): THandle;
   external 'OpenEventW@kernel32.dll stdcall';
 function CloseHandle(hObject: THandle): LongBool;
   external 'CloseHandle@kernel32.dll stdcall';
 
-function IsClashLiteRunning: Boolean;
+function HasInstance(Name: String): Boolean;
 var
   H: THandle;
 begin
-  H := OpenEventW(SYNCHRONIZE, False, 'Local\app.clashlite.desktop.gpui');
+  H := OpenEventW(SYNCHRONIZE, False, Name);
   Result := H <> 0;
   if Result then
     CloseHandle(H);
 end;
 
+function IsClashLiteRunning: Boolean;
+begin
+  Result := HasInstance('Local\app.clashlite.desktop') or
+            HasInstance('Local\app.clashlite.desktop.gpui');
+end;
+
 function WaitForClashLiteExit(Silent: Boolean; ActionText: String): Boolean;
 begin
   Result := True;
-  if Silent then Exit;
+  if Silent then
+  begin
+    Result := not IsClashLiteRunning;
+    Exit;
+  end;
   while IsClashLiteRunning do
   begin
     if MsgBox('检测到 Clash Lite 正在运行。请先从系统托盘退出旧版，再点击「重试」继续' + ActionText + '。',
@@ -81,13 +94,79 @@ begin
 end;
 
 function InitializeSetup: Boolean;
+var
+  I: Integer;
 begin
+  { The in-app updater starts setup before the host finishes network cleanup. }
+  for I := 1 to 40 do
+  begin
+    if not IsClashLiteRunning then Break;
+    Sleep(125);
+  end;
   Result := WaitForClashLiteExit(WizardSilent, '安装');
 end;
 
 function InitializeUninstall: Boolean;
 begin
   Result := WaitForClashLiteExit(UninstallSilent, '卸载');
+end;
+
+{ Run only after installation is confirmed. The per-user data directory is
+  deliberately outside the payload and must never be an uninstall target. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  OldDir, Uninstaller, Name: String;
+  Code, I: Integer;
+begin
+  Result := '';
+  if IsClashLiteRunning then
+  begin
+    Result := '请从系统托盘退出 Clash Lite 后重试。';
+    Exit;
+  end;
+  if not RegKeyExists(HKCU, UninstallKey) then Exit;
+
+  Result := '无法确认旧版卸载程序。请先从 Windows 已安装的应用中卸载 Clash Lite，再重试。';
+  if not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', OldDir) then Exit;
+  if not RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', Uninstaller) then Exit;
+  Uninstaller := RemoveQuotes(Trim(Uninstaller));
+  Name := Lowercase(ExtractFileName(Uninstaller));
+  if (OldDir = '') or (Length(Name) <> 12) or (Copy(Name, 1, 5) <> 'unins') or
+     (Copy(Name, 9, 4) <> '.exe') then Exit;
+  for I := 6 to 8 do
+    if Pos(Copy(Name, I, 1), '0123456789') = 0 then Exit;
+  if CompareText(ExpandFileName(AddBackslash(OldDir) + Name), Uninstaller) <> 0 then Exit;
+  if not FileExists(Uninstaller) or not FileExists(ChangeFileExt(Uninstaller, '.dat')) then Exit;
+
+  Result := '旧版卸载未完成，已停止安装。请确认旧版已退出后重试。';
+  HadDesktopLink := FileExists(ExpandConstant('{userdesktop}\Clash Lite.lnk'));
+  if not ExecAsOriginalUser(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then Exit;
+  if Code = 3010 then
+  begin
+    NeedsRestart := True;
+    Result := '请重启 Windows 后再安装新版。';
+    Exit;
+  end;
+  if Code <> 0 then Exit;
+  for I := 1 to 100 do
+  begin
+    if not RegKeyExists(HKCU, UninstallKey) and not FileExists(Uninstaller) then Break;
+    Sleep(100);
+  end;
+  if RegKeyExists(HKCU, UninstallKey) or FileExists(Uninstaller) or IsClashLiteRunning then Exit;
+  Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Link: String;
+begin
+  if (CurStep <> ssPostInstall) or not WizardSilent or not HadDesktopLink then Exit;
+  Link := ExpandConstant('{userdesktop}\Clash Lite.lnk');
+  if not FileExists(Link) then
+    if not FileCopy(ExpandConstant('{autoprograms}\Clash Lite.lnk'), Link, True) then
+      Log('Could not restore desktop shortcut.');
 end;
 
 function FinishOption(Row: Integer; Caption: String): TNewCheckBox;

@@ -62,6 +62,8 @@ pub struct Catalog {
 #[derive(Clone, Serialize, Deserialize)]
 struct Profile {
     #[serde(default)]
+    choices: crate::proxy::Choices,
+    #[serde(default)]
     interval: Option<u32>,
     #[serde(skip)]
     attempted: u64,
@@ -267,6 +269,7 @@ impl Catalog {
         if self.items.is_empty() && !path.as_os_str().is_empty() {
             let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
             self.items.push(Profile {
+                choices: Default::default(),
                 interval: None,
                 attempted: 0,
                 routes: Routes::default(),
@@ -299,6 +302,28 @@ impl Catalog {
                 nodes: p.nodes,
             })
             .collect()
+    }
+    pub fn choices(&self) -> Option<&crate::proxy::Choices> {
+        self.items
+            .iter()
+            .find(|p| Some(p.id) == self.active)
+            .map(|p| &p.choices)
+    }
+    pub fn remember(&mut self, request: crate::proxy::Request) -> bool {
+        self.items
+            .iter_mut()
+            .find(|p| Some(p.id) == self.active)
+            .is_some_and(|p| p.choices.record(request))
+    }
+    // A background update may have started before the latest manual selection.
+    pub fn merge_choices(&mut self, current: &Self) {
+        let latest: std::collections::HashMap<_, _> =
+            current.items.iter().map(|p| (p.id, &p.choices)).collect();
+        for p in &mut self.items {
+            if let Some(choices) = latest.get(&p.id) {
+                p.choices.clone_from(choices);
+            }
+        }
     }
     pub fn routes(&self) -> Option<&Routes> {
         self.items
@@ -511,6 +536,7 @@ impl Catalog {
         let key = id.unwrap_or_else(|| self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1);
         let (_, path) = tmp.keep().map_err(|_| IO)?;
         let p = Profile {
+            choices: Default::default(),
             interval: self
                 .items
                 .iter()
@@ -552,6 +578,23 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn choices_survive_inflight_update_and_unpin() {
+        use crate::proxy::Request;
+        let mut current = Catalog::default();
+        current.migrate(Path::new("sample.yaml"));
+        let mut pending = current.clone();
+        current.remember(Request::Select("Pick".into(), "A".into()));
+        pending.merge_choices(&current);
+        let pinned = |c: &Catalog| {
+            serde_json::to_value(c.choices().unwrap()).unwrap()["pinned"]["Pick"].clone()
+        };
+        assert_eq!(pinned(&pending), "A");
+        current.remember(Request::Unpin("Pick".into()));
+        pending.merge_choices(&current);
+        assert!(pinned(&pending).is_null());
+    }
+
     use super::*;
     use crate::service::{self, Action, Message, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};

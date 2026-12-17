@@ -1,0 +1,804 @@
+//! Shared NSH controls, layout components, and color tokens. No service or network calls here.
+use crate::preferences::Page;
+use nsh_base::button;
+use nsh_core::prelude::*;
+
+pub(super) const BTN_H: f32 = 36.;
+pub(super) const CONTROL_RADIUS: f32 = 10.;
+pub(super) const CARD_RADIUS: f32 = 20.;
+pub(super) const SUBCARD_RADIUS: f32 = 14.;
+pub(super) const ICON_BADGE_SIZE: f32 = 38.;
+
+pub(super) fn tone(night: u32, day: u32) -> u32 {
+    if dark() { night } else { day }
+}
+pub(super) fn rail() -> u32 {
+    tone(0x16171d, 0xf2f4f8)
+}
+pub(super) fn backdrop() -> u32 {
+    tone(0x1c1e26, 0xf7f8fc)
+}
+pub(super) fn surface() -> u32 {
+    tone(0x232631, 0xffffff)
+}
+pub(super) fn surface_alt() -> u32 {
+    tone(0x2a2e3b, 0xf4f6fb)
+}
+pub(super) fn control() -> u32 {
+    tone(0x181a21, 0xf8f9fc)
+}
+pub(super) fn edge() -> u32 {
+    tone(0x323644, 0xe3e7f0)
+}
+pub(super) fn ink() -> u32 {
+    tone(0xf3f5f9, 0x1a1d26)
+}
+pub(super) fn muted() -> u32 {
+    tone(0x969cad, 0x62697a)
+}
+pub(super) fn accent() -> u32 {
+    tone(0x7aa6ff, 0x2f63d0)
+}
+fn primary_fill() -> u32 {
+    tone(0x4b83f2, 0x2f63d0)
+}
+pub(super) fn upload_tint() -> u32 {
+    tone(0x57c6ff, 0x06769c)
+}
+pub(super) fn mint() -> u32 {
+    tone(0x3dd9ad, 0x0c8566)
+}
+pub(super) fn warn_color() -> u32 {
+    tone(0xffc857, 0xb26b00)
+}
+pub(super) fn danger_color() -> u32 {
+    tone(0xff7b7b, 0xc9353f)
+}
+
+pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    let hover = tone(0x303443, 0xeef3fd);
+    b.cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover)))
+        .active(|s| s.opacity(0.82))
+}
+
+pub(super) const LOGO: &str = include_str!("../../assets/icon.svg");
+pub(super) const HORIZON: &str = include_str!("../../assets/horizon.svg");
+const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
+const PLUS: &str = include_str!("../../assets/ui/plus.svg");
+const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
+const CHEVRON_RIGHT: &str = include_str!("../../assets/ui/chevron-right.svg");
+
+pub(super) fn chevron(down: bool) -> impl IntoElement {
+    let shape = if down { CHEVRON_DOWN } else { CHEVRON_RIGHT };
+    svg(nsh_core::element::ImageSrc::svg_markup(shape))
+        .w(px(16.))
+        .h(px(16.))
+        .text_color(rgb(muted()))
+}
+
+pub(super) fn add_button(enabled: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    let hover = tone(0x354e7a, 0xd6e5ff);
+    button()
+        .w(px(28.))
+        .h(px(28.))
+        .rounded(px(8.))
+        .items_center()
+        .justify_center()
+        .bg(rgb(tone(0x283a59, 0xe8efff)))
+        .text_color(rgb(accent()))
+        .disabled(!enabled)
+        .when(!enabled, |b| b.opacity(0.48))
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover)))
+                .active(|s| s.opacity(0.8))
+        })
+        .on_press(press)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(PLUS))
+                .w(px(16.))
+                .h(px(16.)),
+        )
+}
+const TOGGLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4V20"/></svg>"#;
+
+fn glyph_markup(id: Page) -> String {
+    let path = match id {
+        Page::Home => "M3 10L12 3L21 10V21H15V14H9V21H3Z",
+        Page::Proxy => "M2 8Q12 -1 22 8M5 12Q12 5 19 12M8 16Q12 12 16 16M12 20h.1",
+        Page::Files => "M3 5H10L13 8H21V20H3ZM3 11H21",
+        Page::Links => "M9 15L15 9M8 10L5 13A4 4 0 0 0 11 19L14 16M10 8L13 5A4 4 0 0 1 19 11L16 14",
+        Page::Rules => "M6 21V5M3 8L6 5L9 8M6 18Q6 12 13 12H20M17 9L20 12L17 15",
+        Page::Logs => "M5 3H19V21H5ZM9 8H15M9 12H15M9 16H12",
+        Page::Test => "M2 12H7L10 4L14 20L17 12H22",
+        Page::Settings => {
+            "M19.48 8.90L19.88 10.11L22.26 10.28L22.26 13.72L19.88 13.89L19.48 15.10L18.91 16.23L20.47 18.04L18.04 20.47L16.23 18.91L15.10 19.48L13.89 19.88L13.72 22.26L10.28 22.26L10.11 19.88L8.90 19.48L7.77 18.91L5.96 20.47L3.53 18.04L5.09 16.23L4.52 15.10L4.12 13.89L1.74 13.72L1.74 10.28L4.12 10.11L4.52 8.90L5.09 7.77L3.53 5.96L5.96 3.53L7.77 5.09L8.90 4.52L10.11 4.12L10.28 1.74L13.72 1.74L13.89 4.12L15.10 4.52L16.23 5.09L18.04 3.53L20.47 5.96L18.91 7.77ZM15.4 12A3.4 3.4 0 1 1 8.6 12A3.4 3.4 0 1 1 15.4 12Z"
+        }
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    )
+}
+
+pub(super) fn glyph(id: Page) -> impl IntoElement {
+    svg(nsh_core::element::ImageSrc::svg_markup(&glyph_markup(id)))
+        .w(px(18.))
+        .h(px(18.))
+}
+
+pub(super) fn divider() -> impl IntoElement {
+    view().h(px(1.)).w_full().bg(rgb(edge()))
+}
+
+pub(super) fn status_dot(color: u32, size: f32) -> impl IntoElement {
+    view()
+        .w(px(size))
+        .h(px(size))
+        .rounded(px(size / 2.))
+        .bg(rgb(color))
+}
+
+pub(super) fn status_badge(label: String, color: u32, with_dot: bool) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(999.))
+        .bg(rgba((color << 8) | 28))
+        .when(with_dot, |v| v.child(status_dot(color, 7.)))
+        .child(
+            text(label)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(color)),
+        )
+}
+
+pub(super) fn icon_badge(id: Page, color: u32, size: f32) -> impl IntoElement {
+    view()
+        .w(px(size))
+        .h(px(size))
+        .rounded(px((size * 0.34).round()))
+        .bg(rgba((color << 8) | 28))
+        .items_center()
+        .justify_center()
+        .text_color(rgb(color))
+        .child(glyph(id))
+}
+
+pub(super) fn toggle_track(active: bool) -> impl IntoElement {
+    view()
+        .w(px(38.))
+        .p(px(3.))
+        .flex_row()
+        .rounded(px(999.))
+        .bg(rgb(if active {
+            primary_fill()
+        } else {
+            tone(0x424758, 0xc9d0de)
+        }))
+        .when(active, |v| v.justify_end())
+        .child(
+            view()
+                .h(px(16.))
+                .w(px(16.))
+                .rounded(px(8.))
+                .bg(rgb(0xffffff)),
+        )
+}
+
+pub(super) fn card(content: impl IntoElement) -> impl IntoElement {
+    card_tinted(surface(), edge(), content)
+}
+
+pub(super) fn card_tinted(bg: u32, border: u32, content: impl IntoElement) -> impl IntoElement {
+    view()
+        .p_5()
+        .rounded(px(CARD_RADIUS))
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .child(content)
+}
+
+pub(super) fn section_header(
+    heading: impl Into<String>,
+    meta: Option<String>,
+    trailing: Option<AnyElement>,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .flex_wrap()
+        .child(
+            text(heading.into())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(16.)),
+        )
+        .when_some(meta, |v, m| {
+            v.child(
+                text(m)
+                    .text_size(px(12.))
+                    .text_color(rgb(muted()))
+                    .number_of_lines(1),
+            )
+        })
+        .child(view().flex_1())
+        .when_some(trailing, |v, right| v.child(right))
+}
+
+pub(super) fn metric_tile(
+    label: impl Into<String>,
+    value: impl Into<String>,
+    color: u32,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .p_3()
+        .rounded(px(SUBCARD_RADIUS))
+        .bg(rgb(surface_alt()))
+        .border_1()
+        .border_color(rgb(edge()))
+        .gap_1()
+        .child(
+            text(label.into())
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(color)),
+        )
+        .child(
+            text(value.into())
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(18.))
+                .text_color(rgb(ink())),
+        )
+}
+
+pub(super) fn task_action(
+    label: &str,
+    enabled: bool,
+    busy: bool,
+    primary: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    if !busy {
+        return if primary {
+            primary_action(label, enabled, press)
+        } else {
+            action(label, enabled, press)
+        };
+    }
+    // Keep the label in layout so the button never shifts while busy.
+    let fill = if primary { primary_fill() } else { control() };
+    button()
+        .disabled(true)
+        .accessibility_label(format!("{label}中"))
+        .test_id("task-spinner")
+        .px_3()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(if primary { fill } else { edge() }))
+        .bg(rgb(fill))
+        .text_size(px(13.))
+        .text_color(rgb(if primary { 0xffffff } else { accent() }))
+        .child(
+            text(label.to_owned())
+                .font_weight(FontWeight::MEDIUM)
+                .opacity(0.),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                        .w(px(17.))
+                        .h(px(17.))
+                        .animate_spin(),
+                ),
+        )
+}
+pub(super) fn action(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .px_3()
+        .h(px(BTN_H))
+        .items_center()
+        .justify_center()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(edge()))
+        .bg(rgb(control()))
+        .text_color(rgb(ink()))
+        .text_size(px(13.))
+        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
+    if !enabled {
+        return b.opacity(0.48);
+    }
+    if label == "停止" {
+        danger_style(b)
+    } else {
+        interactive(b)
+    }
+}
+
+pub(super) fn primary_action(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = action(label, enabled, press);
+    if !enabled {
+        return b;
+    }
+    let fill = primary_fill();
+    let hover = tone(0x5c90f5, 0x2453b8);
+    b.cursor_pointer()
+        .bg(rgb(fill))
+        .border_color(rgb(fill))
+        .text_color(rgb(0xffffff))
+        .hover(move |s| s.bg(rgb(hover)).border_color(rgb(hover)))
+        .active(|s| s.opacity(0.84))
+}
+
+pub(super) fn danger_action(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = action(label, enabled, press);
+    if !enabled {
+        return b;
+    }
+    danger_style(b)
+}
+
+fn danger_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    b.cursor_pointer()
+        .bg(rgb(0xc73742))
+        .border_color(rgb(0xc73742))
+        .text_color(rgb(0xffffff))
+        .hover(|s| s.bg(rgb(0xab2432)).border_color(rgb(0xab2432)))
+        .active(|s| s.opacity(0.82))
+}
+
+pub(super) fn compact(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    action(label, enabled, press)
+}
+
+pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
+    let mut bar = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(rgb(control()))
+        .border_1()
+        .border_color(rgb(edge()));
+    for child in children {
+        bar = bar.child(child);
+    }
+    bar
+}
+
+pub(super) fn segment_button(
+    label: &str,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .px_3()
+        .h(px(BTN_H - 6.))
+        .items_center()
+        .justify_center()
+        .rounded(px(CONTROL_RADIUS - 2.))
+        .text_size(px(13.))
+        .child(text(label.to_owned()).font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        }));
+    if !enabled {
+        return b
+            .opacity(0.5)
+            .text_color(rgb(if active { accent() } else { muted() }));
+    }
+    if active {
+        b.cursor_pointer()
+            .bg(rgb(tone(0x2b3b5a, 0xe8efff)))
+            .text_color(rgb(accent()))
+    } else {
+        let hover = tone(0x2c303d, 0xedf1f9);
+        b.cursor_pointer()
+            .text_color(rgb(muted()))
+            .hover(move |s| s.bg(rgb(hover)).text_color(rgb(ink())))
+            .active(|s| s.opacity(0.8))
+    }
+}
+
+pub(super) fn sidebar_toggle(collapsed: Signal<bool>) -> impl IntoElement {
+    let hint = if collapsed.get() {
+        "展开导航"
+    } else {
+        "收起导航"
+    };
+    interactive(button())
+        .accessibility_label(hint)
+        .on_press(move || collapsed.set(!collapsed.get_untracked()))
+        .rounded(px(10.))
+        .p_2()
+        .bg(rgb(rail()))
+        .text_color(rgb(muted()))
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(TOGGLE))
+                .w(px(18.))
+                .h(px(18.)),
+        )
+}
+
+pub(super) fn nav_button(
+    id: Page,
+    label: &'static str,
+    selected: bool,
+    small: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let base = if selected {
+        tone(0x263148, 0xe6eeff)
+    } else {
+        rail()
+    };
+    let hover = tone(0x252834, 0xe9edf5);
+    button()
+        .on_press(press)
+        .accessibility_label(label)
+        .cursor_pointer()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .when(small, |v| v.justify_center())
+        .when(!small, |v| v.px_3())
+        .h(px(40.))
+        .rounded(px(12.))
+        .bg(rgb(base))
+        .text_color(rgb(if selected { ink() } else { muted() }))
+        .when(!selected, |b| {
+            b.hover(move |s| s.bg(rgb(hover)).text_color(rgb(ink())))
+                .active(|s| s.opacity(0.82))
+        })
+        .child(
+            view()
+                .text_color(rgb(if selected { accent() } else { muted() }))
+                .child(glyph(id)),
+        )
+        .when(!small, |v| {
+            v.child(text(label).font_weight(if selected {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }))
+        })
+}
+
+pub(super) fn switch(
+    label: &'static str,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    button()
+        .disabled(!enabled)
+        .when(enabled, interactive)
+        .when(!enabled, |b| b.opacity(0.56))
+        .on_press(press)
+        .flex_row()
+        .flex_1()
+        .min_w(px(210.))
+        .p(px(14.))
+        .gap_3()
+        .items_center()
+        .bg(rgb(if active {
+            tone(0x25344f, 0xeef4ff)
+        } else {
+            surface_alt()
+        }))
+        .border_1()
+        .border_color(rgb(if active {
+            tone(0x3a5485, 0xc0d2fa)
+        } else {
+            edge()
+        }))
+        .rounded(px(SUBCARD_RADIUS))
+        .child(
+            view()
+                .flex_1()
+                .gap(px(2.))
+                .child(text(label).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    text(if active { "已开启" } else { "已关闭" })
+                        .text_color(rgb(if active { accent() } else { muted() }))
+                        .text_size(px(12.)),
+                ),
+        )
+        .child(toggle_track(active))
+}
+
+fn row_button(enabled: bool) -> nsh_base::ButtonElement {
+    let hover = tone(0x2f3342, 0xf0f4fc);
+    button()
+        .flex_row()
+        .items_center()
+        .h(px(44.))
+        .mx(px(-10.))
+        .px(px(10.))
+        .rounded(px(10.))
+        .disabled(!enabled)
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover)))
+                .active(|s| s.opacity(0.82))
+        })
+        .when(!enabled, |b| b.opacity(0.56))
+}
+
+pub(super) fn setting_switch(
+    label: &'static str,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    row_button(enabled)
+        .on_press(press)
+        .child(text(label))
+        .child(view().flex_1())
+        .child(toggle_track(active))
+}
+
+pub(super) fn setting_nav(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
+    row_button(true)
+        .on_press(press)
+        .child(text(label))
+        .child(view().flex_1())
+        .child(chevron(false))
+}
+
+pub(super) fn info_row(
+    label: impl Into<String>,
+    value: impl Into<String>,
+    divided: bool,
+) -> impl IntoElement {
+    view().gap_2().when(divided, |v| v.child(divider())).child(
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(text(label.into()))
+            .child(
+                text(value.into())
+                    .text_size(px(13.))
+                    .text_color(rgb(muted())),
+            ),
+    )
+}
+
+pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::SelectElement {
+    let hover = tone(0x303443, 0xeef3fd);
+    nsh_base::select()
+        .trigger(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .h(px(BTN_H))
+                .rounded(px(CONTROL_RADIUS))
+                .border_1()
+                .border_color(rgb(edge()))
+                .bg(rgb(control()))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover)))
+                .child(view().flex_1().overflow_hidden().child(dynamic(move || {
+                    text(label()).number_of_lines(1).text_color(rgb(ink()))
+                })))
+                .child(chevron(true)),
+        )
+        .popup_style(|s| {
+            s.bg(rgb(surface()))
+                .border_1()
+                .border_color(rgb(edge()))
+                .rounded(px(10.))
+                .p_1()
+                .max_h(px(290.))
+        })
+        .search_style(|s| {
+            s.h(px(BTN_H))
+                .px_2()
+                .bg(rgb(control()))
+                .text_color(rgb(ink()))
+        })
+        .render_group(|g: &nsh_base::SelectGroup| {
+            text(g.title.clone())
+                .text_size(px(12.))
+                .text_color(rgb(muted()))
+                .px_2()
+                .py_1()
+        })
+        .render_item(move |e: &nsh_base::SelectEntry| {
+            view()
+                .h(px(34.))
+                .justify_center()
+                .px_2()
+                .cursor_pointer()
+                .rounded(px(6.))
+                .hover(move |s| s.bg(rgb(hover)))
+                .child(
+                    text(e.title.clone())
+                        .text_color(rgb(ink()))
+                        .number_of_lines(1),
+                )
+        })
+        .empty(text("没有匹配的选项").text_color(rgb(muted())))
+}
+
+pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
+    nsh_base::input()
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .placeholder(hint)
+        .flex_1()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(edge()))
+        .bg(rgb(control()))
+        .px_3()
+}
+
+pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
+    nsh_base::input()
+        .masked(true)
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .placeholder(hint)
+        .flex_1()
+        .min_w(px(180.))
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(edge()))
+        .bg(rgb(control()))
+        .px_3()
+}
+
+pub(super) fn search_field(
+    value: Signal<String>,
+    page: Signal<usize>,
+    hint: &'static str,
+) -> impl IntoElement {
+    nsh_base::input()
+        .value(move || value.get())
+        .on_change(move |q: &str| {
+            value.set(q.to_owned());
+            page.set(0);
+        })
+        .placeholder(hint)
+        .min_w(px(150.))
+        .flex_1()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(edge()))
+        .bg(rgb(control()))
+        .px_3()
+}
+
+pub(super) fn modal_shell(
+    max_width: f32,
+    height: Option<f32>,
+    escape_close: bool,
+    on_close: impl Fn() + Copy + 'static,
+    panel_content: impl IntoElement,
+) -> impl IntoElement {
+    nsh_core::element::modal()
+        .animation(nsh_core::ModalAnimation::None)
+        .on_close(on_close)
+        .close_on_escape(escape_close)
+        .child(
+            view()
+                .flex_1()
+                .p_5()
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000078))
+                        .test_id("modal-backdrop")
+                        .when(escape_close, |v| v.on_press(on_close)),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(max_width))
+                        .when_some(height, |v, h| v.h(relative(h)))
+                        .when(height.is_none(), |v| v.max_h(relative(0.92)))
+                        .bg(rgb(surface()))
+                        .border_1()
+                        .border_color(rgb(edge()))
+                        .text_color(rgb(ink()))
+                        .rounded(px(20.))
+                        .p_5()
+                        .gap_3()
+                        .child(panel_content),
+                ),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{PAGES, traffic_plot};
+
+    fn check_svg(label: &str, markup: &str) {
+        let drawing = nsh_core::svg::drawing(markup).expect("NSH must support SVG");
+        assert!(
+            !drawing.ops.is_empty(),
+            "{label} produced no drawing commands"
+        );
+        let pixels = nsh_core::svg::rasterize(markup.as_bytes(), 128).unwrap();
+        assert!(
+            pixels
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 0),
+            "{label} is invisible"
+        );
+    }
+    #[test]
+    fn collapsed_navigation_is_visible() {
+        for (id, label) in PAGES {
+            check_svg(label, &glyph_markup(id));
+        }
+        check_svg("toggle", TOGGLE);
+        check_svg("plus", PLUS);
+        check_svg("loader", LOADER);
+        check_svg("down", CHEVRON_DOWN);
+        check_svg("right", CHEVRON_RIGHT);
+        check_svg("logo", LOGO);
+    }
+    #[test]
+    fn home_art_and_traffic_grid_are_visible() {
+        check_svg("horizon", HORIZON);
+        for samples in [vec![], vec![(0, 0)], vec![(45, 18); 61]] {
+            check_svg(
+                "plot",
+                &traffic_plot(&samples.into(), 0x334455, 0x445566, 0x667788),
+            );
+        }
+    }
+}

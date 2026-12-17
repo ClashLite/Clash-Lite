@@ -376,7 +376,15 @@ impl Core {
         if raw.len() > 8388608 {
             return Err("配置文件超过 8 MiB。");
         }
-        Self::start_raw(files, dir, mode, &raw)
+        let choices = files.profiles.choices();
+        let saved = choices
+            .and_then(|c| c.mode.as_deref())
+            .filter(|m| matches!(*m, "global" | "direct" | "rule"));
+        let core = Self::start_raw(files, dir, mode.or(saved), &raw)?;
+        if let Some(choices) = choices {
+            choices.restore(&core.controller, &core.mode)?;
+        }
+        Ok(core)
     }
     pub(crate) fn start_raw(
         files: &Files,

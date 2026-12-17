@@ -1,8 +1,7 @@
-//! Local GPUI development loop. Run with cargo dev from the checkout.
+//! Local development loop. Run with cargo dev from the checkout.
 use std::{
     collections::BTreeMap,
-    env, fs,
-    io::{self, Write},
+    env, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -28,13 +27,6 @@ fn snapshot() -> io::Result<Snapshot> {
         collect(Path::new(path), &mut files)?;
     }
     Ok(files)
-}
-fn panel_only(before: &Snapshot, after: &Snapshot) -> bool {
-    before
-        .keys()
-        .chain(after.keys())
-        .filter(|path| before.get(*path) != after.get(*path))
-        .all(|path| path == Path::new("src/panel.rs") || path.starts_with("src/panel"))
 }
 fn stop(child: &mut Child) -> io::Result<()> {
     drop(child.stdin.take());
@@ -66,9 +58,8 @@ fn main() -> io::Result<()> {
     let host = dir.join(exe("host"));
     let mut child: Option<Child> = None;
     let mut attempted = Snapshot::new();
-    let mut active = Snapshot::new();
-    let mut slot = "panel-a";
-    let mut local_once = env::args_os().any(|arg| arg == "--local-once");
+    let tray = env::args_os().any(|arg| arg == "--tray");
+    let local_once = env::args_os().any(|arg| arg == "--local-once");
     eprintln!("Clash Lite 开发模式 · 保存源码后自动编译 · Ctrl+C 退出");
     loop {
         if let Some(app) = &mut child
@@ -99,34 +90,23 @@ fn main() -> io::Result<()> {
         {
             return Ok(());
         }
-        // Never replace a running executable on Windows. The host and panel slots
-        // are copies, leaving Cargo's output unlocked for the next incremental link.
-        if let Some(app) = &mut child
-            && panel_only(&active, &attempted)
-        {
-            fs::copy(&built, dir.join(exe(slot)))?;
-            writeln!(app.stdin.as_mut().unwrap(), "{slot}")?;
-            slot = if slot == "panel-a" {
-                "panel-b"
-            } else {
-                "panel-a"
-            };
-            eprintln!("已刷新 GPUI 面板。");
-        } else {
-            if let Some(app) = &mut child {
-                eprintln!("后台代码有变化，正在重启开发实例。");
-                stop(app)?
-            }
-            fs::copy(&built, &host)?;
-            let mut command = Command::new(&host);
-            command.arg("--dev-host");
-            if local_once {
-                command.arg("--local-once");
-                local_once = false;
-            }
-            child = Some(command.stdin(Stdio::piped()).spawn()?);
-            eprintln!("已启动开发实例，正在监听文件变化。");
+        if let Some(app) = &mut child {
+            eprintln!("源码有变化，正在重启开发实例。");
+            stop(app)?
         }
-        active = attempted.clone();
+        fs::copy(&built, &host)?;
+        let mut command = Command::new(&host);
+        command.args(["--dev-host", "--watch-pipe"]);
+        if tray {
+            command.arg("--tray");
+        }
+        if child.is_some() {
+            command.arg("--reload");
+        }
+        if local_once {
+            command.arg("--local-once");
+        }
+        child = Some(command.stdin(Stdio::piped()).spawn()?);
+        eprintln!("已启动开发实例，正在监听文件变化。");
     }
 }

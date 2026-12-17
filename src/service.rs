@@ -20,6 +20,10 @@ pub struct Library {
 pub struct Status {
     #[serde(default)]
     pub bandwidth: Box<crate::bandwidth::Report>,
+    #[serde(skip)]
+    pub bandwidth_auto: bool,
+    #[serde(skip)]
+    pub delay_group: Option<String>,
     #[serde(default)]
     pub update: Box<crate::updater::State>,
     #[serde(default)]
@@ -44,6 +48,8 @@ pub struct Status {
     #[serde(default)]
     pub http_port: Option<u16>,
     pub rate: Option<Rate>,
+    #[serde(skip)]
+    pub samples: std::collections::VecDeque<(u64, u64)>,
 }
 impl Status {
     fn running(files: &Files, c: &Core) -> Self {
@@ -116,6 +122,11 @@ pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn save_state(path: &Path, files: &Files, view: &mut Status) {
+    view.prefs = files.prefs;
+    view.save_failed = persist(path, files).is_err();
+}
+
 fn persist(path: &Path, files: &Files) -> std::io::Result<()> {
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir)?;
@@ -178,6 +189,13 @@ pub(crate) fn serve(
                 && j.tick(&mut view.bandwidth, c, &groups)
             {
                 if !view.bandwidth.running {
+                    if let Some((group, node)) = view.bandwidth.selected.take()
+                        && files
+                            .profiles
+                            .remember(crate::proxy::Request::Select(group, node))
+                    {
+                        save_state(&path, &files, &mut view);
+                    }
                     job = None;
                 }
                 publish(&view, pending.is_some(), &updater);
@@ -196,11 +214,18 @@ pub(crate) fn serve(
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
-            if let Some(rx) = &delay
-                && let Ok(result) = rx.try_recv()
-            {
-                delay = None;
-                groups(result);
+            if let Some(rx) = &delay {
+                let completed = match rx.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err("延迟测试中断。".into())),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                };
+                if let Some(result) = completed {
+                    delay = None;
+                    view.delay_group = None;
+                    groups(result);
+                    publish(&view, pending.is_some(), &updater);
+                }
             }
             let completed = pending.as_ref().and_then(|r| match r.try_recv() {
                 Ok(value) => Some(value),
@@ -242,6 +267,10 @@ pub(crate) fn serve(
                         }
                         match c.poll() {
                             Ok(Some(rate)) => {
+                                if view.samples.len() == 61 {
+                                    view.samples.pop_front();
+                                }
+                                view.samples.push_back((rate.down, rate.up));
                                 view.rate = Some(rate);
                                 publish(&view, pending.is_some(), &updater)
                             }
@@ -317,6 +346,7 @@ pub(crate) fn serve(
                             Ok(j) => {
                                 job = Some(j);
                                 view.bandwidth.running = true;
+                                view.bandwidth_auto = auto;
                                 view.bandwidth.message = "准备独立下载测速…".into();
                             }
                             Err(e) => view.bandwidth.message = e.into(),
@@ -331,11 +361,16 @@ pub(crate) fn serve(
                 }
                 Message::Network(next) => {
                     view.network_error = session.set(core.as_ref(), next).err().map(String::from);
+                    if view.network_error.is_none() {
+                        files.prefs.startup_proxy = session.mode.system();
+                        files.prefs.startup_tun = session.mode.tun();
+                        save_state(&path, &files, &mut view);
+                    }
                 }
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
                     if let Some(c) = core.as_mut() {
-                        if matches!(req, Request::Delay(_)) {
+                        if let Request::Delay(name) = &req {
                             if delay.is_some() {
                                 groups(Err("测速正在进行。".into()));
                                 continue;
@@ -344,12 +379,15 @@ pub(crate) fn serve(
                             let mut mode = c.mode.clone();
                             let (tx, rx) = mpsc::channel();
                             delay = Some(rx);
+                            view.delay_group = Some(name.clone());
+                            publish(&view, pending.is_some(), &updater);
                             std::thread::spawn(move || {
                                 let _ = tx.send(controller.apply(req, &mut mode));
                             });
                         } else {
-                            let reply = c.controller.apply(req, &mut c.mode);
-                            if view.mode != c.mode {
+                            let reply = c.controller.apply(req.clone(), &mut c.mode);
+                            if reply.is_ok() && files.profiles.remember(req) {
+                                save_state(&path, &files, &mut view);
                                 view.mode = c.mode.clone();
                                 publish(&view, pending.is_some(), &updater);
                             }
@@ -397,7 +435,8 @@ pub(crate) fn serve(
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
                     match msg {
-                        Message::Prepared(Ok(profiles)) => {
+                        Message::Prepared(Ok(mut profiles)) => {
+                            profiles.merge_choices(&files.profiles);
                             next.yaml = profiles.current();
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
@@ -512,7 +551,11 @@ pub(crate) fn serve(
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);
                             Ok(if routing {
-                                "应用分流已保存"
+                                if resume.is_some() {
+                                    "分流已保存，内核已重启"
+                                } else {
+                                    "分流已保存，下次启动时生效"
+                                }
                             } else {
                                 "订阅已保存"
                             }
@@ -527,6 +570,8 @@ pub(crate) fn serve(
                     }
                 }
                 Message::Run(Action::Stop) => {
+                    // Quit and internal restarts must not overwrite the user's intent.
+                    files.prefs.startup_running = false;
                     let issue = session.release(core.as_ref()).err();
                     session.stopped();
                     fetching = None;
@@ -535,10 +580,14 @@ pub(crate) fn serve(
                     job = None;
                     view = Status::idle(&files);
                     view.network_error = issue.map(String::from);
+                    save_state(&path, &files, &mut view);
                 }
                 Message::Run(Action::Start) if core.is_some() => continue,
                 Message::Run(Action::Startup)
-                    if core.is_some() || !view.available || view.yaml.is_empty() =>
+                    if !files.prefs.startup_running
+                        || core.is_some()
+                        || !view.available
+                        || view.yaml.is_empty() =>
                 {
                     continue;
                 }
@@ -563,15 +612,29 @@ pub(crate) fn serve(
                     match verify_core(&files.exe).and_then(|_| Core::start(&files, &dir)) {
                         Ok(c) => {
                             view = Status::running(&files, &c);
+                            if !files.prefs.startup_running {
+                                files.prefs.startup_running = true;
+                                // Manual start after Stop runs locally until the user enables takeover.
+                                files.prefs.startup_proxy = active.system();
+                                files.prefs.startup_tun = active.tun();
+                                save_state(&path, &files, &mut view);
+                            }
                             if matches!(action, Action::Startup) {
                                 view.network_error = startup_error;
                                 if cfg!(windows)
-                                    && files.prefs.startup_proxy
+                                    && (files.prefs.startup_proxy || files.prefs.startup_tun)
                                     && !session.pending()
                                     && view.network_error.is_none()
                                 {
-                                    view.network_error =
-                                        session.startup(&c).err().map(String::from);
+                                    view.network_error = session
+                                        .startup(
+                                            &c,
+                                            Mode::Local
+                                                .with_system(files.prefs.startup_proxy)
+                                                .with_tun(files.prefs.startup_tun),
+                                        )
+                                        .err()
+                                        .map(String::from);
                                 }
                             }
                             core = Some(c)
@@ -607,6 +670,74 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_session_restore() {
+        use crate::proxy::Request;
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("test.yaml");
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(&yaml,format!("mixed-port: {port}\nproxy-groups:\n  - {{name: Pick, type: select, proxies: [DIRECT, REJECT]}}\nrules: ['MATCH,Pick']\n")).unwrap();
+        let path = dir.path().join("files.json");
+        let mut files = Files {
+            yaml,
+            ..Default::default()
+        };
+        files.prefs.startup_proxy = false;
+        files.prefs.auto_update_check = false;
+        persist(&path, &files).unwrap();
+        for round in 0..4 {
+            let (tx, rx) = mpsc::channel();
+            let (gt, gr) = mpsc::channel();
+            let (done, wait) = mpsc::channel();
+            let svc = serve(
+                dir.path().into(),
+                std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+                move |s| tx.send(s).unwrap(),
+                move |g| gt.send(g).unwrap(),
+                |_| {},
+                move || done.send(()).unwrap(),
+            );
+            let recv = || rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            let request = |req| {
+                svc.send(Message::Proxy(req)).unwrap();
+                gr.recv_timeout(Duration::from_secs(8)).unwrap().unwrap()
+            };
+            let initial = recv();
+            assert_eq!(initial.prefs.startup_running, round != 2);
+            svc.send(Message::Run(Action::Startup)).unwrap();
+            if round == 2 {
+                svc.send(Message::Set(Change::Fallback(false))).unwrap();
+                assert_eq!(recv().phase, "idle");
+                svc.send(Message::Run(Action::Start)).unwrap();
+            }
+            assert_eq!(recv().phase, "starting");
+            let started = recv();
+            assert_eq!(started.phase, "running", "{:?}", started.error);
+            assert_eq!(started.network, Mode::Local);
+            if round == 0 {
+                request(Request::Select("Pick".into(), "REJECT".into()));
+                request(Request::Mode("global".into()));
+            } else {
+                assert_eq!(started.mode, "global");
+                let snap = request(Request::Refresh);
+                assert_eq!(
+                    snap.groups.iter().find(|g| g.name == "Pick").unwrap().now,
+                    "REJECT"
+                );
+            }
+            if round == 1 {
+                svc.send(Message::Run(Action::Stop)).unwrap();
+            }
+            svc.send(Message::Quit).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
 
     #[test]
     fn old_settings_keep_only_yaml() {
@@ -729,6 +860,79 @@ mod tests {
         assert_eq!(saved.prefs, updated.prefs);
         service.send(Message::Quit).unwrap();
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the packaged core"]
+    fn live_route_restart_and_quit() {
+        use std::net::{TcpListener, TcpStream};
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let files = Files {
+            yaml: dir.path().join("sample.yaml"),
+            prefs: Preferences {
+                startup_proxy: false,
+                auto_update_check: false,
+                mixed_port: std::num::NonZeroU16::new(port),
+                fallback: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let yaml = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+        std::fs::write(&files.yaml, yaml).unwrap();
+        let path = dir.path().join("files.json");
+        persist(&path, &files).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (done, wait) = mpsc::channel();
+        let svc = serve(
+            dir.path().into(),
+            std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            move |s| {
+                let _ = tx.send(s);
+            },
+            |_| {},
+            |_| {},
+            move || done.send(()).unwrap(),
+        );
+        let recv = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(recv().phase, "idle");
+        drop(listener);
+        svc.send(Message::Run(Action::Start)).unwrap();
+        assert_eq!(recv().phase, "starting");
+        let started = recv();
+        assert_eq!(started.phase, "running", "{:?}", started.error);
+        svc.send(Message::Subscription(Operation::Route {
+            id: 1,
+            process: "demo.exe".into(),
+            target: Some("DIRECT".into()),
+        }))
+        .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let mut restarting = false;
+        loop {
+            let status = rx
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            restarting |= status.phase == "starting";
+            if let Some(result) = status.library.result {
+                result.unwrap();
+                assert!(restarting);
+                assert_eq!(status.phase, "running");
+                assert_eq!(status.mode, started.mode);
+                assert_eq!(status.network, Mode::Local);
+                assert_eq!(status.http_port, Some(port));
+                break;
+            }
+        }
+        let saved: Files = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.profiles.routes().unwrap().apps["demo.exe"], "DIRECT");
+        assert_eq!(std::fs::read_to_string(files.yaml).unwrap(), yaml);
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+        svc.send(Message::Quit).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 
     #[test]

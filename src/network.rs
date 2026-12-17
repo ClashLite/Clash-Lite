@@ -1,6 +1,10 @@
 use crate::core::Core;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -79,14 +83,25 @@ impl Backend for Option<&Core> {
     fn read(&self) -> Result<Settings> {
         #[cfg(windows)]
         return windows::read();
-        #[cfg(not(windows))]
-        Err("系统代理目前仅支持 Windows。")
+        #[cfg(target_os = "macos")]
+        return macos::read();
+        #[cfg(target_os = "linux")]
+        return linux::read();
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        Err("系统代理暂不支持当前平台。")
     }
-    fn write(&self, _value: &Settings) -> Result<()> {
+    fn write(&self, value: &Settings) -> Result<()> {
         #[cfg(windows)]
-        return windows::write(_value);
-        #[cfg(not(windows))]
-        Err("系统代理目前仅支持 Windows。")
+        return windows::write(value);
+        #[cfg(target_os = "macos")]
+        return macos::write(value);
+        #[cfg(target_os = "linux")]
+        return linux::write(value);
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            let _ = value;
+            Err("系统代理暂不支持当前平台。")
+        }
     }
     fn tun(&self, enable: bool) -> Result<()> {
         self.ok_or("代理服务未运行。")?.controller.set_tun(enable)
@@ -311,8 +326,20 @@ impl<'a> Session<'a> {
         self.released = Some(before);
         self.switch(b, Mode::System, port)
     }
-    pub fn startup(&mut self, core: &Core) -> Result<()> {
-        self.auto_proxy(&Some(core), core.http_port)
+    pub fn startup(&mut self, core: &Core, desired: Mode) -> Result<()> {
+        self.restore_mode(&Some(core), core.http_port, desired)
+    }
+    fn restore_mode(
+        &mut self,
+        backend: &impl Backend,
+        port: Option<u16>,
+        desired: Mode,
+    ) -> Result<()> {
+        // Claim only a free system proxy. Keep it usable if TUN lacks elevation.
+        if desired.system() {
+            self.auto_proxy(backend, port)?;
+        }
+        self.switch(backend, desired, port)
     }
     pub fn set(&mut self, core: Option<&Core>, next: Mode) -> Result<()> {
         self.released = None;
@@ -360,7 +387,7 @@ impl Guard {
         };
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("--proxy-guard");
-        if dir.ends_with("app.clashlite.dev/core") {
+        if dir.ends_with(crate::DEV_DIR) {
             cmd.arg("--dev-host");
         }
         let mut guard = Self(
@@ -439,6 +466,42 @@ mod tests {
         }
         fn elevated(&self) -> bool {
             true
+        }
+    }
+    #[test]
+    fn saved_modes_restore_then_release() {
+        for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut session = Session::new(dir.path());
+            let before = Settings {
+                flags: 1,
+                server: vec![],
+                bypass: vec![],
+            };
+            let backend = Fake(RefCell::new(before.clone()), Default::default(), false);
+            let prefs = crate::preferences::Preferences {
+                startup_proxy: mode.system(),
+                startup_tun: mode.tun(),
+                ..Default::default()
+            };
+            let loaded: crate::preferences::Preferences =
+                serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+            session
+                .restore_mode(
+                    &backend,
+                    Some(17891),
+                    Mode::Local
+                        .with_system(loaded.startup_proxy)
+                        .with_tun(loaded.startup_tun),
+                )
+                .unwrap();
+            assert_eq!(session.mode, mode);
+            session.switch(&backend, Mode::Local, None).unwrap();
+            assert_eq!(backend.read().unwrap(), before);
+            assert_eq!(
+                backend.1.borrow().as_slice(),
+                if mode.tun() { &[true, false][..] } else { &[] }
+            );
         }
     }
     #[test]

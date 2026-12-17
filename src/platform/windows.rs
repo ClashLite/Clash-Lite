@@ -127,10 +127,10 @@ pub fn primary(
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0},
         System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject},
     };
-    let name: Vec<_> = if dir.ends_with("app.clashlite.dev/core") {
-        "Local\\app.clashlite.dev.gpui\0"
+    let name: Vec<_> = if dir.ends_with(crate::DEV_DIR) {
+        "Local\\app.clashlite.nsh.dev\0"
     } else {
-        "Local\\app.clashlite.desktop.gpui\0"
+        "Local\\app.clashlite.desktop\0"
     }
     .encode_utf16()
     .collect();

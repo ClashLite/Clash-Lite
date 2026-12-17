@@ -1,0 +1,337 @@
+use super::*;
+use crate::proxy::{Group, Request, Snapshot};
+
+fn columns(width: f32) -> usize {
+    ((width - 26. + 8.) / 180.).floor().max(1.) as usize
+}
+fn strength(ms: Option<u64>) -> usize {
+    match ms {
+        None | Some(0) => 0,
+        Some(1..=99) => 4,
+        Some(100..=299) => 3,
+        Some(300..=500) => 2,
+        _ => 1,
+    }
+}
+fn toggle(set: Signal<std::collections::HashSet<String>>, key: &str) {
+    let mut values = set.get_untracked();
+    if !values.remove(key) {
+        values.insert(key.to_owned());
+    }
+    set.set(values);
+}
+pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
+    let s = session::status();
+    let running = s.phase == "running";
+    let mut data = session::groups().unwrap_or_default();
+    let mode = if running { &s.mode } else { &data.mode };
+    let modes = segmented_bar(
+        [("规则", "rule"), ("全局", "global"), ("直连", "direct")]
+            .into_iter()
+            .map(|(label, m)| {
+                segment_button(label, mode == m, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m.into())))
+                })
+                .into_element()
+            })
+            .collect(),
+    );
+    let f = i.proxy;
+
+    let tools = view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .child(modes)
+        .child(f.search("搜索代理组或节点"))
+        .child(dynamic(move || {
+            view().when(!f.query.get().is_empty(), |v| {
+                v.child(compact("清空", true, move || f.query.set(String::new())))
+            })
+        }))
+        .child(task_action(
+            "测试延迟",
+            running && !s.bandwidth.running && s.delay_group.is_none(),
+            s.delay_group.as_deref() == Some("GLOBAL"),
+            false,
+            || session::send(Message::Proxy(Request::Delay("GLOBAL".into()))),
+        ))
+        .child(compact("刷新", !s.yaml.is_empty(), || {
+            refresh(Page::Proxy)
+        }));
+    let mut out = view().gap_3().child(tools);
+    if s.yaml.is_empty() {
+        return out.child(empty(page, "导入订阅后查看节点和代理组。"));
+    }
+    if let Some(e) = session::error() {
+        out = out.child(warning(e));
+    }
+    if !running {
+        out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测试延迟。"));
+    }
+    data.groups
+        .retain(|g| g.name != "GLOBAL" || mode == "global");
+    if data.groups.is_empty() && !data.nodes.is_empty() {
+        data.groups.push(crate::proxy::Group {
+            name: "全部节点".into(),
+            kind: "订阅".into(),
+            members: data.nodes.keys().cloned().collect(),
+            ..Default::default()
+        });
+    }
+
+    out.child(
+        view()
+            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                let count = columns(frame.size.width.0);
+                if i.columns.get_untracked() != count {
+                    i.columns.set(count);
+                }
+            })
+            .child(dynamic(move || {
+                let cols = i.columns.get();
+                let q = f.query.get().trim().to_lowercase();
+                let flips = i.flips.get();
+                let all = i.more.get();
+                let mut list = view().gap_3();
+                let mut found = false;
+                for (idx, g) in data.groups.iter().enumerate() {
+                    let matching = g.name.to_lowercase().contains(&q);
+                    let mut members: Vec<_> = g
+                        .members
+                        .iter()
+                        .filter(|n| {
+                            matching
+                                || n.to_lowercase().contains(&q)
+                                || data
+                                    .nodes
+                                    .get(*n)
+                                    .is_some_and(|v| v.kind.to_lowercase().contains(&q))
+                        })
+                        .collect();
+                    if !matching && members.is_empty() {
+                        continue;
+                    }
+                    found = true;
+                    let open = !q.is_empty()
+                        || ((idx < 2 || g.name == "GLOBAL") ^ flips.contains(&g.name));
+                    let name = g.name.clone();
+                    let desc = if g.now.is_empty() {
+                        g.kind.clone()
+                    } else {
+                        format!("{}  ·  {}", g.kind, g.now)
+                    };
+                    let mut head = view().flex_row().gap_2().items_center().child(
+                        button()
+                            .flex_row()
+                            .flex_1()
+                            .items_center()
+                            .gap_2()
+                            .h(px(32.))
+                            .rounded(px(10.))
+                            .cursor_pointer()
+                            .hover(|v| v.bg(rgb(tone(0x2b2c32, 0xf3f6fc))))
+                            .on_press(move || {
+                                toggle(i.flips, &name);
+                                f.query.set(String::new());
+                            })
+                            .child(chevron(open))
+                            .child(
+                                text(g.name.clone())
+                                    .number_of_lines(1)
+                                    .max_w(px(144.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(15.)),
+                            )
+                            .child(status_badge(members.len().to_string(), muted(), false))
+                            .child(
+                                text(desc.clone())
+                                    .flex_1()
+                                    .text_color(rgb(muted()))
+                                    .text_size(px(12.))
+                                    .number_of_lines(1),
+                            ),
+                    );
+                    let can = running && !g.members.is_empty() && g.kind != "订阅";
+                    if can {
+                        let id = g.name.clone();
+                        let fixed = g.fixed;
+                        head = head.child(task_action(
+                            if fixed {
+                                "恢复自动"
+                            } else {
+                                "测试延迟"
+                            },
+                            !s.bandwidth.running && s.delay_group.is_none(),
+                            !fixed && s.delay_group.as_ref() == Some(&id),
+                            false,
+                            move || {
+                                session::send(Message::Proxy(if fixed {
+                                    Request::Unpin(id.clone())
+                                } else {
+                                    Request::Delay(id.clone())
+                                }))
+                            },
+                        ));
+                    }
+                    let mut tile = view()
+                        .bg(rgb(surface()))
+                        .border_1()
+                        .border_color(rgb(edge()))
+                        .rounded(px(CARD_RADIUS))
+                        .gap_3()
+                        .p_4()
+                        .child(head);
+                    if open {
+                        let more = members.len() > cols * 10;
+                        let expanded = all.contains(&g.name);
+                        if !expanded {
+                            members.truncate(cols * 10);
+                        }
+                        if members.is_empty() {
+                            tile = tile.child(subtle("暂无节点"));
+                        }
+                        for chunk in members.chunks(cols) {
+                            let mut row = view().flex_row().gap_2();
+                            for n in chunk {
+                                row = row.child(node(g, n, &data, running));
+                            }
+                            for _ in chunk.len()..cols {
+                                row = row.child(view().flex_1());
+                            }
+                            tile = tile.child(row);
+                        }
+                        if more {
+                            let name = g.name.clone();
+                            tile = tile.child(compact(
+                                if expanded {
+                                    "收起更多"
+                                } else {
+                                    "显示全部节点"
+                                },
+                                true,
+                                move || toggle(i.more, &name),
+                            ));
+                        }
+                    }
+                    list = list.child(tile);
+                }
+                list.when(!found, |v| {
+                    v.child(card(subtle(if q.is_empty() {
+                        "当前配置没有可显示的代理组。"
+                    } else {
+                        "没有匹配的代理组或节点"
+                    })))
+                })
+            })),
+    )
+}
+
+fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement {
+    let meta = data.nodes.get(n);
+    let kind = meta.map_or(n, |v| v.kind.as_str());
+    let label = if meta.is_some_and(|v| v.udp) {
+        format!("{kind} · UDP")
+    } else {
+        kind.to_string()
+    };
+    let ms = meta.and_then(|v| v.delay);
+    let color = ms.map(latency).unwrap_or_else(muted);
+    let mut bars = view().flex_row().items_end().gap(px(2.));
+    for j in 0..4 {
+        bars = bars.child(
+            view()
+                .w(px(3.))
+                .h(px(4. + j as f32 * 2.5))
+                .rounded(px(1.))
+                .bg(rgb(if j < strength(ms) { color } else { edge() })),
+        );
+    }
+    let selected = g.now == n;
+    let group = g.name.clone();
+    let id = n.to_string();
+    let enabled = running && g.selectable();
+    let mut top = view().flex_row().items_center().gap_1().child(
+        text(n.to_string())
+            .text_size(px(13.))
+            .font_weight(FontWeight::BOLD)
+            .number_of_lines(1)
+            .flex_1(),
+    );
+    if selected {
+        top = top.child(
+            view()
+                .w(px(15.))
+                .h(px(15.))
+                .rounded(px(8.))
+                .items_center()
+                .justify_center()
+                .bg(rgb(accent()))
+                .child(
+                    text(if g.fixed { "◆" } else { "✓" })
+                        .text_color(rgb(tone(0x13294b, 0xffffff)))
+                        .text_size(px(11.)),
+                ),
+        );
+    }
+    let bottom = view()
+        .flex_row()
+        .gap_1()
+        .items_center()
+        .child(
+            text(label)
+                .text_color(rgb(muted()))
+                .text_size(px(11.))
+                .flex_1()
+                .number_of_lines(1),
+        )
+        .child(bars)
+        .child(
+            text(match ms {
+                None => "—".into(),
+                Some(0) => "超时".into(),
+                Some(t) => format!("{t} ms"),
+            })
+            .text_size(px(11.))
+            .text_color(rgb(color)),
+        );
+    view().flex_1().child(
+        button()
+            .flex_col()
+            .h(px(62.))
+            .justify_center()
+            .gap(px(4.))
+            .px(px(12.))
+            .rounded(px(14.))
+            .border_1()
+            .bg(rgb(if selected {
+                tone(0x263552, 0xe8efff)
+            } else {
+                surface_alt()
+            }))
+            .border_color(rgb(if selected {
+                tone(0x3a5485, 0xc0d2fa)
+            } else {
+                edge()
+            }))
+            .text_color(rgb(ink()))
+            .disabled(!enabled)
+            .when(enabled, interactive)
+            .on_press(move || {
+                session::send(Message::Proxy(Request::Select(group.clone(), id.clone())))
+            })
+            .child(top)
+            .child(bottom),
+    )
+}
+
+#[test]
+fn compact_rows_and_delay_boundaries() {
+    assert_eq!([520., 750., 1330.].map(columns), [2, 4, 7]);
+    assert_eq!(
+        [0, 99, 100, 299, 300, 500, 501].map(|v| strength(Some(v))),
+        [0, 4, 3, 3, 2, 2, 1]
+    );
+    assert_eq!(strength(None), 0);
+}

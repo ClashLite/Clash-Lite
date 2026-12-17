@@ -15,22 +15,8 @@ fn main() {
         .expect("No bundled Concord for target");
     println!("cargo:rustc-env=CONCORD_VERSION={version}");
     println!("cargo:rustc-env=CONCORD_SHA256={sha}");
-    println!("cargo:rerun-if-changed=assets/mark.png");
+    #[cfg(windows)]
     println!("cargo:rerun-if-changed=assets/icon.ico");
-    let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!("assets/mark.png")))
-        .read_info()
-        .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut pixels).unwrap();
-    assert_eq!(
-        (info.width, info.height, info.color_type),
-        (64, 64, png::ColorType::Rgba)
-    );
-    std::fs::write(
-        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("tray.rgba"),
-        pixels,
-    )
-    .unwrap();
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon("assets/icon.ico")

@@ -1,6 +1,7 @@
 use crate::routing::validate_process;
 use std::collections::BTreeMap;
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Application {
     pub exe: String,
     pub shortcut: String,
@@ -126,7 +127,7 @@ pub(super) mod windows_apps {
             }
         }
     }
-    pub(in crate::panel) fn processes() -> Vec<(u32, u32, String)> {
+    pub(in crate::ui) fn processes() -> Vec<(u32, u32, String)> {
         let mut processes = Vec::new();
         unsafe {
             if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {

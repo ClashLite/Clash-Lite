@@ -1,0 +1,386 @@
+//! Process-wide bridge between the service thread and the NSH window.
+use crate::connections::Flow;
+use crate::proxy::Snapshot;
+use crate::service::{Action, Message, Status};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+};
+
+struct State {
+    page: crate::preferences::Page,
+    tx: Option<Sender<Message>>,
+    pending: Vec<Message>,
+    status: Status,
+    groups: Option<Snapshot>,
+    rules: Vec<crate::routing::Rule>,
+    route_targets: Vec<(String, &'static str)>,
+    error: Option<String>,
+    events: std::collections::VecDeque<(u64, &'static str, String)>,
+    last: Option<std::time::Instant>,
+    flows: Vec<Flow>,
+    flow_error: Option<String>,
+    awaiting_profile: bool,
+    saw_running: bool,
+    saw_prompt: bool,
+    local_once: bool,
+    dir: PathBuf,
+}
+
+fn state() -> &'static Mutex<State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(State {
+            page: Default::default(),
+            tx: None,
+            pending: Vec::new(),
+            status: Status::default(),
+            groups: None,
+            rules: vec![],
+            route_targets: vec![],
+            error: None,
+            events: Default::default(),
+            last: None,
+            flows: Vec::new(),
+            flow_error: None,
+            awaiting_profile: true,
+            saw_running: false,
+            saw_prompt: false,
+            local_once: false,
+            dir: PathBuf::new(),
+        })
+    })
+}
+
+static SHOW: AtomicBool = AtomicBool::new(false);
+static START_OPEN: AtomicBool = AtomicBool::new(true);
+static QUIT: AtomicBool = AtomicBool::new(false);
+static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
+static WAKE_RX: Mutex<Option<async_channel::Receiver<()>>> = Mutex::new(None);
+
+pub(crate) fn install(dir: PathBuf, local_once: bool, open_window: bool) {
+    let (tx, rx) = async_channel::bounded(32);
+    WAKE.set(tx).expect("session wake");
+    let mut state = state().lock().expect("session");
+    state.local_once = local_once;
+    state.dir = dir;
+    START_OPEN.store(open_window, Ordering::Relaxed);
+    *WAKE_RX.lock().expect("wake") = Some(rx);
+}
+
+pub(crate) fn start_open() -> bool {
+    START_OPEN.load(Ordering::Relaxed)
+}
+
+pub(crate) fn take_wake() -> async_channel::Receiver<()> {
+    WAKE_RX.lock().expect("wake").take().expect("session wake")
+}
+
+pub(crate) fn data_dir() -> PathBuf {
+    state().lock().expect("session").dir.clone()
+}
+
+fn wake_sender() -> &'static async_channel::Sender<()> {
+    WAKE.get().expect("session wake")
+}
+
+static SHELL_DIRTY: AtomicBool = AtomicBool::new(true);
+pub(crate) fn take_shell_change() -> bool {
+    SHELL_DIRTY.swap(false, Ordering::AcqRel)
+}
+pub(crate) fn poke() {
+    SHELL_DIRTY.store(true, Ordering::Release);
+    let _ = wake_sender().try_send(());
+}
+
+pub(crate) fn bind_commands(tx: Sender<Message>) {
+    let mut state = state().lock().expect("session");
+    let pending = std::mem::take(&mut state.pending);
+    state.tx = Some(tx.clone());
+    drop(state);
+    for msg in pending {
+        let _ = tx.send(msg);
+    }
+}
+
+pub(crate) fn send(msg: Message) {
+    let mut state = state().lock().expect("session");
+    if let Some(tx) = state.tx.clone() {
+        drop(state);
+        let _ = tx.send(msg);
+    } else {
+        state.pending.push(msg);
+    }
+}
+
+pub(crate) fn set_page(page: crate::preferences::Page) {
+    state().lock().expect("session").page = page;
+}
+pub(crate) static INITIALIZED: AtomicBool = AtomicBool::new(false);
+pub(crate) fn note_status(status: Status) {
+    let mut state = state().lock().expect("session");
+    use crate::preferences::Page;
+    let changed =
+        status.library.cards != state.status.library.cards || status.yaml != state.status.yaml;
+    if changed || state.status.phase != status.phase {
+        state.groups = None;
+        state.flows.clear();
+        state.last = None;
+        state.flow_error = None;
+        state.error = None;
+        if changed {
+            state.rules.clear();
+            state.route_targets.clear();
+        }
+    }
+    if state.status.phase != status.phase || status.network != state.status.network {
+        state.log("INFO", crate::commands::phase_label(&status));
+    }
+    if status.error != state.status.error
+        && let Some(e) = &status.error
+    {
+        state.log("ERROR", e.clone());
+    }
+    if status.network_error != state.status.network_error
+        && let Some(e) = &status.network_error
+    {
+        state.log("WARN", e.clone());
+    }
+    if status.save_failed && !state.status.save_failed {
+        state.log("ERROR", "保存失败".into());
+    }
+    if status.library.result != state.status.library.result
+        && let Some(r) = &status.library.result
+    {
+        match r {
+            Ok(t) => state.log("INFO", t.clone()),
+            Err(e) => state.log("ERROR", e.clone()),
+        }
+    }
+    if status.bandwidth.message != state.status.bandwidth.message
+        && !status.bandwidth.message.is_empty()
+    {
+        state.log("INFO", status.bandwidth.message.clone());
+    }
+    if VISIBLE.load(Ordering::Relaxed)
+        && let Some(tx) = &state.tx
+    {
+        if changed && matches!(state.page, Page::Rules | Page::Proxy | Page::Test) {
+            let _ = tx.send(Message::Proxy(crate::proxy::Request::Refresh));
+            if state.page == Page::Rules {
+                let _ = tx.send(Message::ReadRules);
+            }
+        }
+        if status.phase == "running"
+            && state.page == Page::Links
+            && !PAUSED.load(Ordering::Relaxed)
+            && state.last.is_none_or(|t| t.elapsed().as_millis() >= 850)
+        {
+            let _ = tx.send(Message::Connections(0));
+        }
+    }
+    if state.awaiting_profile && !status.yaml.is_empty() {
+        state.awaiting_profile = false;
+        if status.phase == "idle" && status.available && status.prefs.startup_running {
+            let action = if state.local_once {
+                state.local_once = false;
+                Action::Start
+            } else {
+                Action::Startup
+            };
+            if let Some(tx) = state.tx.clone() {
+                let _ = tx.send(Message::Run(action));
+            } else {
+                state.pending.push(Message::Run(action));
+            }
+        }
+    }
+    if status.phase == "running" && !state.saw_running {
+        state.saw_running = true;
+        let refresh = Message::Proxy(crate::proxy::Request::Refresh);
+        if let Some(tx) = state.tx.clone() {
+            let _ = tx.send(refresh);
+        } else {
+            state.pending.push(refresh);
+        }
+    }
+    if status.phase != "running" {
+        state.saw_running = false;
+    }
+    if status.update_prompt && !state.saw_prompt {
+        state.saw_prompt = true;
+        SHOW.store(true, Ordering::Relaxed);
+    }
+    if !status.update_prompt {
+        state.saw_prompt = false;
+    }
+    let mut previous = std::mem::replace(&mut state.status, status);
+    // A traffic sample alone should not remount another page's editor.
+    let initial = !INITIALIZED.swap(true, Ordering::Release);
+    if !initial
+        && (state.page != Page::Home || !VISIBLE.load(Ordering::Relaxed))
+        && !SHOW.load(Ordering::Relaxed)
+    {
+        previous.rate.clone_from(&state.status.rate);
+        previous.samples.clone_from(&state.status.samples);
+        if previous == state.status {
+            return;
+        }
+    }
+    poke();
+}
+
+pub(crate) static PAUSED: AtomicBool = AtomicBool::new(false);
+pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
+impl State {
+    fn log(&mut self, level: &'static str, msg: String) {
+        self.events.truncate(299);
+        self.events
+            .push_front((crate::subscriptions::now(), level, msg));
+    }
+}
+pub(crate) fn events() -> Vec<(u64, &'static str, String)> {
+    state().lock().unwrap().events.iter().cloned().collect()
+}
+pub(crate) fn clear() {
+    state().lock().unwrap().events.clear();
+    poke();
+}
+pub(crate) fn route_targets() -> Vec<(String, &'static str)> {
+    state().lock().unwrap().route_targets.clone()
+}
+pub(crate) fn rules() -> Vec<crate::routing::Rule> {
+    state().lock().unwrap().rules.clone()
+}
+pub(crate) fn error() -> Option<String> {
+    state().lock().unwrap().error.clone()
+}
+pub(crate) fn note_groups(reply: crate::proxy::Reply) {
+    let mut s = state().lock().unwrap();
+    match reply {
+        Ok(mut snap) => {
+            s.error = None;
+            if let Some(rules) = snap.rules.take() {
+                s.rules = rules;
+                // Only names declared in the profile pass routing::check_target.
+                let groups: std::collections::HashSet<_> =
+                    snap.groups.into_iter().map(|g| g.name).collect();
+                s.route_targets = snap
+                    .nodes
+                    .into_keys()
+                    .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
+                    .map(|n| {
+                        let kind = if groups.contains(&n) {
+                            "代理组"
+                        } else {
+                            "节点"
+                        };
+                        (n, kind)
+                    })
+                    .collect();
+                s.route_targets.sort_by_key(|(_, kind)| *kind == "节点");
+            } else {
+                s.groups = Some(snap);
+            }
+        }
+        Err(e) => {
+            s.log("WARN", e.clone());
+            s.error = Some(e);
+        }
+    }
+    poke();
+}
+fn rates(old: &[Flow], new: &mut [Flow], secs: f64) {
+    if secs <= 0. {
+        return;
+    }
+    let map: std::collections::HashMap<_, _> = old
+        .iter()
+        .filter(|f| !f.id.is_empty())
+        .map(|f| (&f.id, f))
+        .collect();
+    for f in new {
+        if let Some(p) = map.get(&f.id) {
+            f.download_rate = Some((f.down.saturating_sub(p.down) as f64 / secs).round() as u64);
+            f.upload_rate = Some((f.up.saturating_sub(p.up) as f64 / secs).round() as u64);
+        }
+    }
+}
+pub(crate) fn note_flows(reply: crate::connections::Response) {
+    let mut s = state().lock().unwrap();
+    if s.status.phase != "running" || PAUSED.load(Ordering::Relaxed) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    match reply.1 {
+        Ok(mut flows) => {
+            if let Some(t) = s.last {
+                rates(&s.flows, &mut flows, now.duration_since(t).as_secs_f64());
+            }
+            s.flows = flows;
+            s.flow_error = None;
+        }
+        Err(e) => {
+            s.flows.clear();
+            s.flow_error = Some(e);
+        }
+    }
+    s.last = Some(now);
+    let _ = wake_sender().try_send(());
+}
+#[test]
+fn rate_by_connection() {
+    let old = Flow {
+        id: "a".into(),
+        down: 20,
+        up: 40,
+        ..Default::default()
+    };
+    let mut new = [
+        Flow::default(),
+        Flow {
+            id: "a".into(),
+            down: 120,
+            up: 5,
+            ..Default::default()
+        },
+    ];
+    rates(&[old], &mut new, 2.);
+    assert_eq!(new[0].download_rate, None);
+    assert_eq!(new[1].download_rate, Some(50));
+    assert_eq!(new[1].upload_rate, Some(0));
+}
+pub(crate) fn note_quit() {
+    QUIT.store(true, Ordering::Relaxed);
+    poke();
+}
+
+pub(crate) fn quit_requested() -> bool {
+    QUIT.load(Ordering::Relaxed)
+}
+
+pub(crate) fn take_show() -> bool {
+    SHOW.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) fn ask_show() {
+    SHOW.store(true, Ordering::Relaxed);
+    poke();
+}
+
+pub(crate) fn status() -> Status {
+    state().lock().expect("session").status.clone()
+}
+
+pub(crate) fn groups() -> Option<Snapshot> {
+    state().lock().expect("session").groups.clone()
+}
+
+pub(crate) fn flows() -> (Vec<Flow>, Option<String>) {
+    let state = state().lock().expect("session");
+    (state.flows.clone(), state.flow_error.clone())
+}

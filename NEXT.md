@@ -1,6 +1,6 @@
 # Clash Lite 后续开发
 
-在 master 分支继续使用 Rust、GPUI 和 Concord。main 保留 Tauri 第一阶段基线。先阅读 README.md 和测量结果，保持冷启动不接管网络、单实例、原生托盘、关窗退出面板和后台恢复机制。
+在 master 分支继续使用 Rust、NSH 和 Concord。先阅读 README.md 和测量结果，保持冷启动不接管网络、单实例、原生托盘、关窗隐藏界面和后台恢复机制。
 
 ## 发布前
 

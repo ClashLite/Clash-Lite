@@ -44,6 +44,46 @@ pub struct Snapshot {
     pub nodes: BTreeMap<String, Node>,
     pub mode: String,
 }
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Choices {
+    pub mode: Option<String>,
+    pinned: BTreeMap<String, String>,
+}
+impl Choices {
+    pub fn record(&mut self, request: Request) -> bool {
+        match request {
+            Request::Mode(mode) => {
+                self.mode = Some(mode);
+            }
+            Request::Select(group, node) => {
+                self.pinned.insert(group, node);
+            }
+            Request::Unpin(group) => {
+                self.pinned.remove(&group);
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub fn restore(&self, controller: &Controller, mode: &str) -> Result<(), &'static str> {
+        if self.pinned.is_empty() {
+            return Ok(());
+        }
+        let value = controller.call("GET", "/proxies", None).map_err(|_| FAIL)?;
+        for group in snapshot(value, mode).map_err(|_| FAIL)?.groups {
+            if let Some(node) = self.pinned.get(&group.name)
+                && group.selectable()
+                && group.members.contains(node)
+                && (group.now != *node || group.kind != "Selector")
+            {
+                controller
+                    .select(&group.name, node)
+                    .map_err(|_| "无法恢复代理组选择，请检查订阅。")?;
+            }
+        }
+        Ok(())
+    }
+}
 pub type Reply = Result<Snapshot, String>;
 const FAIL: &str = "无法读取代理组，请刷新重试。";
 
@@ -217,6 +257,14 @@ impl Controller {
         );
         self.call("GET", &path, None)
     }
+    fn select(&self, group: &str, node: &str) -> Result<(), String> {
+        self.call(
+            "PUT",
+            &format!("/proxies/{}", segment(group)),
+            Some(json!({"name":node})),
+        )?;
+        Ok(())
+    }
     pub fn apply(&self, request: Request, mode: &mut String) -> Reply {
         match request {
             Request::Refresh => {}
@@ -228,11 +276,7 @@ impl Controller {
                 *mode = next;
             }
             Request::Select(group, node) => {
-                self.call(
-                    "PUT",
-                    &format!("/proxies/{}", segment(&group)),
-                    Some(json!({"name":node})),
-                )?;
+                self.select(&group, &node)?;
             }
             Request::Unpin(group) => {
                 self.call("DELETE", &format!("/proxies/{}", segment(&group)), None)?;

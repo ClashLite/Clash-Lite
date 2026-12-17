@@ -24,6 +24,8 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub selected: Option<(String, String)>,
     pub running: bool,
     pub message: String,
     pub rates: BTreeMap<String, u64>,
@@ -293,7 +295,7 @@ impl Job {
         }
         true
     }
-    fn finish(&self, report: &Report, core: &mut Core, groups: &impl Fn(Reply)) -> String {
+    fn finish(&self, report: &mut Report, core: &mut Core, groups: &impl Fn(Reply)) -> String {
         let Some((name, n)) = report
             .rates
             .iter()
@@ -333,6 +335,7 @@ impl Job {
         });
         groups(result);
         if ok {
+            report.selected = Some((before.name.clone(), name.clone()));
             format!("{} 已选最快  ·  {best}", before.name)
         } else {
             format!("无法确认切换结果  ·  {best}")
@@ -431,7 +434,7 @@ mod tests {
         }
         println!("{:?}", r.rates);
         assert!(r.rates.values().filter(|n| **n > 0).count() >= 2);
-        let best = r.rates.iter().max_by_key(|(_, n)| *n).unwrap().0;
+        let best = r.rates.iter().max_by_key(|(_, n)| *n).unwrap().0.clone();
         // Plain benchmark leaves the live selector on REJECT.
         let current = |core: &mut Core| {
             core.controller
@@ -449,12 +452,12 @@ mod tests {
         c.controller
             .apply(Request::Select("Pick".into(), manual.into()), &mut c.mode)
             .unwrap();
-        assert!(j.finish(&r, &mut c, &|_| {}).contains("未切换"));
+        assert!(j.finish(&mut r, &mut c, &|_| {}).contains("未切换"));
         assert_eq!(current(&mut c), manual);
         c.controller
             .apply(Request::Select("Pick".into(), "REJECT".into()), &mut c.mode)
             .unwrap();
-        println!("{}", j.finish(&r, &mut c, &|_| {}));
+        println!("{}", j.finish(&mut r, &mut c, &|_| {}));
         let chosen = c
             .controller
             .apply(Request::Refresh, &mut c.mode)
@@ -464,7 +467,7 @@ mod tests {
             .find(|g| g.name == "Pick")
             .unwrap()
             .now;
-        assert_eq!(&chosen, best);
+        assert_eq!(chosen, best);
         drop(c);
         files.profiles = files
             .profiles

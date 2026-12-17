@@ -1,164 +1,7 @@
-use super::*;
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+#[cfg(test)]
+use super::apps;
 type Key = (String, String);
-type Image = Option<Arc<RenderImage>>;
-
-#[derive(Default)]
-pub(super) struct Cache {
-    images: HashMap<Key, (Image, Instant)>,
-    pending: Vec<Key>,
-    busy: bool,
-    generation: u64,
-}
-impl Cache {
-    pub fn clear(&mut self) {
-        *self = Self {
-            generation: self.generation.wrapping_add(1),
-            ..Default::default()
-        };
-    }
-    pub fn element(
-        &self,
-        name: &str,
-        path: &str,
-        fallback: Icon,
-        t: Theme,
-        cx: &Context<Dashboard>,
-    ) -> gpui::AnyElement {
-        let name = if name.is_empty() {
-            basename(path)
-        } else {
-            name
-        };
-        let key = (name.to_lowercase(), path.to_owned());
-        if !key.0.ends_with(".exe") {
-            return icon(fallback, t.muted).into_any_element();
-        }
-        if let Some((image, stamp)) = self.images.get(&key)
-            && stamp.elapsed() < Duration::from_secs(60)
-        {
-            if let Some(image) = image.clone() {
-                return canvas(
-                    |_, _, _| (),
-                    move |b, _, w, _| {
-                        let _ = w.paint_image(b, b, Default::default(), image, 0, false);
-                    },
-                )
-                .size(px(19.))
-                .flex_none()
-                .into_any_element();
-            }
-            return icon(fallback, t.muted).into_any_element();
-        }
-        // Rules can contain thousands of off-screen entries. Queue only painted rows.
-        let view = cx.weak_entity();
-        let generation = self.generation;
-        div()
-            .relative()
-            .size(px(19.))
-            .flex_none()
-            .child(icon(fallback, t.muted))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, window, cx| {
-                        if window.content_mask().bounds.intersects(&b) {
-                            cx.defer(move |cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    if this.app_icons.generation == generation {
-                                        this.app_icons.enqueue(key, cx);
-                                    }
-                                });
-                            });
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-            .into_any_element()
-    }
-    fn enqueue(&mut self, key: Key, cx: &mut Context<Dashboard>) {
-        if self
-            .images
-            .get(&key)
-            .is_some_and(|(_, stamp)| stamp.elapsed() < Duration::from_secs(60))
-        {
-            return;
-        }
-        if self.images.len() >= 128
-            && let Some(old) = self
-                .images
-                .iter()
-                .min_by_key(|(_, (_, stamp))| *stamp)
-                .map(|(key, _)| key.clone())
-        {
-            self.images.remove(&old);
-        }
-        self.images.insert(key.clone(), (None, Instant::now()));
-        self.pending.push(key);
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            loop {
-                let Ok(batch) = this.update(cx, |this, _| {
-                    let cache = &mut this.app_icons;
-                    if cache.generation != generation {
-                        return vec![];
-                    }
-                    let pending = &mut cache.pending;
-                    let count = pending.len().min(16);
-                    if count == 0 {
-                        cache.busy = false;
-                    }
-                    pending.drain(..count).collect::<Vec<_>>()
-                }) else {
-                    break;
-                };
-                if batch.is_empty() {
-                    break;
-                }
-                let results = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let snapshot = apps::windows_apps::processes();
-                        batch
-                            .into_iter()
-                            .map(|key| {
-                                let image = resolve(&key, &snapshot);
-                                (key, image)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .await;
-                if this
-                    .update(cx, |this, cx| {
-                        if this.app_icons.generation == generation {
-                            for (key, image) in results {
-                                if let Some(entry) = this.app_icons.images.get_mut(&key) {
-                                    *entry = (image, Instant::now());
-                                }
-                            }
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-}
-
+type Image = Option<(u32, u32, Vec<u8>)>;
 fn basename(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or_default()
 }
@@ -288,16 +131,25 @@ fn candidates(
         own.into_iter().chain(parent).collect()
     }
 }
-fn resolve(key: &Key, snapshot: &[(u32, u32, String)]) -> Image {
+fn app_icon(path: &str) -> Image {
+    if path.to_ascii_lowercase().ends_with(r"\resources\codex.exe")
+        && let Some(base) = std::path::Path::new(path).parent().and_then(|p| p.parent())
+        && let Some(img) = base.join("Codex.exe").to_str().and_then(load)
+    {
+        return Some(img);
+    }
+    load(path)
+}
+pub(super) fn resolve(key: &Key, snapshot: &[(u32, u32, String)]) -> Image {
     if !helper(&key.0)
         && !key.1.is_empty()
-        && let Some(img) = load(&key.1)
+        && let Some(img) = app_icon(&key.1)
     {
         return Some(img);
     }
     candidates(key, snapshot, image_info)
         .into_iter()
-        .find_map(|path| load(&path))
+        .find_map(|path| app_icon(&path))
 }
 
 use windows::{
@@ -313,7 +165,7 @@ use windows::{
     core::HSTRING,
 };
 
-pub(super) fn load(path: &str) -> Option<Arc<RenderImage>> {
+pub(super) fn load(path: &str) -> Image {
     let bytes = path.as_bytes();
     if !bytes.first()?.is_ascii_alphabetic()
         || bytes.get(1..3) != Some(b":\\")
@@ -333,7 +185,7 @@ pub(super) fn load(path: &str) -> Option<Arc<RenderImage>> {
         image
     }
 }
-fn bitmap(path: &str) -> Option<Arc<RenderImage>> {
+fn bitmap(path: &str) -> Image {
     // WIC copies the icon. Release the HICON immediately, including on conversion failure.
     unsafe {
         let factory: IWICImagingFactory =
@@ -346,7 +198,7 @@ fn bitmap(path: &str) -> Option<Arc<RenderImage>> {
         }
         let bitmap = factory.CreateBitmapFromHICON(icon);
         let _ = DestroyIcon(icon);
-        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &bitmap.ok()?).ok()?;
+        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &bitmap.ok()?).ok()?;
         let (mut width, mut height) = (0, 0);
         source.GetSize(&mut width, &mut height).ok()?;
         if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
@@ -356,7 +208,7 @@ fn bitmap(path: &str) -> Option<Arc<RenderImage>> {
         source
             .CopyPixels(std::ptr::null(), width * 4, pixels.as_mut())
             .ok()?;
-        Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+        Some((width, height, pixels.into_raw()))
     }
 }
 #[test]

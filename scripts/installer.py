@@ -277,10 +277,25 @@ def prepare_linux_tree(stage, root):
     shutil.copyfile(icon_src, payload / "icon.png")
     (payload / "icon.png").chmod(0o644)
 
-    hicolor = root / "usr/share/icons/hicolor/512x512/apps/clashlite.png"
-    hicolor.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(icon_src, hicolor)
-    hicolor.chmod(0o644)
+    linux_icon_sizes = [16, 32, 48, 128, 256, 512]
+    try:
+        from PIL import Image
+
+        with Image.open(icon_src) as im:
+            rgba = im.convert("RGBA")
+            for sz in linux_icon_sizes:
+                dest = root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if sz == 512 and rgba.size == (512, 512):
+                    shutil.copyfile(icon_src, dest)
+                else:
+                    rgba.resize((sz, sz), Image.Resampling.LANCZOS).save(dest, format="PNG")
+                dest.chmod(0o644)
+    except ImportError:
+        hicolor = root / "usr/share/icons/hicolor/512x512/apps/clashlite.png"
+        hicolor.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(icon_src, hicolor)
+        hicolor.chmod(0o644)
 
     wrapper = root / "usr/bin/clashlite"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
@@ -341,10 +356,10 @@ def render_deb_control(version, deb_arch, installed_kib):
         f"Installed-Size: {installed_kib}\n"
         f"Maintainer: Clash Lite contributors <noreply@users.noreply.github.com>\n"
         f"Homepage: {REPO_URL}\n"
-        f"Depends: libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libvulkan1, libxdo3, libxkbcommon-x11-0\n"
+        f"Depends: libgtk-4-1\n"
         f"Description: Lightweight desktop proxy client with bundled Concord\n"
-        f" Clash Lite manages the tray and network state in Rust while rendering the\n"
-        f" native desktop panel on demand with GPUI, freeing UI memory when closed.\n"
+        f" Clash Lite draws its window and tray with NSH. Closing the window hides\n"
+        f" the interface. The tray and Concord keep forwarding until you quit.\n"
     )
 
 
@@ -392,15 +407,11 @@ License:        PolyForm-Noncommercial-1.0.0
 URL:            {REPO_URL}
 BuildArch:      {rpm_arch}
 AutoReqProv:    no
-Requires:       gtk3
-Requires:       vulkan-loader
-Requires:       libxkbcommon-x11
-Recommends:     libayatana-appindicator-gtk3
-Recommends:     libxdo
+Requires:       gtk4
 
 %description
 Clash Lite is a lightweight desktop proxy client with bundled Concord.
-Closing the GPUI panel releases UI memory while the tray and proxy core keep running.
+Closing the window hides the interface. The tray and Concord keep forwarding until you quit.
 
 %install
 rm -rf %{{buildroot}}
@@ -414,7 +425,7 @@ cp -a "{stage_root}/." %{{buildroot}}/
 %attr(0755,root,root) /opt/clashlite/concord
 %attr(0755,root,root) /usr/bin/clashlite
 /usr/share/applications/clashlite.desktop
-/usr/share/icons/hicolor/512x512/apps/clashlite.png
+/usr/share/icons/hicolor/*/apps/clashlite.png
 /usr/share/doc/clashlite
 
 %post
