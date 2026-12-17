@@ -121,9 +121,23 @@ def prepare(folder):
 
 
 def build_mac_icns(src_png, dest_icns):
-    """Generate a multi-resolution macOS .icns icon using sips and iconutil."""
+    """Generate a macOS HIG-compliant .icns icon (824x824 safe area on 1024x1024 canvas)."""
     with tempfile.TemporaryDirectory() as tmp:
-        iconset = Path(tmp) / "AppIcon.iconset"
+        tmp_path = Path(tmp)
+        padded = tmp_path / "padded_1024.png"
+        # Scale artwork to 824x824 and center on a 1024x1024 transparent canvas
+        # to match macOS Big Sur+ Dock icon safe margins.
+        subprocess.run(
+            ["sips", "-z", "824", "824", str(src_png), "--out", str(padded)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["sips", "--padToHeightWidth", "1024", "1024", str(padded), "--out", str(padded)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        iconset = tmp_path / "AppIcon.iconset"
         iconset.mkdir()
         sizes = [
             ("icon_16x16.png", 16),
@@ -135,10 +149,11 @@ def build_mac_icns(src_png, dest_icns):
             ("icon_256x256.png", 256),
             ("icon_256x256@2x.png", 512),
             ("icon_512x512.png", 512),
+            ("icon_512x512@2x.png", 1024),
         ]
         for filename, px in sizes:
             subprocess.run(
-                ["sips", "-z", str(px), str(px), str(src_png), "--out", str(iconset / filename)],
+                ["sips", "-z", str(px), str(px), str(padded), "--out", str(iconset / filename)],
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
