@@ -42,11 +42,6 @@ const SITES: &[Site] = &[
         tint: Some(0x07c160),
     },
     Site {
-        hosts: &["qq.com", "qzone.com"],
-        data: include_bytes!("../../assets/marks/qq.png"),
-        tint: None,
-    },
-    Site {
         hosts: &[
             "feishu.cn",
             "feishucdn.com",
@@ -722,7 +717,6 @@ const SITES: &[Site] = &[
         "qiyi.com",
         "iqiyipic.com"
     ),
-    mark!("web/qqmusic.png", None, "y.qq.com"),
     mark!("web/csdn.png", None, "csdn.net", "csdnimg.cn"),
     mark!("web/gitee.png", None, "gitee.com"),
     mark!("web/bing.png", None, "bing.com", "bing.net"),
@@ -812,7 +806,6 @@ pub(super) fn process_brand(name: &str, path: &str) -> Option<&'static str> {
             "wechat.com",
             &["WeChat.exe", "Weixin.exe", "WeChatAppEx.exe"],
         ),
-        ("qq.com", &["QQ.exe", "QQNT.exe"]),
         ("feishu.cn", &["Feishu.exe", "Lark.exe", "FeishuHelper.exe"]),
         ("x.com", &["Twitter.exe"]),
         ("steamcommunity.com", &["steamwebhelper.exe"]),
@@ -823,7 +816,6 @@ pub(super) fn process_brand(name: &str, path: &str) -> Option<&'static str> {
         ("slack.com", &["Slack.exe"]),
         ("spotify.com", &["Spotify.exe"]),
         ("music.163.com", &["cloudmusic.exe"]),
-        ("y.qq.com", &["QQMusic.exe"]),
     ] {
         if aliases.iter().any(|alias| exe.eq_ignore_ascii_case(alias)) {
             return Some(host);
@@ -960,7 +952,8 @@ mod tests {
             assert!(identify(host).is_some());
             assert_eq!(identify(host), identify(brand));
         }
-        assert_ne!(identify("wechat.com"), identify("qq.com"));
+        assert_eq!(identify("qq.com"), None);
+        assert_eq!(identify("y.qq.com"), None);
         assert_eq!(
             process_brand("", r"C:\test\WXWorkWeb.exe"),
             Some("work.weixin.qq.com")
