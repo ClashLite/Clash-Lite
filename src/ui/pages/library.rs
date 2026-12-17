@@ -174,80 +174,55 @@ pub(super) fn feedback() -> impl IntoElement {
     }
     v
 }
-fn masked(value: Signal<String>, hint: &'static str) -> impl IntoElement {
-    input()
-        .masked(true)
-        .value(move || value.get())
-        .on_change(move |v: &str| value.set(v.to_owned()))
-        .placeholder(hint)
-        .flex_1()
-        .min_w(px(180.))
-        .rounded(px(12.))
-        .bg(rgb(control()))
-        .border_1()
-        .border_color(rgb(edge()))
-        .px_3()
-        .py_2()
-}
 pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let s = session::status();
     let ready = !s.library.busy && s.phase != "starting";
     let e = i.files;
     let url = i.url;
     let out = view()
-        .gap_3()
-        .child(
-            view().bg(rgb(surface())).p_3().rounded(px(22.)).child(
-                view()
-                    .gap_3()
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
-                            .child(masked(url, "粘贴订阅链接"))
-                            .child(dynamic(move || {
-                                let blank = url.get().is_empty();
-                                action(if blank { "粘贴" } else { "清空" }, true, move || {
-                                    if blank {
-                                        spawn(async move {
-                                            let value = nsh_core::element::clipboard_text().await;
-                                            if url.get_untracked().is_empty() {
-                                                url.set(value.trim().to_owned());
-                                            }
-                                        });
-                                    } else {
-                                        url.set(String::new());
-                                    }
-                                })
-                                .h(px(32.))
-                                .px_2()
-                            }))
-                            .child(action("导入", ready, move || {
-                                let value = url.get_untracked().trim().to_owned();
-                                if value.is_empty() {
-                                    e.notice.set("请先输入订阅链接".into());
-                                    return;
-                                }
-                                e.notice.set(String::new());
-                                url.set(String::new());
-                                submit(Operation::Import(Source::Remote(value)));
-                            }))
-                            .child(action("本地文件", ready, move || pick(i.owner, None))),
-                    )
-                    .when(!e.notice.get().is_empty(), |v| {
-                        v.child(warning(e.notice.get()))
-                    }),
-            ),
-        )
+        .gap_4()
+        .child(card(
+            view()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(masked_field(url, "粘贴订阅链接"))
+                        .child(dynamic(move || {
+                            view().when(!url.get().is_empty(), |v| {
+                                v.child(compact("清空", true, move || url.set(String::new())))
+                            })
+                        }))
+                        .child(primary_action("导入", ready, move || {
+                            let value = url.get_untracked().trim().to_owned();
+                            if value.is_empty() {
+                                e.notice.set("请先输入订阅链接".into());
+                                return;
+                            }
+                            e.notice.set(String::new());
+                            url.set(String::new());
+                            submit(Operation::Import(Source::Remote(value)));
+                        }))
+                        .child(action("本地文件", ready, move || pick(i.owner, None))),
+                )
+                .when(!e.notice.get().is_empty(), |v| {
+                    v.child(warning(e.notice.get()))
+                }),
+        ))
         .child(
             view()
                 .flex_row()
                 .gap_3()
                 .items_center()
                 .child(title("我的订阅"))
-                .child(subtle(s.library.cards.len().to_string()))
+                .child(status_badge(
+                    s.library.cards.len().to_string(),
+                    muted(),
+                    false,
+                ))
                 .child(view().flex_1())
                 .child(feedback()),
         );
@@ -256,7 +231,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             view()
                 .gap_2()
                 .items_center()
-                .child(glyph(Page::Files))
+                .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
                 .child(title("添加第一份配置"))
                 .child(subtle(
                     "导入 Clash 订阅链接或本地 YAML / JSON 文件后自动选中。",
@@ -272,17 +247,19 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             let name = p.name.clone();
             let remote = p.remote;
             let minutes = p.interval;
-            let color = if remote {
-                accent()
-            } else {
-                tone(0x49dbbc, 0x008571)
-            };
+            let color = accent();
             let mut body = view()
                 .gap_3()
                 .p_4()
-                .rounded(px(20.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(if p.active {
+                    tone(0x3a5485, 0xc0d2fa)
+                } else {
+                    edge()
+                }))
                 .bg(rgb(if p.active {
-                    tone(0x252c3a, 0xf2f6ff)
+                    tone(0x232d42, 0xf2f6ff)
                 } else {
                     surface()
                 }))
@@ -291,21 +268,15 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_3()
-                        .child(
-                            view()
-                                .w(px(38.))
-                                .h(px(38.))
-                                .rounded(px(13.))
-                                .bg(rgba((color << 8) | 28))
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgb(color))
-                                .child(glyph(if remote { Page::Links } else { Page::Files })),
-                        )
+                        .child(icon_badge(
+                            if remote { Page::Links } else { Page::Files },
+                            color,
+                            ICON_BADGE_SIZE,
+                        ))
                         .child(
                             view()
                                 .flex_1()
-                                .gap_1()
+                                .gap(px(2.))
                                 .child(
                                     text(name.clone())
                                         .text_size(px(15.))
@@ -324,7 +295,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 ),
                         )
                         .when(p.active, |v| {
-                            v.child(text("● 当前").text_size(px(12.)).text_color(rgb(accent())))
+                            v.child(status_badge("当前".into(), accent(), true))
                         }),
                 );
             if e.confirm.get() == Some(id) {
@@ -333,7 +304,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         .flex_row()
                         .gap_2()
                         .child(action("取消", true, move || e.confirm.set(None)))
-                        .child(action("确认移除", ready, move || {
+                        .child(danger_action("确认移除", ready, move || {
                             e.close();
                             submit(Operation::Remove(id));
                         })),
@@ -345,7 +316,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
-                                .child(masked(e.link, "新链接，留空保留原链接")),
+                                .child(masked_field(e.link, "新链接，留空保留原链接")),
                         )
                         .child(view().flex_row().child(switch(
                             "自动更新",
@@ -378,7 +349,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         .flex_row()
                         .gap_2()
                         .child(action("取消", true, move || e.close()))
-                        .child(action(
+                        .child(primary_action(
                             "保存",
                             ready && !e.loading.get() && !e.saving.get(),
                             move || {
@@ -452,7 +423,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             ))
                             .child(subtle(age(p.updated))),
                     )
-                    .child(view().h(px(1.)).bg(rgb(edge())))
+                    .child(divider())
                     .child(actions);
             }
             line = line.child(view().flex_1().child(body));
@@ -476,16 +447,6 @@ fn profile_grid_tracks_content_width() {
         [300, 639, 640, 965, 966].map(profile_columns),
         [1, 1, 2, 2, 3]
     );
-}
-fn compact(
-    label: &'static str,
-    ready: bool,
-    press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    action(label, ready, press)
-        .h(px(32.))
-        .rounded(px(12.))
-        .px_2()
 }
 #[test]
 fn interval_bounds() {
@@ -630,7 +591,7 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
         .gap_3()
         .flex_wrap()
         .child(title("编辑配置"))
-        .child(subtle(language.to_uppercase()))
+        .child(status_badge(language.to_uppercase(), accent(), false))
         .when(!loading, |v| {
             v.child(compact("全部折叠", !saving, move || {
                 fold(EditorCommand::FoldAll)
@@ -642,7 +603,7 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
         .child(view().flex_1())
         .child(action("取消", !saving, close))
         .when(!loading, |v| {
-            v.child(action(
+            v.child(primary_action(
                 if saving {
                     "校验中…"
                 } else {
@@ -664,26 +625,25 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
                 },
             ))
         });
-    let panel = view()
-        .w_full()
-        .max_w(px(1040.))
-        .h(relative(0.90))
-        .p_5()
-        .gap_3()
-        .rounded(px(20.))
-        .bg(rgb(surface()))
-        .text_color(rgb(ink()))
-        .child(header);
-    let panel = if loading {
-        panel.child(subtle("正在读取文件…"))
+    let body = if loading {
+        view()
+            .flex_1()
+            .gap_3()
+            .child(header)
+            .child(subtle("正在读取文件…"))
     } else {
-        panel
+        view()
+            .flex_1()
+            .gap_3()
+            .child(header)
             .child(
                 view()
                     .test_id("document-text")
                     .flex_1()
                     .min_h(px(100.))
-                    .rounded(px(10.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(edge()))
                     .overflow_hidden()
                     .bg(rgb(control()))
                     .child(
@@ -716,18 +676,7 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
                 v.child(warning(e.notice.get()))
             })
     };
-    nsh_core::element::modal()
-        .on_close(close)
-        .close_on_escape(!saving)
-        .child(
-            view()
-                .flex_1()
-                .p_5()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000070))
-                .child(panel),
-        )
+    modal_shell(1040., Some(0.90), !saving, close, body)
 }
 #[cfg(test)]
 mod fold_tests {

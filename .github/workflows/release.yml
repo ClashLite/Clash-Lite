@@ -281,9 +281,9 @@ jobs:
 
           ## 安装与升级
 
-          - **Windows**　先从托盘退出旧版（安装程序也会在检测到旧版运行时提醒退出）。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
+          - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
           - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
-          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$VERSION-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$VERSION-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 3 和 AppIndicator。
+          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$VERSION-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$VERSION-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
           [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)

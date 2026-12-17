@@ -23,37 +23,31 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let process_width = if width < 670 { 100. } else { 138. };
     let metric_width = if wide { 88. } else { 82. };
     let total_label = signal(String::new());
-    let mint = tone(0x53d9c1, 0x007865);
+    let upload_color = upload_tint();
     let tools = view()
         .flex_row()
         .items_center()
         .gap_2()
         .flex_wrap()
-        .child(
-            text(move || total_label.get())
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(15.)),
-        )
+        .child(dynamic(move || {
+            status_badge(total_label.get(), accent(), false)
+        }))
         .child(f.search("搜索进程、域名或 IP"))
-        .child(
-            action(
+        .child(compact(
+            if paused {
+                "继续刷新"
+            } else {
+                "暂停刷新"
+            },
+            running,
+            move || {
+                session::PAUSED.store(!paused, std::sync::atomic::Ordering::Relaxed);
                 if paused {
-                    "继续刷新"
-                } else {
-                    "暂停刷新"
-                },
-                running,
-                move || {
-                    session::PAUSED.store(!paused, std::sync::atomic::Ordering::Relaxed);
-                    if paused {
-                        refresh(Page::Links)
-                    }
-                    session::poke();
-                },
-            )
-            .h(px(32.))
-            .px_3(),
-        )
+                    refresh(Page::Links)
+                }
+                session::poke();
+            },
+        ))
         .when(width >= 620, |v| {
             v.child(dynamic(move || {
                 let _ = i.flow_rev.get();
@@ -63,14 +57,16 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .flex_row()
                     .gap_2()
                     .text_size(px(13.))
-                    .child(
-                        text(format!("↓ {}", speed(rate.as_ref().map(|r| r.down))))
-                            .text_color(rgb(accent())),
-                    )
-                    .child(
-                        text(format!("↑ {}", speed(rate.as_ref().map(|r| r.up))))
-                            .text_color(rgb(mint)),
-                    )
+                    .child(status_badge(
+                        format!("↓ {}", speed(rate.as_ref().map(|r| r.down))),
+                        accent(),
+                        false,
+                    ))
+                    .child(status_badge(
+                        format!("↑ {}", speed(rate.as_ref().map(|r| r.up))),
+                        upload_color,
+                        false,
+                    ))
             }))
         });
     let table_ref = element_ref();
@@ -131,6 +127,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .items_center()
             .gap_2()
             .px_3()
+            .bg(rgb(surface_alt()))
             .h(px(if wide { 36. } else { 44. }))
             .child(view().w(px(process_width)).child(subtle("进程")))
             .child(view().flex_1().child(subtle("目标主机")))
@@ -156,16 +153,15 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .child(header(4, "上传速度"))
                     .when(!wide, |v| v.child(header(2, "上传量"))),
             );
-        let mut table = view()
+        let table = view()
             .flex_1()
-            .p_2()
             .border_1()
             .border_color(rgb(edge()))
-            .rounded(px(24.))
+            .rounded(px(20.))
             .bg(rgb(surface()))
             .overflow_hidden()
             .child(head);
-        table = table.child(dynamic(move || {
+        let message = dynamic(move || {
             data.with(|(flows, error, total)| {
                 let mut message = view();
                 if !running || flows.is_empty() {
@@ -178,11 +174,18 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     } else {
                         "暂无活动连接"
                     };
-                    message = message.child(view().p_4().child(subtle(reason.to_string())));
+                    message = message
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .child(subtle(reason.to_string()));
                 }
                 message
             })
-        }));
+        });
+        let mut body = view().flex_1();
         let count = move || data.with(|d| d.0.len());
         if running {
             let rows = nsh_core::element::list(count, move |at| {
@@ -198,21 +201,6 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             navigate(page, Page::Rules);
                         }
                     };
-                    let details = format!(
-                        "{}  →  {}  {}\n链路  {}\n规则  {}\n下载 {} · 上传 {}\n{}",
-                        proc,
-                        flow.host,
-                        flow.ip,
-                        flow.chain,
-                        flow.rule,
-                        bytes(flow.down),
-                        bytes(flow.up),
-                        if proc.is_empty() {
-                            "当前连接无法设置应用分流"
-                        } else {
-                            "右键设置应用分流"
-                        }
-                    );
                     let cell = |s: &str| text(s.to_string()).number_of_lines(1).text_size(px(12.));
                     let number =
                         |val: String| view().w(px(metric_width)).items_end().child(cell(&val));
@@ -227,7 +215,6 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .h(px(if wide { 41. } else { 54. }))
                         .hover(|v| v.bg(rgb(tone(0x252b39, 0xeef4ff))))
                         .on_context_menu(move |_: &nsh_core::element::ContextMenuEvent| open())
-                        .tooltip(text(details))
                         .child(
                             button()
                                 .flex_row()
@@ -266,7 +253,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             view()
                                 .flex_1()
                                 .child(cell(&flow.chain).text_color(rgb(
-                                    if flow.chain == "DIRECT" { mint } else { ink() },
+                                    if flow.chain == "DIRECT" {
+                                        accent()
+                                    } else {
+                                        ink()
+                                    },
                                 )))
                                 .when(!wide, |v| {
                                     v.child(cell(&flow.rule).text_color(rgb(muted())))
@@ -286,23 +277,46 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         )
                         .child(
                             view()
-                                .child(number(speed(flow.upload_rate)).text_color(rgb(mint)))
+                                .child(
+                                    number(speed(flow.upload_rate)).text_color(rgb(upload_color)),
+                                )
                                 .when(!wide, |v| v.child(number(bytes(flow.up)))),
                         );
-                    view().child(view().h(px(1.)).bg(rgb(edge()))).child(row)
+                    view().child(divider()).child(row)
                 })
             })
             .element_ref(&table_ref)
             .scrollbar(true)
             .w_full()
             .flex_1();
-            table = table.child(rows);
+            body = body.child(rows);
         }
-        table
+        table.child(body.child(message))
     }))
+}
+fn is_website(name: &str) -> bool {
+    name == crate::routing::GITHUB
+        || (!name.to_ascii_lowercase().ends_with(".exe") && crate::routing::domain(name).is_some())
+}
+fn rule_target(rule: &crate::routing::Rule) -> String {
+    let mut parts = rule.line.split(',').map(str::trim);
+    let index = if matches!(
+        parts
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+            .as_str(),
+        "MATCH" | "FINAL"
+    ) {
+        0
+    } else {
+        1
+    };
+    parts.nth(index).unwrap_or_default().to_owned()
 }
 impl Inputs {
     fn edit_app(self, exe: &str) {
+        self.manual_route.set(false);
         self.retarget.set(None);
         self.site.set(false);
         self.process.set(exe.to_owned());
@@ -316,6 +330,7 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
     view()
         .flex_row()
         .gap_2()
+        .py_1()
         .items_center()
         .child(icons::mark(i, &exe, &app.shortcut, "", 20.))
         .child(
@@ -323,12 +338,17 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
                 .flex_1()
                 .number_of_lines(1),
         )
-        .child(subtle(if app.running {
-            "运行中"
-        } else {
-            "已安装"
-        }))
-        .child(action("设置分流", true, move || {
+        .child(status_badge(
+            if app.running {
+                "运行中"
+            } else {
+                "已安装"
+            }
+            .into(),
+            if app.running { accent() } else { muted() },
+            app.running,
+        ))
+        .child(compact("设置分流", true, move || {
             i.edit_app(&exe);
             i.site.set(false);
             i.target.set(String::new());
@@ -351,80 +371,60 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let ready = !s.library.busy;
     let site = i.site.get();
     let routes = profile.routes.clone();
-    let mut choices = vec![
-        nsh_base::SelectItem::new("DIRECT", "直连 · DIRECT"),
-        nsh_base::SelectItem::new("REJECT", "拒绝 · REJECT"),
-    ];
-    if let Some(data) = session::groups() {
-        for (name, node) in data.nodes {
-            if !matches!(name.as_str(), "GLOBAL" | "DIRECT" | "REJECT") {
-                choices.push(nsh_base::SelectItem::new(name.clone(), name).group(node.kind));
-            }
-        }
+    let mut choices = vec![nsh_base::SelectItem::new("DIRECT", "直连 · DIRECT")];
+    if i.route_open.get() {
+        choices.extend(
+            session::route_targets()
+                .into_iter()
+                .map(|(name, kind)| nsh_base::SelectItem::new(name.clone(), name).group(kind)),
+        );
     }
-    let targets = nsh_base::select()
-        .items(choices)
-        .searchable(true)
-        .placeholder("搜索节点或代理组")
-        .value(move || {
-            let target = i.target.get();
-            (!target.is_empty()).then(|| SharedString::from(target))
-        })
-        .on_change(move |v: &Option<SharedString>| {
-            i.target.set(v.as_deref().unwrap_or_default().to_string())
-        });
+    let targets = dropdown(move || match i.target.get().as_str() {
+        "" => "选择分流目标".into(),
+        "DIRECT" => "直连 · DIRECT".into(),
+        name => name.to_owned(),
+    })
+    .items(choices)
+    .searchable(true)
+    .placeholder("选择分流目标")
+    .search_placeholder("搜索代理组或节点")
+    .accessibility_label("分流目标")
+    .flex_1()
+    .h(px(BTN_H))
+    .rounded(px(CONTROL_RADIUS))
+    .value(move || {
+        let target = i.target.get();
+        (!target.is_empty()).then(|| SharedString::from(target))
+    })
+    .on_change(move |v: &Option<SharedString>| {
+        i.target.set(v.as_deref().unwrap_or_default().to_string())
+    });
     let editing = i.retarget.get();
     let editor = view()
         .gap_3()
         .when_some(editing.clone(), |v, rule| {
             v.child(title("指定规则目标")).child(subtle(rule.line))
         })
-        .when(editing.is_none(), |v| {
-            v.child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(title("分流设置"))
-                    .child(view().flex_1())
-                    .child(
-                        action("应用", true, move || {
-                            i.site.set(false);
-                            i.process.set(String::new());
-                        })
-                        .when(!site, selected_button),
-                    )
-                    .child(
-                        action("网站", true, move || {
-                            i.site.set(true);
-                            i.process.set(String::new());
-                        })
-                        .when(site, selected_button),
-                    )
-                    .child(action("GitHub", true, move || {
-                        i.site.set(true);
-                        i.process.set("GitHub".into());
-                    })),
-            )
-        })
+        .when(editing.is_none(), |v| v.child(title("分流设置")))
         .child(
             view()
                 .flex_row()
+                .items_center()
                 .gap_2()
-                .flex_wrap()
                 .when(editing.is_none(), |v| {
                     v.child(field(
                         i.process,
-                        if site {
-                            "域名，例如 github.com"
+                        if i.manual_route.get() {
+                            "进程名或网站域名"
+                        } else if site {
+                            "网站域名"
                         } else {
-                            "进程名，例如 Code.exe"
+                            "进程名"
                         },
                     ))
                 })
-                .child(field(i.target, "DIRECT、节点或代理组名称"))
-                .child(action("保存分流", ready, move || {
+                .child(targets)
+                .child(primary_action("保存分流", ready, move || {
                     let mut name = i.process.get_untracked().trim().to_string();
                     let target = i.target.get_untracked().trim().to_string();
                     if let Some(rule) = i.retarget.get_untracked() {
@@ -445,6 +445,11 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         i.notice.set("请填写分流对象和目标".into());
                         return;
                     }
+                    let site = if i.manual_route.get_untracked() {
+                        is_website(&name)
+                    } else {
+                        site
+                    };
                     if !site && crate::routing::validate_process(&name).is_err() {
                         i.notice.set("请填写有效的进程文件名".into());
                         return;
@@ -473,15 +478,11 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     });
                 })),
         )
-        .child(targets)
-        .child(subtle(
-            "应用规则优先于网站规则，网站规则优先于订阅。保存后会重启运行中的代理。",
-        ))
-        .when(site, |v| {
-            v.child(subtle(
-                "GitHub 预设包含主站、Release 下载、静态资源及 ghcr.io。",
-            ))
-        })
+        .child(subtle(if s.phase == "running" {
+            "应用规则优先于网站和订阅规则。修改后会自动重启内核，已有连接可能短暂中断。"
+        } else {
+            "应用规则优先于网站和订阅规则。保存后将在下次启动时生效。"
+        }))
         .when(!i.notice.get().is_empty(), |v| {
             v.child(warning(i.notice.get()))
         })
@@ -496,30 +497,20 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .gap_2()
         .child(title("应用与网站分流"))
         .child(
-            action("＋", ready, move || {
+            add_button(ready, move || {
                 let q = f.query.get_untracked();
                 i.edit_app(q.trim());
-                i.site.set(
-                    !q.trim().is_empty()
-                        && !q.to_ascii_lowercase().ends_with(".exe")
-                        && crate::routing::domain(&q).is_some(),
-                );
+                i.manual_route.set(true);
             })
-            .accessibility_label("添加分流")
-            .h(px(28.))
-            .px_2(),
+            .test_id("add-route")
+            .accessibility_label("添加分流"),
         )
         .child(view().flex_1())
-        .child(
-            text(format!(
-                "{}   ·   自定义 {count}   /   订阅 {}",
-                profile.name,
-                rules.len()
-            ))
-            .number_of_lines(1)
-            .text_color(rgb(muted()))
-            .text_size(px(12.)),
-        );
+        .child(status_badge(
+            format!("{}  ·  自定义 {count} / 订阅 {}", profile.name, rules.len()),
+            muted(),
+            false,
+        ));
     let filters = view()
         .flex_row()
         .items_center()
@@ -527,7 +518,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .flex_wrap()
         .child(f.search("搜索进程、规则或输入网站域名"))
         .child(
-            nsh_base::select()
+            dropdown(move || labels[tab].to_owned())
                 .items(
                     labels
                         .iter()
@@ -543,39 +534,33 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     }
                 }),
         )
-        .child(
-            action(
-                if i.scanning.get() {
-                    "读取中…"
-                } else {
-                    "刷新"
-                },
-                !i.scanning.get(),
-                move || {
-                    i.scan_apps();
-                    refresh(Page::Rules);
-                },
-            )
-            .h(px(34.))
-            .px_3(),
-        )
-        .child(
-            action("选择程序", ready, move || {
-                run_task(i.owner, async move {
-                    if let Ok(Some(path)) = file_dialog().title("选择应用程序").open_file().await
-                        && let Some(name) = path.file_name().and_then(|s| s.to_str())
-                    {
-                        i.edit_app(name);
-                    }
-                });
-            })
-            .h(px(34.))
-            .px_3(),
-        );
+        .child(compact(
+            if i.scanning.get() {
+                "读取中…"
+            } else {
+                "刷新"
+            },
+            !i.scanning.get(),
+            move || {
+                i.scan_apps();
+                refresh(Page::Rules);
+            },
+        ))
+        .child(compact("选择程序", ready, move || {
+            run_task(i.owner, async move {
+                if let Ok(Some(path)) = file_dialog().title("选择应用程序").open_file().await
+                    && let Some(name) = path.file_name().and_then(|s| s.to_str())
+                {
+                    i.edit_app(name);
+                }
+            });
+        }));
     out = out
-        .p_4()
-        .rounded(px(22.))
+        .p_5()
+        .rounded(px(20.))
         .bg(rgb(surface()))
+        .border_1()
+        .border_color(rgb(edge()))
         .gap_3()
         .child(header)
         .when(s.phase == "running" && s.mode != "rule", |v| {
@@ -683,12 +668,9 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let mut row = view()
                 .flex_row()
                 .gap_2()
+                .py_1()
                 .items_center()
-                .child(
-                    text("✓")
-                        .text_color(rgb(tone(0x49dbbc, 0x008571)))
-                        .text_size(px(14.)),
-                )
+                .child(text("✓").text_color(rgb(accent())).text_size(px(14.)))
                 .child(icons::mark(
                     i,
                     if is_site { "" } else { exe },
@@ -697,11 +679,9 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     20.,
                 ))
                 .child(
-                    view().flex_1().child(
-                        text(label.clone())
-                            .number_of_lines(2)
-                            .tooltip(text(label.clone())),
-                    ),
+                    view()
+                        .flex_1()
+                        .child(text(label.clone()).number_of_lines(2)),
                 );
             if let Some((website, name)) = custom.clone() {
                 let dest = if website {
@@ -711,14 +691,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 };
                 let key = name.clone();
                 row = row
-                    .child(action("编辑", ready, move || {
-                        i.retarget.set(None);
-                        i.route_open.set(true);
+                    .child(compact("编辑", ready, move || {
+                        i.edit_app(&key);
                         i.site.set(website);
-                        i.process.set(key.clone());
                         i.target.set(dest.clone());
                     }))
-                    .child(action("移除", ready, move || {
+                    .child(compact("移除", ready, move || {
                         save(if website {
                             Operation::Site {
                                 id,
@@ -736,19 +714,29 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             } else if let Some(r) = rule {
                 if let Some(proc) = r.process() {
                     let name = proc.to_owned();
-                    row = row.child(action("应用分流", ready, move || {
-                        i.site.set(false);
+                    let dest = routes
+                        .apps
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| rule_target(r));
+                    row = row.child(compact("应用分流", ready, move || {
                         i.edit_app(&name);
+                        i.target.set(dest.clone());
                     }));
                 } else if r.retarget("DIRECT").is_some() {
                     let rule = (*r).clone();
-                    row = row.child(action("指定目标", ready, move || {
+                    let dest = routes
+                        .target(r)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| rule_target(r));
+                    row = row.child(compact("指定目标", ready, move || {
                         i.edit_app("");
+                        i.target.set(dest.clone());
                         i.retarget.set(Some(rule.clone()));
                     }));
                     if routes.target(r).is_some() {
                         let rule = (*r).clone();
-                        row = row.child(action("恢复", ready, move || {
+                        row = row.child(compact("恢复", ready, move || {
                             save(Operation::Retarget {
                                 id,
                                 rule: rule.clone(),
@@ -758,12 +746,10 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     }
                 }
             }
-            list = list.child(view().h(px(1.)).bg(rgb(edge()))).child(row);
+            list = list.child(divider()).child(row);
         }
         for app in apps.into_iter().take(limit.saturating_sub(rows.len())) {
-            list = list
-                .child(view().h(px(1.)).bg(rgb(edge())))
-                .child(app_row(i, app));
+            list = list.child(divider()).child(app_row(i, app));
         }
         list.when(total == 0, |v| v.child(subtle("暂无匹配记录")))
             .when(total > limit, |v| {
@@ -773,12 +759,9 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .justify_between()
                         .items_center()
                         .child(subtle(format!("显示 {limit} / {total} 条")))
-                        .child(
-                            action("显示更多", true, move || {
-                                f.page.set(f.page.get_untracked() + 1)
-                            })
-                            .h(px(32.)),
-                        ),
+                        .child(compact("显示更多", true, move || {
+                            f.page.set(f.page.get_untracked() + 1)
+                        })),
                 )
             })
     }))
@@ -797,11 +780,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .flex_wrap()
                 .child(f.tabs(&levels))
                 .child(view().flex_1())
-                .child(
-                    action("清空", true, session::clear)
-                        .h(px(32.))
-                        .rounded(px(12.)),
-                ),
+                .child(compact("清空", true, session::clear)),
         )
         .child(subtle("本次面板会话 · 应用日志"));
     let mut found = false;
@@ -810,21 +789,18 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .filter(|(_, level, _)| tab == 0 || levels[tab] == *level)
     {
         found = true;
-        rows = rows.child(view().h(px(1.)).bg(rgb(edge()))).child(
+        let level_color = match level {
+            "ERROR" => danger_color(),
+            "WARN" => warn_color(),
+            _ => accent(),
+        };
+        rows = rows.child(divider()).child(
             view()
                 .flex_row()
                 .items_center()
-                .child(
-                    text(level)
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::BOLD)
-                        .w(px(60.))
-                        .text_color(rgb(match level {
-                            "ERROR" => latency(0),
-                            "WARN" => 0xdb9221,
-                            _ => accent(),
-                        })),
-                )
+                .gap_3()
+                .py_1()
+                .child(status_badge(level.to_owned(), level_color, false))
                 .child(text(msg).flex_1()),
         );
     }

@@ -18,6 +18,7 @@ struct State {
     status: Status,
     groups: Option<Snapshot>,
     rules: Vec<crate::routing::Rule>,
+    route_targets: Vec<(String, &'static str)>,
     error: Option<String>,
     events: std::collections::VecDeque<(u64, &'static str, String)>,
     last: Option<std::time::Instant>,
@@ -40,6 +41,7 @@ fn state() -> &'static Mutex<State> {
             status: Status::default(),
             groups: None,
             rules: vec![],
+            route_targets: vec![],
             error: None,
             events: Default::default(),
             last: None,
@@ -132,6 +134,7 @@ pub(crate) fn note_status(status: Status) {
         state.error = None;
         if changed {
             state.rules.clear();
+            state.route_targets.clear();
         }
     }
     if state.status.phase != status.phase || status.network != state.status.network {
@@ -182,7 +185,7 @@ pub(crate) fn note_status(status: Status) {
     }
     if state.awaiting_profile && !status.yaml.is_empty() {
         state.awaiting_profile = false;
-        if status.phase == "idle" && status.available {
+        if status.phase == "idle" && status.available && status.prefs.startup_running {
             let action = if state.local_once {
                 state.local_once = false;
                 Action::Start
@@ -247,6 +250,9 @@ pub(crate) fn clear() {
     state().lock().unwrap().events.clear();
     poke();
 }
+pub(crate) fn route_targets() -> Vec<(String, &'static str)> {
+    state().lock().unwrap().route_targets.clone()
+}
 pub(crate) fn rules() -> Vec<crate::routing::Rule> {
     state().lock().unwrap().rules.clone()
 }
@@ -260,6 +266,23 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
             s.error = None;
             if let Some(rules) = snap.rules.take() {
                 s.rules = rules;
+                // Only names declared in the profile pass routing::check_target.
+                let groups: std::collections::HashSet<_> =
+                    snap.groups.into_iter().map(|g| g.name).collect();
+                s.route_targets = snap
+                    .nodes
+                    .into_keys()
+                    .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
+                    .map(|n| {
+                        let kind = if groups.contains(&n) {
+                            "代理组"
+                        } else {
+                            "节点"
+                        };
+                        (n, kind)
+                    })
+                    .collect();
+                s.route_targets.sort_by_key(|(_, kind)| *kind == "节点");
             } else {
                 s.groups = Some(snap);
             }

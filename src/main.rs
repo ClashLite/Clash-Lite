@@ -48,7 +48,8 @@ fn main() {
     } else {
         !silent
     };
-    session::install(dir.clone(), local_once, visible);
+    // A watched reload resumes saved controls after the initial local-only launch.
+    session::install(dir.clone(), local_once && !reloading, visible);
     let tx = service::start(
         dir,
         session::note_status,
@@ -66,6 +67,7 @@ fn main() {
         });
     }
     session::bind_commands(tx);
+    nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
     let _ = nsh_platform::run_app(
         nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
         nsh_platform::AppOptions {

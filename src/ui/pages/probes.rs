@@ -5,7 +5,7 @@ pub(in crate::ui) const SITES: [(&str, &str); 6] = [
     ("Google", "www.google.com"),
     ("GitHub", "github.com"),
     ("YouTube", "www.youtube.com"),
-    ("Wikipedia", "www.wikipedia.org"),
+    ("X", "x.com"),
 ];
 #[derive(Debug, Clone, PartialEq)]
 struct Measurement {
@@ -71,6 +71,7 @@ pub(in crate::ui) struct Checks {
     owner: Owner,
     result: Signal<[Option<Result<Measurement, String>>; 6]>,
     busy: Signal<[bool; 6]>,
+    all: Signal<bool>,
     generation: Signal<u64>,
 }
 impl Checks {
@@ -79,12 +80,14 @@ impl Checks {
             owner: Owner::current(),
             result: signal(Default::default()),
             busy: signal([false; 6]),
+            all: signal(false),
             generation: signal(0),
         }
     }
     pub(in crate::ui) fn reset(self) {
         self.result.set(Default::default());
         self.busy.set([false; 6]);
+        self.all.set(false);
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
     }
@@ -114,6 +117,9 @@ impl Checks {
             let mut busy = self.busy.get_untracked();
             busy[index] = false;
             self.busy.set(busy);
+            if !busy.contains(&true) {
+                self.all.set(false);
+            }
         });
     }
 }
@@ -144,38 +150,51 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             .items_center()
                             .gap_2()
                             .child(icons::mark(i, "", "", host, 32.))
-                            .child(view().flex_1().child(title(*name)).child(subtle(*host)))
-                            .child(action("测试", ready && !busy[index], move || {
-                                checks.run(index)
-                            })),
+                            .child(
+                                view().flex_1().child(title(*name)).child(
+                                    text(*host)
+                                        .text_size(px(12.))
+                                        .text_color(rgb(muted()))
+                                        .number_of_lines(1),
+                                ),
+                            )
+                            .child(task_action(
+                                "测试",
+                                ready,
+                                busy[index],
+                                false,
+                                move || checks.run(index),
+                            )),
                     )
-                    .child(
-                        text(label)
-                            .text_color(rgb(color))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
+                    .child(view().flex_row().child(status_badge(
+                        label,
+                        color,
+                        busy[index] || results[index].is_some(),
+                    ))),
             )),
         );
     }
     let out = view()
         .gap_4()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(title("网站连通性"))
-                .child(view().flex_1())
-                .child(action(
+        .child(section_header(
+            "网站连通性",
+            None,
+            Some(
+                task_action(
                     "测试全部",
                     ready && !busy.contains(&true),
+                    checks.all.get() && busy.contains(&true),
+                    true,
                     move || {
+                        checks.all.set(true);
                         for k in 0..SITES.len() {
                             checks.run(k);
                         }
                     },
-                )),
-        )
+                )
+                .into_element(),
+            ),
+        ))
         .when(!ready, |v| {
             v.child(empty(page, "启动带 HTTP 或混合端口的代理后即可测试。"))
         })
@@ -190,42 +209,47 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .iter()
         .find(|g| g.name == choice)
         .or_else(|| eligible.first());
-    let mut rows = view()
-        .gap_3()
-        .child(title("下载测速"))
-        .child(subtle("GitHub 下载 · 每个独立节点 4 MiB"));
+    let mut rows = view().gap_3().child(section_header(
+        "下载测速",
+        Some("GitHub 下载 · 每个独立节点 4 MiB".into()),
+        None,
+    ));
     if let Some(group) = current {
         let mut buttons = view().flex_row().flex_wrap().items_center().gap_2().child(
-            nsh_base::select()
-                .items(
-                    eligible
-                        .iter()
-                        .map(|g| nsh_base::SelectItem::new(g.name.clone(), g.name.clone()))
-                        .collect::<Vec<_>>(),
-                )
-                .value(Some(SharedString::from(group.name.clone())))
-                .on_change(move |v: &Option<SharedString>| {
-                    if let Some(name) = v {
-                        i.speed_group.set(name.to_string())
-                    }
-                })
-                .disabled(s.bandwidth.running)
-                .min_w(px(180.))
-                .flex_1(),
+            dropdown({
+                let name = group.name.clone();
+                move || name.clone()
+            })
+            .items(
+                eligible
+                    .iter()
+                    .map(|g| nsh_base::SelectItem::new(g.name.clone(), g.name.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .value(Some(SharedString::from(group.name.clone())))
+            .on_change(move |v: &Option<SharedString>| {
+                if let Some(name) = v {
+                    i.speed_group.set(name.to_string())
+                }
+            })
+            .disabled(s.bandwidth.running)
+            .min_w(px(180.))
+            .flex_1(),
         );
         for (label, auto) in [("只测速", false), ("测速并选最快", true)] {
             if auto && !group.selectable() {
                 continue;
             }
             let name = group.name.clone();
-            buttons = buttons.child(
-                action(
-                    label,
-                    s.phase == "running" && !s.bandwidth.running,
-                    move || session::send(Message::Bandwidth(Some((name.clone(), auto)))),
-                )
-                .when(auto, selected_button),
-            );
+            let enabled = s.phase == "running" && !s.bandwidth.running;
+            let press = move || session::send(Message::Bandwidth(Some((name.clone(), auto))));
+            buttons = buttons.child(task_action(
+                label,
+                enabled,
+                s.bandwidth.running && s.bandwidth_auto == auto,
+                auto,
+                press,
+            ));
         }
         rows = rows.child(buttons);
     } else {
@@ -235,56 +259,43 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         v.child(subtle(s.bandwidth.message.clone()))
     });
     if s.bandwidth.running {
-        rows = rows.child(action("停止", true, || {
+        rows = rows.child(danger_action("停止", true, || {
             session::send(Message::Bandwidth(None))
         }));
     }
     let mut rates: Vec<_> = s.bandwidth.rates.iter().collect();
     rates.sort_by_key(|(_, rate)| std::cmp::Reverse(**rate));
     for (name, rate) in rates {
-        rows = rows.child(
-            view()
-                .flex_row()
-                .justify_between()
-                .child(text(name.clone()))
-                .child(text(crate::bandwidth::speed(*rate))),
-        );
+        rows = rows.child(info_row(name.clone(), crate::bandwidth::speed(*rate), true));
     }
     out.child(card(rows)).child(card(
         view()
             .gap_3()
-            .child(title("本地启动检查"))
-            .child(subtle("状态来自当前服务。"))
-            .child(check_row(
+            .child(section_header(
+                "本地启动检查",
+                Some("状态来自当前服务。".into()),
+                None,
+            ))
+            .child(info_row(
                 "YAML 配置",
                 if s.yaml.is_empty() {
                     "未选择"
                 } else {
                     "已选择"
                 },
+                true,
             ))
-            .child(check_row("内核状态", &commands::phase_label(&s)))
-            .child(check_row(
+            .child(info_row("内核状态", commands::phase_label(&s), true))
+            .child(info_row(
                 "流量采样",
                 if s.rate.is_some() {
                     "已收到"
                 } else {
                     "等待采样"
                 },
+                true,
             )),
     ))
-}
-fn check_row(label: &'static str, value: &str) -> impl IntoElement {
-    view()
-        .gap_2()
-        .child(view().h(px(1.)).bg(rgb(edge())))
-        .child(
-            view()
-                .flex_row()
-                .justify_between()
-                .child(text(label))
-                .child(subtle(value.to_owned())),
-        )
 }
 #[test]
 fn http_latency() {

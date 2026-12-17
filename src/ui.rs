@@ -13,6 +13,10 @@ mod pages;
 mod site_icons;
 use components::*;
 use nsh_base::button;
+pub(crate) fn widget_registry() -> nsh_core::element::Registry {
+    use nsh_base::parts;
+    nsh_base::registry_of([parts::core as parts::Part, parts::select, parts::editor])
+}
 use pages::*;
 #[derive(Clone, Copy)]
 struct Inputs {
@@ -38,6 +42,7 @@ struct Inputs {
     settings_query: Signal<String>,
     speed_group: Signal<String>,
     sort: Signal<(usize, bool)>,
+    manual_route: Signal<bool>,
     site: Signal<bool>,
     notice: Signal<String>,
     port_error: Signal<bool>,
@@ -190,6 +195,7 @@ impl Inputs {
             settings_query: signal(String::new()),
             speed_group: signal(String::new()),
             sort: signal((0, true)),
+            manual_route: signal(false),
             site: signal(false),
             notice: signal(String::new()),
             port_error: signal(false),
@@ -255,6 +261,13 @@ fn shell(
     } else {
         page_body(page, inputs)
     };
+    let status_color = if status.error.is_some() || status.network_error.is_some() {
+        danger_color()
+    } else if running && (status.network.system() || status.network.tun()) {
+        mint()
+    } else {
+        muted()
+    };
     view()
         .flex_1()
         .flex_row()
@@ -265,18 +278,11 @@ fn shell(
         .child(
             view()
                 .flex_1()
-                .bg(rgb(tone(
-                    if current == Page::Links {
-                        0x18191f
-                    } else if current == Page::Settings {
-                        0x1e2028
-                    } else {
-                        0x303136
-                    },
-                    0xebeef6,
-                )))
-                .rounded_tl(px(24.))
-                .rounded_bl(px(24.))
+                .bg(rgb(backdrop()))
+                .border_l_1()
+                .border_color(rgb(edge()))
+                .rounded_tl(px(22.))
+                .rounded_bl(px(22.))
                 .p_6()
                 .gap_5()
                 .child(
@@ -284,40 +290,26 @@ fn shell(
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_3()
                         .child(text(title).font_weight(FontWeight::BOLD).text_size(px(22.)))
                         .when(current == Page::Settings, |v| {
                             v.child(
                                 view()
-                                    .w(px(210.))
+                                    .w(px(220.))
                                     .flex_row()
                                     .child(field(inputs.settings_query, "搜索设置")),
                             )
                         })
                         .when(current != Page::Settings, |v| {
-                            v.child(
-                                view()
-                                    .flex_row()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        view()
-                                            .w(px(8.))
-                                            .h(px(8.))
-                                            .rounded(px(4.))
-                                            .bg(rgb(if running { 0x26bf91 } else { muted() })),
-                                    )
-                                    .child(
-                                        text(commands::phase_label(&status))
-                                            .text_size(px(12.))
-                                            .text_color(rgb(muted())),
-                                    ),
-                            )
+                            let label = commands::phase_label(&status);
+                            let badge_text = label.strip_prefix("运行中 · ").unwrap_or(&label);
+                            v.child(status_badge(badge_text.to_owned(), status_color, true))
                         }),
                 )
                 .child(
                     view()
                         .flex_1()
-                        .rounded(px(if current == Page::Settings { 10. } else { 18. }))
+                        .rounded(px(16.))
                         .overflow_hidden()
                         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
                             let width = frame.size.width.0 as usize;
@@ -336,8 +328,17 @@ fn shell(
                                         .pb_3()
                                         .when(status.save_failed, |v| {
                                             v.child(
-                                                text("保存失败，请检查目录权限")
-                                                    .text_color(rgb(0xe66767)),
+                                                view()
+                                                    .px_4()
+                                                    .py_3()
+                                                    .rounded(px(12.))
+                                                    .bg(rgba((danger_color() << 8) | 24))
+                                                    .border_1()
+                                                    .border_color(rgb(danger_color()))
+                                                    .child(
+                                                        text("保存失败，请检查目录权限")
+                                                            .text_color(rgb(danger_color())),
+                                                    ),
                                             )
                                         })
                                         .child(content),
@@ -359,43 +360,21 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
         .when(!small, |v| {
             v.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                    .w(px(32.))
-                    .h(px(32.)),
+                    .w(px(30.))
+                    .h(px(30.)),
             )
             .child(
                 text("Clash Lite")
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::BOLD),
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::BOLD)
+                    .flex_1(),
             )
         })
         .child(sidebar_toggle(collapsed));
     let nav = move |id, label: &'static str| {
-        let selected = page.get() == id;
-        let base = if selected {
-            tone(0x303032, 0xe5e6ea)
-        } else {
-            rail()
-        };
-        interactive(button())
-            .on_press(move || navigate(page, id))
-            .accessibility_label(label)
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .when(small, |v| v.justify_center())
-            .when(!small, |v| v.px_4())
-            .h(px(40.))
-            .rounded(px(16.))
-            .bg(rgb(base))
-            .text_color(rgb(if selected { ink() } else { muted() }))
-            .child(
-                view()
-                    .text_color(rgb(if selected { accent() } else { muted() }))
-                    .child(glyph(id)),
-            )
-            .when(!small, |v| {
-                v.child(text(label).font_weight(FontWeight::MEDIUM))
-            })
+        nav_button(id, label, page.get() == id, small, move || {
+            navigate(page, id)
+        })
     };
     let mut items = view().gap_1();
     for (id, label) in PAGES {
@@ -403,18 +382,19 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
             continue;
         }
         if id == Page::Links {
-            items = items.child(view().my_3().h(px(1.)).bg(rgb(edge())));
+            items = items.child(view().my_2().child(divider()));
         }
         items = items.child(nav(id, label));
     }
     view()
-        .w(px(if small { 72. } else { 198. }))
+        .w(px(if small { 72. } else { 200. }))
         .px_3()
         .py_4()
         .gap_4()
         .bg(rgb(rail()))
         .child(header)
         .child(scroll().flex_1().child(items))
+        .child(divider())
         .child(nav(Page::Settings, "设置"))
 }
 fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
@@ -469,16 +449,16 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap_3()
-            .child(glyph(Page::Files))
-            .child(title("当前订阅"))
+            .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
             .child(
-                view().flex_1().child(
+                view().flex_1().gap(px(2.)).child(title("当前订阅")).child(
                     text(if empty {
                         "尚未导入".to_string()
                     } else {
                         s.yaml.clone()
                     })
                     .number_of_lines(1)
+                    .text_size(px(13.))
                     .text_color(rgb(muted())),
                 ),
             )
@@ -492,9 +472,16 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
                 move || navigate(page, Page::Files),
             )),
     );
+    let hero_color = if s.error.is_some() || s.network_error.is_some() {
+        danger_color()
+    } else if running {
+        accent()
+    } else {
+        muted()
+    };
     let hero = view()
         .flex_row()
-        .gap_2()
+        .gap_3()
         .items_center()
         .child(
             view()
@@ -505,15 +492,7 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
                         .flex_row()
                         .gap_2()
                         .items_center()
-                        .child(view().w(px(8.)).h(px(8.)).rounded(px(4.)).bg(rgb(
-                            if s.error.is_some() {
-                                latency(0)
-                            } else if running {
-                                0x26bf91
-                            } else {
-                                muted()
-                            },
-                        )))
+                        .child(status_dot(hero_color, 8.))
                         .child(subtle("代理服务")),
                 )
                 .child(text(phase).text_size(px(26.)).font_weight(FontWeight::BOLD))
@@ -526,23 +505,17 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
                     .h(px(84.)),
             )
         })
-        .when(running, |v| {
-            v.child(action("重启", true, || {
-                session::send(Message::Run(Action::Restart))
-            }))
-        })
-        .child(action(
-            if running { "停止" } else { "启动" },
-            running || can_start(&s),
-            move || {
-                session::send(Message::Run(if running {
-                    Action::Stop
-                } else {
-                    Action::Start
-                }))
-            },
-        ));
-    let mut switches = view().flex_row().flex_wrap().gap_4();
+        .child(
+            (if running {
+                danger_action("停止", true, || session::send(Message::Run(Action::Stop)))
+            } else {
+                task_action("启动", can_start(&s), s.phase == "starting", true, || {
+                    session::send(Message::Run(Action::Start))
+                })
+            })
+            .min_w(px(80.)),
+        );
+    let mut switches = view().flex_row().flex_wrap().gap_3();
     for (key, label, active) in [
         ("system", "系统代理", s.network.system()),
         ("tun", "TUN 模式", s.network.tun()),
@@ -554,70 +527,68 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             }
         }));
     }
-    let mut metrics = view().flex_row().gap_5();
     let rates = s.rate.as_ref();
-    for (label, value, color) in [
-        ("↓  下载", rates.map(|r| r.down), accent()),
-        ("↑  上传", rates.map(|r| r.up), tone(0x49dbbc, 0x008571)),
-    ] {
-        let rate = match value {
-            None => "—".into(),
-            Some(n) if n < 1024 => format!("{n} B/s"),
-            Some(n) => crate::bandwidth::speed(n),
-        };
-        metrics = metrics.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .flex_1()
-                .child(text(label).text_color(rgb(color)))
-                .child(
-                    text(rate)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(18.)),
-                ),
-        );
-    }
-    let plot = traffic_plot(&s.samples, edge(), accent(), tone(0x49dbbc, 0x008571));
-    let traffic = view()
-        .p_5()
-        .rounded(px(24.))
-        .bg(rgb(surface()))
-        .border_1()
-        .border_color(rgb(edge()))
-        .gap_4()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text("实时流量")
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(16.)),
-                )
-                .child(
-                    text(if rates.is_some() {
+    let format_rate = |value: Option<u64>| match value {
+        None => "—".into(),
+        Some(n) if n < 1024 => format!("{n} B/s"),
+        Some(n) => crate::bandwidth::speed(n),
+    };
+    let metrics = view()
+        .flex_row()
+        .gap_3()
+        .child(metric_tile(
+            "↓  下载",
+            format_rate(rates.map(|r| r.down)),
+            accent(),
+        ))
+        .child(metric_tile(
+            "↑  上传",
+            format_rate(rates.map(|r| r.up)),
+            upload_tint(),
+        ));
+    let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
+    let traffic = card(
+        view()
+            .gap_4()
+            .child(section_header(
+                "实时流量",
+                Some(
+                    if rates.is_some() {
                         "最近 61 次采样"
                     } else {
                         "等待连接"
-                    })
-                    .text_size(px(12.))
-                    .text_color(rgb(muted())),
+                    }
+                    .into(),
                 ),
-        )
-        .child(metrics)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(&plot))
-                .w_full()
-                .h(px(96.)),
-        );
+                None,
+            ))
+            .child(metrics)
+            .child(
+                view()
+                    .p_3()
+                    .rounded(px(14.))
+                    .bg(rgb(control()))
+                    .border_1()
+                    .border_color(rgb(edge()))
+                    .child(
+                        svg(nsh_core::element::ImageSrc::svg_markup(&plot))
+                            .w_full()
+                            .h(px(108.)),
+                    ),
+            ),
+    );
     let status = view()
-        .gap_3()
+        .gap_4()
         .child(hero)
         .when_some(s.error.or(s.network_error), |v, e| {
-            v.child(text(e).text_color(rgb(0xf07070)))
+            v.child(
+                view()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.))
+                    .bg(rgba((danger_color() << 8) | 22))
+                    .child(text(e).text_size(px(13.)).text_color(rgb(danger_color()))),
+            )
         })
         .child(switches)
         .child(
@@ -654,27 +625,10 @@ fn theme_button(
     value: Option<bool>,
     current: Option<bool>,
 ) -> impl IntoElement {
-    let selected = current == value;
-    let hover = tone(0x383b48, 0xe1e6ef);
-    button()
-        .cursor_pointer()
-        .selected(selected)
-        .w(px(54.))
-        .h(px(30.))
-        .rounded(px(7.))
-        .items_center()
-        .justify_center()
-        .when(selected, |b| b.bg(rgb(tone(0x424655, 0xffffff))))
-        .when(!selected, |b| b.hover(move |s| s.bg(rgb(hover))))
-        .on_press(move || {
-            set_color_scheme(appearance(value));
-            session::send(Message::Set(Change::Theme(value)));
-        })
-        .child(text(label).text_size(px(13.)).text_color(rgb(if selected {
-            ink()
-        } else {
-            muted()
-        })))
+    segment_button(label, current == value, true, move || {
+        set_color_scheme(appearance(value));
+        session::send(Message::Set(Change::Theme(value)));
+    })
 }
 
 fn reveal(id: &str) {
@@ -696,7 +650,8 @@ fn update_label(state: &crate::updater::State) -> String {
         Idle => "尚未检查更新".into(),
         Checking => "正在检查更新".into(),
         Empty | Current => "已是当前版本".into(),
-        Missing(err) | Failed(err) => err.clone(),
+        Missing(version) => format!("v{version} 暂无适用于当前平台的安装包"),
+        Failed(err) => err.clone(),
         Available(pkg) => format!("可更新到 {}", pkg.version),
         Downloading {
             received, package, ..
@@ -718,7 +673,6 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
     };
     tray()
         .icon(icons::tray_image(&status))
-        .tooltip(format!("Clash Lite · {label}"))
         .on_click(move |_| open.set(true))
         .menu([
             MenuItem::new("仪表板").on_select(move || show(Page::Home)),
@@ -730,9 +684,6 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
             MenuItem::new("停止")
                 .disabled(!running)
                 .on_select(|| session::send(Message::Run(Action::Stop))),
-            MenuItem::new("重启")
-                .disabled(!running)
-                .on_select(|| session::send(Message::Run(Action::Restart))),
             MenuItem::separator(),
             MenuItem::submenu(
                 match status.mode.as_str() {
@@ -910,6 +861,35 @@ mod dashboard_test {
         dynamic(move || shell(visible, page, rev, collapsed, i))
     }
 
+    #[component]
+    fn LoadingPreview() -> impl IntoElement {
+        let busy = signal(false);
+        view()
+            .child(dynamic(move || {
+                task_action("测试延迟", true, busy.get(), false, move || {
+                    busy.set(true)
+                })
+            }))
+            .child(action("完成", true, move || busy.set(false)))
+    }
+
+    #[test]
+    fn loading_button_blocks_reentry_and_recovers() {
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LoadingPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("测试延迟").unwrap();
+        app.press("测试延迟").unwrap();
+        app.wait_for("id:task-spinner").unwrap();
+        assert!(app.press("id:task-spinner").is_err());
+        app.press("完成").unwrap();
+        app.wait_for_gone("id:task-spinner", std::time::Duration::from_secs(2))
+            .unwrap();
+        app.press("测试延迟").unwrap();
+    }
+
     #[test]
     fn edit_local_and_navigate() {
         let dir = tempfile::tempdir().unwrap();
@@ -944,9 +924,7 @@ mod dashboard_test {
                 .collect()),
         ));
         let config = nsh_engine::EngineConfig {
-            ui_sets: vec![nsh_base::registry_of([
-                nsh_base::parts::core as nsh_base::parts::Part
-            ])],
+            ui_sets: vec![widget_registry()],
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
@@ -984,6 +962,9 @@ mod dashboard_test {
             }
             app.press(page).unwrap();
             app.wait_for(expected).unwrap();
+            if page == "首页" {
+                assert!(!app.shows("重启"));
+            }
             if page == "连接" {
                 app.wait_for("row-0.test").unwrap();
                 app.scroll("text:row-0.test", px(8000.)).unwrap();
@@ -1001,10 +982,31 @@ mod dashboard_test {
             }
             if page == "规则" {
                 assert!(!app.shows("指定网站节点"));
-                app.press("＋").unwrap();
-                app.press("GitHub").unwrap();
+                let profile = dir.path().join("targets.yaml");
+                std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
+                session::note_groups(crate::proxy::read_profile(&profile, true));
+                app.press("id:add-route").unwrap();
                 app.wait_for("分流设置").unwrap();
+                app.wait_for("id:modal-backdrop").unwrap();
+                assert!(!app.shows("GitHub"));
+                app.press("role:combobox[分流目标]").unwrap();
+                app.press("role:option[测试组]").unwrap();
+                app.wait_for("测试组").unwrap();
                 app.press("关闭").unwrap();
+                app.press("指定目标").unwrap();
+                app.wait_for("指定规则目标").unwrap();
+                app.wait_for("id:modal-backdrop").unwrap();
+                app.press("role:combobox[分流目标]").unwrap();
+                app.press("role:option[直连 · DIRECT]").unwrap();
+                app.wait_for("指定规则目标").unwrap();
+                app.press_at("id:modal-backdrop", nsh_core::Point::new(px(5.), px(5.)))
+                    .unwrap();
+                app.wait_for_gone("指定规则目标", std::time::Duration::from_secs(2))
+                    .unwrap();
+            }
+            if page == "测试" {
+                app.wait_for("x.com").unwrap();
+                assert!(!app.shows("Wikipedia"));
             }
         }
         let (tx, rx) = std::sync::mpsc::channel();

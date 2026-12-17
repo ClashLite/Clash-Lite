@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/tag/v0.2.6"><strong>下载 v0.2.6</strong></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.0"><strong>下载 v0.3.0</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">使用手册</a>
   &nbsp;·&nbsp;
@@ -28,7 +28,7 @@
 
 ## 它如何保持轻
 
-窗口、托盘和内核在同一个进程里。界面用 [NSH](https://nsh.dev/) 绘制。关掉窗口只藏起界面，托盘里的转发继续工作。Rust 服务管理订阅、恢复和 [Concord](https://github.com/concord-net/concord) 子进程，应用流量由 Concord 直接转发。只有托盘里的「退出」会停掉内核。
+窗口和托盘共用一个进程，Concord 独立运行。界面用 [NSH](https://nsh.dev/) 绘制。关掉窗口只藏起界面，托盘里的转发继续工作。Rust 服务管理订阅、恢复和 [Concord](https://github.com/concord-net/concord) 子进程，应用流量由 Concord 直接转发。只有托盘里的「退出」会停掉内核。
 
 | 关窗之后 | 再次打开 | 配置放在哪 |
 | --- | --- | --- |
@@ -38,17 +38,17 @@
 
 ## 下载
 
-**[v0.2.6 · 更新说明](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.2.6)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/SHA256SUMS.txt)
+**[v0.3.0 · 更新说明](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.0)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/SHA256SUMS.txt)
 
 | 平台 | 安装包 | 便携版 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.zip) |
-| Linux x64 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.tar.gz) |
+| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-windows-x64.zip) |
+| macOS Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-macos-arm64.zip) |
+| Linux x64 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.0/ClashLite-0.3.0-linux-x64.tar.gz) |
 
 安装包内含 Concord 和地理规则数据。ZIP 请完整解压后再运行。Windows 安装包未签名，macOS 应用未经 Apple 公证。GitHub 自动附带的 Source code 资产是源码包。
 
-升级前先从托盘「退出」结束旧版。关闭窗口只释放界面。
+升级前先从托盘「退出」结束旧版。关闭窗口只释放界面。Windows 安装向导会在确认安装后自动卸载旧版，再安装新版。订阅、分流规则和偏好设置保存在独立的数据目录中，升级后继续使用。
 
 ## 开始使用
 
@@ -73,6 +73,8 @@
 本地订阅可以用内置编辑器修改，保存前会先校验。更细的行为、端口和恢复说明见[使用手册](docs/GUIDE.md)。
 
 ## 对照
+
+以下为旧版 GPUI 测试数据，NSH 版尚未复测。
 
 同一份订阅下，Clash Lite 0.2.0 的托盘内存比 FlClash 低约 **94%**，比 Clash Verge 低约 **92%**。表中是 2026-12-16 的 Windows 11 本机结果，吞吐测的是回环，对应的是 0.2.0。
 
@@ -103,7 +105,7 @@ python scripts/package.py
 cargo test --locked
 ```
 
-`cargo dev` 监听源码。只改面板时通常重开窗口，托盘和内核保留；改后台会重启开发实例并停掉开发内核。开发数据目录与日常安装分开。ZIP 写到 `target/`。提交前的格式、测试和 Clippy 见[贡献指南](CONTRIBUTING.md)。
+`cargo dev` 监听源码。保存改动会重新编译并重启开发实例，代理连接可能短暂中断。开发数据目录与日常安装分开。ZIP 写到 `target/`。提交前的格式、测试和 Clippy 见[贡献指南](CONTRIBUTING.md)。
 
 ## 社区交流
 

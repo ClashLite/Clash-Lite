@@ -311,8 +311,20 @@ impl<'a> Session<'a> {
         self.released = Some(before);
         self.switch(b, Mode::System, port)
     }
-    pub fn startup(&mut self, core: &Core) -> Result<()> {
-        self.auto_proxy(&Some(core), core.http_port)
+    pub fn startup(&mut self, core: &Core, desired: Mode) -> Result<()> {
+        self.restore_mode(&Some(core), core.http_port, desired)
+    }
+    fn restore_mode(
+        &mut self,
+        backend: &impl Backend,
+        port: Option<u16>,
+        desired: Mode,
+    ) -> Result<()> {
+        // Claim only a free system proxy. Keep it usable if TUN lacks elevation.
+        if desired.system() {
+            self.auto_proxy(backend, port)?;
+        }
+        self.switch(backend, desired, port)
     }
     pub fn set(&mut self, core: Option<&Core>, next: Mode) -> Result<()> {
         self.released = None;
@@ -439,6 +451,42 @@ mod tests {
         }
         fn elevated(&self) -> bool {
             true
+        }
+    }
+    #[test]
+    fn saved_modes_restore_then_release() {
+        for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut session = Session::new(dir.path());
+            let before = Settings {
+                flags: 1,
+                server: vec![],
+                bypass: vec![],
+            };
+            let backend = Fake(RefCell::new(before.clone()), Default::default(), false);
+            let prefs = crate::preferences::Preferences {
+                startup_proxy: mode.system(),
+                startup_tun: mode.tun(),
+                ..Default::default()
+            };
+            let loaded: crate::preferences::Preferences =
+                serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+            session
+                .restore_mode(
+                    &backend,
+                    Some(17891),
+                    Mode::Local
+                        .with_system(loaded.startup_proxy)
+                        .with_tun(loaded.startup_tun),
+                )
+                .unwrap();
+            assert_eq!(session.mode, mode);
+            session.switch(&backend, Mode::Local, None).unwrap();
+            assert_eq!(backend.read().unwrap(), before);
+            assert_eq!(
+                backend.1.borrow().as_slice(),
+                if mode.tun() { &[true, false][..] } else { &[] }
+            );
         }
     }
     #[test]

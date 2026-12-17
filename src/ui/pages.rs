@@ -1,5 +1,4 @@
 use super::*;
-use nsh_base::input;
 mod activity;
 mod library;
 mod probes;
@@ -21,37 +20,22 @@ impl Filter {
         }
     }
     fn search(self, hint: &'static str) -> impl IntoElement {
-        input()
-            .value(move || self.query.get())
-            .on_change(move |q: &str| {
-                self.query.set(q.to_owned());
-                self.page.set(0);
-            })
-            .placeholder(hint)
-            .min_w(px(150.))
-            .flex_1()
-            .bg(rgb(control()))
-            .border_1()
-            .border_color(rgb(edge()))
-            .rounded(px(12.))
-            .px_3()
-            .py_2()
+        search_field(self.query, self.page, hint)
     }
     fn tabs(self, labels: &[&str]) -> impl IntoElement {
-        let mut list = view().flex_row().flex_wrap().gap_2();
-        for (k, label) in labels.iter().enumerate() {
-            list = list.child(
-                action(label, true, move || {
+        let active = self.tab.get();
+        let items = labels
+            .iter()
+            .enumerate()
+            .map(|(k, label)| {
+                segment_button(label, k == active, true, move || {
                     self.tab.set(k);
                     self.page.set(0);
                 })
-                .h(px(32.))
-                .rounded(px(12.))
-                .px_3()
-                .when(k == self.tab.get(), selected_button),
-            );
-        }
-        list
+                .into_element()
+            })
+            .collect();
+        segmented_bar(items)
     }
 }
 pub(super) fn title(t: impl Into<String>) -> impl IntoElement {
@@ -63,7 +47,7 @@ pub(super) fn subtle(t: impl Into<String>) -> impl IntoElement {
     text(t.into()).text_color(rgb(muted())).text_size(px(13.))
 }
 fn warning(t: impl Into<String>) -> impl IntoElement {
-    text(t.into()).text_color(rgb(latency(0)))
+    text(t.into()).text_color(rgb(danger_color()))
 }
 fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
     let missing = session::status().yaml.is_empty();
@@ -72,6 +56,11 @@ fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
             .flex_row()
             .gap_3()
             .items_center()
+            .child(icon_badge(
+                if missing { Page::Files } else { Page::Home },
+                accent(),
+                ICON_BADGE_SIZE,
+            ))
             .child(view().flex_1().child(subtle(msg)))
             .child(action(
                 if missing {
@@ -102,61 +91,6 @@ fn bytes(n: u64) -> String {
 }
 mod groups;
 pub(super) use groups::proxies;
-fn settings_card(body: impl IntoElement) -> impl IntoElement {
-    view()
-        .bg(rgb(tone(0x282a36, 0xffffff)))
-        .rounded(px(10.))
-        .p_4()
-        .child(body)
-}
-fn settings_row(enabled: bool) -> nsh_base::ButtonElement {
-    let hover = tone(0x353845, 0xeff3f9);
-    button()
-        .flex_row()
-        .items_center()
-        .h(px(42.))
-        .mx(px(-10.))
-        .px(px(10.))
-        .rounded(px(8.))
-        .disabled(!enabled)
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .hover(move |s| s.bg(rgb(hover)))
-                .active(|s| s.opacity(0.8))
-        })
-        .when(!enabled, |b| b.opacity(0.6))
-}
-fn setting_switch(
-    label: &'static str,
-    active: bool,
-    enabled: bool,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    settings_row(enabled)
-        .on_press(press)
-        .child(text(label))
-        .child(view().flex_1())
-        .child(
-            view()
-                .w(px(40.))
-                .p(px(3.))
-                .flex_row()
-                .rounded(px(12.))
-                .bg(rgb(if active {
-                    0x1684ed
-                } else {
-                    tone(0x50525c, 0xb6bbc5)
-                }))
-                .when(active, |v| v.justify_end())
-                .child(
-                    view()
-                        .w(px(18.))
-                        .h(px(18.))
-                        .rounded(px(9.))
-                        .bg(rgb(0xffffff)),
-                ),
-        )
-}
 
 pub(super) fn settings(i: Inputs) -> impl IntoElement {
     dynamic(move || settings_content(i))
@@ -168,7 +102,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     let query = i.settings_query.get().trim().to_ascii_lowercase();
     let show = |words: &str| words.contains(&query);
     let sys = show("系统设置 系统代理 tun 模式 虚拟网卡 启动时开启系统代理");
-    let net = show("本地代理 混合端口 端口占用时顺延 跟随配置 监听");
+    let net = show("本地代理 端口设置 端口占用时顺延 跟随配置 监听");
     let basic = show("基础设置 界面 主题模式 浅色 深色 跟随系统 启动页面");
     let paths = show("目录 数据目录 订阅目录 程序目录");
     let updates = show("版本与更新 自动检查更新 内核 concord clash lite 下载");
@@ -203,7 +137,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         .mixed_port
         .map(|p| p.to_string())
         .unwrap_or_default();
-    let network = settings_card(
+    let network = card(
         view()
             .gap_3()
             .child(title("本地代理"))
@@ -213,9 +147,9 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                     .gap_2()
                     .items_center()
                     .flex_wrap()
-                    .child(text("混合端口"))
+                    .child(text("端口设置"))
                     .child(view().flex_1())
-                    .child(view().w(px(115.)).flex_row().child(field(port, "跟随配置"))),
+                    .child(view().w(px(120.)).flex_row().child(field(port, "跟随配置"))),
             )
             .child(dynamic(move || {
                 view().gap_2().when(port.get() != saved, |v| {
@@ -231,7 +165,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                                     i.port_error.set(false);
                                 }
                             }))
-                            .child(action("保存端口", true, move || {
+                            .child(primary_action("保存端口", true, move || {
                                 let raw = port.get_untracked();
                                 let raw = raw.trim();
                                 let parsed = (raw.len() <= 5
@@ -268,7 +202,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 },
             )),
     );
-    let appearance = settings_card(
+    let appearance = card(
         view()
             .gap_3()
             .child(title("基础设置"))
@@ -280,45 +214,47 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                     .child(text("启动页面"))
                     .child(view().flex_1())
                     .child(
-                        nsh_base::select()
-                            .items(
-                                PAGES
-                                    .iter()
-                                    .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
-                                    .collect::<Vec<_>>(),
-                            )
-                            .value(Some(SharedString::from(
-                                PAGES.iter().find(|(id, _)| *id == s.prefs.page).unwrap().1,
-                            )))
-                            .on_change(|value: &Option<SharedString>| {
-                                if let Some((id, _)) = PAGES
-                                    .iter()
-                                    .find(|(_, name)| value.as_deref() == Some(*name))
-                                {
-                                    session::send(Message::Set(Change::Open(*id)));
-                                }
-                            })
-                            .w(px(126.)),
+                        dropdown(move || {
+                            PAGES
+                                .iter()
+                                .find(|(id, _)| *id == s.prefs.page)
+                                .unwrap()
+                                .1
+                                .to_owned()
+                        })
+                        .items(
+                            PAGES
+                                .iter()
+                                .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
+                                .collect::<Vec<_>>(),
+                        )
+                        .value(Some(SharedString::from(
+                            PAGES.iter().find(|(id, _)| *id == s.prefs.page).unwrap().1,
+                        )))
+                        .on_change(|value: &Option<SharedString>| {
+                            if let Some((id, _)) = PAGES
+                                .iter()
+                                .find(|(_, name)| value.as_deref() == Some(*name))
+                            {
+                                session::send(Message::Set(Change::Open(*id)));
+                            }
+                        })
+                        .w(px(126.)),
                     ),
             )
             .child(
                 view()
                     .flex_row()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .flex_wrap()
                     .child(text("主题模式"))
                     .child(view().flex_1())
-                    .child(
-                        view()
-                            .flex_row()
-                            .p(px(3.))
-                            .rounded(px(10.))
-                            .bg(rgb(tone(0x1c1e27, 0xeef1f6)))
-                            .child(theme_button("浅色", Some(false), s.prefs.dark))
-                            .child(theme_button("深色", Some(true), s.prefs.dark))
-                            .child(theme_button("系统", None, s.prefs.dark)),
-                    ),
+                    .child(segmented_bar(vec![
+                        theme_button("浅色", Some(false), s.prefs.dark).into_element(),
+                        theme_button("深色", Some(true), s.prefs.dark).into_element(),
+                        theme_button("系统", None, s.prefs.dark).into_element(),
+                    ])),
             ),
     );
     let mut folders = view().gap_1().child(title("目录"));
@@ -327,43 +263,40 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         ("订阅目录", "profiles"),
         ("程序目录", "bin"),
     ] {
-        folders = folders.child(
-            settings_row(true)
-                .on_press(move || reveal(key))
-                .child(text(label))
-                .child(view().flex_1())
-                .child(text("›").text_size(px(21.)).text_color(rgb(muted()))),
-        );
+        folders = folders.child(setting_nav(label, move || reveal(key)));
     }
     let wide = i.layout.get() >= 800;
-    let column = || view().gap_3().when(wide, |v| v.flex_1());
+    let column = || view().gap_4().when(wide, |v| v.flex_1());
     let left = column()
-        .when(sys, |v| v.child(settings_card(system)))
+        .when(sys, |v| v.child(card(system)))
         .when(net, |v| v.child(network));
     let right = column()
         .when(basic, |v| v.child(appearance))
-        .when(paths, |v| v.child(settings_card(folders)))
-        .when(updates, |v| v.child(settings_card(update_controls())));
+        .when(paths, |v| v.child(card(folders)))
+        .when(updates, |v| v.child(card(update_controls(false))));
     view()
-        .gap_3()
+        .gap_4()
         .when(wide, |v| v.flex_row().items_start())
         .when(sys || net, |v| v.child(left))
         .when(basic || paths || updates, |v| v.child(right))
         .when(!(sys || net || basic || paths || updates), |v| {
-            v.child(subtle("没有匹配的设置"))
+            v.child(card(subtle("没有匹配的设置")))
         })
 }
-fn update_controls() -> impl IntoElement {
+fn update_controls(dialog: bool) -> impl IntoElement {
     use crate::updater::{Action as Update, State};
     let s = session::status();
     let mut update = view()
         .gap_3()
-        .child(title("版本与更新"))
-        .child(subtle(format!(
-            "Clash Lite {}    ·    Concord {}",
-            env!("CARGO_PKG_VERSION"),
-            s.version
-        )))
+        .child(section_header(
+            "版本与更新",
+            Some(format!(
+                "Clash Lite {}  ·  Concord {}",
+                env!("CARGO_PKG_VERSION"),
+                s.version
+            )),
+            None,
+        ))
         .child(setting_switch(
             "自动检查更新",
             s.prefs.auto_update_check,
@@ -378,20 +311,41 @@ fn update_controls() -> impl IntoElement {
             matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
             |v| v.child(subtle(update_label(&s.update))),
         );
+    let package = match s.update.as_ref() {
+        State::Available(pkg) | State::Ready(pkg) | State::Downloading { package: pkg, .. } => {
+            Some(pkg)
+        }
+        _ => None,
+    };
+    if dialog
+        && let Some(pkg) = package
+        && !pkg.notes.trim().is_empty()
+    {
+        update = update.child(text(numbered_notes(&pkg.notes)));
+    }
     update = match s.update.as_ref() {
-        State::Available(pkg) => update.child(text(numbered_notes(&pkg.notes))).child(action(
-            "下载更新",
-            true,
-            || session::send(Message::Update(Update::Download)),
-        )),
+        State::Available(_) => update.child(primary_action("下载更新", true, || {
+            session::send(Message::Update(Update::Download))
+        })),
         State::Downloading {
             received,
             speed,
             package,
-            ..
+            retries,
+            port,
         } => {
+            let route = port.map_or_else(
+                || "默认网络".to_owned(),
+                |p| format!("Clash Lite · 127.0.0.1:{p}"),
+            );
+            let route = if *retries > 0 {
+                format!("{route} · 已重连 {retries} 次")
+            } else {
+                route
+            };
             let percent = (*received as f32 / package.size.max(1) as f32).clamp(0., 1.);
             update
+                .child(subtle(format!("v{} · {route}", package.version)))
                 .child(
                     view().h(px(6.)).rounded(px(3.)).bg(rgb(edge())).child(
                         view()
@@ -408,16 +362,18 @@ fn update_controls() -> impl IntoElement {
                     bytes(package.size),
                     bytes(speed.unwrap_or_default())
                 )))
-                .child(action("取消下载", true, || {
+                .child(danger_action("取消下载", true, || {
                     session::send(Message::Update(Update::Cancel))
                 }))
         }
         State::Ready(_pkg) => {
             #[cfg(windows)]
             if _pkg.installer {
-                update = update.child(action("安装新版", true, || {
-                    session::send(Message::Update(Update::Install))
-                }));
+                update = update
+                    .child(subtle("安装时将退出 Clash Lite，代理会暂时中断。"))
+                    .child(primary_action("安装新版", true, || {
+                        session::send(Message::Update(Update::Install))
+                    }));
             }
             update.child(action("打开下载目录", true, || {
                 session::send(Message::Update(Update::Open))
@@ -434,6 +390,7 @@ fn update_controls() -> impl IntoElement {
             };
             let status = match state {
                 State::Idle | State::Checking => "软件更新",
+                State::Empty => "暂无正式发布版本",
                 State::Verifying(_) => "安装包校验",
                 State::Missing(_) | State::Failed(_) => "检查或更新失败",
                 _ => "已是最新版本",
@@ -446,19 +403,33 @@ fn update_controls() -> impl IntoElement {
                         .h(px(42.))
                         .child(text(status))
                         .child(view().flex_1())
-                        .child(
-                            action(label, !busy, || {
-                                session::send(Message::Update(Update::Check))
-                            })
-                            .w(px(104.))
-                            .h(px(34.))
-                            .rounded(px(10.)),
-                        ),
+                        .child(compact(label, !busy, || {
+                            session::send(Message::Update(Update::Check))
+                        })),
                 )
                 .when(failed, |v| v.child(warning(update_label(state))))
         }
     };
 
+    if !dialog && package.is_some() {
+        update = update.child(
+            view()
+                .flex_row()
+                .gap_2()
+                .flex_wrap()
+                .child(action("更新内容", true, || {
+                    session::send(Message::Update(Update::Details))
+                }))
+                .when(
+                    !matches!(s.update.as_ref(), State::Downloading { .. }),
+                    |v| {
+                        v.child(action("检查更新", true, || {
+                            session::send(Message::Update(Update::Check))
+                        }))
+                    },
+                ),
+        );
+    }
     update
 }
 fn numbered_notes(notes: &str) -> String {
@@ -486,33 +457,19 @@ fn numbered_notes(notes: &str) -> String {
         .join("\n\n")
 }
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    nsh_core::element::modal()
-        .on_close(close)
-        .close_on_escape(true)
-        .child(
-            view()
-                .flex_1()
-                .p_5()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000070))
-                .child(
-                    view()
-                        .w_full()
-                        .max_w(px(580.))
-                        .max_h(relative(0.92))
-                        .bg(rgb(surface()))
-                        .text_color(rgb(ink()))
-                        .rounded(px(22.))
-                        .p_5()
-                        .gap_3()
-                        .child(scroll().child(content))
-                        .child(action("关闭", true, close)),
-                ),
-        )
+    modal_shell(
+        580.,
+        None,
+        true,
+        close,
+        view()
+            .gap_3()
+            .child(scroll().child(content))
+            .child(action("关闭", true, close)),
+    )
 }
 pub(super) fn update_dialog() -> impl IntoElement {
-    popup(update_controls(), || {
+    popup(update_controls(true), || {
         session::send(Message::Update(crate::updater::Action::Dismiss))
     })
 }

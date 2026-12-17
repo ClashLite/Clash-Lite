@@ -22,6 +22,8 @@ pub struct Preferences {
     pub mixed_port: Option<NonZeroU16>,
     pub fallback: bool,
     pub startup_proxy: bool,
+    pub startup_tun: bool,
+    pub startup_running: bool,
     pub auto_update_check: bool,
 }
 
@@ -33,6 +35,8 @@ impl Default for Preferences {
             mixed_port: None,
             fallback: true,
             startup_proxy: cfg!(windows),
+            startup_tun: false,
+            startup_running: true,
             auto_update_check: true,
         }
     }

@@ -25,24 +25,17 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     let running = s.phase == "running";
     let mut data = session::groups().unwrap_or_default();
     let mode = if running { &s.mode } else { &data.mode };
-    let mut modes = view()
-        .flex_row()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(15.))
-        .bg(rgb(control()))
-        .items_center();
-    for (label, m) in [("规则", "rule"), ("全局", "global"), ("直连", "direct")] {
-        modes = modes.child(
-            action(label, running, move || {
-                session::send(Message::Proxy(Request::Mode(m.into())))
+    let modes = segmented_bar(
+        [("规则", "rule"), ("全局", "global"), ("直连", "direct")]
+            .into_iter()
+            .map(|(label, m)| {
+                segment_button(label, mode == m, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m.into())))
+                })
+                .into_element()
             })
-            .px_3()
-            .h(px(30.))
-            .rounded(px(12.))
-            .when(mode == m, selected_button),
-        );
-    }
+            .collect(),
+    );
     let f = i.proxy;
 
     let tools = view()
@@ -54,25 +47,19 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .child(f.search("搜索代理组或节点"))
         .child(dynamic(move || {
             view().when(!f.query.get().is_empty(), |v| {
-                v.child(
-                    action("清空", true, move || f.query.set(String::new()))
-                        .px_2()
-                        .h(px(36.)),
-                )
+                v.child(compact("清空", true, move || f.query.set(String::new())))
             })
         }))
-        .child(
-            action("测试延迟", running && !s.bandwidth.running, || {
-                session::send(Message::Proxy(Request::Delay("GLOBAL".into())))
-            })
-            .h(px(36.))
-            .px_3(),
-        )
-        .child(
-            action("刷新", !s.yaml.is_empty(), || refresh(Page::Proxy))
-                .h(px(36.))
-                .px_3(),
-        );
+        .child(task_action(
+            "测试延迟",
+            running && !s.bandwidth.running && s.delay_group.is_none(),
+            s.delay_group.as_deref() == Some("GLOBAL"),
+            false,
+            || session::send(Message::Proxy(Request::Delay("GLOBAL".into()))),
+        ))
+        .child(compact("刷新", !s.yaml.is_empty(), || {
+            refresh(Page::Proxy)
+        }));
     let mut out = view().gap_3().child(tools);
     if s.yaml.is_empty() {
         return out.child(empty(page, "导入订阅后查看节点和代理组。"));
@@ -81,7 +68,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         out = out.child(warning(e));
     }
     if !running {
-        out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测延迟。"));
+        out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测试延迟。"));
     }
     data.groups
         .retain(|g| g.name != "GLOBAL" || mode == "global");
@@ -149,61 +136,52 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                                 toggle(i.flips, &name);
                                 f.query.set(String::new());
                             })
-                            .child(text(if open { "▾" } else { "▸" }).text_color(rgb(muted())))
+                            .child(chevron(open))
                             .child(
                                 text(g.name.clone())
                                     .number_of_lines(1)
                                     .max_w(px(144.))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_size(px(15.))
-                                    .tooltip(text(g.name.clone())),
+                                    .text_size(px(15.)),
                             )
-                            .child(
-                                view()
-                                    .rounded(px(7.))
-                                    .px_2()
-                                    .py(px(2.))
-                                    .bg(rgb(tone(0x34353c, 0xeef1f7)))
-                                    .child(subtle(members.len().to_string())),
-                            )
+                            .child(status_badge(members.len().to_string(), muted(), false))
                             .child(
                                 text(desc.clone())
                                     .flex_1()
                                     .text_color(rgb(muted()))
                                     .text_size(px(12.))
-                                    .number_of_lines(1)
-                                    .tooltip(text(desc)),
+                                    .number_of_lines(1),
                             ),
                     );
                     let can = running && !g.members.is_empty() && g.kind != "订阅";
                     if can {
                         let id = g.name.clone();
                         let fixed = g.fixed;
-                        head = head.child(
-                            action(
-                                if fixed { "恢复自动" } else { "测延迟" },
-                                !s.bandwidth.running,
-                                move || {
-                                    session::send(Message::Proxy(if fixed {
-                                        Request::Unpin(id.clone())
-                                    } else {
-                                        Request::Delay(id.clone())
-                                    }))
-                                },
-                            )
-                            .h(px(30.))
-                            .px_3()
-                            .rounded(px(12.))
-                            .text_size(px(12.)),
-                        );
+                        head = head.child(task_action(
+                            if fixed {
+                                "恢复自动"
+                            } else {
+                                "测试延迟"
+                            },
+                            !s.bandwidth.running && s.delay_group.is_none(),
+                            !fixed && s.delay_group.as_ref() == Some(&id),
+                            false,
+                            move || {
+                                session::send(Message::Proxy(if fixed {
+                                    Request::Unpin(id.clone())
+                                } else {
+                                    Request::Delay(id.clone())
+                                }))
+                            },
+                        ));
                     }
                     let mut tile = view()
                         .bg(rgb(surface()))
                         .border_1()
                         .border_color(rgb(edge()))
-                        .rounded(px(22.))
-                        .gap_2()
-                        .p_3()
+                        .rounded(px(CARD_RADIUS))
+                        .gap_3()
+                        .p_4()
                         .child(head);
                     if open {
                         let more = members.len() > cols * 10;
@@ -226,18 +204,15 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         }
                         if more {
                             let name = g.name.clone();
-                            tile = tile.child(
-                                action(
-                                    if expanded {
-                                        "收起更多"
-                                    } else {
-                                        "显示全部节点"
-                                    },
-                                    true,
-                                    move || toggle(i.more, &name),
-                                )
-                                .h(px(30.)),
-                            );
+                            tile = tile.child(compact(
+                                if expanded {
+                                    "收起更多"
+                                } else {
+                                    "显示全部节点"
+                                },
+                                true,
+                                move || toggle(i.more, &name),
+                            ));
                         }
                     }
                     list = list.child(tile);
@@ -324,19 +299,19 @@ fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement 
     view().flex_1().child(
         button()
             .flex_col()
-            .h(px(60.))
+            .h(px(62.))
             .justify_center()
-            .gap(px(3.))
-            .px(px(11.))
-            .rounded(px(15.))
+            .gap(px(4.))
+            .px(px(12.))
+            .rounded(px(14.))
             .border_1()
             .bg(rgb(if selected {
-                tone(0x28364f, 0xe6efff)
+                tone(0x263552, 0xe8efff)
             } else {
-                tone(0x28292f, 0xf9faff)
+                surface_alt()
             }))
             .border_color(rgb(if selected {
-                tone(0x28364f, 0xe6efff)
+                tone(0x3a5485, 0xc0d2fa)
             } else {
                 edge()
             }))
@@ -347,8 +322,7 @@ fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement 
                 session::send(Message::Proxy(Request::Select(group.clone(), id.clone())))
             })
             .child(top)
-            .child(bottom)
-            .tooltip(text(n.to_string())),
+            .child(bottom),
     )
 }
 
