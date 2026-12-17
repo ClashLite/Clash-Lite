@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ershisiqiaomingyue/Clash-Lite/releases/tag/v0.2.5"><strong>Download v0.2.5</strong></a>
+  <a href="https://github.com/ershisiqiaomingyue/Clash-Lite/releases/tag/v0.2.6"><strong>Download v0.2.6</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">Guide</a>
   &nbsp;·&nbsp;
