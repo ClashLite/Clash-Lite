@@ -68,7 +68,7 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 ## 下载与更新
 
-从 [GitHub Releases](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/latest) 下载 Windows x64 安装程序（EXE）、macOS Apple Silicon 磁盘映像（DMG）/ 安装器（PKG）或 Linux x64 安装包（DEB / RPM）。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
+从 [GitHub Releases](https://github.com/ClashLite/Clash-Lite/releases/latest) 下载 Windows x64 安装程序（EXE）、macOS Apple Silicon 磁盘映像（DMG）/ 安装器（PKG）或 Linux x64 安装包（DEB / RPM）。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
 
 使用便携版时，将 ZIP 或 Linux TAR.GZ 完整解压到新目录。Windows x64 启动 `clashlite.exe`，macOS Apple Silicon 打开 `Clash Lite.app`，Linux x64 运行 `./clashlite`（TAR.GZ 附带 `install-desktop.sh` / `uninstall-desktop.sh` 可选注册用户级桌面菜单图标）。macOS 仅做临时签名，未经 Apple 公证。Linux 使用 Ubuntu 24.04 构建。Windows 以外的平台暂未实测桌面交互。GitHub 自动提供的 Source code 仅含源码。
 

@@ -10,7 +10,7 @@ import zipfile
 
 from package import APP_VERSION, ARCH_NAME, GEO, OS_NAME, ROOT, SYSTEM, TARGET
 
-REPO_URL = "https://github.com/ershisiqiaomingyue/Clash-Lite"
+REPO_URL = "https://github.com/ClashLite/Clash-Lite"
 
 PLATFORM_FORMATS = {
     "windows": ("exe",),

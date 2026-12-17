@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ershisiqiaomingyue/Clash-Lite/releases/tag/v0.2.6"><strong>下载 v0.2.6</strong></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/tag/v0.2.6"><strong>下载 v0.2.6</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">使用手册</a>
   &nbsp;·&nbsp;
@@ -38,13 +38,13 @@
 
 ## 下载
 
-**[v0.2.6 · 更新说明](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/tag/v0.2.6)** · [SHA-256](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/SHA256SUMS.txt)
+**[v0.2.6 · 更新说明](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.2.6)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/SHA256SUMS.txt)
 
 | 平台 | 安装包 | 便携版 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [EXE](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64-setup.exe) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.dmg) · [PKG](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.pkg) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.zip) |
-| Linux x64 | [DEB](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.deb) · [RPM](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.rpm) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.zip) · [TAR.GZ](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.tar.gz) |
+| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64.zip) |
+| macOS Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.zip) |
+| Linux x64 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.tar.gz) |
 
 安装包内含 Concord 和地理规则数据。ZIP 请完整解压后再运行。Windows 安装包未签名，macOS 应用未经 Apple 公证。GitHub 自动附带的 Source code 资产是源码包。
 
@@ -120,10 +120,10 @@ Concord 是随包分发的独立程序，许可为 GPL-3.0-or-later，不受上�
 
 ## 星标历史
 
-<a href="https://www.star-history.com/#ershisiqiaomingyue/Clash-Lite&Date">
+<a href="https://www.star-history.com/#ClashLite/Clash-Lite&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date&theme=dark">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date">
-    <img alt="Clash Lite 星标历史" src="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ClashLite/Clash-Lite&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ClashLite/Clash-Lite&type=Date">
+    <img alt="Clash Lite 星标历史" src="https://api.star-history.com/chart?repos=ClashLite/Clash-Lite&type=Date">
   </picture>
 </a>

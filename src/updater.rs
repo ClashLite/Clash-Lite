@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const API: &str = "https://api.github.com/repos/ershisiqiaomingyue/Clash-Lite/releases/latest";
+const API: &str = "https://api.github.com/repos/ClashLite/Clash-Lite/releases/latest";
 const DISCARD: u8 = 1;
 const EXIT: u8 = 2;
 const INTERRUPTED: &str = "下载连接中断，请重试以继续下载。";

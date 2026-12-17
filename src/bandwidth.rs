@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-const ASSET: &str = "https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.1/ClashLite-0.2.1-windows-x64.zip";
+const ASSET: &str = "https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.1/ClashLite-0.2.1-windows-x64.zip";
 const SIZE: u64 = 4 * 1024 * 1024;
 const PROBE: &str = "LiteDownloadProbe";
 type Result<T> = std::result::Result<T, &'static str>;
