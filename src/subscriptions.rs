@@ -44,6 +44,10 @@ pub enum Operation {
         text: String,
     },
     Update(u64),
+    SetInterval {
+        id: u64,
+        interval: Option<u64>,
+    },
     Select(u64),
     Remove(u64),
     Edit {
@@ -61,6 +65,8 @@ pub struct Catalog {
 struct Profile {
     #[serde(default)]
     routes: Routes,
+    #[serde(default)]
+    interval: Option<u64>,
     id: u64,
     name: String,
     source: Source,
@@ -72,6 +78,8 @@ struct Profile {
 pub struct Card {
     #[serde(default)]
     pub routes: Routes,
+    #[serde(default)]
+    pub interval: Option<u64>,
     pub id: u64,
     pub name: String,
     pub origin: String,
@@ -230,6 +238,7 @@ impl Catalog {
             let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
             self.items.push(Profile {
                 routes: Routes::default(),
+                interval: None,
                 id: 1,
                 name: source.label(),
                 source,
@@ -245,6 +254,7 @@ impl Catalog {
             .iter()
             .map(|p| Card {
                 routes: p.routes.clone(),
+                interval: p.interval,
                 id: p.id,
                 name: p.name.clone(),
                 origin: p.source.label(),
@@ -271,6 +281,31 @@ impl Catalog {
             .find(|p| Some(p.id) == self.active)
             .map(|p| p.path.clone())
             .unwrap_or_default()
+    }
+    pub fn due(&self, now_secs: u64) -> Vec<u64> {
+        self.items
+            .iter()
+            .filter_map(|p| {
+                if !matches!(p.source, Source::Remote(_)) {
+                    return None;
+                }
+                let secs = p.interval.filter(|&m| m > 0)?.saturating_mul(60);
+                (now_secs.saturating_sub(p.updated) >= secs).then_some(p.id)
+            })
+            .collect()
+    }
+    pub fn next_due_in(&self, now_secs: u64) -> Option<std::time::Duration> {
+        self.items
+            .iter()
+            .filter_map(|p| {
+                if !matches!(p.source, Source::Remote(_)) {
+                    return None;
+                }
+                let secs = p.interval.filter(|&m| m > 0)?.saturating_mul(60);
+                let elapsed = now_secs.saturating_sub(p.updated);
+                Some(std::time::Duration::from_secs(secs.saturating_sub(elapsed)))
+            })
+            .min()
     }
     fn index(&self, id: u64) -> Result<usize> {
         self.items
@@ -361,6 +396,20 @@ impl Catalog {
                 let raw = read_snapshot(&p.path)?;
                 crate::service::verify_core(exe)?;
                 crate::core::inspect(exe, dir, &raw, &p.routes, prefs)?;
+                return Ok(self);
+            }
+            SetInterval { id, interval } => {
+                let i = self.index(id)?;
+                let p = &mut self.items[i];
+                if !matches!(p.source, Source::Remote(_)) {
+                    return Err("仅远程订阅支持自动更新。");
+                }
+                let normalized = match interval {
+                    None | Some(0) => None,
+                    Some(m) if m <= 43200 => Some(m),
+                    Some(_) => return Err("自动更新间隔不能超过 30 天。"),
+                };
+                p.interval = normalized;
                 return Ok(self);
             }
             Remove(id) => {
@@ -458,8 +507,17 @@ impl Catalog {
         tmp.write_all(raw.as_bytes()).map_err(|_| IO)?;
         let key = id.unwrap_or_else(|| self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1);
         let (_, path) = tmp.keep().map_err(|_| IO)?;
+        let previous_interval = id
+            .and_then(|key| self.index(key).ok())
+            .and_then(|i| self.items[i].interval);
+        let interval = if matches!(source, Source::Remote(_)) {
+            previous_interval
+        } else {
+            None
+        };
         let p = Profile {
             routes,
+            interval,
             id: key,
             name: name.unwrap_or_else(|| source.label()),
             source,
@@ -506,6 +564,65 @@ mod tests {
         assert_eq!(catalog.cards().len(), 1);
         assert_eq!(catalog.current(), path);
         assert!(catalog.cards()[0].active);
+    }
+    #[test]
+    fn set_interval_and_due_scheduling() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("concord");
+        let prefs = crate::preferences::Preferences::default();
+        let mut catalog: Catalog = serde_json::from_str(
+            r#"{"items":[
+                {"id":1,"name":"remote","source":{"Remote":"https://example.com/a.yaml"},"path":"a.yaml","updated":1000,"nodes":3},
+                {"id":2,"name":"local","source":{"Local":"C:/b.yaml"},"path":"b.yaml","updated":1000,"nodes":2}
+            ],"active":1}"#,
+        )
+        .unwrap();
+        assert!(catalog.due(5000).is_empty());
+        assert_eq!(catalog.next_due_in(5000), None);
+        assert!(
+            catalog
+                .clone()
+                .apply(
+                    Operation::SetInterval {
+                        id: 2,
+                        interval: Some(60)
+                    },
+                    dir.path(),
+                    &exe,
+                    prefs
+                )
+                .is_err()
+        );
+        catalog = catalog
+            .apply(
+                Operation::SetInterval {
+                    id: 1,
+                    interval: Some(60),
+                },
+                dir.path(),
+                &exe,
+                prefs,
+            )
+            .unwrap();
+        assert_eq!(catalog.cards()[0].interval, Some(60));
+        assert!(catalog.due(1000 + 3599).is_empty());
+        assert_eq!(
+            catalog.next_due_in(1000 + 3500),
+            Some(std::time::Duration::from_secs(100))
+        );
+        assert_eq!(catalog.due(1000 + 3600), vec![1]);
+        catalog = catalog
+            .apply(
+                Operation::SetInterval {
+                    id: 1,
+                    interval: None,
+                },
+                dir.path(),
+                &exe,
+                prefs,
+            )
+            .unwrap();
+        assert!(catalog.due(1000 + 9999).is_empty());
     }
     #[test]
     fn source_identity_and_privacy() {

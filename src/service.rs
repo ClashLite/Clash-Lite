@@ -162,6 +162,9 @@ pub(crate) fn serve(
         view.network_error = session.recover_startup().err().map(String::from);
         view.recovery = session.pending();
         let mut pending: Option<mpsc::Receiver<Result<Catalog, &'static str>>> = None;
+        let mut auto_updating: Option<u64> = None;
+        let mut auto_retry: std::collections::BTreeMap<u64, std::time::Instant> =
+            Default::default();
         let mut geo_pending: Option<mpsc::Receiver<Result<u64, String>>> = None;
         let mut geo_state = crate::geodata::inspect(&dir);
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
@@ -220,6 +223,48 @@ pub(crate) fn serve(
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("地理规则更新任务中断。".into())),
                 _ => None,
             });
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let now_inst = std::time::Instant::now();
+            auto_retry.retain(|_, until| *until > now_inst);
+            if completed.is_none()
+                && pending.is_none()
+                && files.exe.is_file()
+                && let Some(due_id) = files
+                    .profiles
+                    .due(now_secs)
+                    .into_iter()
+                    .find(|id| !auto_retry.contains_key(id))
+            {
+                let catalog = files.profiles.clone();
+                let exe = files.exe.clone();
+                let folder = dir.clone();
+                let prefs = files.prefs;
+                let (send, receive) = mpsc::channel();
+                pending = Some(receive);
+                auto_updating = Some(due_id);
+                std::thread::spawn(move || {
+                    let _ = send.send(catalog.apply(Operation::Update(due_id), &folder, &exe, prefs));
+                });
+                publish(&view, true, &updater, &geo_state);
+            }
+            let sub_wait = if pending.is_some() {
+                Some(Duration::from_millis(100))
+            } else {
+                files.profiles.next_due_in(now_secs).map(|d| {
+                    if d.is_zero() {
+                        auto_retry
+                            .values()
+                            .map(|until| until.saturating_duration_since(now_inst))
+                            .min()
+                            .unwrap_or(Duration::from_secs(60))
+                    } else {
+                        d
+                    }
+                })
+            };
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
@@ -266,11 +311,14 @@ pub(crate) fn serve(
                         continue;
                     }
                 }
-            } else if let Some(wait) = pending
-                .as_ref()
-                .map(|_| Duration::from_millis(100))
-                .or_else(|| geo_pending.as_ref().map(|_| Duration::from_millis(100)))
-                .or_else(|| updater.wait())
+            } else if let Some(wait) = [
+                sub_wait,
+                geo_pending.as_ref().map(|_| Duration::from_millis(100)),
+                updater.wait(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
             {
                 match rx.recv_timeout(wait) {
                     Ok(m) => m,
@@ -441,10 +489,16 @@ pub(crate) fn serve(
                         let _ = send.send(catalog.apply(op, &folder, &exe, prefs));
                     });
                 }
-                Message::Prepared(Err(e)) => view.library.result = Some(Err(e.into())),
+                Message::Prepared(Err(e)) => {
+                    if let Some(id) = auto_updating.take() {
+                        auto_retry.insert(id, std::time::Instant::now() + Duration::from_secs(300));
+                    }
+                    view.library.result = Some(Err(e.into()))
+                }
                 Message::Prepared(Ok(_)) | Message::Set(_) => {
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
+                    let was_auto = subscription.then(|| auto_updating.take()).flatten();
                     match msg {
                         Message::Prepared(Ok(profiles)) => {
                             next.yaml = profiles.current();
@@ -558,10 +612,15 @@ pub(crate) fn serve(
                         view.save_failed = true;
                     }
                     if subscription {
+                        if saved && let Some(id) = was_auto {
+                            auto_retry.remove(&id);
+                        }
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);
                             Ok(if routing {
                                 "应用分流已保存"
+                            } else if was_auto.is_some() {
+                                "订阅已自动更新"
                             } else {
                                 "订阅已保存"
                             }

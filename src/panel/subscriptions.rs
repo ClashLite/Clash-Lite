@@ -44,6 +44,14 @@ impl Editor {
 fn submit(op: Operation) {
     send(Message::Subscription(op))
 }
+fn interval_label(mins: Option<u64>) -> String {
+    match mins {
+        None | Some(0) => "关闭".into(),
+        Some(m) if m % 1440 == 0 => format!("每 {} 天", m / 1440),
+        Some(m) if m % 60 == 0 => format!("每 {} 小时", m / 60),
+        Some(m) => format!("每 {m} 分钟"),
+    }
+}
 fn age(time: u64) -> String {
     if time == 0 {
         return "尚未更新".into();
@@ -275,6 +283,47 @@ impl Dashboard {
                 .child(row().child(self.input(Field::Name, t, cx)))
                 .when(c.remote, |v| {
                     v.child(row().child(self.input(Field::Replacement, t, cx)))
+                        .child(
+                            col()
+                                .gap_1()
+                                .child(t.small().child("自动更新周期"))
+                                .child(row().gap_1().flex_wrap().children(
+                                    [
+                                        (None, "关闭"),
+                                        (Some(60), "1h"),
+                                        (Some(360), "6h"),
+                                        (Some(720), "12h"),
+                                        (Some(1440), "24h"),
+                                        (Some(10080), "7d"),
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, (val, label))| {
+                                        let active = c.interval == val;
+                                        t.control()
+                                            .id(("interval", i))
+                                            .h(px(28.))
+                                            .px_2()
+                                            .text_size(px(12.))
+                                            .rounded(px(10.))
+                                            .child(label)
+                                            .when(active, |x| {
+                                                x.border_color(rgb(t.blue)).text_color(rgb(t.blue))
+                                            })
+                                            .when(!enabled, |x| x.opacity(0.45))
+                                            .when(enabled, |x| {
+                                                x.cursor_pointer()
+                                                    .hover(move |b| b.border_color(rgb(t.blue)))
+                                                    .on_click(move |_, _, _| {
+                                                        submit(Operation::SetInterval {
+                                                            id,
+                                                            interval: val,
+                                                        })
+                                                    })
+                                            })
+                                    }),
+                                )),
+                        )
                 })
                 .when(!c.remote, |v| {
                     v.child(button(t, "更换本地文件", enabled).justify_center().when(
@@ -335,7 +384,11 @@ impl Dashboard {
                                 .map_or_else(|| "YAML".into(), |n| format!("{n} 个节点")),
                         ),
                     )
-                    .child(t.small().child(age(c.updated))),
+                    .child(t.small().child(if c.remote && c.interval.is_some() {
+                        format!("{}  ·  {}自动更新", age(c.updated), interval_label(c.interval))
+                    } else {
+                        age(c.updated)
+                    })),
             )
             .child(t.line());
         card.child(
