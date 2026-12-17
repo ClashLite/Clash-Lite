@@ -52,6 +52,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install icon tooling for packaging tests
+        run: python -m pip install Pillow
       - name: Run packaging unit tests
         run: python3 -m unittest scripts/test_packaging.py -v
       - name: Compute release plan & verify metadata
@@ -131,6 +133,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install Linux icon tooling
+        if: matrix.platform == 'linux'
+        run: python -m pip install Pillow
       - name: Install Linux build & packaging dependencies
         if: matrix.platform == 'linux'
         run: |

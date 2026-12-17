@@ -21,9 +21,8 @@ impl TrayColor {
     }
 
     fn pixels(self) -> Vec<u8> {
-        let mut pixels = image::load_from_memory(include_bytes!("../../assets/icon.png"))
+        let mut pixels = image::load_from_memory(include_bytes!("../../assets/tray.png"))
             .expect("bundled tray icon")
-            .resize_exact(64, 64, image::imageops::FilterType::Triangle)
             .into_rgba8()
             .into_raw();
         // Tint only active modes so the original mark remains unchanged.
