@@ -17,6 +17,8 @@
   &nbsp;·&nbsp;
   <a href="docs/ARCHITECTURE.md">架构</a>
   &nbsp;·&nbsp;
+  <a href="#qq-交流群">QQ 交流群</a>
+  &nbsp;·&nbsp;
   <a href="LICENSE">非商业许可</a>
 </p>
 
@@ -102,6 +104,13 @@ cargo test --locked
 ```
 
 `cargo dev` 监听源码。只改面板时通常重开窗口，托盘和内核保留；改后台会重启开发实例并停掉开发内核。开发数据目录与日常安装分开。ZIP 写到 `target/`。提交前的格式、测试和 Clippy 见[贡献指南](CONTRIBUTING.md)。
+
+## QQ 交流群
+
+<p align="center">用 QQ 扫描下方二维码，或搜索群号 <strong>1138123994</strong> 加入 Clash Lite 交流群。</p>
+<p align="center">
+  <a href="docs/qq-group.jpg"><img src="docs/qq-group.jpg" width="280" alt="Clash Lite QQ 交流群二维码"></a>
+</p>
 
 ## 许可
 
