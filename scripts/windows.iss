@@ -59,7 +59,7 @@ function IsClashLiteRunning: Boolean;
 var
   H: THandle;
 begin
-  H := OpenEventW(SYNCHRONIZE, False, 'Local\app.clashlite.desktop.gpui');
+  H := OpenEventW(SYNCHRONIZE, False, 'Local\app.clashlite.desktop');
   Result := H <> 0;
   if Result then
     CloseHandle(H);

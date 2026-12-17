@@ -341,10 +341,10 @@ def render_deb_control(version, deb_arch, installed_kib):
         f"Installed-Size: {installed_kib}\n"
         f"Maintainer: Clash Lite contributors <noreply@users.noreply.github.com>\n"
         f"Homepage: {REPO_URL}\n"
-        f"Depends: libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libvulkan1, libxdo3, libxkbcommon-x11-0\n"
+        f"Depends: libgtk-4-1\n"
         f"Description: Lightweight desktop proxy client with bundled Concord\n"
-        f" Clash Lite manages the tray and network state in Rust while rendering the\n"
-        f" native desktop panel on demand with GPUI, freeing UI memory when closed.\n"
+        f" Clash Lite draws its window and tray with NSH. Closing the window hides\n"
+        f" the interface. The tray and Concord keep forwarding until you quit.\n"
     )
 
 
@@ -392,15 +392,11 @@ License:        PolyForm-Noncommercial-1.0.0
 URL:            {REPO_URL}
 BuildArch:      {rpm_arch}
 AutoReqProv:    no
-Requires:       gtk3
-Requires:       vulkan-loader
-Requires:       libxkbcommon-x11
-Recommends:     libayatana-appindicator-gtk3
-Recommends:     libxdo
+Requires:       gtk4
 
 %description
 Clash Lite is a lightweight desktop proxy client with bundled Concord.
-Closing the GPUI panel releases UI memory while the tray and proxy core keep running.
+Closing the window hides the interface. The tray and Concord keep forwarding until you quit.
 
 %install
 rm -rf %{{buildroot}}

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md)
 
-Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust 管理托盘和网络，[GPUI](https://gpui.rs/) 渲染原生面板，随包提供的 [Concord v0.1.0+3](https://github.com/concord-net/concord/releases/tag/v0.1.0%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
+Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.0+3](https://github.com/concord-net/concord/releases/tag/v0.1.0%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
 
 [构建与启动](#构建与启动) · [架构与 UI 实现](ARCHITECTURE.md) · [贡献指南](../CONTRIBUTING.md) · [非商业许可](../LICENSE)
 
@@ -12,7 +12,7 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 使用 Rust 和 Python 3.9+，按[构建说明](#构建与启动)准备平台依赖，然后运行 `cargo dev`。首次启动需下载并校验内核和地理数据。Windows 有可用配置后默认尝试开启系统代理，已有代理正在使用时请先阅读 [Windows 网络接入](#windows-网络接入)。
 
-想改界面可以从 [Dashboard](../src/panel.rs) 和 [通用组件](../src/panel/style.rs) 开始。欢迎从自己的 Fork 向 `master` 提交 PR，详见[本地验证、截图和评审流程](../CONTRIBUTING.md)。
+想改界面可以从 [ui.rs](../src/ui.rs) 开始。欢迎从自己的 Fork 向 `master` 提交 PR，详见[本地验证、截图和评审流程](../CONTRIBUTING.md)。
 
 ## Windows 性能实测
 
@@ -90,17 +90,15 @@ Windows 优先下载同架构的 EXE 安装包。下载完成后可选「稍后�
 cargo dev
 ```
 
-保存 `src/panel.rs` 或 `src/panel/` 下的文件后，增量编译成功会重新打开当前面板，保留托盘及内核。关窗状态下下次打开即可看到修改。编译失败时旧界面继续运行，修复并保存后会重试。编译和重建窗口需要几秒，面板的临时交互状态会重置。
-
-其他 `src/` 文件、`assets/`、`build.rs`、`Cargo.toml` 和 `Cargo.lock` 变动会重启整个开发实例，并停止开发内核。开发版使用独立的 `app.clashlite.dev/core` 数据目录和单实例标识。用 Ctrl+C 或托盘「退出」结束开发模式。修改开发启动器本身后需重新运行命令。
+保存 `src/`、`assets/`、`build.rs`、`Cargo.toml` 或 `Cargo.lock` 后，编译成功会重启开发实例，并停止开发内核。编译失败时正在运行的实例继续工作，修复并保存后会重试。开发版使用独立的 `app.clashlite.dev/core` 数据目录和单实例标识。用 Ctrl+C 或托盘「退出」结束开发模式。修改开发启动器本身后需重新运行命令。
 
 ## 构建与启动
 
-使用 rustup 安装 Rust，项目通过 rust-toolchain.toml 指定 1.100.1。无需 Node.js 或 WebView2。安装依赖可参考 [GPUI 平台说明](https://gpui.rs/docs/installation/)。
+使用 rustup 安装 Rust，项目通过 rust-toolchain.toml 指定 1.100.1。无需 Node.js 或 WebView2。界面依赖 [NSH](https://nsh.dev/docs/installation) 的平台库。
 
 - Windows 需要 MSVC C++ Build Tools、Windows SDK 和可用的图形驱动。
-- macOS 需要完整 Xcode、Metal 编译工具和命令行工具。
-- Linux 需要 GTK 3、AppIndicator、X11 或 Wayland、图形驱动和文件选择门户。桌面环境需要支持状态通知图标，例如 GNOME 的 AppIndicator 扩展。Ubuntu 构建依赖见 [CI 配置](../.github/workflows/desktop.yml)。
+- macOS 需要完整 Xcode 和命令行工具。
+- Linux 需要 GTK 4.14、状态通知图标和文件选择门户。Ubuntu 构建依赖见 [CI 配置](../.github/workflows/desktop.yml)。
 
 ```sh
 python scripts/package.py
@@ -108,11 +106,11 @@ cargo run --locked --release -- --tray
 cargo run --locked --release
 ```
 
-打包命令输出到 target 目录，macOS 和 Linux 使用 python3。普通 cargo build 只构建客户端。Windows 请完整解压便携包，确保 clashlite.exe、concord.exe、GeoSite.dat 和 Country.mmdb 在同一目录。源码打包后也可直接运行 `target\release\clashlite.exe`。macOS 和 Linux 的构建输出为 `target/release/clashlite`。运行时可设置 `CLASHLITE_OPAQUE=1` 强制使用不透明背景。默认使用 Windows Mica、macOS 模糊或 Linux 不透明回退，配色默认随系统切换。
+打包命令输出到 target 目录，macOS 和 Linux 使用 python3。普通 cargo build 只构建客户端。Windows 请完整解压便携包，确保 clashlite.exe、concord.exe、GeoSite.dat 和 Country.mmdb 在同一目录。源码打包后也可直接运行 `target\release\clashlite.exe`。macOS 和 Linux 的构建输出为 `target/release/clashlite`。配色默认随系统切换。Linux 运行需要 GTK 4.14。
 
 1. 在「订阅」中选择本地文件或粘贴链接。需要 UTF-8 编码的 Clash YAML，最大 8 MiB。远程导入使用系统 curl，建议使用 HTTPS。启动时只运行客户端同目录、摘要匹配的内核，忽略旧版保存的内核路径。Unix 上内核需要执行权限。
 2. 有可用订阅时，程序启动或首次导入订阅后自动运行内核。手动停止后可在首页或托盘「更多」中重新启动。Windows 版可在首页选择接入方式。没有采样时速率显示为横线。
-3. 关闭窗口仅退出 GPUI 面板。重复普通启动或左键单击托盘可恢复面板。右键菜单提供仪表板、出站模式、订阅、代理、系统代理、TUN、轻量模式、打开目录、更多和退出。轻量模式会关闭面板，编辑订阅文件时请先保存或取消。服务启停及重启在「更多」中。切换或更新当前配置内容时会重启本应用的内核，连接会短暂中断。若启动失败会尝试恢复旧配置。`--tray` 跳过打开面板，仍执行启动策略。
+3. 关闭窗口只隐藏界面，托盘和内核继续运行。再次启动或单击托盘图标会打开窗口。托盘菜单可以切换出站模式、订阅、代理、系统代理、TUN，以及退出。切换或更新当前配置会重启本应用的内核，连接会短暂中断。若启动失败会尝试恢复旧配置。`--tray` 启动时不打开窗口，仍执行启动策略。
 
 ## Windows 网络接入
 
@@ -125,18 +123,17 @@ cargo run --locked --release
 
 ```mermaid
 flowchart LR
-    UI["GPUI 面板 · 按需启动"] <-->|"匿名管道 · JSON"| Host["Rust 宿主 · 托盘"]
-    Host <-->|"通道与事件"| Worker["后台服务线程"]
+    UI["NSH 窗口和托盘"] <-->|"进程内通道"| Worker["后台服务线程"]
     Worker -->|"配置与控制"| Core["Concord 子进程"]
     Worker -->|"代理设置与恢复"| OS["Windows"]
     Apps["应用流量"] -->|"本地端口或 TUN"| Core
     Core --> Dest["直连或代理节点"]
 ```
 
-应用流量直接经过 Concord。面板只接收显示所需的数据，关闭面板不会销毁后台服务。详见[进程生命周期、GPUI 布局和端口修改流程](ARCHITECTURE.md)。
+应用流量直接经过 Concord。窗口只接收显示所需的数据，关闭窗口不会销毁后台服务。详见[进程生命周期和端口修改流程](ARCHITECTURE.md)。
 
-- `src/main.rs` 通过 Tao 和 tray-icon 接收系统事件，按需启动同一可执行文件的面板进程。关闭后释放 GPU 上下文。父子进程用匿名管道传递命令和状态，启动内核后为托盘读取代理组，面板可按需请求组名、节点名、协议、延迟及选择状态等摘要，规则页还会接收订阅规则文本。编辑本地文件时面板读取源文件，保存时经管道将修改后的内容交给后台校验。控制密钥不发给面板。
-- `src/panel.rs` 实现 GPUI 窗口、明暗主题和系统文件选择器。面板打开时接收当前快照，之后按事件更新，无页面定时器。
+- `src/main.rs` 启动服务线程，并用 NSH 打开窗口和托盘。关闭窗口只隐藏界面。托盘和窗口把 `Message` 送进服务线程，服务线程把 `Status`、代理组和连接明细送回界面。控制密钥留在服务线程。
+- `src/ui.rs` 实现八个页面、文件选择和托盘菜单。状态变化时重绘。
 - `src/service.rs` 在后台线程串行执行操作。只有该线程拥有 Concord 子进程。`src/core.rs` 负责校验、回环流量读取、退出检测和超时处理。
 - `src/platform/` 使用 Windows 会话事件或 Unix 文件锁及本地域套接字实现单实例。Windows 额外使用 Job Object 处理异常退出。Unix 目前只保证正常退出时回收内核。图标来自 CrewPier-legacy。
 

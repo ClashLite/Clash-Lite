@@ -7,7 +7,7 @@
 
 <p align="center">
   轻量桌面代理客户端。<br>
-  关掉窗口，界面退出并释放内存；托盘里的转发继续工作。
+  关掉窗口，界面藏起；托盘里的转发继续工作。
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@
 
 ## 它如何保持轻
 
-面板、托盘和内核是分开的。你看界面时才启动 [GPUI](https://gpui.rs/) 窗口；关掉窗口后，这块渲染进程退出。Rust 托盘宿主继续管理订阅、恢复和 [Concord](https://github.com/concord-net/concord) 子进程，应用流量由 Concord 直接转发。
+窗口、托盘和内核在同一个进程里。界面用 [NSH](https://nsh.dev/) 绘制。关掉窗口只藏起界面，托盘里的转发继续工作。Rust 服务管理订阅、恢复和 [Concord](https://github.com/concord-net/concord) 子进程，应用流量由 Concord 直接转发。只有托盘里的「退出」会停掉内核。
 
 | 关窗之后 | 再次打开 | 配置放在哪 |
 | --- | --- | --- |

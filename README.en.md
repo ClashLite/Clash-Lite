@@ -7,7 +7,7 @@
 
 <p align="center">
   A lightweight desktop proxy client.<br>
-  Close the window and the UI process exits. The proxy in the tray keeps forwarding.
+  Close the window and the interface hides. The proxy in the tray keeps forwarding.
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@
 
 ## Why it stays light
 
-The panel, tray, and core are separate. A [GPUI](https://gpui.rs/) window starts only while you are looking at the UI. Closing it exits that renderer. A Rust tray host keeps managing subscriptions, recovery, and the [Concord](https://github.com/concord-net/concord) child process. Application traffic is forwarded by Concord directly.
+The window, tray, and core share one process. The interface is drawn with [NSH](https://nsh.dev/). Closing the window hides it, and forwarding continues from the tray. A Rust service manages subscriptions, recovery, and the [Concord](https://github.com/concord-net/concord) child process. Application traffic is forwarded by Concord directly. Quit from the tray stops the core.
 
 | After you close the window | When you open it again | Where config lives |
 | --- | --- | --- |

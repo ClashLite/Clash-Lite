@@ -7,14 +7,10 @@ repository = "https://github.com/ClashLite/Clash-Lite"
 
 [dependencies]
 semver = "1"
-resvg = { version = "0.51", default-features = false }
 url = "2"
-gpui = { version = "=0.3.0", default-features = false }
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit","wayland","x11"] }
-tao = "0.38"
-tray-icon = "0.28"
 dirs = "7"
-image = { version = "0.25", default-features = false }
+nsh-core = { path = "../nsh-main/crates/nsh-core" }
+nsh-base = { path = "../nsh-main/crates/nsh-base", default-features = false }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -24,13 +20,16 @@ getrandom = "0.4"
 sha2 = "0.11"
 percent-encoding = "2"
 
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.101", features = ["Win32_Graphics_Imaging","Win32_UI_WindowsAndMessaging","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_Shell"] }
-raw-window-handle = "0.6"
-windows-sys = { version = "0.101", features = ["Win32_Graphics_Dwm","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { path = "../nsh-main/crates/nsh-platform-linux", default-features = false }
 
-[build-dependencies]
-png = "0.18"
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { path = "../nsh-main/crates/nsh-platform-macos", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { path = "../nsh-main/crates/nsh-platform-windows", default-features = false }
+windows = { version = "0.101", features = ["Win32_Graphics_Imaging","Win32_UI_WindowsAndMessaging","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_Graphics_Dwm","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

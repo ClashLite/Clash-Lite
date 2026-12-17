@@ -144,7 +144,7 @@ class InstallerBuilderTests(unittest.TestCase):
 
             control = installer.render_deb_control("0.2.5", "amd64", installer.directory_size_kib(root))
             self.assertIn("Package: clashlite", control)
-            self.assertIn("libgtk-3-0t64 | libgtk-3-0", control)
+            self.assertIn("libgtk-4-1", control)
             self.assertIn("Homepage:", control)
             self.assertIn("Installed-Size:", control)
 
@@ -203,7 +203,7 @@ class InstallerBuilderTests(unittest.TestCase):
     def test_windows_iss_contains_expected_guards(self):
         iss = (package.ROOT / "scripts/windows.iss").read_text(encoding="utf-8")
         self.assertIn("AppId=app.clashlite.desktop", iss)
-        self.assertIn("Local\\app.clashlite.desktop.gpui", iss)
+        self.assertIn("Local\\app.clashlite.desktop", iss)
         self.assertIn("InitializeSetup", iss)
         self.assertIn("InitializeUninstall", iss)
         self.assertIn("App Paths\\clashlite.exe", iss)
