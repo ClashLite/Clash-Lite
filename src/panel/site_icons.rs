@@ -14,7 +14,7 @@ macro_rules! site {
     ($name:literal, $tint:expr, $($host:literal),+) => {
         Site {
             hosts: &[$($host),+],
-            data: include_bytes!(concat!("../../assets/sites/", $name, ".svg")),
+            data: include_bytes!(concat!("../../assets/marks/", $name, ".svg")),
             tint: $tint,
         }
     };
@@ -24,7 +24,7 @@ macro_rules! mark {
     ($file:literal, $tint:expr, $($host:literal),+ $(,)?) => {
         Site {
             hosts: &[$($host),+],
-            data: include_bytes!(concat!("marks/", $file)),
+            data: include_bytes!(concat!("../../assets/marks/", $file)),
             tint: $tint,
         }
     };
@@ -33,17 +33,17 @@ macro_rules! mark {
 const SITES: &[Site] = &[
     Site {
         hosts: &["work.weixin.qq.com", "wxwork.qq.com", "wecom.work"],
-        data: include_bytes!("marks/wecom.ico"),
+        data: include_bytes!("../../assets/marks/wecom.ico"),
         tint: None,
     },
     Site {
         hosts: &["wx.qq.com", "weixin.qq.com", "wechat.com", "weixin.com"],
-        data: include_bytes!("marks/wechat.svg"),
+        data: include_bytes!("../../assets/marks/wechat.svg"),
         tint: Some(0x07c160),
     },
     Site {
         hosts: &["qq.com", "qzone.com"],
-        data: include_bytes!("marks/qq.png"),
+        data: include_bytes!("../../assets/marks/qq.png"),
         tint: None,
     },
     Site {
@@ -53,12 +53,12 @@ const SITES: &[Site] = &[
             "larksuite.com",
             "larkoffice.com",
         ],
-        data: include_bytes!("marks/feishu.ico"),
+        data: include_bytes!("../../assets/marks/feishu.ico"),
         tint: None,
     },
     Site {
         hosts: &["x.com", "twitter.com", "twimg.com", "t.co"],
-        data: include_bytes!("marks/x.svg"),
+        data: include_bytes!("../../assets/marks/x.svg"),
         tint: Some(0x101114),
     },
     Site {
@@ -69,7 +69,7 @@ const SITES: &[Site] = &[
             "qcloud.com",
             "qpic.cn",
         ],
-        data: include_bytes!("marks/tencent.png"),
+        data: include_bytes!("../../assets/marks/tencent.png"),
         tint: None,
     },
     site!(

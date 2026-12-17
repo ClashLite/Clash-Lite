@@ -42,10 +42,9 @@ LICENSE_FILES = [
     ("NOTICE", "NOTICE"),
     ("third_party/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
     ("third_party/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
-    ("assets/sites/LICENSE-devicon.txt", "LICENSE-devicon.txt"),
-    ("src/panel/marks/LICENSE-LobeHub.txt", "LICENSE-LobeHub.txt"),
-    ("src/panel/marks/README.md", "Additional-marks.md"),
-    ("assets/sites/README.md", "Website-marks.md"),
+    ("assets/marks/LICENSE-devicon.txt", "LICENSE-devicon.txt"),
+    ("assets/marks/LICENSE-LobeHub.txt", "LICENSE-LobeHub.txt"),
+    ("assets/marks/README.md", "Marks.md"),
 ]
 
 
