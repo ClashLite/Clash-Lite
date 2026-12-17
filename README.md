@@ -108,3 +108,13 @@ cargo test --locked
 原创代码以 [PolyForm Noncommercial 1.0.0](LICENSE) 发布。个人使用、学习、修改和提交 PR 都可以。未经另行授权，不要把 Clash Lite 原创代码用于盈利，例如售卖客户端、付费分发，或作为收费代理服务的一部分提供。
 
 Concord 是随包分发的独立程序，许可为 GPL-3.0-or-later，不受上述非商业条款约束。再分发请保留 [NOTICE](NOTICE) 及包内的第三方声明。
+
+## 星标历史
+
+<a href="https://www.star-history.com/#ershisiqiaomingyue/Clash-Lite&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date">
+    <img alt="Clash Lite 星标历史" src="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date">
+  </picture>
+</a>

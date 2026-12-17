@@ -108,3 +108,13 @@ cargo test --locked
 Original code is released under the [PolyForm Noncommercial License 1.0.0](LICENSE). Personal use, study, modification, and pull requests are fine. Do not use the original Clash Lite code commercially without a separate grant. That includes selling the client, paid redistribution, or shipping it as part of a paid proxy service.
 
 Concord is a separate program shipped alongside the app under GPL-3.0-or-later. The noncommercial terms do not apply to it. Redistribution must keep [NOTICE](NOTICE) and the third-party notices in the package.
+
+## Star History
+
+<a href="https://www.star-history.com/#ershisiqiaomingyue/Clash-Lite&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date">
+    <img alt="Clash Lite star history" src="https://api.star-history.com/chart?repos=ershisiqiaomingyue/Clash-Lite&type=Date">
+  </picture>
+</a>
