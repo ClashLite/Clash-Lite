@@ -1,0 +1,410 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    time::Duration,
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Request {
+    Refresh,
+    Mode(String),
+    Select(String, String),
+    Delay(String),
+    Unpin(String),
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Node {
+    pub kind: String,
+    pub udp: bool,
+    pub delay: Option<u64>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub kind: String,
+    pub now: String,
+    #[serde(default)]
+    pub fixed: bool,
+    pub members: Vec<String>,
+}
+impl Group {
+    pub fn selectable(&self) -> bool {
+        matches!(self.kind.as_str(), "Selector" | "URLTest" | "Fallback")
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<crate::routing::Rule>>,
+    pub groups: Vec<Group>,
+    pub nodes: BTreeMap<String, Node>,
+    pub mode: String,
+}
+pub type Reply = Result<Snapshot, String>;
+const FAIL: &str = "无法读取代理组，请刷新重试。";
+
+pub fn preview(path: &Path) -> Reply {
+    read_profile(path, false)
+}
+pub fn read_profile(path: &Path, rules: bool) -> Reply {
+    if path.as_os_str().is_empty() {
+        return Ok(Snapshot::default());
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(8388609).read_to_end(&mut buf))
+        .map_err(|_| "无法打开配置文件。")?;
+    if buf.len() > 8388608 {
+        return Err("配置文件超过 8 MiB。".into());
+    }
+    let value: Value = serde_yaml::from_slice(&buf).map_err(|_| "无法解析 YAML 配置。")?;
+    let mut data = Snapshot {
+        rules: rules.then(|| crate::routing::imported(&value)),
+        mode: value["mode"]
+            .as_str()
+            .unwrap_or("rule")
+            .to_ascii_lowercase(),
+        ..Default::default()
+    };
+    for key in ["proxies", "proxy-groups"] {
+        for p in value[key].as_array().into_iter().flatten() {
+            let Some(name) = p["name"].as_str() else {
+                continue;
+            };
+            let kind = p["type"].as_str().unwrap_or("—").to_owned();
+            data.nodes.insert(
+                name.to_owned(),
+                Node {
+                    kind: kind.clone(),
+                    udp: p["udp"].as_bool().unwrap_or_default(),
+                    delay: None,
+                },
+            );
+            if key == "proxy-groups" {
+                data.groups.push(Group {
+                    name: name.to_owned(),
+                    kind,
+                    now: String::new(),
+                    fixed: false,
+                    members: strings(&p["proxies"]),
+                });
+            }
+        }
+    }
+    Ok(data)
+}
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+fn snapshot(value: Value, mode: &str) -> Reply {
+    let map = value["proxies"].as_object().ok_or(FAIL)?;
+    let mut data = Snapshot {
+        mode: mode.to_owned(),
+        ..Default::default()
+    };
+    for (name, p) in map {
+        let kind = p["type"].as_str().unwrap_or("—").to_owned();
+        let delay = p["history"]
+            .as_array()
+            .and_then(|h| h.last())
+            .and_then(|h| h["delay"].as_u64());
+        data.nodes.insert(
+            name.clone(),
+            Node {
+                kind: kind.clone(),
+                udp: p["udp"].as_bool().unwrap_or_default(),
+                delay,
+            },
+        );
+        if p["all"].is_array() && !p["hidden"].as_bool().unwrap_or_default() {
+            data.groups.push(Group {
+                name: name.clone(),
+                kind,
+                fixed: p["fixed"].as_str().is_some_and(|n| !n.is_empty())
+                    && matches!(p["type"].as_str(), Some("URLTest" | "Fallback")),
+                now: p["now"].as_str().unwrap_or_default().into(),
+                members: strings(&p["all"]),
+            });
+        }
+    }
+    let order = strings(&map.get("GLOBAL").unwrap_or(&Value::Null)["all"]);
+    let ranks: BTreeMap<_, _> = order.iter().enumerate().map(|(i, n)| (n, i)).collect();
+    data.groups.sort_by_key(|g| {
+        if g.name == "GLOBAL" {
+            if mode == "global" { 0 } else { usize::MAX }
+        } else {
+            ranks.get(&g.name).map_or(usize::MAX - 1, |i| i + 1)
+        }
+    });
+    Ok(data)
+}
+
+#[derive(Clone)]
+pub struct Controller {
+    pub address: SocketAddr,
+    pub secret: String,
+}
+impl Controller {
+    // No system proxy, redirects, cookies or user-provided controller URLs.
+    pub(crate) fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let body = body.map(|v| v.to_string()).unwrap_or_default();
+        let mut socket = TcpStream::connect_timeout(&self.address, Duration::from_millis(400))
+            .map_err(|_| FAIL)?;
+        let timeout = Some(Duration::from_secs(
+            if path == "/configs" && body.contains("\"tun\"") {
+                15
+            } else if path.contains("/delay?") {
+                6
+            } else {
+                2
+            },
+        ));
+        socket.set_read_timeout(timeout).map_err(|_| FAIL)?;
+        socket.set_write_timeout(timeout).map_err(|_| FAIL)?;
+        write!(socket,"{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",self.address,self.secret,body.len()).map_err(|_|FAIL)?;
+        let mut bytes = Vec::new();
+        socket
+            .take(16 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .map_err(|_| FAIL)?;
+        let response = std::str::from_utf8(&bytes).map_err(|_| FAIL)?;
+        let (header, payload) = response.split_once("\r\n\r\n").ok_or(FAIL)?;
+        match header.split_whitespace().nth(1) {
+            Some("200") => serde_json::from_str(payload).map_err(|_| FAIL.into()),
+            Some("204") => Ok(Value::Null),
+            Some("504") => Err("测速超时，请检查节点或网络。".into()),
+            _ => Err("操作未生效，请刷新代理组。".into()),
+        }
+    }
+    pub fn set_tun(&self, enable: bool) -> Result<(), &'static str> {
+        let failure = if enable {
+            "TUN 启动失败，请检查管理员权限或其他 VPN。"
+        } else {
+            "无法确认 TUN 已关闭，请停止服务并检查网络。"
+        };
+        let patch = json!({"tun":{"enable":enable,"device":"ClashLite","auto-route":true}});
+        let sent = self.call("PATCH", "/configs", Some(patch));
+        let current = self.call("GET", "/configs", None).map_err(|_| failure)?;
+        if sent.is_err()
+            || current["tun"]["enable"].as_bool() != Some(enable)
+            || (enable
+                && (current["tun"]["auto-route"] != true
+                    || current["tun"]["device"] != "ClashLite"))
+        {
+            return Err(failure);
+        }
+        Ok(())
+    }
+    fn measure(&self, group: &str, url: &str) -> Result<Value, String> {
+        let path = format!(
+            "/group/{}/delay?url={}&timeout=3500",
+            segment(group),
+            segment(url)
+        );
+        self.call("GET", &path, None)
+    }
+    pub fn apply(&self, request: Request, mode: &mut String) -> Reply {
+        match request {
+            Request::Refresh => {}
+            Request::Mode(next) => {
+                if !matches!(next.as_str(), "rule" | "global" | "direct") {
+                    return Err("无效的代理模式。".into());
+                }
+                self.call("PATCH", "/configs", Some(json!({"mode":next})))?;
+                *mode = next;
+            }
+            Request::Select(group, node) => {
+                self.call(
+                    "PUT",
+                    &format!("/proxies/{}", segment(&group)),
+                    Some(json!({"name":node})),
+                )?;
+            }
+            Request::Unpin(group) => {
+                self.call("DELETE", &format!("/proxies/{}", segment(&group)), None)?;
+            }
+            Request::Delay(group) => {
+                self.measure(&group, "https://www.gstatic.com/generate_204")?;
+            }
+        }
+        snapshot(self.call("GET", "/proxies", None)?, mode)
+    }
+}
+fn segment(name: &str) -> String {
+    percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mock_tun_patch_and_readback() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let controller = Controller {
+            address: server.local_addr().unwrap(),
+            secret: "test".into(),
+        };
+        let peer = std::thread::spawn(move || {
+            for enabled in [true, false] {
+                for patch in [true, false] {
+                    let (mut socket, _) = server.accept().unwrap();
+                    let mut request = String::new();
+                    use std::io::BufRead;
+                    let mut reader = std::io::BufReader::new(&mut socket);
+                    let mut size = 0;
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(v) = line.strip_prefix("Content-Length: ") {
+                            size = v.trim().parse::<usize>().unwrap();
+                        }
+                        request.push_str(&line);
+                    }
+                    let mut body = vec![0; size];
+                    reader.read_exact(&mut body).unwrap();
+                    assert!(request.contains("Authorization: Bearer test"));
+                    let expected =
+                        json!({"tun":{"device":"ClashLite","enable":enabled,"auto-route":true}});
+                    if patch {
+                        assert!(request.starts_with("PATCH /configs "));
+                        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+                        write!(socket, "HTTP/1.0 204 No Content\r\n\r\n").unwrap();
+                    } else {
+                        assert!(request.starts_with("GET /configs "));
+                        write!(socket, "HTTP/1.0 200 OK\r\n\r\n{expected}").unwrap();
+                    }
+                }
+            }
+        });
+        controller.set_tun(true).unwrap();
+        controller.set_tun(false).unwrap();
+        peer.join().unwrap();
+    }
+    #[test]
+    fn rules_sent_only_for_rule_view() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            f.path(),
+            "rules: ['PROCESS-NAME,app.exe,DIRECT','GEOSITE,github,DIRECT']\nsecret: private-token",
+        )
+        .unwrap();
+        assert!(preview(f.path()).unwrap().rules.is_none());
+        let data = read_profile(f.path(), true).unwrap();
+        assert_eq!(data.rules.as_ref().unwrap().len(), 2);
+        assert!(
+            !serde_json::to_string(&data)
+                .unwrap()
+                .contains("private-token")
+        );
+    }
+    #[test]
+    fn preview_never_forwards_server_or_password() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(),"proxies: [{name: A, type: ss, server: private.example, password: private-token}]\nproxy-groups: [{name: G, type: select, proxies: [A]}]").unwrap();
+        let data = preview(f.path()).unwrap();
+        assert_eq!(data.groups[0].members, ["A"]);
+        assert!(!serde_json::to_string(&data).unwrap().contains("private"));
+        assert_eq!(segment("a /?#"), "a%20%2F%3F%23");
+    }
+    #[test]
+    #[ignore = "requires packaged core"]
+    fn live_proxy_controls() {
+        use crate::core::{Core, Files};
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("test.yaml"),
+            ..Default::default()
+        };
+        std::fs::write(&files.yaml,"mode: rule\nproxy-groups: [{name: '手动 A', type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,DIRECT']").unwrap();
+        let mut c = Core::start(&files, dir.path()).unwrap();
+        let state = c.controller.call("GET", "/configs", None).unwrap();
+        assert_eq!(state["tun"]["enable"], false);
+        assert_eq!(state["tun"]["auto-detect-interface"], true);
+        // The real core is never asked to enable the driver in tests.
+        c.controller.set_tun(false).unwrap();
+        let data = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
+        assert_eq!(
+            data.groups
+                .iter()
+                .find(|g| g.name == "手动 A")
+                .unwrap()
+                .members,
+            ["DIRECT", "REJECT"]
+        );
+        let data = c
+            .controller
+            .apply(
+                Request::Select("手动 A".into(), "REJECT".into()),
+                &mut c.mode,
+            )
+            .unwrap();
+        assert_eq!(
+            data.groups.iter().find(|g| g.name == "手动 A").unwrap().now,
+            "REJECT"
+        );
+        // Exercise latency using only a temporary loopback endpoint.
+        let local = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = local.local_addr().unwrap();
+        local.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(5) {
+                if let Ok((mut sock, _)) = local.accept() {
+                    sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut buf = [0; 2048];
+                    if sock.read(&mut buf).unwrap_or(0) > 0 {
+                        std::thread::sleep(Duration::from_millis(10));
+                        let _ =
+                            sock.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            panic!("local delay probe not received")
+        });
+        let delays = c
+            .controller
+            .measure("手动 A", &format!("http://{addr}/test"))
+            .unwrap();
+        server.join().unwrap();
+        assert!(delays["DIRECT"].as_u64().unwrap() > 0);
+        let state = c.controller.call("GET", "/configs", None).unwrap();
+        assert_eq!(state["tun"]["enable"], false);
+        assert_eq!(state["tun"]["auto-detect-interface"], true);
+        // The real core is never asked to enable the driver in tests.
+        c.controller.set_tun(false).unwrap();
+        let data = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
+        assert!(data.nodes["DIRECT"].delay.unwrap() > 0);
+        for m in ["global", "direct", "rule"] {
+            c.controller
+                .apply(Request::Mode(m.into()), &mut c.mode)
+                .unwrap();
+            assert_eq!(
+                c.controller.call("GET", "/configs", None).unwrap()["mode"]
+                    .as_str()
+                    .unwrap()
+                    .to_ascii_lowercase(),
+                m
+            );
+        }
+    }
+}

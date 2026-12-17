@@ -1,0 +1,102 @@
+use crate::proxy::Controller;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type Response = (u64, Result<Vec<Flow>, String>);
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Flow {
+    pub id: String,
+    pub host: String,
+    #[serde(default)]
+    pub ip: String,
+    pub network: String,
+    pub process: String,
+    pub path: String,
+    pub chain: String,
+    pub rule: String,
+    pub down: u64,
+    pub up: u64,
+    #[serde(skip)]
+    pub download_rate: Option<u64>,
+    #[serde(skip)]
+    pub upload_rate: Option<u64>,
+}
+
+pub fn fetch(api: &Controller) -> Result<Vec<Flow>, String> {
+    let v = api
+        .call("GET", "/connections", None)
+        .map_err(|_| "无法读取活动连接")?;
+    match v.get("connections") {
+        Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => Ok(items.iter().map(parse).collect()),
+        _ => Err("内核返回的连接数据无效".into()),
+    }
+}
+
+fn parse(v: &Value) -> Flow {
+    let m = &v["metadata"];
+    let field = |key: &str| m[key].as_str().unwrap_or_default();
+    let host = ["host", "sniffHost", "destinationIP", "remoteDestination"]
+        .into_iter()
+        .map(field)
+        .find(|s| !s.is_empty())
+        .unwrap_or("—");
+    let host = match m["destinationPort"]
+        .as_u64()
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| field("destinationPort").into())
+    {
+        port if port.is_empty() => host.to_owned(),
+        port if host.contains(':') && !host.starts_with('[') => format!("[{host}]:{port}"),
+        port => format!("{host}:{port}"),
+    };
+    let path = field("processPath");
+    let process = if field("process").is_empty() {
+        path.rsplit(['\\', '/']).next().unwrap_or_default()
+    } else {
+        field("process")
+    };
+    let rule = v["rule"].as_str().unwrap_or_default();
+    let payload = v["rulePayload"].as_str().unwrap_or_default();
+    Flow {
+        id: v["id"].as_str().unwrap_or_default().into(),
+        host,
+        ip: [field("destinationIP"), field("remoteDestination")]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        network: field("network").to_ascii_uppercase(),
+        process: process.into(),
+        path: path.into(),
+        // Concord returns the final outbound first.
+        chain: v["chains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" → "),
+        rule: if payload.is_empty() {
+            rule.into()
+        } else {
+            format!("{rule}({payload})")
+        },
+        down: v["download"].as_u64().unwrap_or_default(),
+        up: v["upload"].as_u64().unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn format_flow() {
+    let f = parse(
+        &serde_json::json!({"metadata":{"destinationIP":"::1","destinationPort":443,"processPath":r"C:\Example\app.exe"},"chains":["Node","Group","PROXY"],"rule":"ProcessName","rulePayload":"app.exe"}),
+    );
+    assert_eq!(f.host, "[::1]:443");
+    assert_eq!(f.process, "app.exe");
+    assert_eq!(f.rule, "ProcessName(app.exe)");
+    assert_eq!(f.chain, "PROXY → Group → Node");
+}

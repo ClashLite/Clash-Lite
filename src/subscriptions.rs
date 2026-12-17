@@ -1,0 +1,661 @@
+use crate::core::Files;
+use crate::routing::Routes;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use url::Url;
+
+type Result<T> = std::result::Result<T, &'static str>;
+const IO: &str = "无法读写配置，请检查文件路径与权限。";
+const FETCH: &str = "下载失败，请检查订阅链接、网络或订阅有效期。";
+const MAX: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub enum Source {
+    Local(PathBuf),
+    Remote(String),
+}
+#[derive(Serialize, Deserialize)]
+pub enum Operation {
+    Import(Source),
+    Retarget {
+        id: u64,
+        rule: crate::routing::Rule,
+        target: Option<String>,
+    },
+    Route {
+        id: u64,
+        process: String,
+        target: Option<String>,
+    },
+    SaveLocal {
+        id: u64,
+        original: String,
+        text: String,
+    },
+    Update(u64),
+    Select(u64),
+    Remove(u64),
+    Edit {
+        id: u64,
+        name: String,
+        source: Option<Source>,
+    },
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    items: Vec<Profile>,
+    active: Option<u64>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Profile {
+    #[serde(default)]
+    routes: Routes,
+    id: u64,
+    name: String,
+    source: Source,
+    path: PathBuf,
+    updated: u64,
+    nodes: Option<usize>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Card {
+    #[serde(default)]
+    pub routes: Routes,
+    pub id: u64,
+    pub name: String,
+    pub origin: String,
+    #[serde(default)]
+    pub local: Option<PathBuf>,
+    pub remote: bool,
+    pub active: bool,
+    pub updated: u64,
+    pub nodes: Option<usize>,
+}
+impl Source {
+    fn normalize(self) -> Result<Self> {
+        match self {
+            Self::Local(p) => {
+                if !p.is_absolute()
+                    || !p.is_file()
+                    || !p.extension().is_some_and(|s| {
+                        s.eq_ignore_ascii_case("json")
+                            || s.eq_ignore_ascii_case("yaml")
+                            || s.eq_ignore_ascii_case("yml")
+                    })
+                {
+                    return Err("请选择 YAML 或 JSON 文件。");
+                }
+                Ok(Self::Local(p.canonicalize().map_err(|_| IO)?))
+            }
+            Self::Remote(s) => {
+                let invalid = "请输入有效的 HTTP 或 HTTPS 订阅链接。";
+                let mut u = Url::parse(s.trim()).map_err(|_| invalid)?;
+                if s.len() > 16384
+                    || s.trim().chars().any(char::is_whitespace)
+                    || !matches!(u.scheme(), "http" | "https")
+                    || !u.has_host()
+                    || !u.username().is_empty()
+                    || u.password().is_some()
+                {
+                    return Err(invalid);
+                }
+                u.set_fragment(None);
+                Ok(Self::Remote(u.into()))
+            }
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Self::Local(p) => p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            Self::Remote(s) => Url::parse(s)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_else(|| "远程订阅".into()),
+        }
+    }
+    fn load(&self) -> Result<String> {
+        match self {
+            Self::Local(p) => read_snapshot(p),
+            Self::Remote(url) => download(url),
+        }
+    }
+}
+pub fn file_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+pub fn read_snapshot(path: &Path) -> Result<String> {
+    read(fs::File::open(path).map_err(|_| IO)?)
+}
+fn read(input: impl Read) -> Result<String> {
+    let mut data = Vec::new();
+    input.take(MAX + 1).read_to_end(&mut data).map_err(|_| IO)?;
+    if data.len() as u64 > MAX {
+        return Err("配置不能超过 8 MiB。");
+    }
+    String::from_utf8(data).map_err(|_| "需要 UTF-8 编码的 Clash YAML 配置。")
+}
+pub(crate) fn curl() -> Result<Command> {
+    #[cfg(windows)]
+    let mut cmd = Command::new(
+        PathBuf::from(std::env::var_os("SystemRoot").ok_or(IO)?).join("System32/curl.exe"),
+    );
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+    #[cfg(not(windows))]
+    let cmd = Command::new("/usr/bin/curl");
+    Ok(cmd)
+}
+fn download(url: &str) -> Result<String> {
+    let mut cmd = curl()?;
+    // Keep private URLs out of process listings, shell expansion and diagnostic logs.
+    let mut child = cmd
+        .args([
+            "-q",
+            "--globoff",
+            "--fail",
+            "--silent",
+            "--compressed",
+            "--location",
+            "--max-redirs",
+            "4",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            if url.starts_with("https:") {
+                "=https"
+            } else {
+                "=http,https"
+            },
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "25",
+            "--user-agent",
+            "Clash-Lite/Concord",
+            "--config",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "无法启动系统 curl。")?;
+    let written = writeln!(
+        child.stdin.take().unwrap(),
+        "url = \"{}\"",
+        url.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+    .map_err(|_| FETCH);
+    // Close the config pipe before waiting for curl to produce output.
+    let result = written.and_then(|_| read(child.stdout.take().unwrap()));
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| FETCH)?;
+    let body = result?;
+    if !status.success() {
+        return Err(FETCH);
+    }
+    Ok(body)
+}
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl Catalog {
+    pub fn migrate(&mut self, path: &Path) {
+        if self.items.is_empty() && !path.as_os_str().is_empty() {
+            let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
+            self.items.push(Profile {
+                routes: Routes::default(),
+                id: 1,
+                name: source.label(),
+                source,
+                path: path.into(),
+                updated: 0,
+                nodes: None,
+            });
+            self.active = Some(1);
+        }
+    }
+    pub fn cards(&self) -> Vec<Card> {
+        self.items
+            .iter()
+            .map(|p| Card {
+                routes: p.routes.clone(),
+                id: p.id,
+                name: p.name.clone(),
+                origin: p.source.label(),
+                local: match &p.source {
+                    Source::Local(path) => Some(path.clone()),
+                    _ => None,
+                },
+                remote: matches!(p.source, Source::Remote(_)),
+                active: self.active == Some(p.id),
+                updated: p.updated,
+                nodes: p.nodes,
+            })
+            .collect()
+    }
+    pub fn routes(&self) -> Option<&Routes> {
+        self.items
+            .iter()
+            .find(|p| Some(p.id) == self.active)
+            .map(|p| &p.routes)
+    }
+    pub fn current(&self) -> PathBuf {
+        self.items
+            .iter()
+            .find(|p| Some(p.id) == self.active)
+            .map(|p| p.path.clone())
+            .unwrap_or_default()
+    }
+    fn index(&self, id: u64) -> Result<usize> {
+        self.items
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or("订阅不存在，请重新选择。")
+    }
+    pub fn apply(mut self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
+        use Operation::*;
+        let mut draft = None;
+        let (id, source, name) = match op {
+            SaveLocal { id, original, text } => {
+                let p = &self.items[self.index(id)?];
+                let Source::Local(path) = &p.source else {
+                    return Err("仅支持编辑本地文件。");
+                };
+                if text.len() as u64 > MAX {
+                    return Err("配置不能超过 8 MiB。");
+                }
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    && serde_json::from_str::<serde_json::Value>(&text).is_err()
+                {
+                    return Err("JSON 格式有误，请检查引号和逗号。");
+                }
+                draft = Some((original, text));
+                (
+                    Some(id),
+                    p.source.clone().normalize()?,
+                    Some(p.name.clone()),
+                )
+            }
+            Retarget { id, rule, target } => {
+                if Some(id) != self.active {
+                    return Err("当前订阅已变更，请重新选择。");
+                }
+                let i = self.index(id)?;
+                let p = &mut self.items[i];
+                let raw = read_snapshot(&p.path)?;
+                p.routes.overrides.retain(|(old, _)| old != &rule);
+                if let Some(target) = target {
+                    p.routes.overrides.push((rule, target))
+                }
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                return Ok(self);
+            }
+            Route {
+                id,
+                process,
+                target,
+            } => {
+                if Some(id) != self.active {
+                    return Err("当前订阅已变更，请重新选择。");
+                }
+                crate::routing::validate_process(&process)?;
+                let i = self.index(id)?;
+                let p = &mut self.items[i];
+                p.routes
+                    .apps
+                    .retain(|name, _| name.to_lowercase() != process.to_lowercase());
+                if let Some(target) = target {
+                    p.routes.apps.insert(process, target);
+                }
+                let raw = read_snapshot(&p.path)?;
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                return Ok(self);
+            }
+            Remove(id) => {
+                let i = self.index(id)?;
+                self.items.remove(i);
+                if Some(id) == self.active {
+                    self.active = self.items.first().map(|p| p.id)
+                }
+                return Ok(self);
+            }
+            Select(id) => {
+                let p = &self.items[self.index(id)?];
+                let raw = read(fs::File::open(&p.path).map_err(|_| "缓存不存在，请先更新订阅。")?)?;
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                self.active = Some(id);
+                return Ok(self);
+            }
+            Import(s) => (None, s.normalize()?, None),
+            Update(id) => {
+                let p = &self.items[self.index(id)?];
+                (
+                    Some(id),
+                    p.source.clone().normalize()?,
+                    Some(p.name.clone()),
+                )
+            }
+            Edit { id, name, source } => {
+                let name = name.trim().to_owned();
+                if name.is_empty()
+                    || name.chars().count() > 64
+                    || name.chars().any(char::is_control)
+                {
+                    return Err("名称应为 1 到 64 个字符。");
+                }
+                let i = self.index(id)?;
+                let Some(s) = source else {
+                    self.items[i].name = name;
+                    return Ok(self);
+                };
+                (Some(id), s.normalize()?, Some(name))
+            }
+        };
+        if self
+            .items
+            .iter()
+            .any(|p| Some(p.id) != id && p.source == source)
+        {
+            return Err("此来源已导入，请在原卡片上更新。");
+        }
+        let (original, raw) = match draft {
+            Some((before, text)) => (Some(before), text),
+            None => (None, source.load()?),
+        };
+        fs::create_dir_all(dir).map_err(|_| IO)?;
+        crate::service::verify_core(exe)?;
+        let mut routes = if let Some(id) = id {
+            self.items[self.index(id)?].routes.clone()
+        } else {
+            Routes::default()
+        };
+        routes.retain_matching(&raw);
+        let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+        if let (Some(before), Source::Local(path)) = (original, &source) {
+            let mut tmp =
+                tempfile::NamedTempFile::new_in(path.parent().ok_or(IO)?).map_err(|_| IO)?;
+            tmp.write_all(raw.as_bytes()).map_err(|_| IO)?;
+            tmp.as_file().sync_all().map_err(|_| IO)?;
+            if file_hash(&read_snapshot(path)?) != before {
+                return Err("原文件已被其他程序修改，请重新打开。");
+            }
+            tmp.persist(path).map_err(|_| IO)?;
+        }
+        // A refresh returning the same bytes must not interrupt live connections.
+        if let Some(id) = id {
+            let i = self.index(id)?;
+            let old = &mut self.items[i];
+            if old.updated != 0 && read_snapshot(&old.path).is_ok_and(|v| v == raw) {
+                old.source = source;
+                old.updated = now();
+                old.nodes = Some(nodes);
+                if let Some(name) = name {
+                    old.name = name
+                }
+                return Ok(self);
+            }
+        }
+        let cache = dir.join("profiles");
+        fs::create_dir_all(&cache).map_err(|_| IO)?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix("profile-")
+            .suffix(".yaml")
+            .tempfile_in(cache)
+            .map_err(|_| IO)?;
+        tmp.write_all(raw.as_bytes()).map_err(|_| IO)?;
+        let key = id.unwrap_or_else(|| self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1);
+        let (_, path) = tmp.keep().map_err(|_| IO)?;
+        let p = Profile {
+            routes,
+            id: key,
+            name: name.unwrap_or_else(|| source.label()),
+            source,
+            path,
+            updated: now(),
+            nodes: Some(nodes),
+        };
+        if let Some(id) = id {
+            let i = self.index(id)?;
+            self.items[i] = p
+        } else {
+            self.items.push(p);
+            self.active.get_or_insert(key);
+        }
+        Ok(self)
+    }
+    // Only discard superseded managed snapshots, never the user's original file.
+    pub fn cleanup(&self, kept: &Files, dir: &Path) {
+        for p in &self.items {
+            if p.updated != 0
+                && p.path.parent() == Some(dir.join("profiles").as_path())
+                && p.path
+                    .file_name()
+                    .is_some_and(|x| x.to_string_lossy().starts_with("profile-"))
+                && !kept.profiles.items.iter().any(|k| k.path == p.path)
+            {
+                let _ = fs::remove_file(&p.path);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::{self, Action, Message, Status};
+    use std::{net::TcpListener, sync::mpsc, time::Duration};
+    #[test]
+    fn migration_keeps_original_file() {
+        let path = Path::new("legacy.yaml");
+        let mut catalog = Catalog::default();
+        catalog.migrate(path);
+        catalog.migrate(path);
+        assert_eq!(catalog.cards().len(), 1);
+        assert_eq!(catalog.current(), path);
+        assert!(catalog.cards()[0].active);
+    }
+    #[test]
+    fn source_identity_and_privacy() {
+        let src = Source::Remote("HTTPS://EXAMPLE.org:443/feed?token=secret#abc".into())
+            .normalize()
+            .unwrap();
+        assert!(src == Source::Remote("https://example.org/feed?token=secret".into()));
+        assert_eq!(src.label(), "example.org");
+        for url in [
+            "file:///x",
+            "http://user:pass@example.org",
+            "https://example.org\nurl=x",
+            "junk",
+        ] {
+            assert!(Source::Remote(url.into()).normalize().is_err())
+        }
+        assert!(read(std::io::repeat(0)).is_err());
+    }
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let file = root.join("local.yaml");
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        let yaml = format!("mixed-port: {port}\nmode: direct\nrules: ['MATCH,DIRECT']\n");
+        fs::write(&file, &yaml).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/sub?private_token",
+            listener.local_addr().unwrap()
+        );
+        let remote = yaml.replace("direct", "rule");
+        let changed = remote.replace("rule\n", "global\n");
+        std::thread::spawn(move || {
+            for body in [&remote, &changed, "<html>invalid</html>"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let (tx, rx) = mpsc::channel();
+        let (done, wait) = mpsc::channel();
+        let svc = service::serve(
+            root.into(),
+            exe,
+            move |s| tx.send(s).unwrap(),
+            |_| {},
+            |_| {},
+            move || done.send(()).unwrap(),
+        );
+        let recv = || rx.recv_timeout(Duration::from_secs(40)).unwrap();
+        let op = |op, ok| {
+            svc.send(Message::Subscription(op)).unwrap();
+            let mut busy = false;
+            loop {
+                let s: Status = recv();
+                if s.library.busy {
+                    busy = true;
+                }
+                if busy
+                    && !s.library.busy
+                    && let Some(r) = &s.library.result
+                {
+                    assert_eq!(r.is_ok(), ok, "{r:?}");
+                    return s;
+                }
+            }
+        };
+        assert!(recv().library.cards.is_empty());
+        let local = Source::Local(file.clone());
+        let s = op(Operation::Import(local.clone()), true);
+        assert_eq!(s.yaml, "local.yaml");
+        op(Operation::Import(local), false);
+        let s = op(Operation::Import(Source::Remote(url)), true);
+        assert!(!serde_json::to_string(&s).unwrap().contains("private_token"));
+        assert_eq!(s.library.cards.len(), 2);
+        assert_eq!(s.yaml, "local.yaml");
+        drop(free);
+        svc.send(Message::Run(Action::Start)).unwrap();
+        assert_eq!(recv().phase, "starting");
+        assert_eq!(recv().phase, "running");
+        let rule = crate::routing::imported(&serde_yaml::from_str(&yaml).unwrap())[0].clone();
+        let change = |target: Option<&str>| Operation::Retarget {
+            id: 1,
+            rule: rule.clone(),
+            target: target.map(String::from),
+        };
+        let changed = op(change(Some("DIRECT")), true);
+        assert_eq!(
+            changed.library.cards[0].routes.target(&rule),
+            Some("DIRECT")
+        );
+        let restored: Files =
+            serde_json::from_slice(&fs::read(root.join("files.json")).unwrap()).unwrap();
+        assert_eq!(
+            restored.profiles.routes().unwrap().target(&rule),
+            Some("DIRECT")
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
+        assert!(
+            op(change(None), true).library.cards[0]
+                .routes
+                .overrides
+                .is_empty()
+        );
+        let route = |target: Option<&str>| Operation::Route {
+            id: 1,
+            process: "demo.exe".into(),
+            target: target.map(String::from),
+        };
+        let s = op(route(Some("DIRECT")), true);
+        assert_eq!(s.library.cards[0].routes.apps["demo.exe"], "DIRECT");
+        assert_eq!(s.phase, "running");
+        fs::write(&file, "invalid").unwrap();
+        assert_eq!(op(Operation::Update(1), false).phase, "running");
+        fs::write(&file, yaml.replace("direct", "rule")).unwrap();
+        let save = |text: String| Operation::SaveLocal {
+            id: 1,
+            original: file_hash(&yaml),
+            text,
+        };
+        op(save("bad".into()), false);
+        op(save(yaml.clone()), false);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            yaml.replace("direct", "rule")
+        );
+        fs::write(&file, &yaml).unwrap();
+        let edited = op(save(yaml.replace("direct", "rule")), true);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            yaml.replace("direct", "rule")
+        );
+        assert_eq!(edited.mode, "rule");
+        assert_eq!(edited.library.cards[0].routes.apps["demo.exe"], "DIRECT");
+        assert!(
+            op(route(None), true).library.cards[0]
+                .routes
+                .apps
+                .is_empty()
+        );
+        fs::write(&file, &yaml).unwrap();
+        let s = op(Operation::Select(2), true);
+        assert!(s.library.cards[1].routes.apps.is_empty());
+        assert_eq!(s.mode, "rule");
+        let s = op(Operation::Update(2), true);
+        assert_eq!(s.phase, "running");
+        assert_eq!(s.mode, "global");
+        let before = fs::read(root.join("files.json")).unwrap();
+        let s = op(Operation::Update(2), false);
+        assert_eq!(s.phase, "running");
+        assert_eq!(before, fs::read(root.join("files.json")).unwrap());
+        let s = op(
+            Operation::Edit {
+                id: 2,
+                name: "工作".into(),
+                source: None,
+            },
+            true,
+        );
+        assert_eq!(s.yaml, "工作");
+        op(Operation::Update(1), true);
+        let s = op(Operation::Remove(2), true);
+        assert_eq!(s.mode, "direct");
+        op(Operation::Remove(1), false);
+        assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
+        assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
+        svc.send(Message::Quit).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}

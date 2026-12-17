@@ -1,0 +1,45 @@
+[package]
+name = "clashlite"
+version = "0.2.1"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/ershisiqiaomingyue/Clash-Lite"
+
+[dependencies]
+semver = "1"
+url = "2"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit","wayland","x11"] }
+tao = "0.38"
+tray-icon = "0.27"
+dirs = "6"
+image = { version = "0.25", default-features = false }
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+serde_yaml = "0.9"
+getrandom = "0.3"
+sha2 = "0.11"
+percent-encoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Imaging","Win32_UI_WindowsAndMessaging","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[build-dependencies]
+png = "0.18"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "z"
+strip = true
+panic = "abort"
+codegen-units = 1
+lto = true
+
+[profile.dev]
+# Keep incremental UI builds small. Override with CARGO_PROFILE_DEV_DEBUG if needed.
+debug = 0
