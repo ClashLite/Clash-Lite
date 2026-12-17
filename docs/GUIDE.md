@@ -68,9 +68,9 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 ## 下载与更新
 
-从 [GitHub Releases](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/latest) 下载 Windows x64 安装程序（EXE）、macOS Apple Silicon 磁盘映像（DMG）或 Ubuntu 24.04 x64 安装包（DEB）。升级前先从托盘退出旧版。Windows 安装程序未签名。
+从 [GitHub Releases](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/latest) 下载 Windows x64 安装程序（EXE）、macOS Apple Silicon 磁盘映像（DMG）/ 安装器（PKG）或 Linux x64 安装包（DEB / RPM）。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
 
-使用便携版时，将 ZIP 完整解压到新目录。Windows x64 启动 `clashlite.exe`，macOS Apple Silicon 打开 `Clash Lite.app`，Linux x64 运行 `./clashlite`。macOS 仅做临时签名，未经 Apple 公证。Linux 使用 Ubuntu 24.04 构建。Windows 以外的平台暂未实测桌面交互。GitHub 自动提供的 Source code 仅含源码。
+使用便携版时，将 ZIP 或 Linux TAR.GZ 完整解压到新目录。Windows x64 启动 `clashlite.exe`，macOS Apple Silicon 打开 `Clash Lite.app`，Linux x64 运行 `./clashlite`（TAR.GZ 附带 `install-desktop.sh` / `uninstall-desktop.sh` 可选注册用户级桌面菜单图标）。macOS 仅做临时签名，未经 Apple 公证。Linux 使用 Ubuntu 24.04 构建。Windows 以外的平台暂未实测桌面交互。GitHub 自动提供的 Source code 仅含源码。
 
 设置 → 版本与更新默认在启动约 15 秒后检查稳定版，此后每 24 小时检查一次。关闭自动检查后可手动检查。发现可用的新版本时，弹窗展示 GitHub 发布说明中的更新内容。选择「稍后提醒」后仍可在设置里查看。检查和下载优先使用 Clash Lite 当前的混合或 HTTP 端口，具体出口由内核模式和分流规则决定。没有可用端口时沿用 curl 默认网络环境。下载进度同时显示连接端口、已下载大小、总大小、百分比和实时速度。通过本地代理下载时，如果本次请求至少还有 4 MiB 要下载，连续 8 秒低于 256 KiB/s 会触发重连。断流和低速合计最多重连两次，最后一次允许慢速下载。重连仍遵循分流规则，不会改变代理组选择。关闭面板不影响下载，退出程序保留临时文件，下次检查时若版本、大小和 SHA-256 一致则自动续传。服务器不支持续传时从头下载。主动取消会删除进度。
 
@@ -78,9 +78,9 @@ Windows 优先下载同架构的 EXE 安装包。下载完成后可选「稍后�
 
 其他平台或没有对应 Windows 安装包的旧版本仍下载 ZIP，校验通过后打开文件夹，退出旧版并完整解压到新目录运行。
 
-本地打包先运行 `python scripts/package.py` 生成 ZIP，再运行 `python scripts/installer.py` 生成当前平台的安装包。产物都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 hdiutil，Ubuntu 使用 dpkg-deb。
+本地打包先运行 `python scripts/package.py` 生成并校验 ZIP（可用 `--verify` 单独校验已有 ZIP，`--skip-build` 复用已编译二进制，`--output-dir` 指定输出目录），再运行 `python scripts/installer.py` 生成当前平台的全部安装包（可用 `--formats` 选择子集，如 `deb,tar.gz` 或 `dmg`）。产物默认都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 `sips`、`iconutil`、`hdiutil`、`pkgbuild` 和 `productbuild`，Linux 需要 `dpkg-deb`（DEB）和 `rpmbuild`（RPM），`TAR.GZ` 仅需 Python 标准库。运行 `python3 -m unittest scripts/test_packaging.py -v` 可离线验证打包与发布校验脚本。
 
-维护者发布时将 `Cargo.toml` 与 `Cargo.lock` 的应用版本同步，准备 `docs/releases/vX.Y.Z.md` 更新说明，提交后推送对应的 `vX.Y.Z` 标签。[发布流程](../.github/workflows/release.yml) 在三种系统原生打包并运行更新测试，成功后发布三个安装包、三个 ZIP 和 `SHA256SUMS.txt`。
+维护者发布时将 `Cargo.toml` 与 `Cargo.lock` 的应用版本同步，准备 `docs/releases/vX.Y.Z.md` 更新说明，提交后推送对应的 `vX.Y.Z` 标签。[发布流程](../.github/workflows/release.yml) 在三种系统原生打包并运行打包测试与更新测试，发布前通过 `scripts/verify_release.py` 校验版本一致性、文件头魔数和完整性，成功后发布全平台安装包、便携包和 `SHA256SUMS.txt`。
 
 ## 实时开发
 

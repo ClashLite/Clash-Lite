@@ -21,27 +21,61 @@ CROSS_ARM = SYSTEM == "darwin" and ARCH == "amd64-v1" and os.environ.get("CLASHL
 if CROSS_ARM:
     ARCH = "arm64"
 EXE = ".exe" if SYSTEM == "windows" else ""
-TRIPLE = {"windows":"pc-windows-msvc", "darwin":"apple-darwin", "linux":"unknown-linux-gnu"}[SYSTEM]
-CPU = {"amd64-v1":"x86_64", "arm64":"aarch64"}[ARCH]
-VERSION, *ASSETS = (ROOT / "scripts/concord.lock").read_text().splitlines()
+TRIPLE = {"windows": "pc-windows-msvc", "darwin": "apple-darwin", "linux": "unknown-linux-gnu"}[SYSTEM]
+CPU = {"amd64-v1": "x86_64", "arm64": "aarch64"}[ARCH]
+VERSION, *ASSETS = (ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()
 ASSET = f"concord-{VERSION.replace('+', '.')}-{CPU}-{TRIPLE}{EXE}"
 BINARY_SHA = dict(line.split() for line in ASSETS)[ASSET]
 UPSTREAM = "https://github.com/concord-net/concord"
 TAG = VERSION.replace("+", "%2B")
 
+GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"
+GEO = [tuple(line.split()) for line in (ROOT / "scripts/geodata.lock").read_text(encoding="utf-8").splitlines()]
 
-def matches(path, digest):
-    if not path.is_file():
-        return False
+APP_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+OS_NAME = "macos" if SYSTEM == "darwin" else SYSTEM
+ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
+
+# (source path relative to ROOT, archive filename)
+LICENSE_FILES = [
+    ("LICENSE", "LICENSE"),
+    ("NOTICE", "NOTICE"),
+    ("scripts/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
+    ("scripts/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
+    ("assets/sites/LICENSE-devicon.txt", "LICENSE-devicon.txt"),
+    ("src/panel/marks/LICENSE-LobeHub.txt", "LICENSE-LobeHub.txt"),
+    ("src/panel/marks/README.md", "Additional-marks.md"),
+    ("assets/sites/README.md", "Website-marks.md"),
+]
+
+
+def notice_texts():
+    return {
+        "GeoData-NOTICE.txt": (
+            f"MetaCubeX/meta-rules-dat\n{GEO_SOURCE}\n"
+            "https://github.com/MetaCubeX/meta-rules-dat\n"
+        ),
+        "Concord-NOTICE.txt": (
+            f"Concord {VERSION} (unmodified) by Concord contributors\n"
+            f"GPL-3.0-or-later, see Concord-LICENSE.txt\nSource: {UPSTREAM}/tree/{TAG}\n"
+            f"Release: {UPSTREAM}/releases/tag/{TAG}\nSHA-256: {BINARY_SHA}\n"
+        ),
+    }
+
+
+def sha256_file(path):
     sha = hashlib.sha256()
-    with path.open("rb") as f:
+    with Path(path).open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 256), b""):
             sha.update(chunk)
-    return sha.hexdigest() == digest
+    return sha.hexdigest()
 
 
-GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"
-GEO = [line.split() for line in (ROOT / "scripts/geodata.lock").read_text().splitlines()]
+def matches(path, digest):
+    path = Path(path)
+    if not path.is_file():
+        return False
+    return sha256_file(path) == digest
 
 
 def prepare_geo(folder):
@@ -65,6 +99,7 @@ def prepare_geo(folder):
 
 
 def prepare(folder):
+    folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     TARGET.mkdir(parents=True, exist_ok=True)
     prepare_geo(folder)
@@ -89,9 +124,32 @@ def prepare(folder):
     return binary
 
 
-APP_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
-OS_NAME = "macos" if SYSTEM == "darwin" else SYSTEM
-ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
+def build_mac_icns(src_png, dest_icns):
+    """Generate a multi-resolution macOS .icns icon using sips and iconutil."""
+    with tempfile.TemporaryDirectory() as tmp:
+        iconset = Path(tmp) / "AppIcon.iconset"
+        iconset.mkdir()
+        sizes = [
+            ("icon_16x16.png", 16),
+            ("icon_16x16@2x.png", 32),
+            ("icon_32x32.png", 32),
+            ("icon_32x32@2x.png", 64),
+            ("icon_128x128.png", 128),
+            ("icon_128x128@2x.png", 256),
+            ("icon_256x256.png", 256),
+            ("icon_256x256@2x.png", 512),
+            ("icon_512x512.png", 512),
+        ]
+        for filename, px in sizes:
+            subprocess.run(
+                ["sips", "-z", str(px), str(px), str(src_png), "--out", str(iconset / filename)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+        subprocess.run(
+            ["iconutil", "-c", "icns", str(iconset), "-o", str(dest_icns)],
+            check=True,
+        )
 
 
 def mac_bundle(folder, core, tmp):
@@ -100,17 +158,37 @@ def mac_bundle(folder, core, tmp):
     binaries = contents / "MacOS"
     binaries.mkdir(parents=True)
     for file in [folder / "clashlite", core]:
-        shutil.copy2(file, binaries / file.name)
+        dest = binaries / file.name
+        shutil.copy2(file, dest)
+        dest.chmod(0o755)
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
     for name, _ in GEO:
         shutil.copy2(folder / name, resources / name)
         (binaries / name).symlink_to("../Resources/" + name)
-    info = dict(CFBundleExecutable="clashlite", CFBundleIdentifier="app.clashlite.desktop",
-                CFBundleName="Clash Lite", CFBundlePackageType="APPL",
-                CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_VERSION,
-                NSHighResolutionCapable=True, LSUIElement=True)
+    build_mac_icns(ROOT / "assets/icon.png", resources / "AppIcon.icns")
+    licenses_dir = resources / "Licenses"
+    licenses_dir.mkdir()
+    for rel, dest_name in LICENSE_FILES:
+        shutil.copy2(ROOT / rel, licenses_dir / dest_name)
+    for name, text in notice_texts().items():
+        (licenses_dir / name).write_text(text, encoding="utf-8")
+    info = dict(
+        CFBundleExecutable="clashlite",
+        CFBundleIdentifier="app.clashlite.desktop",
+        CFBundleName="Clash Lite",
+        CFBundleDisplayName="Clash Lite",
+        CFBundleIconFile="AppIcon",
+        CFBundlePackageType="APPL",
+        CFBundleShortVersionString=APP_VERSION,
+        CFBundleVersion=APP_VERSION,
+        LSMinimumSystemVersion="13.0",
+        LSApplicationCategoryType="public.app-category.utilities",
+        NSHumanReadableCopyright="PolyForm Noncommercial 1.0.0",
+        NSHighResolutionCapable=True,
+        LSUIElement=True,
+    )
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     if not matches(binaries / "concord", BINARY_SHA):
@@ -119,15 +197,75 @@ def mac_bundle(folder, core, tmp):
     return app
 
 
-def package():
+def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GEO, check_hashes=True):
+    """Validate structure, permissions, license notices, and pinned hashes of a portable ZIP."""
+    archive_path = Path(archive_path)
+    if not archive_path.is_file():
+        raise FileNotFoundError(f"Archive not found: {archive_path}")
+    with zipfile.ZipFile(archive_path, "r") as z:
+        bad = z.testzip()
+        if bad is not None:
+            raise ValueError(f"Corrupt ZIP entry: {bad}")
+        names = set(z.namelist())
+        expected_notices = {dest for _, dest in LICENSE_FILES} | set(notice_texts().keys())
+        missing_notices = sorted(expected_notices - names)
+        if missing_notices:
+            raise ValueError(f"Missing license/notice files in archive: {missing_notices}")
+
+        if system == "darwin":
+            required = {
+                "Clash Lite.app/Contents/Info.plist",
+                "Clash Lite.app/Contents/MacOS/clashlite",
+                "Clash Lite.app/Contents/MacOS/concord",
+                "Clash Lite.app/Contents/Resources/AppIcon.icns",
+                *(f"Clash Lite.app/Contents/Resources/{name}" for name, _ in geo),
+            }
+            missing = sorted(required - names)
+            if missing:
+                raise ValueError(f"Missing macOS bundle entries: {missing}")
+            core_entry = "Clash Lite.app/Contents/MacOS/concord"
+            geo_prefix = "Clash Lite.app/Contents/Resources/"
+        else:
+            exe = ".exe" if system == "windows" else ""
+            required = {
+                f"clashlite{exe}",
+                f"concord{exe}",
+                *(name for name, _ in geo),
+            }
+            missing = sorted(required - names)
+            if missing:
+                raise ValueError(f"Missing payload entries: {missing}")
+            if system != "windows":
+                for bin_name in ("clashlite", "concord"):
+                    mode = (z.getinfo(bin_name).external_attr >> 16) & 0o777
+                    if mode & 0o111 == 0:
+                        raise ValueError(f"Archive entry {bin_name} is not executable (mode {oct(mode)})")
+            core_entry = f"concord{exe}"
+            geo_prefix = ""
+
+        if check_hashes:
+            core_digest = hashlib.sha256(z.read(core_entry)).hexdigest()
+            if core_digest != binary_sha:
+                raise ValueError(f"Concord SHA-256 mismatch in archive: {core_digest} != {binary_sha}")
+            for name, expected_sha in geo:
+                geo_digest = hashlib.sha256(z.read(geo_prefix + name)).hexdigest()
+                if geo_digest != expected_sha:
+                    raise ValueError(f"{name} SHA-256 mismatch in archive: {geo_digest} != {expected_sha}")
+    return archive_path
+
+
+def package(output_dir=None, skip_build=False):
+    out_dir = Path(output_dir).resolve() if output_dir else TARGET
+    out_dir.mkdir(parents=True, exist_ok=True)
     args = ["cargo", "build", "--locked", "--release"]
     folder = TARGET / "release"
     if CROSS_ARM:
         args.extend(["--target", "aarch64-apple-darwin"])
         folder = TARGET / "aarch64-apple-darwin" / "release"
-    subprocess.run(args, cwd=ROOT, check=True)
+    if not skip_build:
+        subprocess.run(args, cwd=ROOT, check=True)
     core = prepare(folder)
-    output = TARGET / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
+    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
     if SYSTEM == "darwin":
         with tempfile.TemporaryDirectory() as tmp:
             app = mac_bundle(folder, core, tmp)
@@ -135,30 +273,29 @@ def package():
             subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", str(app), str(output)], check=True)
     mode = "a" if SYSTEM == "darwin" else "w"
     with zipfile.ZipFile(output, mode, zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for file in [ROOT / "LICENSE", ROOT / "NOTICE",
-                     ROOT / "scripts/Concord-LICENSE.txt",
-                     ROOT / "scripts/Concord-THIRD_PARTY_NOTICES.md"]:
-            z.write(file, file.name)
-        z.write(ROOT / "assets/sites/LICENSE-devicon.txt", "LICENSE-devicon.txt")
-        z.write(ROOT / "src/panel/marks/LICENSE-LobeHub.txt", "LICENSE-LobeHub.txt")
-        z.write(ROOT / "src/panel/marks/README.md", "Additional-marks.md")
-        z.write(ROOT / "assets/sites/README.md", "Website-marks.md")
+        for rel, dest_name in LICENSE_FILES:
+            z.write(ROOT / rel, dest_name)
         if SYSTEM != "darwin":
             for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
                 z.write(file, file.name)
-        z.writestr("GeoData-NOTICE.txt", f"MetaCubeX/meta-rules-dat\n{GEO_SOURCE}\n"
-                   "https://github.com/MetaCubeX/meta-rules-dat\n")
-        z.writestr("Concord-NOTICE.txt", f"Concord {VERSION} (unmodified) by Concord contributors\n"
-                   f"GPL-3.0-or-later, see Concord-LICENSE.txt\nSource: {UPSTREAM}/tree/{TAG}\n"
-                   f"Release: {UPSTREAM}/releases/tag/{TAG}\nSHA-256: {BINARY_SHA}\n")
+        for name, text in notice_texts().items():
+            z.writestr(name, text)
+    verify_archive(output)
     print(output)
+    return output
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--prepare", type=Path)
+    parser = argparse.ArgumentParser(description="Prepare Concord/GeoData or build a portable Clash Lite ZIP.")
+    parser.add_argument("--prepare", type=Path, help="Prepare Concord and GeoData into the given directory.")
+    parser.add_argument("--output-dir", type=Path, help="Directory for the output ZIP (default: CARGO_TARGET_DIR).")
+    parser.add_argument("--skip-build", action="store_true", help="Reuse an existing release binary without cargo build.")
+    parser.add_argument("--verify", type=Path, help="Verify an existing portable ZIP archive and exit.")
     args = parser.parse_args()
     if args.prepare:
         prepare(args.prepare)
+    elif args.verify:
+        verify_archive(args.verify)
+        print(f"Verified: {args.verify}")
     else:
-        package()
+        package(output_dir=args.output_dir, skip_build=args.skip_build)

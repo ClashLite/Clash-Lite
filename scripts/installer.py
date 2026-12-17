@@ -1,86 +1,598 @@
-"""Wrap the tested portable payload using the platform's native tools."""
-from pathlib import Path
+"""Wrap the tested portable payload into native installers for all platforms (Python 3.9+)."""
+import argparse
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 
-from package import APP_VERSION, ARCH_NAME, OS_NAME, ROOT, SYSTEM, TARGET
+from package import APP_VERSION, ARCH_NAME, GEO, OS_NAME, ROOT, SYSTEM, TARGET
 
+REPO_URL = "https://github.com/ershisiqiaomingyue/Clash-Lite"
 
-def run(*args):
-    subprocess.run(args, check=True)
+PLATFORM_FORMATS = {
+    "windows": ("exe",),
+    "darwin": ("dmg", "pkg"),
+    "linux": ("deb", "rpm", "tar.gz"),
+}
 
+INSTALLER_MAGIC = {
+    ".exe": b"MZ",
+    ".deb": b"!<arch>\n",
+    ".rpm": b"\xed\xab\xee\xdb",
+    ".gz": b"\x1f\x8b",
+    ".pkg": b"xar!",
+}
 
-def windows(stage, stem):
-    compiler = shutil.which("iscc") or str(
-        Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"
-    )
-    run(compiler, "/Qp", f"/DAppVersion={APP_VERSION}", f"/DPayload={stage}",
-        f"/O{TARGET}", f"/F{stem}-setup", ROOT / "scripts/windows.iss")
-    return TARGET / f"{stem}-setup.exe"
-
-
-def macos(stage, stem):
-    output = TARGET / f"{stem}.dmg"
-    run("codesign", "--verify", "--deep", "--strict", stage / "Clash Lite.app")
-    (stage / "Applications").symlink_to("/Applications")
-    run("hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "Clash Lite",
-        "-srcfolder", stage, output)
-    run("hdiutil", "verify", output)
-    return output
-
-
-def linux(stage, stem):
-    arch = {"x64": "amd64", "arm64": "arm64"}[ARCH_NAME]
-    root = stage.parent / "deb"
-    payload = root / "opt/clashlite"
-    payload.parent.mkdir(parents=True)
-    stage.rename(payload)
-    for name in ["clashlite", "concord"]:
-        (payload / name).chmod(0o755)
-    shutil.copyfile(ROOT / "assets/icon.png", payload / "icon.png")
-    desktop = root / "usr/share/applications/clashlite.desktop"
-    desktop.parent.mkdir(parents=True)
-    desktop.write_text("""[Desktop Entry]
+DESKTOP_ENTRY_TEMPLATE = """[Desktop Entry]
 Type=Application
 Name=Clash Lite
-Exec=/opt/clashlite/clashlite
-Icon=/opt/clashlite/icon.png
+GenericName=Proxy Client
+Comment=Lightweight desktop proxy client with bundled Concord
+Comment[zh_CN]=轻量桌面代理客户端（内置 Concord）
+Exec={exec_path}
+Icon={icon}
 Categories=Network;
+Keywords=proxy;clash;network;concord;
+StartupWMClass=clashlite
+StartupNotify=false
 Terminal=false
-""")
-    control = root / "DEBIAN/control"
-    control.parent.mkdir()
-    control.write_text(f"""Package: clashlite
-Version: {APP_VERSION}
-Architecture: {arch}
-Section: net
-Priority: optional
-Maintainer: Clash Lite contributors
-Depends: libgtk-3-0t64, libayatana-appindicator3-1, libvulkan1, libxdo3, libxkbcommon-x11-0
-Description: Lightweight desktop proxy client with bundled Concord
-""")
-    output = TARGET / f"{stem}.deb"
-    run("dpkg-deb", "--build", "--root-owner-group", root, output)
+"""
+
+LINUX_WRAPPER = """#!/bin/sh
+exec /opt/clashlite/clashlite "$@"
+"""
+
+LINUX_CACHE_HOOK = """#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+"""
+
+TARBALL_INSTALL_DESKTOP = """#!/bin/sh
+set -eu
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+APP_DIR="$DATA_HOME/applications"
+ICON_DIR="$DATA_HOME/icons/hicolor/512x512/apps"
+
+mkdir -p "$APP_DIR" "$ICON_DIR"
+cp "$DIR/icon.png" "$ICON_DIR/clashlite.png"
+cat > "$APP_DIR/clashlite.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Clash Lite
+GenericName=Proxy Client
+Comment=Lightweight desktop proxy client with bundled Concord
+Comment[zh_CN]=轻量桌面代理客户端（内置 Concord）
+Exec="$DIR/clashlite"
+Icon=clashlite
+Categories=Network;
+Keywords=proxy;clash;network;concord;
+StartupWMClass=clashlite
+StartupNotify=false
+Terminal=false
+EOF
+chmod 644 "$ICON_DIR/clashlite.png" "$APP_DIR/clashlite.desktop"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$APP_DIR" || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f "$DATA_HOME/icons/hicolor" || true
+fi
+echo "Installed Clash Lite desktop entry to $APP_DIR/clashlite.desktop"
+"""
+
+TARBALL_UNINSTALL_DESKTOP = """#!/bin/sh
+set -eu
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+rm -f "$DATA_HOME/applications/clashlite.desktop"
+rm -f "$DATA_HOME/icons/hicolor/512x512/apps/clashlite.png"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$DATA_HOME/applications" || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f "$DATA_HOME/icons/hicolor" || true
+fi
+echo "Removed Clash Lite desktop entry from $DATA_HOME"
+"""
+
+
+def run(*args, capture=False):
+    if capture:
+        return subprocess.run(args, check=True, text=True, capture_output=True)
+    return subprocess.run(args, check=True)
+
+
+def verify_artifact(path, *, min_size=1024 * 1024):
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Installer not created: {path}")
+    size = path.stat().st_size
+    if size < min_size:
+        raise ValueError(f"Incomplete installer ({size} bytes < {min_size}): {path}")
+    magic = INSTALLER_MAGIC.get(path.suffix.lower())
+    if magic is not None:
+        with path.open("rb") as f:
+            head = f.read(len(magic))
+        if head != magic:
+            raise ValueError(f"Invalid magic header for {path.name}: {head!r} != {magic!r}")
+    return path
+
+
+def windows_exe(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+    compiler = shutil.which("iscc") or str(
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Inno Setup 6/ISCC.exe"
+    )
+    app_arch = {"x64": "x64compatible", "arm64": "arm64"}[arch_name]
+    run(
+        compiler,
+        "/Qp",
+        f"/DAppVersion={version}",
+        f"/DAppArch={app_arch}",
+        f"/DPayload={stage}",
+        f"/O{out_dir}",
+        f"/F{stem}-setup",
+        ROOT / "scripts/windows.iss",
+    )
+    return verify_artifact(out_dir / f"{stem}-setup.exe")
+
+
+def stage_macos_dmg_root(stage, dmg_root):
+    """Arrange a clean DMG layout: Clash Lite.app, Applications symlink, and Licenses/."""
+    stage = Path(stage)
+    dmg_root = Path(dmg_root)
+    dmg_root.mkdir(parents=True, exist_ok=True)
+    app_src = stage / "Clash Lite.app"
+    if not app_src.is_dir():
+        raise FileNotFoundError(f"Missing Clash Lite.app in {stage}")
+    shutil.copytree(app_src, dmg_root / "Clash Lite.app", symlinks=True)
+    (dmg_root / "Applications").symlink_to("/Applications")
+    licenses_dir = dmg_root / "Licenses"
+    for item in sorted(stage.iterdir()):
+        if item.name == "Clash Lite.app":
+            continue
+        licenses_dir.mkdir(exist_ok=True)
+        if item.is_dir():
+            shutil.copytree(item, licenses_dir / item.name, symlinks=True)
+        else:
+            shutil.copy2(item, licenses_dir / item.name)
+    return dmg_root
+
+
+def macos_dmg(stage, stem, out_dir, **_kwargs):
+    output = out_dir / f"{stem}.dmg"
+    run("codesign", "--verify", "--deep", "--strict", stage / "Clash Lite.app")
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        dmg_root = stage_macos_dmg_root(stage, Path(tmp) / "dmg")
+        run(
+            "hdiutil",
+            "create",
+            "-ov",
+            "-format",
+            "UDZO",
+            "-volname",
+            "Clash Lite",
+            "-srcfolder",
+            dmg_root,
+            output,
+        )
+    run("hdiutil", "verify", output)
+    return verify_artifact(output)
+
+
+def render_macos_distribution_xml(version, arch_name, component_pkg):
+    host_arch = {"arm64": "arm64", "x64": "x86_64"}[arch_name]
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Clash Lite {version}</title>
+    <options customize="never" require-scripts="false" hostArchitectures="{host_arch}"/>
+    <domains enable_localSystem="true" enable_currentUserHome="false"/>
+    <license file="LICENSE" mime-type="text/plain"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="app.clashlite.desktop"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="app.clashlite.desktop" visible="false">
+        <pkg-ref id="app.clashlite.desktop"/>
+    </choice>
+    <pkg-ref id="app.clashlite.desktop" version="{version}" onConclusion="none">{component_pkg}</pkg-ref>
+</installer-gui-script>
+"""
+
+
+def macos_pkg(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+    output = out_dir / f"{stem}.pkg"
+    app_src = stage / "Clash Lite.app"
+    run("codesign", "--verify", "--deep", "--strict", app_src)
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        tmp_path = Path(tmp)
+        pkg_root = tmp_path / "root"
+        pkg_root.mkdir()
+        shutil.copytree(app_src, pkg_root / "Clash Lite.app", symlinks=True)
+        component_name = "clashlite-component.pkg"
+        component_pkg = tmp_path / component_name
+        run(
+            "pkgbuild",
+            "--root",
+            pkg_root,
+            "--install-location",
+            "/Applications",
+            "--identifier",
+            "app.clashlite.desktop",
+            "--version",
+            version,
+            component_pkg,
+        )
+        resources = tmp_path / "resources"
+        resources.mkdir()
+        shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
+        dist = tmp_path / "Distribution.xml"
+        dist.write_text(
+            render_macos_distribution_xml(version, arch_name, component_name),
+            encoding="utf-8",
+        )
+        run(
+            "productbuild",
+            "--distribution",
+            dist,
+            "--resources",
+            resources,
+            "--package-path",
+            tmp_path,
+            output,
+        )
+    listing = run("xar", "-tf", output, capture=True).stdout
+    if component_name not in listing:
+        raise ValueError(f"Component payload missing from {output}")
+    return verify_artifact(output)
+
+
+def prepare_linux_tree(stage, root):
+    """Build a standard Linux FHS staging tree for DEB and RPM packages."""
+    stage = Path(stage)
+    root = Path(root)
+    payload = root / "opt/clashlite"
+    payload.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(stage, payload)
+
+    for entry in payload.rglob("*"):
+        if entry.is_dir():
+            entry.chmod(0o755)
+        elif entry.name in ("clashlite", "concord"):
+            entry.chmod(0o755)
+        else:
+            entry.chmod(0o644)
+
+    icon_src = ROOT / "assets/icon.png"
+    shutil.copyfile(icon_src, payload / "icon.png")
+    (payload / "icon.png").chmod(0o644)
+
+    hicolor = root / "usr/share/icons/hicolor/512x512/apps/clashlite.png"
+    hicolor.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(icon_src, hicolor)
+    hicolor.chmod(0o644)
+
+    wrapper = root / "usr/bin/clashlite"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text(LINUX_WRAPPER, encoding="utf-8")
+    wrapper.chmod(0o755)
+
+    desktop = root / "usr/share/applications/clashlite.desktop"
+    desktop.parent.mkdir(parents=True, exist_ok=True)
+    desktop.write_text(
+        DESKTOP_ENTRY_TEMPLATE.format(exec_path="/usr/bin/clashlite", icon="clashlite"),
+        encoding="utf-8",
+    )
+    desktop.chmod(0o644)
+
+    doc_dir = root / "usr/share/doc/clashlite"
+    doc_dir.mkdir(parents=True, exist_ok=True)
+    for name in (
+        "LICENSE",
+        "NOTICE",
+        "Concord-LICENSE.txt",
+        "Concord-THIRD_PARTY_NOTICES.md",
+        "Concord-NOTICE.txt",
+        "GeoData-NOTICE.txt",
+    ):
+        src = payload / name
+        if src.is_file():
+            shutil.copyfile(src, doc_dir / name)
+            (doc_dir / name).chmod(0o644)
+    copyright_file = doc_dir / "copyright"
+    copyright_file.write_text(
+        f"Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
+        f"Upstream-Name: Clash Lite\n"
+        f"Source: {REPO_URL}\n\n"
+        f"Files: *\n"
+        f"License: PolyForm-Noncommercial-1.0.0\n"
+        f" See /usr/share/doc/clashlite/LICENSE and /usr/share/doc/clashlite/NOTICE.\n\n"
+        f"Files: /opt/clashlite/concord\n"
+        f"License: GPL-3.0-or-later\n"
+        f" See /usr/share/doc/clashlite/Concord-LICENSE.txt and Concord-NOTICE.txt.\n",
+        encoding="utf-8",
+    )
+    copyright_file.chmod(0o644)
+    return root
+
+
+def directory_size_kib(root):
+    total = sum(p.stat().st_size for p in Path(root).rglob("*") if p.is_file())
+    return max(1, (total + 1023) // 1024)
+
+
+def render_deb_control(version, deb_arch, installed_kib):
+    return (
+        f"Package: clashlite\n"
+        f"Version: {version}\n"
+        f"Architecture: {deb_arch}\n"
+        f"Section: net\n"
+        f"Priority: optional\n"
+        f"Installed-Size: {installed_kib}\n"
+        f"Maintainer: Clash Lite contributors <noreply@users.noreply.github.com>\n"
+        f"Homepage: {REPO_URL}\n"
+        f"Depends: libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libvulkan1, libxdo3, libxkbcommon-x11-0\n"
+        f"Description: Lightweight desktop proxy client with bundled Concord\n"
+        f" Clash Lite manages the tray and network state in Rust while rendering the\n"
+        f" native desktop panel on demand with GPUI, freeing UI memory when closed.\n"
+    )
+
+
+def linux_deb(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+    deb_arch = {"x64": "amd64", "arm64": "arm64"}[arch_name]
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        root = prepare_linux_tree(stage, Path(tmp) / "deb")
+        installed_kib = directory_size_kib(root)
+        debian = root / "DEBIAN"
+        debian.mkdir(mode=0o755)
+        control = debian / "control"
+        control.write_text(render_deb_control(version, deb_arch, installed_kib), encoding="utf-8")
+        control.chmod(0o644)
+        for hook in ("postinst", "postrm"):
+            script = debian / hook
+            script.write_text(LINUX_CACHE_HOOK, encoding="utf-8")
+            script.chmod(0o755)
+
+        output = out_dir / f"{stem}.deb"
+        run("dpkg-deb", "--build", "--root-owner-group", root, output)
     run("dpkg-deb", "--info", output)
-    run("dpkg-deb", "--contents", output)
+    contents = run("dpkg-deb", "--contents", output, capture=True).stdout
+    print(contents)
+    for required in (
+        "./usr/bin/clashlite",
+        "./opt/clashlite/clashlite",
+        "./opt/clashlite/concord",
+        "./usr/share/applications/clashlite.desktop",
+        "./usr/share/icons/hicolor/512x512/apps/clashlite.png",
+    ):
+        if required not in contents:
+            raise ValueError(f"Expected entry {required} missing from {output}")
+    return verify_artifact(output)
+
+
+def render_rpm_spec(version, rpm_arch, stage_root):
+    return f"""%global debug_package %{{nil}}
+%global _build_id_links none
+
+Name:           clashlite
+Version:        {version}
+Release:        1
+Summary:        Lightweight desktop proxy client with bundled Concord
+License:        PolyForm-Noncommercial-1.0.0
+URL:            {REPO_URL}
+BuildArch:      {rpm_arch}
+AutoReqProv:    no
+Requires:       gtk3
+Requires:       vulkan-loader
+Requires:       libxkbcommon-x11
+Recommends:     libayatana-appindicator-gtk3
+Recommends:     libxdo
+
+%description
+Clash Lite is a lightweight desktop proxy client with bundled Concord.
+Closing the GPUI panel releases UI memory while the tray and proxy core keep running.
+
+%install
+rm -rf %{{buildroot}}
+mkdir -p %{{buildroot}}
+cp -a "{stage_root}/." %{{buildroot}}/
+
+%files
+%defattr(-,root,root,-)
+/opt/clashlite
+%attr(0755,root,root) /opt/clashlite/clashlite
+%attr(0755,root,root) /opt/clashlite/concord
+%attr(0755,root,root) /usr/bin/clashlite
+/usr/share/applications/clashlite.desktop
+/usr/share/icons/hicolor/512x512/apps/clashlite.png
+/usr/share/doc/clashlite
+
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+
+%postun
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+"""
+
+
+def linux_rpm(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+    rpm_arch = {"x64": "x86_64", "arm64": "aarch64"}[arch_name]
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        tmp_path = Path(tmp)
+        tree = prepare_linux_tree(stage, tmp_path / "tree")
+        topdir = tmp_path / "rpmbuild"
+        for sub in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+            (topdir / sub).mkdir(parents=True)
+        spec = topdir / "SPECS/clashlite.spec"
+        spec.write_text(render_rpm_spec(version, rpm_arch, tree), encoding="utf-8")
+        run(
+            "rpmbuild",
+            "--define",
+            f"_topdir {topdir}",
+            "--target",
+            rpm_arch,
+            "-bb",
+            spec,
+        )
+        rpms = list((topdir / "RPMS").rglob("*.rpm"))
+        if len(rpms) != 1:
+            raise ValueError(f"Expected 1 RPM output, found {rpms}")
+        output = out_dir / f"{stem}.rpm"
+        shutil.copyfile(rpms[0], output)
+    run("rpm", "-qpi", output)
+    contents = run("rpm", "-qpl", output, capture=True).stdout
+    print(contents)
+    for required in (
+        "/usr/bin/clashlite",
+        "/opt/clashlite/clashlite",
+        "/opt/clashlite/concord",
+        "/usr/share/applications/clashlite.desktop",
+        "/usr/share/icons/hicolor/512x512/apps/clashlite.png",
+    ):
+        if required not in contents:
+            raise ValueError(f"Expected entry {required} missing from {output}")
+    return verify_artifact(output)
+
+
+def linux_tarball(stage, stem, out_dir, *, min_size=1024 * 1024, **_kwargs):
+    """Build a portable .tar.gz with preserved executable bits and user-level desktop helpers."""
+    output = out_dir / f"{stem}.tar.gz"
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        bundle = Path(tmp) / stem
+        shutil.copytree(stage, bundle)
+        shutil.copyfile(ROOT / "assets/icon.png", bundle / "icon.png")
+        (bundle / "install-desktop.sh").write_text(TARBALL_INSTALL_DESKTOP, encoding="utf-8")
+        (bundle / "uninstall-desktop.sh").write_text(TARBALL_UNINSTALL_DESKTOP, encoding="utf-8")
+
+        exec_names = {"clashlite", "concord", "install-desktop.sh", "uninstall-desktop.sh"}
+        for entry in bundle.rglob("*"):
+            if entry.is_dir():
+                entry.chmod(0o755)
+            elif entry.name in exec_names:
+                entry.chmod(0o755)
+            else:
+                entry.chmod(0o644)
+
+        def normalize(info):
+            info.uid = 0
+            info.gid = 0
+            info.uname = "root"
+            info.gname = "root"
+            return info
+
+        with tarfile.open(output, "w:gz", compresslevel=9) as tar:
+            for entry in sorted(bundle.rglob("*")):
+                arcname = f"{stem}/{entry.relative_to(bundle).as_posix()}"
+                tar.add(entry, arcname=arcname, recursive=False, filter=normalize)
+
+    verify_tarball(output, stem, min_size=min_size)
     return output
 
 
-if __name__ == "__main__":
-    stem = f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}"
-    archive = TARGET / f"{stem}.zip"
-    with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+def verify_tarball(path, stem, *, min_size=1024 * 1024):
+    verify_artifact(path, min_size=min_size)
+    with tarfile.open(path, "r:gz") as tar:
+        members = {m.name: m for m in tar.getmembers()}
+    required_exec = (
+        f"{stem}/clashlite",
+        f"{stem}/concord",
+        f"{stem}/install-desktop.sh",
+        f"{stem}/uninstall-desktop.sh",
+    )
+    for name in required_exec:
+        member = members.get(name)
+        if member is None:
+            raise ValueError(f"Missing entry in tarball: {name}")
+        if member.mode & 0o111 == 0:
+            raise ValueError(f"Tarball entry is not executable: {name} ({oct(member.mode)})")
+    for geo_name, _ in GEO:
+        if f"{stem}/{geo_name}" not in members:
+            raise ValueError(f"Missing GeoData in tarball: {geo_name}")
+    for extra in (f"{stem}/icon.png", f"{stem}/LICENSE", f"{stem}/NOTICE"):
+        if extra not in members:
+            raise ValueError(f"Missing file in tarball: {extra}")
+    return path
+
+
+BUILDERS = {
+    ("windows", "exe"): windows_exe,
+    ("darwin", "dmg"): macos_dmg,
+    ("darwin", "pkg"): macos_pkg,
+    ("linux", "deb"): linux_deb,
+    ("linux", "rpm"): linux_rpm,
+    ("linux", "tar.gz"): linux_tarball,
+}
+
+
+def resolve_formats(system, requested):
+    supported = PLATFORM_FORMATS[system]
+    if not requested or requested == "all":
+        return list(supported)
+    chosen = [item.strip().lower() for item in requested.split(",") if item.strip()]
+    unknown = [item for item in chosen if item not in supported]
+    if unknown:
+        raise ValueError(f"Unsupported format(s) for {system}: {unknown} (supported: {supported})")
+    return chosen
+
+
+def build_installers(archive, out_dir, *, system=SYSTEM, formats="all", version=APP_VERSION, arch_name=ARCH_NAME):
+    archive = Path(archive).resolve()
+    if not archive.is_file():
+        raise FileNotFoundError(
+            f"Portable ZIP not found: {archive}. Run `python scripts/package.py` first."
+        )
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = archive.stem
+    chosen = resolve_formats(system, formats)
+    outputs = []
+    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
         stage = Path(tmp) / "payload"
         stage.mkdir()
-        if SYSTEM == "darwin":
+        if system == "darwin":
             run("ditto", "-x", "-k", archive, stage)
         else:
             with zipfile.ZipFile(archive) as z:
                 z.extractall(stage)
-        result = {"windows": windows, "darwin": macos, "linux": linux}[SYSTEM](stage, stem)
-        if result.stat().st_size < 1024 * 1024:
-            raise ValueError("Incomplete installer")
-        print(result)
+        for fmt in chosen:
+            builder = BUILDERS[(system, fmt)]
+            result = builder(stage, stem, out_dir, version=version, arch_name=arch_name)
+            outputs.append(result)
+            print(result)
+    return outputs
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Build native platform installers from a portable Clash Lite ZIP.")
+    parser.add_argument("--archive", type=Path, help="Path to portable ClashLite-*.zip (default: target/ClashLite-...).")
+    parser.add_argument("--output-dir", type=Path, help="Directory for generated installers (default: CARGO_TARGET_DIR).")
+    parser.add_argument(
+        "--formats",
+        default="all",
+        help="Comma-separated formats to build, or 'all' (windows: exe; macos: dmg,pkg; linux: deb,rpm,tar.gz).",
+    )
+    args = parser.parse_args()
+    default_stem = f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}"
+    archive_path = args.archive or (TARGET / f"{default_stem}.zip")
+    output_dir = args.output_dir or TARGET
+    build_installers(archive_path, output_dir, formats=args.formats)

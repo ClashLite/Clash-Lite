@@ -1,0 +1,267 @@
+"""Offline unit tests for packaging, installer builders, and release verification."""
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import installer
+import package
+import verify_release
+
+
+def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
+    core_bytes = b"\x7fELFfake-concord-tampered" if tamper_core else b"\x7fELFfake-concord"
+    core_sha = hashlib.sha256(b"\x7fELFfake-concord").hexdigest()
+    geo_map = []
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in (("clashlite", b"\x7fELFfake-clashlite"), ("concord", core_bytes)):
+            info = zipfile.ZipInfo(name)
+            mode = 0o100755 if executable else 0o100644
+            info.external_attr = mode << 16
+            z.writestr(info, data)
+        for geo_name, _ in package.GEO:
+            payload = f"synthetic-{geo_name}".encode("utf-8")
+            geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+            z.writestr(geo_name, payload)
+        for rel, dest_name in package.LICENSE_FILES:
+            z.write(package.ROOT / rel, dest_name)
+        for notice_name, text in package.notice_texts().items():
+            z.writestr(notice_name, text)
+    return core_sha, geo_map
+
+
+class PackageVerificationTests(unittest.TestCase):
+    def test_verify_linux_zip_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.2.5-linux-x64.zip"
+            core_sha, geo_map = make_synthetic_linux_zip(archive)
+            package.verify_archive(
+                archive,
+                system="linux",
+                binary_sha=core_sha,
+                geo=geo_map,
+                check_hashes=True,
+            )
+
+    def test_verify_linux_zip_rejects_non_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.2.5-linux-x64.zip"
+            core_sha, geo_map = make_synthetic_linux_zip(archive, executable=False)
+            with self.assertRaisesRegex(ValueError, "not executable"):
+                package.verify_archive(
+                    archive,
+                    system="linux",
+                    binary_sha=core_sha,
+                    geo=geo_map,
+                    check_hashes=True,
+                )
+
+    def test_verify_linux_zip_rejects_tampered_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.2.5-linux-x64.zip"
+            core_sha, geo_map = make_synthetic_linux_zip(archive, tamper_core=True)
+            with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
+                package.verify_archive(
+                    archive,
+                    system="linux",
+                    binary_sha=core_sha,
+                    geo=geo_map,
+                    check_hashes=True,
+                )
+
+    def test_verify_macos_zip_requires_icns_and_bundle_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.2.5-macos-arm64.zip"
+            core_bytes = b"macho-concord"
+            core_sha = hashlib.sha256(core_bytes).hexdigest()
+            geo_map = []
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("Clash Lite.app/Contents/Info.plist", b"plist")
+                z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
+                z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
+                z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
+                for geo_name, _ in package.GEO:
+                    payload = f"geo-{geo_name}".encode("utf-8")
+                    geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+                    z.writestr(f"Clash Lite.app/Contents/Resources/{geo_name}", payload)
+                for rel, dest_name in package.LICENSE_FILES:
+                    z.write(package.ROOT / rel, dest_name)
+                for notice_name, text in package.notice_texts().items():
+                    z.writestr(notice_name, text)
+            package.verify_archive(
+                archive,
+                system="darwin",
+                binary_sha=core_sha,
+                geo=geo_map,
+                check_hashes=True,
+            )
+
+
+class InstallerBuilderTests(unittest.TestCase):
+    def test_resolve_formats(self):
+        self.assertEqual(installer.resolve_formats("linux", "all"), ["deb", "rpm", "tar.gz"])
+        self.assertEqual(installer.resolve_formats("darwin", "all"), ["dmg", "pkg"])
+        self.assertEqual(installer.resolve_formats("windows", "all"), ["exe"])
+        self.assertEqual(installer.resolve_formats("linux", "deb, tar.gz"), ["deb", "tar.gz"])
+        with self.assertRaises(ValueError):
+            installer.resolve_formats("linux", "dmg")
+
+    def test_linux_tree_and_control_and_rpm_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stage = tmp_path / "payload"
+            stage.mkdir()
+            (stage / "clashlite").write_bytes(b"\x7fELFapp")
+            (stage / "concord").write_bytes(b"\x7fELFcore")
+            for geo_name, _ in package.GEO:
+                (stage / geo_name).write_bytes(b"geo")
+            (stage / "LICENSE").write_text("license", encoding="utf-8")
+            (stage / "NOTICE").write_text("notice", encoding="utf-8")
+
+            root = installer.prepare_linux_tree(stage, tmp_path / "tree")
+            self.assertTrue((root / "opt/clashlite/clashlite").is_file())
+            self.assertTrue((root / "opt/clashlite/concord").is_file())
+            self.assertTrue((root / "usr/bin/clashlite").is_file())
+            self.assertTrue((root / "usr/share/icons/hicolor/512x512/apps/clashlite.png").is_file())
+            self.assertTrue((root / "usr/share/doc/clashlite/copyright").is_file())
+            if os.name != "nt":
+                self.assertEqual((root / "usr/bin/clashlite").stat().st_mode & 0o777, 0o755)
+                self.assertEqual((root / "opt/clashlite/clashlite").stat().st_mode & 0o777, 0o755)
+                self.assertEqual((root / "opt/clashlite/concord").stat().st_mode & 0o777, 0o755)
+
+            desktop = (root / "usr/share/applications/clashlite.desktop").read_text(encoding="utf-8")
+            self.assertIn("Exec=/usr/bin/clashlite", desktop)
+            self.assertIn("Icon=clashlite", desktop)
+            self.assertIn("Comment[zh_CN]=", desktop)
+
+            control = installer.render_deb_control("0.2.5", "amd64", installer.directory_size_kib(root))
+            self.assertIn("Package: clashlite", control)
+            self.assertIn("libgtk-3-0t64 | libgtk-3-0", control)
+            self.assertIn("Homepage:", control)
+            self.assertIn("Installed-Size:", control)
+
+            spec = installer.render_rpm_spec("0.2.5", "x86_64", root)
+            self.assertIn("BuildArch:      x86_64", spec)
+            self.assertIn("AutoReqProv:    no", spec)
+            self.assertIn("/usr/bin/clashlite", spec)
+            self.assertIn("/usr/share/icons/hicolor/512x512/apps/clashlite.png", spec)
+
+    def test_linux_tarball_build_and_verify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stage = tmp_path / "payload"
+            stage.mkdir()
+            (stage / "clashlite").write_bytes(b"\x7fELFapp" * 100)
+            (stage / "concord").write_bytes(b"\x7fELFcore" * 100)
+            for geo_name, _ in package.GEO:
+                (stage / geo_name).write_bytes(b"geo" * 100)
+            (stage / "LICENSE").write_text("license", encoding="utf-8")
+            (stage / "NOTICE").write_text("notice", encoding="utf-8")
+
+            out_dir = tmp_path / "out"
+            out_dir.mkdir()
+            stem = "ClashLite-0.2.5-linux-x64"
+            tar_path = installer.linux_tarball(stage, stem, out_dir, min_size=128)
+            self.assertTrue(tar_path.is_file())
+            with tarfile.open(tar_path, "r:gz") as tar:
+                names = set(tar.getnames())
+            self.assertIn(f"{stem}/clashlite", names)
+            self.assertIn(f"{stem}/concord", names)
+            self.assertIn(f"{stem}/install-desktop.sh", names)
+            self.assertIn(f"{stem}/uninstall-desktop.sh", names)
+            self.assertIn(f"{stem}/icon.png", names)
+
+    def test_macos_dmg_layout_and_distribution_xml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stage = tmp_path / "stage"
+            (stage / "Clash Lite.app/Contents/MacOS").mkdir(parents=True)
+            (stage / "Clash Lite.app/Contents/MacOS/clashlite").write_bytes(b"bin")
+            (stage / "LICENSE").write_text("license", encoding="utf-8")
+            (stage / "NOTICE").write_text("notice", encoding="utf-8")
+
+            dmg_root = installer.stage_macos_dmg_root(stage, tmp_path / "dmg")
+            entries = sorted(p.name for p in dmg_root.iterdir())
+            self.assertEqual(entries, ["Applications", "Clash Lite.app", "Licenses"])
+            self.assertTrue((dmg_root / "Applications").is_symlink())
+            self.assertTrue((dmg_root / "Licenses/LICENSE").is_file())
+            self.assertTrue((dmg_root / "Licenses/NOTICE").is_file())
+
+        xml = installer.render_macos_distribution_xml("0.2.5", "arm64", "clashlite-component.pkg")
+        self.assertIn('hostArchitectures="arm64"', xml)
+        self.assertIn("clashlite-component.pkg", xml)
+        self.assertIn("Clash Lite 0.2.5", xml)
+
+    def test_windows_iss_contains_expected_guards(self):
+        iss = (package.ROOT / "scripts/windows.iss").read_text(encoding="utf-8")
+        self.assertIn("AppId=app.clashlite.desktop", iss)
+        self.assertIn("Local\\app.clashlite.desktop.gpui", iss)
+        self.assertIn("InitializeSetup", iss)
+        self.assertIn("InitializeUninstall", iss)
+        self.assertIn("App Paths\\clashlite.exe", iss)
+        self.assertIn("创建桌面快捷方式", iss)
+
+
+class ReleaseVerificationTests(unittest.TestCase):
+    def _populate_release_dir(self, directory, version):
+        for suffix in verify_release.EXPECTED_SUFFIXES:
+            path = directory / f"ClashLite-{version}-{suffix}"
+            if suffix.endswith(".zip"):
+                with zipfile.ZipFile(path, "w") as z:
+                    z.writestr("dummy.txt", b"hello" * 64)
+            elif suffix.endswith(".exe"):
+                path.write_bytes(b"MZ" + b"\x00" * 512)
+            elif suffix.endswith(".pkg"):
+                path.write_bytes(b"xar!" + b"\x00" * 512)
+            elif suffix.endswith(".deb"):
+                path.write_bytes(b"!<arch>\n" + b"\x00" * 512)
+            elif suffix.endswith(".rpm"):
+                path.write_bytes(b"\xed\xab\xee\xdb" + b"\x00" * 512)
+            elif suffix.endswith(".tar.gz"):
+                path.write_bytes(b"\x1f\x8b" + b"\x00" * 512)
+            else:
+                path.write_bytes(b"DMG-DATA" * 64)
+
+    def test_verify_release_and_checksums(self):
+        version = verify_release.cargo_version()
+        tag = f"v{version}"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            self._populate_release_dir(tmp_path, version)
+            sums = tmp_path / "SHA256SUMS.txt"
+            files = verify_release.verify_release(
+                tmp_path,
+                tag,
+                check_version=True,
+                check_release_notes=True,
+                write_sums=sums,
+                min_size=64,
+            )
+            self.assertEqual(len(files), len(verify_release.EXPECTED_SUFFIXES))
+            self.assertEqual(len(sums.read_text(encoding="utf-8").splitlines()), len(files))
+
+    def test_verify_release_rejects_version_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "does not match Cargo.toml"):
+                verify_release.verify_release(Path(tmp), "v99.99.99", check_version=True, min_size=64)
+
+    def test_verify_release_rejects_bad_magic(self):
+        version = verify_release.cargo_version()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            self._populate_release_dir(tmp_path, version)
+            (tmp_path / f"ClashLite-{version}-linux-x64.rpm").write_bytes(b"NOTRPM" * 64)
+            with self.assertRaisesRegex(ValueError, "Invalid file header"):
+                verify_release.verify_release(tmp_path, f"v{version}", min_size=64)
+
+
+if __name__ == "__main__":
+    unittest.main()

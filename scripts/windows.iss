@@ -1,14 +1,29 @@
-﻿[Setup]
+﻿#ifndef AppArch
+  #define AppArch "x64compatible"
+#endif
+
+[Setup]
 AppId=app.clashlite.desktop
 AppName=Clash Lite
 AppVersion={#AppVersion}
+AppVerName=Clash Lite {#AppVersion}
+AppPublisher=Clash Lite contributors
+AppPublisherURL=https://github.com/ershisiqiaomingyue/Clash-Lite
+AppSupportURL=https://github.com/ershisiqiaomingyue/Clash-Lite/issues
+AppUpdatesURL=https://github.com/ershisiqiaomingyue/Clash-Lite/releases
 DefaultDirName={localappdata}\Programs\Clash Lite
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#AppArch}
+ArchitecturesInstallIn64BitMode={#AppArch}
 DisableProgramGroupPage=yes
 SetupIconFile=..\assets\icon.ico
+UninstallDisplayName=Clash Lite
 UninstallDisplayIcon={app}\clashlite.exe
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName=Clash Lite
+VersionInfoProductVersion={#AppVersion}
+VersionInfoDescription=Clash Lite Setup
+VersionInfoCompany=Clash Lite contributors
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
@@ -21,12 +36,59 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Clash Lite"; Filename: "{app}\clashlite.exe"; WorkingDir: "{app}"
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\clashlite.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\clashlite.exe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\clashlite.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"
+
 [Run]
 Filename: "{app}\clashlite.exe"; WorkingDir: "{app}"; Description: "安装完成后启动 Clash Lite"; Flags: postinstall nowait skipifsilent
 
 [Code]
+const
+  SYNCHRONIZE = $00100000;
+
 var
   DesktopBox, LaunchBox: TNewCheckBox;
+
+function OpenEventW(dwDesiredAccess: Cardinal; bInheritHandle: LongBool; lpName: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): LongBool;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function IsClashLiteRunning: Boolean;
+var
+  H: THandle;
+begin
+  H := OpenEventW(SYNCHRONIZE, False, 'Local\app.clashlite.desktop.gpui');
+  Result := H <> 0;
+  if Result then
+    CloseHandle(H);
+end;
+
+function WaitForClashLiteExit(Silent: Boolean; ActionText: String): Boolean;
+begin
+  Result := True;
+  if Silent then Exit;
+  while IsClashLiteRunning do
+  begin
+    if MsgBox('检测到 Clash Lite 正在运行。请先从系统托盘退出旧版，再点击「重试」继续' + ActionText + '。',
+      mbConfirmation, MB_RETRYCANCEL) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := WaitForClashLiteExit(WizardSilent, '安装');
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := WaitForClashLiteExit(UninstallSilent, '卸载');
+end;
 
 function FinishOption(Row: Integer; Caption: String): TNewCheckBox;
 var
