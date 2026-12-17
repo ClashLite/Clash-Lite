@@ -16,13 +16,13 @@
 
 - 为保留现有联网实例，Clash Lite 的隔离构建只替换了单实例标识和本地数据目录名。用 `--tray` 启动，由 Rust 宿主拉起随包内核。另两款直接运行本机安装目录的内核文件，避免启动客户端改变系统代理。FlClashCore 使用 `run -d <独立目录> -c <配置>`，Verge 的 verge-mihomo 使用 `-d <独立目录> -f <配置>`。三者都使用独立的本机混合端口和控制端口，不接管系统代理或 TUN。
 - 三份配置均为规则模式，仅含 `MATCH,DIRECT`，关闭 LAN，进程识别为 always，日志等级为 silent。测试目标和监听地址均为 127.0.0.1。Clash Lite 保留宿主与内核间的流量订阅。Windows 进程策略读回为 Lite HighQoS，另外两款使用系统默认值。该对比包含启动和调度策略差异，不代表另两款 GUI 在日常使用中的具体策略。
-- 三个内核全程驻留，每次仅一个接受测试流量。轮换顺序为 Lite → Fl → Verge、Fl → Verge → Lite、Verge → Lite → Fl。每次执行 [bench-loopback.py](../../../../scripts/bench-loopback.py)，先预热 5 次，再新建 150 条 HTTP CONNECT 连接各接收 1 KiB，随后新建 5 条连接各接收 64 MiB。计时从建立 TCP 连接到收满数据。每款共计 450 个小请求和 960 MiB 大块传输。P95 取升序第 428 个小请求。
+- 三个内核全程驻留，每次仅一个接受测试流量。轮换顺序为 Lite → Fl → Verge、Fl → Verge → Lite、Verge → Lite → Fl。每次执行 [bench-loopback.py](../../../../scripts/bench/bench-loopback.py)，先预热 5 次，再新建 150 条 HTTP CONNECT 连接各接收 1 KiB，随后新建 5 条连接各接收 64 MiB。计时从建立 TCP 连接到收满数据。每款共计 450 个小请求和 960 MiB 大块传输。P95 取升序第 428 个小请求。
 - USS 是每轮前后仅对目标内核测得的 psutil 独占内存，合并取 6 个快照中位数。CPU 时间累计每轮前后内核用户态与内核态耗时之差。两项均不含宿主、面板和测试程序。原有联网实例未计入资源量，后台负载仍会影响结果。
 - 同一运行实例切换策略的独立实验见 [HighQoS 对照](../qos/README.md)。它更适合观察调度策略的影响。
 
 ## 优化版 Clash Lite 的完整进程树
 
-另起隔离客户端，使用 5 个回环 HTTP 节点、4 个手动选择组和 127 条合成直连规则。不开系统代理、TUN，无实际业务流量。开窗约 10 秒后采样，关闭面板并确认面板进程退出，等待 30 秒后再次采样。使用 [bench-clients.ps1](../../../../scripts/bench-clients.ps1)，每种状态按秒采样 12 次，统计 Windows PerfProc 私有工作集合计均值。
+另起隔离客户端，使用 5 个回环 HTTP 节点、4 个手动选择组和 127 条合成直连规则。不开系统代理、TUN，无实际业务流量。开窗约 10 秒后采样，关闭面板并确认面板进程退出，等待 30 秒后再次采样。使用 [bench-clients.ps1](../../../../scripts/bench/bench-clients.ps1)，每种状态按秒采样 12 次，统计 Windows PerfProc 私有工作集合计均值。
 
 | 状态 | 完整进程树 | 平均整机 CPU |
 | --- | ---: | ---: |

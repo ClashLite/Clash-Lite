@@ -40,8 +40,8 @@ ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 LICENSE_FILES = [
     ("LICENSE", "LICENSE"),
     ("NOTICE", "NOTICE"),
-    ("scripts/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
-    ("scripts/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
+    ("third_party/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
+    ("third_party/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
     ("assets/sites/LICENSE-devicon.txt", "LICENSE-devicon.txt"),
     ("src/panel/marks/LICENSE-LobeHub.txt", "LICENSE-LobeHub.txt"),
     ("src/panel/marks/README.md", "Additional-marks.md"),

@@ -162,7 +162,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked live -- --ignored --test-threads=1
 ```
 
-Windows 下运行 [scripts/measure.ps1](../scripts/measure.ps1) 可按父子进程汇总私有工作集。请在独立测试环境下依次采样纯托盘、启动内核、打开面板、关窗 30 秒及再次开关 10 次后的状态。请勿复用现有代理客户端的端口、配置和密钥。
+Windows 下运行 [scripts/bench/measure.ps1](../scripts/bench/measure.ps1) 可按父子进程汇总私有工作集。请在独立测试环境下依次采样纯托盘、启动内核、打开面板、关窗 30 秒及再次开关 10 次后的状态。请勿复用现有代理客户端的端口、配置和密钥。
 
 后续工作见 [NEXT.md](../NEXT.md)。仓库只跟踪版本校验清单和许可，不提交二进制文件、真实订阅或凭据。便携包包含未经修改的 Concord、GPL-3.0-or-later 许可及第三方声明、地理规则数据及来源说明。对外发布前应核对再分发许可及对应源码的提供方式。
 
