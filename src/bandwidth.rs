@@ -476,6 +476,7 @@ mod tests {
                 },
                 dir.path(),
                 &files.exe,
+                files.prefs,
             )
             .unwrap();
         let c = Core::start(&files, dir.path()).unwrap();
@@ -496,6 +497,7 @@ mod tests {
                 },
                 dir.path(),
                 &files.exe,
+                files.prefs,
             )
             .unwrap();
         let c = Core::start(&files, dir.path()).unwrap();

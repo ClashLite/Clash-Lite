@@ -55,8 +55,17 @@ fn valid_port(raw: &str) -> Option<NonZeroU16> {
 }
 
 fn choice(t: Theme, label: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
+    choice_id(t, label, label, selected)
+}
+
+fn choice_id(
+    t: Theme,
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+) -> gpui::Stateful<gpui::Div> {
     t.control()
-        .id(label)
+        .id(id)
         .child(label)
         .cursor_pointer()
         .justify_center()
@@ -248,7 +257,11 @@ impl Dashboard {
                     row().justify_between().child("混合端口").child(
                         row()
                             .gap_2()
-                            .child(t.small().child("127.0.0.1 :"))
+                            .child(t.small().child(if prefs.allow_lan {
+                                "0.0.0.0 :"
+                            } else {
+                                "127.0.0.1 :"
+                            }))
                             .child(input)
                             .when(editing.is_some(), |v| {
                                 v.child(choice(t, "保存", !invalid).when(!invalid, |b| {
@@ -301,6 +314,43 @@ impl Dashboard {
                             prefs.fallback,
                             Change::Fallback(!prefs.fallback),
                         )),
+                )
+                .child(t.line())
+                .child(
+                    col()
+                        .gap_1()
+                        .child(
+                            row()
+                                .justify_between()
+                                .child("局域网共享（allow-lan）")
+                                .child(switch(
+                                    "allow-lan",
+                                    prefs.allow_lan,
+                                    Change::AllowLan(!prefs.allow_lan),
+                                )),
+                        )
+                        .child(t.small().child(if prefs.allow_lan {
+                            "已允许局域网设备通过本机 IP 连接代理端口。"
+                        } else {
+                            "仅监听本机回环 127.0.0.1，局域网设备不可访问。"
+                        })),
+                )
+                .child(t.line())
+                .child(
+                    row().justify_between().child("IPv6").child(
+                        row().gap_2().children(
+                            [
+                                ("ipv6-follow", "跟随配置", None),
+                                ("ipv6-on", "开启", Some(true)),
+                                ("ipv6-off", "关闭", Some(false)),
+                            ]
+                            .into_iter()
+                            .map(|(id, name, val)| {
+                                choice_id(t, id, name, prefs.ipv6 == val)
+                                    .on_click(move |_, _, _| send(Message::Set(Change::Ipv6(val))))
+                            }),
+                        ),
+                    ),
                 )
                 .when(cfg!(windows), |v| {
                     v.child(t.line()).child(
@@ -378,14 +428,76 @@ impl Dashboard {
             .when(!s.update_prompt, |v| {
                 v.child(update_controls(t, &s.update, false))
             });
+        let ecosystem = t
+            .card()
+            .gap_3()
+            .child(title(16.).child("内核与规则生态"))
+            .child(
+                col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child("外部提供者（Providers）")
+                            .child(switch(
+                                "providers",
+                                prefs.providers,
+                                Change::Providers(!prefs.providers),
+                            )),
+                    )
+                    .child(
+                        t.small()
+                            .child("允许透传 proxy-providers 与 rule-providers 远程节点集与规则集。"),
+                    ),
+            )
+            .child(t.line())
+            .child(
+                col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child("自定义 DNS")
+                            .child(switch(
+                                "custom-dns",
+                                prefs.custom_dns,
+                                Change::CustomDns(!prefs.custom_dns),
+                            )),
+                    )
+                    .child(
+                        t.small()
+                            .child("透传 YAML 中的 dns 配置，支持 Fake-IP、Redir-Host、DoH 与 DoT。"),
+                    ),
+            )
+            .child(t.line())
+            .child(
+                col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child("自定义入站（Listeners）")
+                            .child(switch(
+                                "listeners",
+                                prefs.listeners,
+                                Change::Listeners(!prefs.listeners),
+                            )),
+                    )
+                    .child(t.small().child("透传 YAML 中的 listeners 复杂入站监听器配置。")),
+            )
+            .child(t.line())
+            .child(geodata_controls(t, &s.geodata));
         let base = col().gap_4().pb_6();
         if columns {
             base.flex_row()
                 .items_start()
-                .child(col().flex_1().child(network))
+                .child(col().flex_1().gap_4().child(network).child(ecosystem))
                 .child(col().flex_1().gap_4().child(appearance).child(about))
         } else {
-            base.child(network).child(appearance).child(about)
+            base.child(network)
+                .child(ecosystem)
+                .child(appearance)
+                .child(about)
         }
     }
 }
@@ -493,6 +605,50 @@ pub(super) fn update_modal(
                     .child(t.line())
                 })
                 .child(update_controls(t, state, true)),
+        )
+}
+
+fn geodata_controls(t: Theme, geo: &crate::geodata::Status) -> gpui::Div {
+    let summary = if geo.files.iter().any(|(_, size)| *size > 0) {
+        geo.files
+            .iter()
+            .map(|(name, size)| {
+                if *size > 0 {
+                    format!("{name} {:.1} MiB", *size as f64 / 1048576.)
+                } else {
+                    format!("{name} 未就绪")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    } else {
+        "使用随包内置 GeoSite.dat 与 Country.mmdb".into()
+    };
+    let (status_text, color) = if let Some(err) = &geo.error {
+        (err.clone(), Some(t.warn))
+    } else if let Some(msg) = &geo.message {
+        (msg.clone(), (!geo.busy).then_some(t.mint))
+    } else {
+        ("从 MetaCubeX 在线更新最新地理规则库".into(), None)
+    };
+    col()
+        .gap_2()
+        .child(
+            row()
+                .justify_between()
+                .child("地理规则数据（GeoData）")
+                .child(t.button(
+                    "update-geodata",
+                    if geo.busy { "更新中…" } else { "在线更新" },
+                    !geo.busy,
+                    |_| send(Message::UpdateGeoData),
+                )),
+        )
+        .child(t.small().child(summary))
+        .child(
+            t.small()
+                .when_some(color, |el, c| el.text_color(rgb(c)))
+                .child(status_text),
         )
 }
 

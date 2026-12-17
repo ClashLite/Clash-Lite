@@ -2,6 +2,7 @@
 mod bandwidth;
 mod connections;
 mod core;
+mod geodata;
 mod network;
 mod panel;
 mod platform;

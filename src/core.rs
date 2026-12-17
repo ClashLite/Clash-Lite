@@ -122,46 +122,70 @@ fn reserve(
     Err(PORT)
 }
 
-fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
+fn sanitized(raw: &str, api: u16, secret: &str, prefs: Preferences) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| INVALID)?;
     let map = v.as_mapping_mut().ok_or(INVALID)?;
-    // Keep routing data only. Never pass through arbitrary listeners, controllers or TUN settings.
-    if ["proxy-providers", "rule-providers"].iter().any(|k| {
-        map.get(*k)
-            .is_some_and(|x| x.as_mapping().is_none_or(|m| !m.is_empty()))
-    }) {
-        return Err("当前仅支持内嵌节点和规则，请选择无需外部提供者的 YAML。");
+    if !prefs.providers
+        && ["proxy-providers", "rule-providers"].iter().any(|k| {
+            map.get(*k)
+                .is_some_and(|x| x.as_mapping().is_none_or(|m| !m.is_empty()))
+        })
+    {
+        return Err("已禁用外部提供者，请在设置中开启「外部提供者」后重试。");
     }
-    map.retain(|key, _| {
-        matches!(
-            key.as_str(),
-            Some(
-                "mode"
-                    | "port"
-                    | "socks-port"
-                    | "mixed-port"
-                    | "ipv6"
-                    | "proxies"
-                    | "proxy-groups"
-                    | "rules"
-                    | "sub-rules"
-                    | "hosts"
-                    | "authentication"
-                    | "unified-delay"
-                    | "tcp-concurrent"
-                    | "find-process-mode"
-                    | "global-client-fingerprint"
-            )
-        )
+    map.retain(|key, _| match key.as_str() {
+        Some(
+            "mode"
+            | "port"
+            | "socks-port"
+            | "mixed-port"
+            | "redir-port"
+            | "tproxy-port"
+            | "ipv6"
+            | "proxies"
+            | "proxy-groups"
+            | "rules"
+            | "sub-rules"
+            | "hosts"
+            | "authentication"
+            | "unified-delay"
+            | "tcp-concurrent"
+            | "find-process-mode"
+            | "global-client-fingerprint"
+            | "keep-alive-interval"
+            | "keep-alive-idle"
+            | "disable-keep-alive"
+            | "interface-name"
+            | "routing-mark"
+            | "sniffer"
+            | "profile"
+            | "geodata-mode"
+            | "geodata-loader"
+            | "geo-auto-update"
+            | "geo-update-interval"
+            | "geox-url"
+            | "global-ua"
+            | "etag-support"
+            | "ntp"
+            | "experimental",
+        ) => true,
+        Some("proxy-providers" | "rule-providers") => prefs.providers,
+        Some("dns") => prefs.custom_dns,
+        Some("listeners") => prefs.listeners,
+        Some("bind-address") => prefs.allow_lan,
+        _ => false,
     });
     if ![
         "mode",
         "port",
         "mixed-port",
         "socks-port",
+        "listeners",
         "rules",
         "proxies",
         "proxy-groups",
+        "proxy-providers",
+        "rule-providers",
     ]
     .iter()
     .any(|key| map.contains_key(*key))
@@ -176,8 +200,18 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         return Err("仅支持规则、全局或直连模式。");
     }
     v["mode"] = mode.into();
-    v["allow-lan"] = false.into();
-    v["bind-address"] = "127.0.0.1".into();
+    if let Some(ipv6) = prefs.ipv6 {
+        v["ipv6"] = ipv6.into();
+    }
+    if prefs.allow_lan {
+        v["allow-lan"] = true.into();
+        if v.get("bind-address").is_none() {
+            v["bind-address"] = "*".into();
+        }
+    } else {
+        v["allow-lan"] = false.into();
+        v["bind-address"] = "127.0.0.1".into();
+    }
     v["external-controller"] = format!("127.0.0.1:{api}").into();
     v["secret"] = secret.into();
     #[cfg(windows)]
@@ -193,7 +227,7 @@ fn prepare(
     secret: &str,
     prefs: Preferences,
 ) -> Result<(Value, Vec<Reservation>)> {
-    let mut v = sanitized(raw, api, secret)?;
+    let mut v = sanitized(raw, api, secret, prefs)?;
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
     }
@@ -248,7 +282,9 @@ fn stage_geo(exe: &Path, dir: &Path) -> Result<()> {
         let name = fields.next().unwrap();
         let expected = fields.next().unwrap();
         let dest = dir.join(name);
-        if digest(&dest).is_ok_and(|sha| sha == expected) {
+        if crate::geodata::is_custom_valid(dir, name)
+            || digest(&dest).is_ok_and(|sha| sha == expected)
+        {
             continue;
         }
         let mut src = fs::File::open(exe.with_file_name(name))
@@ -299,8 +335,8 @@ fn validated(exe: &Path, dir: &Path, v: &Value) -> Result<tempfile::NamedTempFil
     let diagnostics: serde_json::Value =
         serde_json::from_reader(report.take(8388608)).map_err(|_| "无法读取 Concord 校验结果。")?;
     let warnings = diagnostics["warnings"].as_array().ok_or(INVALID)?;
-    if warnings.iter().any(|w| w["level"] != "info") {
-        return Err("Concord 报告配置兼容性警告，已取消加载以避免忽略节点或规则。");
+    if warnings.iter().any(|w| w["level"] == "error") {
+        return Err("Concord 报告配置错误，已取消加载。");
     }
     Ok(config)
 }
@@ -309,8 +345,9 @@ pub fn inspect(
     dir: &Path,
     raw: &str,
     routes: &crate::routing::Routes,
+    prefs: Preferences,
 ) -> Result<usize> {
-    let mut v = sanitized(raw, 1, "validation")?;
+    let mut v = sanitized(raw, 1, "validation", prefs)?;
     crate::routing::overlay(&mut v, routes)?;
     stage_geo(exe, dir)?;
     validated(exe, dir, &v)?;
@@ -419,13 +456,18 @@ impl Core {
                     TcpStream::connect_timeout(&SocketAddr::from((LOCAL, *p)), SHORT)
                         .map_err(|_| PORT)?;
                 }
+                let bind_label = if files.prefs.allow_lan {
+                    "0.0.0.0"
+                } else {
+                    "127.0.0.1"
+                };
                 let endpoint = ["mixed-port", "port", "socks-port"]
                     .into_iter()
                     .zip(["混合", "HTTP", "SOCKS"])
                     .filter_map(|(k, name)| {
                         v[k].as_u64()
                             .filter(|p| *p > 0)
-                            .map(|p| format!("{name} {LOCAL}:{p}"))
+                            .map(|p| format!("{name} {bind_label}:{p}"))
                     })
                     .collect::<Vec<_>>()
                     .join(" · ");
@@ -585,28 +627,53 @@ mod tests {
         assert_eq!(&reply, b"ipv6");
     }
     #[test]
-    fn restricts_inbound_and_controller() {
-        let (v,p)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default()).unwrap();
+    fn restricts_controller_and_tun_while_passing_mihomo_ecosystem() {
+        let (v, p) = prepare(
+            "mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{name: in1, type: mixed, port: 17890}]\ndns: {enable: true, enhanced-mode: fake-ip}\nproxy-providers: {p1: {type: http, url: 'https://example.com/p.yaml'}}\nrule-providers: {r1: {type: http, behavior: domain, url: 'https://example.com/r.yaml'}}",
+            1,
+            "new",
+            Preferences::default(),
+        )
+        .unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(v["mode"], "direct");
         assert_eq!(v["secret"], "new");
         assert_eq!(v["external-controller"], "127.0.0.1:1");
         assert_eq!(v["allow-lan"], false);
-        for k in ["tun", "listeners", "dns"] {
-            assert!(v.get(k).is_none())
-        }
+        assert_eq!(v["bind-address"], "127.0.0.1");
+        assert!(v.get("tun").is_none());
+        assert!(v.get("listeners").is_some());
+        assert!(v.get("dns").is_some());
+        assert!(v.get("proxy-providers").is_some());
+        assert!(v.get("rule-providers").is_some());
+
+        let lan_prefs = Preferences {
+            allow_lan: true,
+            ipv6: Some(true),
+            custom_dns: false,
+            providers: false,
+            listeners: false,
+            ..Default::default()
+        };
+        assert!(
+            prepare("proxy-providers: {a: {type: http}}", 1, "new", lan_prefs).is_err()
+        );
+        let (v2, _) = prepare(
+            "mode: rule\ndns: {enable: true}\nlisteners: [{}]",
+            1,
+            "new",
+            lan_prefs,
+        )
+        .unwrap();
+        assert_eq!(v2["allow-lan"], true);
+        assert_eq!(v2["bind-address"], "*");
+        assert_eq!(v2["ipv6"], true);
+        assert!(v2.get("dns").is_none());
+        assert!(v2.get("listeners").is_none());
     }
     #[test]
     fn rejects_invalid_configuration() {
-        for s in [
-            "",
-            "a: [",
-            "[]",
-            "mode: fake",
-            "port: -1",
-            "port: 65536",
-            "proxy-providers: {a: {}}",
-        ] {
+        for s in ["", "a: [", "[]", "mode: fake", "port: -1", "port: 65536"] {
             assert!(prepare(s, 1, "", Preferences::default()).is_err(), "{s}")
         }
     }
@@ -733,6 +800,7 @@ mod tests {
                     },
                     dir.path(),
                     &files.exe,
+                    files.prefs,
                 )
                 .unwrap();
             let core = Core::start(&files, dir.path()).unwrap();
@@ -766,7 +834,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
         let raw = "proxies: [{name: sample, type: nonexistent, server: 127.0.0.1, port: 1234}]\nrules: ['MATCH,DIRECT']";
-        let err = inspect(&exe, dir.path(), raw, &Default::default()).unwrap_err();
+        let err = inspect(
+            &exe,
+            dir.path(),
+            raw,
+            &Default::default(),
+            Preferences::default(),
+        )
+        .unwrap_err();
         assert!(err.contains("兼容性警告"));
         assert!(!err.contains("sample"));
     }
@@ -863,5 +938,143 @@ mod tests {
             assert!(flow.process.ends_with(".exe"));
             assert!(std::path::Path::new(&flow.path).is_file());
         }
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_mihomo_ecosystem() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe: PathBuf = std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into();
+
+        // Local HTTP server hosting a valid proxy-provider and rule-provider.
+        let server_sock = TcpListener::bind((LOCAL, 0)).unwrap();
+        let srv_port = server_sock.local_addr().unwrap().port();
+        let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = stop_flag.clone();
+        server_sock.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let proxies_body = "proxies:\n  - {name: ProviderDirect, type: socks5, server: 127.0.0.1, port: 1080}\n";
+            let rules_body = "payload:\n  - 'DOMAIN,example.invalid'\n";
+            while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = server_sock.accept() {
+                    let _ = stream.set_nonblocking(false);
+                    let mut req = [0u8; 1024];
+                    let n = stream.read(&mut req).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&req[..n]);
+                    let body = if head.contains("/rules.yaml") {
+                        rules_body
+                    } else {
+                        proxies_body
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/yaml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                } else {
+                    sleep(Duration::from_millis(15));
+                }
+            }
+        });
+
+        let main_port = TcpListener::bind((LOCAL, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let extra_port = TcpListener::bind((LOCAL, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let yaml_path = dir.path().join("mihomo.yaml");
+        let raw = format!(
+            "mixed-port: {main_port}
+mode: rule
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - 114.114.114.114
+listeners:
+  - name: extra-in
+    type: mixed
+    port: {extra_port}
+    listen: 127.0.0.1
+proxy-providers:
+  p1:
+    type: http
+    url: http://127.0.0.1:{srv_port}/proxies.yaml
+    path: ./providers/p1.yaml
+    interval: 3600
+rule-providers:
+  r1:
+    type: http
+    behavior: classical
+    url: http://127.0.0.1:{srv_port}/rules.yaml
+    path: ./rules/r1.yaml
+    interval: 3600
+proxy-groups:
+  - name: AutoGroup
+    type: select
+    use:
+      - p1
+    proxies:
+      - DIRECT
+rules:
+  - RULE-SET,r1,DIRECT
+  - MATCH,AutoGroup
+"
+        );
+        fs::write(&yaml_path, &raw).unwrap();
+
+        let files = Files {
+            exe: exe.clone(),
+            yaml: yaml_path.clone(),
+            prefs: Preferences {
+                allow_lan: true,
+                ipv6: Some(true),
+                custom_dns: true,
+                providers: true,
+                listeners: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let core = Core::start(&files, dir.path()).unwrap();
+        assert!(core.endpoint.contains("0.0.0.0:"));
+        // Verify Concord runtime configs reflect allow-lan & ipv6.
+        let cfg = core.controller.call("GET", "/configs", None).unwrap();
+        assert_eq!(cfg["allow-lan"], true);
+        assert_eq!(cfg["ipv6"], true);
+        // Verify extra listener from `listeners` is actively accepting connections.
+        assert!(TcpStream::connect_timeout(&SocketAddr::from((LOCAL, extra_port)), Duration::from_secs(2)).is_ok());
+        drop(core);
+
+        // Verify disabling allow-lan & ipv6 takes effect.
+        let files_local = Files {
+            prefs: Preferences {
+                allow_lan: false,
+                ipv6: Some(false),
+                custom_dns: false,
+                providers: true,
+                listeners: false,
+                ..Default::default()
+            },
+            ..files
+        };
+        let core2 = Core::start(&files_local, dir.path()).unwrap();
+        assert!(core2.endpoint.contains("127.0.0.1:"));
+        let cfg2 = core2.controller.call("GET", "/configs", None).unwrap();
+        assert_eq!(cfg2["allow-lan"], false);
+        assert_eq!(cfg2["ipv6"], false);
+        // Extra listener should not be active when listeners=false.
+        assert!(TcpStream::connect_timeout(&SocketAddr::from((LOCAL, extra_port)), Duration::from_millis(200)).is_err());
+        drop(core2);
+
+        stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = server.join();
     }
 }

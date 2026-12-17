@@ -23,6 +23,11 @@ pub struct Preferences {
     pub fallback: bool,
     pub startup_proxy: bool,
     pub auto_update_check: bool,
+    pub allow_lan: bool,
+    pub ipv6: Option<bool>,
+    pub custom_dns: bool,
+    pub providers: bool,
+    pub listeners: bool,
 }
 
 impl Default for Preferences {
@@ -34,6 +39,11 @@ impl Default for Preferences {
             fallback: true,
             startup_proxy: cfg!(windows),
             auto_update_check: true,
+            allow_lan: false,
+            ipv6: None,
+            custom_dns: true,
+            providers: true,
+            listeners: true,
         }
     }
 }
@@ -46,6 +56,11 @@ pub enum Change {
     Fallback(bool),
     StartupProxy(bool),
     AutoUpdateCheck(bool),
+    AllowLan(bool),
+    Ipv6(Option<bool>),
+    CustomDns(bool),
+    Providers(bool),
+    Listeners(bool),
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -56,6 +71,19 @@ impl Preferences {
             Change::Fallback(v) => self.fallback = v,
             Change::StartupProxy(v) => self.startup_proxy = v,
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
+            Change::AllowLan(v) => self.allow_lan = v,
+            Change::Ipv6(v) => self.ipv6 = v,
+            Change::CustomDns(v) => self.custom_dns = v,
+            Change::Providers(v) => self.providers = v,
+            Change::Listeners(v) => self.listeners = v,
         }
+    }
+    pub fn core_changed(&self, other: &Self) -> bool {
+        self.mixed_port != other.mixed_port
+            || self.allow_lan != other.allow_lan
+            || self.ipv6 != other.ipv6
+            || self.custom_dns != other.custom_dns
+            || self.providers != other.providers
+            || self.listeners != other.listeners
     }
 }

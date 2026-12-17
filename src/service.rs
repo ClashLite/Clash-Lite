@@ -23,6 +23,8 @@ pub struct Status {
     #[serde(default)]
     pub update_prompt: bool,
     #[serde(default)]
+    pub geodata: Box<crate::geodata::Status>,
+    #[serde(default)]
     pub network: Mode,
     #[serde(default)]
     pub recovery: bool,
@@ -93,6 +95,9 @@ pub enum Action {
 pub enum Message {
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
+    UpdateGeoData,
+    #[serde(skip)]
+    GeoDataDone(Result<u64, String>),
     Network(Mode),
     ReadRules,
     Connections(u64),
@@ -157,15 +162,21 @@ pub(crate) fn serve(
         view.network_error = session.recover_startup().err().map(String::from);
         view.recovery = session.pending();
         let mut pending: Option<mpsc::Receiver<Result<Catalog, &'static str>>> = None;
+        let mut geo_pending: Option<mpsc::Receiver<Result<u64, String>>> = None;
+        let mut geo_state = crate::geodata::inspect(&dir);
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
-        let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
+        let publish = |s: &Status,
+                       busy: bool,
+                       updater: &crate::updater::Manager,
+                       geo: &crate::geodata::Status| {
             let mut status = s.clone();
             status.library.busy = busy;
             status.update_prompt = updater.prompt;
             (*status.update).clone_from(&updater.state);
+            (*status.geodata).clone_from(geo);
             publish(status)
         };
-        publish(&view, pending.is_some(), &updater);
+        publish(&view, pending.is_some(), &updater, &geo_state);
         let mut core: Option<Core> = None;
         let mut fetching: Option<mpsc::Receiver<crate::connections::Response>> = None;
         let mut job: Option<crate::bandwidth::Job> = None;
@@ -177,11 +188,11 @@ pub(crate) fn serve(
                 if !view.bandwidth.running {
                     job = None;
                 }
-                publish(&view, pending.is_some(), &updater);
+                publish(&view, pending.is_some(), &updater, &geo_state);
             }
             updater.port = core.as_ref().and_then(|c| c.http_port);
             if updater.tick(files.prefs.auto_update_check) {
-                publish(&view, pending.is_some(), &updater);
+                publish(&view, pending.is_some(), &updater, &geo_state);
             }
             if let Some(rx) = &fetching {
                 match rx.try_recv() {
@@ -204,9 +215,17 @@ pub(crate) fn serve(
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("订阅任务中断。")),
                 _ => None,
             });
+            let geo_completed = geo_pending.as_ref().and_then(|r| match r.try_recv() {
+                Ok(value) => Some(value),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("地理规则更新任务中断。".into())),
+                _ => None,
+            });
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
+            } else if let Some(value) = geo_completed {
+                geo_pending = None;
+                Message::GeoDataDone(value)
             } else if let Some(c) = core.as_mut() {
                 match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(m) => m,
@@ -222,12 +241,12 @@ pub(crate) fn serve(
                             view.network = session.mode;
                             view.recovery = session.pending();
                             view.network_error = Some(error.into());
-                            publish(&view, pending.is_some(), &updater);
+                            publish(&view, pending.is_some(), &updater, &geo_state);
                         }
                         match c.poll() {
                             Ok(Some(rate)) => {
                                 view.rate = Some(rate);
-                                publish(&view, pending.is_some(), &updater)
+                                publish(&view, pending.is_some(), &updater, &geo_state)
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -241,7 +260,7 @@ pub(crate) fn serve(
                                 view.error = Some(e.into());
                                 view.network_error = issue.map(String::from);
                                 view.recovery = session.pending();
-                                publish(&view, pending.is_some(), &updater)
+                                publish(&view, pending.is_some(), &updater, &geo_state)
                             }
                         }
                         continue;
@@ -250,6 +269,7 @@ pub(crate) fn serve(
             } else if let Some(wait) = pending
                 .as_ref()
                 .map(|_| Duration::from_millis(100))
+                .or_else(|| geo_pending.as_ref().map(|_| Duration::from_millis(100)))
                 .or_else(|| updater.wait())
             {
                 match rx.recv_timeout(wait) {
@@ -332,7 +352,7 @@ pub(crate) fn serve(
                             let reply = c.controller.apply(req, &mut c.mode);
                             if view.mode != c.mode {
                                 view.mode = c.mode.clone();
-                                publish(&view, pending.is_some(), &updater);
+                                publish(&view, pending.is_some(), &updater, &geo_state);
                             }
                             groups(reply);
                         }
@@ -351,6 +371,54 @@ pub(crate) fn serve(
                     }
                 }
                 Message::Update(action) => updater.command(action),
+                Message::UpdateGeoData => {
+                    if geo_pending.is_some() {
+                        continue;
+                    }
+                    geo_state = crate::geodata::inspect(&dir);
+                    geo_state.busy = true;
+                    geo_state.error = None;
+                    geo_state.message = Some("正在从 MetaCubeX 下载最新 GeoSite.dat 与 Country.mmdb…".into());
+                    let folder = dir.clone();
+                    let proxy_port = core.as_ref().and_then(|c| c.http_port);
+                    let (send, receive) = mpsc::channel();
+                    geo_pending = Some(receive);
+                    std::thread::spawn(move || {
+                        let _ = send.send(crate::geodata::update(&folder, proxy_port));
+                    });
+                }
+                Message::GeoDataDone(result) => {
+                    geo_state = crate::geodata::inspect(&dir);
+                    match result {
+                        Ok(_) => {
+                            geo_state.message = Some("地理规则数据已更新至最新版。".into());
+                            geo_state.error = None;
+                            if core.is_some() {
+                                let active = session.mode;
+                                if session.release(core.as_ref()).is_ok() {
+                                    resume = Some(active);
+                                    let previous_mode = view.mode.clone();
+                                    fetching = None;
+                                    delay = None;
+                                    job = None;
+                                    drop(core.take());
+                                    if let Ok(c) = verify_core(&files.exe).and_then(|_| {
+                                        Core::start_with_mode(&files, &dir, Some(&previous_mode))
+                                    }) {
+                                        view = Status::running(&files, &c);
+                                        core = Some(c);
+                                        geo_state.message =
+                                            Some("地理规则数据已更新并重启内核生效。".into());
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            geo_state.message = None;
+                            geo_state.error = Some(e);
+                        }
+                    }
+                }
                 Message::Pick(_) | Message::Subscription(_) => {
                     if pending.is_some() {
                         continue;
@@ -365,11 +433,12 @@ pub(crate) fn serve(
                     let catalog = files.profiles.clone();
                     let exe = files.exe.clone();
                     let folder = dir.clone();
+                    let prefs = files.prefs;
                     let (send, receive) = mpsc::channel();
                     pending = Some(receive);
                     view.library.result = None;
                     std::thread::spawn(move || {
-                        let _ = send.send(catalog.apply(op, &folder, &exe));
+                        let _ = send.send(catalog.apply(op, &folder, &exe, prefs));
                     });
                 }
                 Message::Prepared(Err(e)) => view.library.result = Some(Err(e.into())),
@@ -383,7 +452,7 @@ pub(crate) fn serve(
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
                                 view.library.result =
                                     Some(Err("请先停止服务再移除最后一个订阅。".into()));
-                                publish(&view, false, &updater);
+                                publish(&view, false, &updater, &geo_state);
                                 continue;
                             }
                         }
@@ -400,10 +469,10 @@ pub(crate) fn serve(
                     } else if subscription {
                         "订阅变更"
                     } else {
-                        "端口修改"
+                        "配置修改"
                     };
                     if core.is_some()
-                        && (files.prefs.mixed_port != next.prefs.mixed_port
+                        && (files.prefs.core_changed(&next.prefs)
                             || files.yaml != next.yaml
                             || routing)
                     {
@@ -414,7 +483,7 @@ pub(crate) fn serve(
                             } else {
                                 view.error = Some(e.into());
                             }
-                            publish(&view, pending.is_some(), &updater);
+                            publish(&view, pending.is_some(), &updater, &geo_state);
                             continue;
                         }
                         let active = session.mode;
@@ -426,7 +495,7 @@ pub(crate) fn serve(
                             view.network_error = Some(e.into());
                             view.network = session.mode;
                             view.recovery = session.pending();
-                            publish(&view, pending.is_some(), &updater);
+                            publish(&view, pending.is_some(), &updater, &geo_state);
                             continue;
                         }
                         resume = Some(active);
@@ -434,7 +503,7 @@ pub(crate) fn serve(
                         job = None;
                         view = Status::idle(&next);
                         view.phase = "starting".into();
-                        publish(&view, subscription || pending.is_some(), &updater);
+                        publish(&view, subscription || pending.is_some(), &updater, &geo_state);
                         fetching = None;
                         delay = None;
                         drop(core.take());
@@ -528,7 +597,7 @@ pub(crate) fn serve(
                         view.network_error = Some(e.into());
                         view.network = session.mode;
                         view.recovery = session.pending();
-                        publish(&view, pending.is_some(), &updater);
+                        publish(&view, pending.is_some(), &updater, &geo_state);
                         continue;
                     }
                     let startup_error = view.network_error.take();
@@ -539,9 +608,10 @@ pub(crate) fn serve(
                     job = None;
                     view = Status::idle(&files);
                     view.phase = "starting".into();
-                    publish(&view, pending.is_some(), &updater);
+                    publish(&view, pending.is_some(), &updater, &geo_state);
                     match verify_core(&files.exe).and_then(|_| Core::start(&files, &dir)) {
                         Ok(c) => {
+                            geo_state = crate::geodata::inspect(&dir);
                             view = Status::running(&files, &c);
                             if matches!(action, Action::Startup) {
                                 view.network_error = startup_error;
@@ -574,7 +644,7 @@ pub(crate) fn serve(
             }
             view.network = session.mode;
             view.recovery = session.pending();
-            publish(&view, pending.is_some(), &updater)
+            publish(&view, pending.is_some(), &updater, &geo_state)
         }
         let _ = session.release(core.as_ref());
         drop(core);
@@ -622,6 +692,11 @@ mod tests {
             Change::Fallback(false),
             Change::StartupProxy(false),
             Change::AutoUpdateCheck(false),
+            Change::AllowLan(true),
+            Change::Ipv6(Some(true)),
+            Change::CustomDns(false),
+            Change::Providers(false),
+            Change::Listeners(false),
         ] {
             expected.apply(change);
             tx.send(Message::Set(change)).unwrap();

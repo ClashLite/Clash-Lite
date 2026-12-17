@@ -278,7 +278,13 @@ impl Catalog {
             .position(|p| p.id == id)
             .ok_or("订阅不存在，请重新选择。")
     }
-    pub fn apply(mut self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
+    pub fn apply(
+        mut self,
+        op: Operation,
+        dir: &Path,
+        exe: &Path,
+        prefs: crate::preferences::Preferences,
+    ) -> Result<Self> {
         use Operation::*;
         let mut draft = None;
         let (id, source, name) = match op {
@@ -316,7 +322,7 @@ impl Catalog {
                     p.routes.overrides.push((rule, target))
                 }
                 crate::service::verify_core(exe)?;
-                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes, prefs)?;
                 return Ok(self);
             }
             Site { id, host, target } => {
@@ -332,7 +338,7 @@ impl Catalog {
                 }
                 let raw = read_snapshot(&p.path)?;
                 crate::service::verify_core(exe)?;
-                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes, prefs)?;
                 return Ok(self);
             }
             Route {
@@ -354,7 +360,7 @@ impl Catalog {
                 }
                 let raw = read_snapshot(&p.path)?;
                 crate::service::verify_core(exe)?;
-                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes, prefs)?;
                 return Ok(self);
             }
             Remove(id) => {
@@ -369,7 +375,7 @@ impl Catalog {
                 let p = &self.items[self.index(id)?];
                 let raw = read(fs::File::open(&p.path).map_err(|_| "缓存不存在，请先更新订阅。")?)?;
                 crate::service::verify_core(exe)?;
-                crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                crate::core::inspect(exe, dir, &raw, &p.routes, prefs)?;
                 self.active = Some(id);
                 return Ok(self);
             }
@@ -417,7 +423,7 @@ impl Catalog {
             Routes::default()
         };
         routes.retain_matching(&raw);
-        let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+        let nodes = crate::core::inspect(exe, dir, &raw, &routes, prefs)?;
         if let (Some(before), Source::Local(path)) = (original, &source) {
             let mut tmp =
                 tempfile::NamedTempFile::new_in(path.parent().ok_or(IO)?).map_err(|_| IO)?;
