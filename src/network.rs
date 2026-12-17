@@ -360,7 +360,7 @@ impl Guard {
         };
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("--proxy-guard");
-        if dir.ends_with("app.clashlite.dev/core") {
+        if dir.ends_with(crate::DEV_DIR) {
             cmd.arg("--dev-host");
         }
         let mut guard = Self(

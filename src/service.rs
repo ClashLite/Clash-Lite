@@ -44,6 +44,8 @@ pub struct Status {
     #[serde(default)]
     pub http_port: Option<u16>,
     pub rate: Option<Rate>,
+    #[serde(skip)]
+    pub samples: std::collections::VecDeque<(u64, u64)>,
 }
 impl Status {
     fn running(files: &Files, c: &Core) -> Self {
@@ -242,6 +244,10 @@ pub(crate) fn serve(
                         }
                         match c.poll() {
                             Ok(Some(rate)) => {
+                                if view.samples.len() == 61 {
+                                    view.samples.pop_front();
+                                }
+                                view.samples.push_back((rate.down, rate.up));
                                 view.rate = Some(rate);
                                 publish(&view, pending.is_some(), &updater)
                             }

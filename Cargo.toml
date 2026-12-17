@@ -9,7 +9,7 @@ repository = "https://github.com/ClashLite/Clash-Lite"
 semver = "1"
 url = "2"
 dirs = "7"
-nsh-core = { path = "../nsh-main/crates/nsh-core" }
+nsh-core = { path = "../nsh-main/crates/nsh-core", features = ["svg"] }
 nsh-base = { path = "../nsh-main/crates/nsh-base", default-features = false }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }

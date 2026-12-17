@@ -1,8 +1,7 @@
 //! Local development loop. Run with cargo dev from the checkout.
 use std::{
     collections::BTreeMap,
-    env, fs,
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -59,7 +58,8 @@ fn main() -> io::Result<()> {
     let host = dir.join(exe("host"));
     let mut child: Option<Child> = None;
     let mut attempted = Snapshot::new();
-    let mut local_once = env::args_os().any(|arg| arg == "--local-once");
+    let tray = env::args_os().any(|arg| arg == "--tray");
+    let local_once = env::args_os().any(|arg| arg == "--local-once");
     eprintln!("Clash Lite 开发模式 · 保存源码后自动编译 · Ctrl+C 退出");
     loop {
         if let Some(app) = &mut child
@@ -96,10 +96,15 @@ fn main() -> io::Result<()> {
         }
         fs::copy(&built, &host)?;
         let mut command = Command::new(&host);
-        command.arg("--dev-host");
+        command.args(["--dev-host", "--watch-pipe"]);
+        if tray {
+            command.arg("--tray");
+        }
+        if child.is_some() {
+            command.arg("--reload");
+        }
         if local_once {
             command.arg("--local-once");
-            local_once = false;
         }
         child = Some(command.stdin(Stdio::piped()).spawn()?);
         eprintln!("已启动开发实例，正在监听文件变化。");

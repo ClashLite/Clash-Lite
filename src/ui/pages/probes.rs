@@ -1,0 +1,216 @@
+use super::*;
+pub(super) const SITES: [(&str, &str); 6] = [
+    ("Apple", "www.apple.com"),
+    ("Microsoft", "www.microsoft.com"),
+    ("Google", "www.google.com"),
+    ("GitHub", "github.com"),
+    ("YouTube", "www.youtube.com"),
+    ("Wikipedia", "www.wikipedia.org"),
+];
+#[derive(Debug, Clone, PartialEq)]
+struct Measurement {
+    code: u16,
+    ms: u64,
+}
+impl Measurement {
+    fn parse(text: &str) -> Result<Self, String> {
+        let (code, secs) = text.trim().split_once(' ').ok_or("无响应")?;
+        let code = code
+            .parse()
+            .ok()
+            .filter(|n| (100..600).contains(n))
+            .ok_or("无响应")?;
+        let seconds = secs
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n >= 0.)
+            .ok_or("无响应")?;
+        // A zero delay in the node UI means timeout. A completed request never does.
+        Ok(Self {
+            code,
+            ms: ((seconds * 1000.).round() as u64).max(1),
+        })
+    }
+}
+
+fn probe(host: &str, port: u16) -> Result<Measurement, String> {
+    let output = crate::subscriptions::curl()?
+        .args([
+            "-q",
+            "--silent",
+            "--head",
+            "--noproxy",
+            "",
+            "--proxy",
+            &format!("http://127.0.0.1:{port}"),
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "8",
+            "--output",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "--write-out",
+            "%{http_code} %{time_total}",
+            &format!("https://{host}/"),
+        ])
+        .output()
+        .map_err(|_| "无法启动 curl")?;
+    if !output.status.success() {
+        return Err(if output.status.code() == Some(28) {
+            "超时"
+        } else {
+            "连接失败"
+        }
+        .into());
+    }
+    Measurement::parse(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Checks {
+    result: Signal<[Option<Result<Measurement, String>>; 6]>,
+    busy: Signal<[bool; 6]>,
+    generation: Signal<u64>,
+}
+impl Checks {
+    pub(in crate::ui) fn new() -> Self {
+        Self {
+            result: signal(Default::default()),
+            busy: signal([false; 6]),
+            generation: signal(0),
+        }
+    }
+    pub(in crate::ui) fn reset(self) {
+        self.result.set(Default::default());
+        self.busy.set([false; 6]);
+        self.generation
+            .set(self.generation.get_untracked().wrapping_add(1));
+    }
+    fn run(self, index: usize) {
+        let Some(port) = session::status().http_port else {
+            return;
+        };
+        let mut busy = self.busy.get_untracked();
+        if busy[index] {
+            return;
+        }
+        busy[index] = true;
+        self.busy.set(busy);
+        let generation = self.generation.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(probe(SITES[index].1, port));
+        });
+        spawn(async move {
+            let response = rx.recv().await.unwrap_or(Err("测试已中断".into()));
+            if generation != self.generation.get_untracked() {
+                return;
+            }
+            let mut results = self.result.get_untracked();
+            results[index] = Some(response);
+            self.result.set(results);
+            let mut busy = self.busy.get_untracked();
+            busy[index] = false;
+            self.busy.set(busy);
+        });
+    }
+}
+pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
+    let s = session::status();
+    let checks = i.checks;
+    let busy = checks.busy.get();
+    let results = checks.result.get();
+    let ready = s.http_port.is_some() && s.phase == "running";
+    let mut grid = view().flex_row().flex_wrap().gap_3();
+    for (index, (name, host)) in SITES.iter().enumerate() {
+        let (label, color) = if busy[index] {
+            ("测试中…".to_string(), accent())
+        } else {
+            match &results[index] {
+                None => ("未测试".into(), muted()),
+                Some(Err(e)) => (e.clone(), latency(0)),
+                Some(Ok(m)) => (format!("HTTP {}   ·   {} ms", m.code, m.ms), latency(m.ms)),
+            }
+        };
+        grid = grid.child(
+            view().flex_1().min_w(px(240.)).max_w(px(420.)).child(card(
+                view()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(view().flex_1().child(title(*name)).child(subtle(*host)))
+                            .child(action("测试", ready && !busy[index], move || {
+                                checks.run(index)
+                            })),
+                    )
+                    .child(
+                        text(label)
+                            .text_color(rgb(color))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )),
+        );
+    }
+    let out = view()
+        .gap_4()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(title("网站连通性"))
+                .child(view().flex_1())
+                .child(action(
+                    "测试全部",
+                    ready && !busy.contains(&true),
+                    move || {
+                        for k in 0..SITES.len() {
+                            checks.run(k);
+                        }
+                    },
+                )),
+        )
+        .when(!ready, |v| {
+            v.child(empty(page, "启动带 HTTP 或混合端口的代理后即可测试。"))
+        })
+        .child(grid);
+    let mut rows = view()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(title("下载测速"))
+                .child(action("选择代理组", true, move || {
+                    navigate(page, Page::Proxy)
+                })),
+        )
+        .when(!s.bandwidth.message.is_empty(), |v| {
+            v.child(subtle(s.bandwidth.message.clone()))
+        });
+    if s.bandwidth.running {
+        rows = rows.child(action("停止", true, || {
+            session::send(Message::Bandwidth(None))
+        }));
+    }
+    for (name, rate) in &s.bandwidth.rates {
+        rows = rows.child(
+            view()
+                .flex_row()
+                .justify_between()
+                .child(text(name.clone()))
+                .child(text(crate::bandwidth::speed(*rate))),
+        );
+    }
+    out.child(card(rows))
+}
+#[test]
+fn http_latency() {
+    let m = Measurement::parse("200 0.328").unwrap();
+    assert_eq!(m.ms, 328);
+    assert!(Measurement::parse("000 1").is_err());
+}

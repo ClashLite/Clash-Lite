@@ -21,12 +21,14 @@ use nsh_platform_macos as nsh_platform;
 #[cfg(target_os = "windows")]
 use nsh_platform_windows as nsh_platform;
 
+const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
+
 fn main() {
     let local_once = std::env::args_os().any(|arg| arg == "--local-once");
     let silent = std::env::args_os().any(|arg| arg == "--tray");
     let dev = cfg!(debug_assertions) && std::env::args_os().any(|arg| arg == "--dev-host");
     let dir = dirs::data_local_dir().expect("local data").join(if dev {
-        "app.clashlite.dev/core"
+        DEV_DIR
     } else {
         "app.clashlite.desktop/core"
     });
@@ -39,7 +41,14 @@ fn main() {
     if !platform::primary(&dir, silent, session::ask_show).expect("instance") {
         return;
     }
-    session::install(dir.clone(), local_once, !silent);
+    let watched = dev && std::env::args_os().any(|arg| arg == "--watch-pipe");
+    let reloading = watched && std::env::args_os().any(|arg| arg == "--reload");
+    let visible = if reloading {
+        std::fs::read(dir.join("dev-visible")).map_or(!silent, |state| state == b"1")
+    } else {
+        !silent
+    };
+    session::install(dir.clone(), local_once, visible);
     let tx = service::start(
         dir,
         session::note_status,
@@ -47,12 +56,26 @@ fn main() {
         session::note_flows,
         session::note_quit,
     );
+    if watched {
+        // The watcher owns the only writer. EOF requests the normal network teardown.
+        let quit = tx.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let _ = std::io::stdin().read_exact(&mut [0]);
+            let _ = quit.send(service::Message::Quit);
+        });
+    }
     session::bind_commands(tx);
-    nsh_platform::run_app(
+    let _ = nsh_platform::run_app(
         nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
         nsh_platform::AppOptions {
             title: "Clash Lite".to_owned(),
-            app_id: "app.clashlite.desktop".to_owned(),
+            app_id: if dev {
+                "app.clashlite.nsh.dev"
+            } else {
+                "app.clashlite.desktop"
+            }
+            .to_owned(),
             size: (1100, 720),
             ..Default::default()
         },

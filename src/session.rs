@@ -16,6 +16,10 @@ struct State {
     pending: Vec<Message>,
     status: Status,
     groups: Option<Snapshot>,
+    rules: Vec<crate::routing::Rule>,
+    error: Option<String>,
+    events: std::collections::VecDeque<(u64, &'static str, String)>,
+    last: Option<std::time::Instant>,
     flows: Vec<Flow>,
     flow_error: Option<String>,
     awaiting_profile: bool,
@@ -33,6 +37,10 @@ fn state() -> &'static Mutex<State> {
             pending: Vec::new(),
             status: Status::default(),
             groups: None,
+            rules: vec![],
+            error: None,
+            events: Default::default(),
+            last: None,
             flows: Vec::new(),
             flow_error: None,
             awaiting_profile: true,
@@ -76,7 +84,12 @@ fn wake_sender() -> &'static async_channel::Sender<()> {
     WAKE.get().expect("session wake")
 }
 
+static SHELL_DIRTY: AtomicBool = AtomicBool::new(true);
+pub(crate) fn take_shell_change() -> bool {
+    SHELL_DIRTY.swap(false, Ordering::AcqRel)
+}
 pub(crate) fn poke() {
+    SHELL_DIRTY.store(true, Ordering::Release);
     let _ = wake_sender().try_send(());
 }
 
@@ -102,6 +115,64 @@ pub(crate) fn send(msg: Message) {
 
 pub(crate) fn note_status(status: Status) {
     let mut state = state().lock().expect("session");
+    use crate::preferences::Page;
+    let changed =
+        status.library.cards != state.status.library.cards || status.yaml != state.status.yaml;
+    if changed || state.status.phase != status.phase {
+        state.groups = None;
+        state.flows.clear();
+        state.last = None;
+        state.flow_error = None;
+        state.error = None;
+        if changed {
+            state.rules.clear();
+        }
+    }
+    if state.status.phase != status.phase || status.network != state.status.network {
+        state.log("INFO", crate::commands::phase_label(&status));
+    }
+    if status.error != state.status.error
+        && let Some(e) = &status.error
+    {
+        state.log("ERROR", e.clone());
+    }
+    if status.network_error != state.status.network_error
+        && let Some(e) = &status.network_error
+    {
+        state.log("WARN", e.clone());
+    }
+    if status.save_failed && !state.status.save_failed {
+        state.log("ERROR", "保存失败".into());
+    }
+    if status.library.result != state.status.library.result
+        && let Some(r) = &status.library.result
+    {
+        match r {
+            Ok(t) => state.log("INFO", t.clone()),
+            Err(e) => state.log("ERROR", e.clone()),
+        }
+    }
+    if status.bandwidth.message != state.status.bandwidth.message
+        && !status.bandwidth.message.is_empty()
+    {
+        state.log("INFO", status.bandwidth.message.clone());
+    }
+    if VISIBLE.load(Ordering::Relaxed)
+        && let Some(tx) = &state.tx
+    {
+        if changed && matches!(status.prefs.page, Page::Rules | Page::Proxy | Page::Test) {
+            let _ = tx.send(Message::Proxy(crate::proxy::Request::Refresh));
+            if status.prefs.page == Page::Rules {
+                let _ = tx.send(Message::ReadRules);
+            }
+        }
+        if status.phase == "running"
+            && status.prefs.page == Page::Links
+            && state.last.is_none_or(|t| t.elapsed().as_millis() >= 850)
+        {
+            let _ = tx.send(Message::Connections(0));
+        }
+    }
     if state.awaiting_profile && !status.yaml.is_empty() {
         state.awaiting_profile = false;
         if status.phase == "idle" && status.available {
@@ -137,29 +208,117 @@ pub(crate) fn note_status(status: Status) {
     if !status.update_prompt {
         state.saw_prompt = false;
     }
-    state.status = status;
-    poke();
-}
-
-pub(crate) fn note_groups(reply: crate::proxy::Reply) {
-    if let Ok(snapshot) = reply {
-        state().lock().expect("session").groups = Some(snapshot);
-        poke();
-    }
-}
-
-pub(crate) fn note_flows(reply: crate::connections::Response) {
-    let mut state = state().lock().expect("session");
-    match reply.1 {
-        Ok(flows) => {
-            state.flows = flows;
-            state.flow_error = None;
+    let mut previous = std::mem::replace(&mut state.status, status);
+    // A traffic sample alone should not remount another page's editor.
+    if state.status.prefs.page != Page::Home && !SHOW.load(Ordering::Relaxed) {
+        previous.rate.clone_from(&state.status.rate);
+        previous.samples.clone_from(&state.status.samples);
+        if previous == state.status {
+            return;
         }
-        Err(err) => state.flow_error = Some(err),
     }
     poke();
 }
 
+pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
+impl State {
+    fn log(&mut self, level: &'static str, msg: String) {
+        self.events.truncate(299);
+        self.events
+            .push_front((crate::subscriptions::now(), level, msg));
+    }
+}
+pub(crate) fn events() -> Vec<(u64, &'static str, String)> {
+    state().lock().unwrap().events.iter().cloned().collect()
+}
+pub(crate) fn clear() {
+    state().lock().unwrap().events.clear();
+    poke();
+}
+pub(crate) fn rules() -> Vec<crate::routing::Rule> {
+    state().lock().unwrap().rules.clone()
+}
+pub(crate) fn error() -> Option<String> {
+    state().lock().unwrap().error.clone()
+}
+pub(crate) fn note_groups(reply: crate::proxy::Reply) {
+    let mut s = state().lock().unwrap();
+    match reply {
+        Ok(mut snap) => {
+            s.error = None;
+            if let Some(rules) = snap.rules.take() {
+                s.rules = rules;
+            } else {
+                s.groups = Some(snap);
+            }
+        }
+        Err(e) => {
+            s.log("WARN", e.clone());
+            s.error = Some(e);
+        }
+    }
+    poke();
+}
+fn rates(old: &[Flow], new: &mut [Flow], secs: f64) {
+    if secs <= 0. {
+        return;
+    }
+    let map: std::collections::HashMap<_, _> = old
+        .iter()
+        .filter(|f| !f.id.is_empty())
+        .map(|f| (&f.id, f))
+        .collect();
+    for f in new {
+        if let Some(p) = map.get(&f.id) {
+            f.download_rate = Some((f.down.saturating_sub(p.down) as f64 / secs).round() as u64);
+            f.upload_rate = Some((f.up.saturating_sub(p.up) as f64 / secs).round() as u64);
+        }
+    }
+}
+pub(crate) fn note_flows(reply: crate::connections::Response) {
+    let mut s = state().lock().unwrap();
+    if s.status.phase != "running" {
+        return;
+    }
+    let now = std::time::Instant::now();
+    match reply.1 {
+        Ok(mut flows) => {
+            if let Some(t) = s.last {
+                rates(&s.flows, &mut flows, now.duration_since(t).as_secs_f64());
+            }
+            s.flows = flows;
+            s.flow_error = None;
+        }
+        Err(e) => {
+            s.flows.clear();
+            s.flow_error = Some(e);
+        }
+    }
+    s.last = Some(now);
+    let _ = wake_sender().try_send(());
+}
+#[test]
+fn rate_by_connection() {
+    let old = Flow {
+        id: "a".into(),
+        down: 20,
+        up: 40,
+        ..Default::default()
+    };
+    let mut new = [
+        Flow::default(),
+        Flow {
+            id: "a".into(),
+            down: 120,
+            up: 5,
+            ..Default::default()
+        },
+    ];
+    rates(&[old], &mut new, 2.);
+    assert_eq!(new[0].download_rate, None);
+    assert_eq!(new[1].download_rate, Some(50));
+    assert_eq!(new[1].upload_rate, Some(0));
+}
 pub(crate) fn note_quit() {
     QUIT.store(true, Ordering::Relaxed);
     poke();
