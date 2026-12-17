@@ -206,7 +206,11 @@ impl Dashboard {
         while self.events.len() > LIMIT {
             self.events.pop_front();
         }
-        if self.state.library.busy && !s.library.busy && matches!(s.library.result, Some(Ok(_))) {
+        if self.state.library.busy
+            && !self.state.library.automatic
+            && !s.library.busy
+            && matches!(s.library.result, Some(Ok(_)))
+        {
             self.library = Default::default();
             self.routing.selected = None;
         }

@@ -9,6 +9,8 @@ pub(super) struct Editor {
     name: String,
     url: String,
     replace: String,
+    auto: bool,
+    minutes: String,
     focus: Option<(Field, gpui::FocusHandle)>,
     select: bool,
 }
@@ -17,12 +19,14 @@ enum Field {
     Url,
     Name,
     Replacement,
+    Minutes,
 }
 impl Editor {
     fn value(&mut self, field: Field) -> &mut String {
         match field {
             Field::Url => &mut self.url,
             Field::Name => &mut self.name,
+            Field::Minutes => &mut self.minutes,
             Field::Replacement => &mut self.replace,
         }
     }
@@ -34,6 +38,7 @@ impl Editor {
         } else if let Some(id) = self.edit {
             submit(Operation::Edit {
                 id,
+                interval: self.auto.then(|| self.minutes.parse().unwrap_or(0)),
                 name: self.name.clone(),
                 source: (!self.replace.trim().is_empty())
                     .then(|| Source::Remote(self.replace.trim().into())),
@@ -76,6 +81,7 @@ impl Dashboard {
         let (hint, value) = match field {
             Field::Url => ("粘贴订阅链接", &ed.url),
             Field::Name => ("订阅名称", &ed.name),
+            Field::Minutes => ("1–10080", &ed.minutes),
             Field::Replacement => ("新链接，留空保留原地址", &ed.replace),
         };
         let focused = ed.focus.as_ref().filter(|(f, _)| *f == field);
@@ -85,7 +91,7 @@ impl Dashboard {
         let active = focused.is_some();
         let text = if value.is_empty() {
             String::new()
-        } else if field == Field::Name {
+        } else if matches!(field, Field::Name | Field::Minutes) {
             value.clone()
         } else {
             url::Url::parse(value)
@@ -108,7 +114,7 @@ impl Dashboard {
             .track_focus(&handle)
             .when(field == Field::Url, |v| v.child(icon(Icon::Links, t.muted)))
             .child(style::field_text(t, text, hint, active, ed.select))
-            .when(field != Field::Name, |v| {
+            .when(matches!(field, Field::Url | Field::Replacement), |v| {
                 v.child(
                     t.small()
                         .id("paste")
@@ -158,7 +164,13 @@ impl Dashboard {
                     "enter" => ed.submit(field),
                     "a" if ctrl => ed.select = true,
                     _ => {
-                        let limit: usize = if field == Field::Name { 65 } else { 16385 };
+                        let limit: usize = if field == Field::Minutes {
+                            6
+                        } else if field == Field::Name {
+                            65
+                        } else {
+                            16385
+                        };
                         let selected = std::mem::take(&mut ed.select);
                         let val = ed.value(field);
                         let insert = match k.key.as_str() {
@@ -193,7 +205,10 @@ impl Dashboard {
                             val.extend(
                                 insert
                                     .chars()
-                                    .filter(|c| !c.is_control())
+                                    .filter(|c| {
+                                        !c.is_control()
+                                            && (field != Field::Minutes || c.is_ascii_digit())
+                                    })
                                     .take(limit.saturating_sub(val.chars().count())),
                             )
                         }
@@ -205,6 +220,7 @@ impl Dashboard {
     fn profile_card(&self, c: &Card, t: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let id = c.id;
         let enabled = !self.state.library.busy && self.state.phase != "starting";
+        let c_interval = c.interval;
         let editing = self.library.edit == Some(id);
         let path = c.local.clone();
         let name = c.name.clone();
@@ -275,6 +291,40 @@ impl Dashboard {
                 .child(row().child(self.input(Field::Name, t, cx)))
                 .when(c.remote, |v| {
                     v.child(row().child(self.input(Field::Replacement, t, cx)))
+                        .child(
+                            row()
+                                .gap_2()
+                                .child(t.small().child("自动更新"))
+                                .child(div().flex_1())
+                                .child(
+                                    button(
+                                        t,
+                                        if self.library.auto {
+                                            "已开启"
+                                        } else {
+                                            "已关闭"
+                                        },
+                                        enabled,
+                                    )
+                                    .when(self.library.auto, |b| b.text_color(rgb(t.blue)))
+                                    .when(enabled, |b| {
+                                        b.on_click(cx.listener(|this, _, _, cx| {
+                                            this.library.auto = !this.library.auto;
+                                            this.library.focus = None;
+                                            cx.notify()
+                                        }))
+                                    }),
+                                ),
+                        )
+                        .when(self.library.auto, |v| {
+                            v.child(
+                                row()
+                                    .gap_2()
+                                    .child(t.small().child("每"))
+                                    .child(self.input(Field::Minutes, t, cx))
+                                    .child(t.small().child("分钟更新")),
+                            )
+                        })
                 })
                 .when(!c.remote, |v| {
                     v.child(button(t, "更换本地文件", enabled).justify_center().when(
@@ -294,6 +344,7 @@ impl Dashboard {
                                     {
                                         submit(Operation::Edit {
                                             id,
+                                            interval: None,
                                             name,
                                             source: Some(Source::Local(path)),
                                         })
@@ -324,6 +375,13 @@ impl Dashboard {
                             },
                         )),
                 );
+        }
+        if let Some(minutes) = c.interval {
+            card = card.child(
+                t.small()
+                    .text_color(rgb(t.blue))
+                    .child(format!("每 {minutes} 分钟自动更新")),
+            );
         }
         card = card
             .child(
@@ -358,6 +416,8 @@ impl Dashboard {
                     v.on_click(cx.listener(move |this, _, _, cx| {
                         this.library = Editor {
                             edit: Some(id),
+                            auto: c_interval.is_some(),
+                            minutes: c_interval.unwrap_or(60).to_string(),
                             name: name.clone(),
                             ..Default::default()
                         };

@@ -122,16 +122,58 @@ fn reserve(
     Err(PORT)
 }
 
+// Never let a subscription choose a file to read or overwrite.
+fn providers(v: &mut Value) -> Result<()> {
+    for key in ["rule-providers", "proxy-providers"] {
+        let Some(entries) = v.get_mut(key) else {
+            continue;
+        };
+        for (index, (name, entry)) in entries
+            .as_mapping_mut()
+            .ok_or(INVALID)?
+            .iter_mut()
+            .enumerate()
+        {
+            name.as_str().filter(|s| !s.is_empty()).ok_or(INVALID)?;
+            let fields = entry.as_mapping_mut().ok_or(INVALID)?;
+            fields.remove("path");
+            match fields.get("type").and_then(Value::as_str) {
+                Some("http") => {
+                    fields
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .and_then(|s| url::Url::parse(s).ok())
+                        .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+                        .ok_or("外部规则集或节点源需要有效的 HTTP(S) 链接。")?;
+                    fields.insert(
+                        "path".into(),
+                        format!("./providers/{key}-{index}.yaml").into(),
+                    );
+                }
+                Some("inline") => {
+                    fields.remove("url");
+                    fields
+                        .get("payload")
+                        .and_then(Value::as_sequence)
+                        .ok_or(INVALID)?;
+                }
+                Some("file") => {
+                    return Err(
+                        "订阅引用了本地文件，请将规则集或节点源改为 HTTP(S) 链接或内嵌内容。",
+                    );
+                }
+                _ => return Err("规则集或节点源类型无效，请使用 http 或 inline。"),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| INVALID)?;
+    v.apply_merge().map_err(|_| INVALID)?;
+    providers(&mut v)?;
     let map = v.as_mapping_mut().ok_or(INVALID)?;
-    // Keep routing data only. Never pass through arbitrary listeners, controllers or TUN settings.
-    if ["proxy-providers", "rule-providers"].iter().any(|k| {
-        map.get(*k)
-            .is_some_and(|x| x.as_mapping().is_none_or(|m| !m.is_empty()))
-    }) {
-        return Err("当前仅支持内嵌节点和规则，请选择无需外部提供者的 YAML。");
-    }
     map.retain(|key, _| {
         matches!(
             key.as_str(),
@@ -142,6 +184,8 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
                     | "mixed-port"
                     | "ipv6"
                     | "proxies"
+                    | "proxy-providers"
+                    | "rule-providers"
                     | "proxy-groups"
                     | "rules"
                     | "sub-rules"
@@ -497,6 +541,106 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_paths_are_private() {
+        let v = sanitized("rules: [MATCH]\nbase: &base {type: http, path: '../../config.yaml'}\nrule-providers:\n  '../foo': {<<: *base, url: 'https://example.org/list'}\nproxy-providers:\n  p: {type: inline, payload: [], path: /private}\nlisteners: [{}]\ndns: {enable: true}",1,"test").unwrap();
+        assert_eq!(
+            v["rule-providers"]["../foo"]["path"],
+            "./providers/rule-providers-0.yaml"
+        );
+        assert!(v["proxy-providers"]["p"].get("path").is_none());
+        assert!(v.get("dns").is_none() && v.get("listeners").is_none());
+        for source in [
+            "type: file, path: /private",
+            "type: http, url: file:///private",
+            "type: http",
+            "type: inline",
+        ] {
+            assert!(
+                sanitized(
+                    &format!("mode: rule\nrule-providers:\n  r: {{{source}}}"),
+                    1,
+                    "test"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_subscription_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("test.yaml"),
+            ..Default::default()
+        };
+        let server = free().unwrap();
+        let addr = server.local_addr().unwrap();
+        let port = free().unwrap().local_addr().unwrap().port();
+        let raw = format!(
+            "mixed-port: {port}
+proxy-providers:
+  p: {{type: http, url: 'http://{addr}/nodes', interval: 3600}}
+rule-providers:
+  r: {{type: http, behavior: classical, url: 'http://{addr}/rules', interval: 3600}}
+proxy-groups:
+  - {{name: Select, type: select, use: [p], proxies: [DIRECT]}}
+rules:
+  - RULE-SET,r,REJECT
+  - MATCH,Select
+"
+        );
+        server.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut hits = 0;
+            while hits != 3 && Instant::now() < deadline {
+                let Ok((mut socket, _)) = server.accept() else {
+                    sleep(Duration::from_millis(10));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                let body = if line.contains("/nodes") {
+                    hits |= 1;
+                    "proxies:\n  - {name: Fixture, type: socks5, server: 127.0.0.1, port: 1080}\n"
+                } else {
+                    assert!(line.contains("/rules"));
+                    hits |= 2;
+                    "payload:\n  - DOMAIN,fixture.invalid\n"
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            assert_eq!(hits, 3);
+        });
+        inspect(&files.exe, dir.path(), &raw, &Default::default()).unwrap();
+        fs::write(&files.yaml, raw).unwrap();
+        let core = Core::start(&files, dir.path()).unwrap();
+        worker.join().unwrap();
+        let nodes = core.controller.call("GET", "/proxies", None).unwrap();
+        assert!(
+            nodes["proxies"]["Select"]["all"]
+                .to_string()
+                .contains("Fixture"),
+            "{nodes}"
+        );
+        let rules = core
+            .controller
+            .call("GET", "/providers/rules", None)
+            .unwrap();
+        assert_eq!(rules["providers"]["r"]["ruleCount"], 1, "{rules}");
+    }
     #[test]
     #[ignore = "requires packaged Concord and IPv6 loopback"]
     fn live_udp_and_ipv6_loopback() {

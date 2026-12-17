@@ -12,6 +12,8 @@ use std::{
 pub struct Library {
     pub cards: Vec<Card>,
     pub busy: bool,
+    #[serde(default)]
+    pub automatic: bool,
     pub result: Option<Result<String, String>>,
 }
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -169,6 +171,7 @@ pub(crate) fn serve(
         let mut core: Option<Core> = None;
         let mut fetching: Option<mpsc::Receiver<crate::connections::Response>> = None;
         let mut job: Option<crate::bandwidth::Job> = None;
+        let mut check_at = std::time::Instant::now();
         let mut delay: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
         loop {
             if let (Some(j), Some(c)) = (&job, core.as_mut())
@@ -204,9 +207,22 @@ pub(crate) fn serve(
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("订阅任务中断。")),
                 _ => None,
             });
+            let mut automatic = false;
+            let scheduled = if pending.is_none()
+                && job.is_none()
+                && check_at.elapsed() >= Duration::from_secs(1)
+            {
+                check_at = std::time::Instant::now();
+                files.profiles.claim_due(crate::subscriptions::now())
+            } else {
+                None
+            };
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
+            } else if let Some(id) = scheduled {
+                automatic = true;
+                Message::Subscription(Operation::Update(id))
             } else if let Some(c) = core.as_mut() {
                 match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(m) => m,
@@ -251,6 +267,9 @@ pub(crate) fn serve(
                 .as_ref()
                 .map(|_| Duration::from_millis(100))
                 .or_else(|| updater.wait())
+                .into_iter()
+                .chain(files.profiles.refresh_wait(crate::subscriptions::now()))
+                .min()
             {
                 match rx.recv_timeout(wait) {
                     Ok(m) => m,
@@ -367,6 +386,7 @@ pub(crate) fn serve(
                     let folder = dir.clone();
                     let (send, receive) = mpsc::channel();
                     pending = Some(receive);
+                    view.library.automatic = automatic;
                     view.library.result = None;
                     std::thread::spawn(move || {
                         let _ = send.send(catalog.apply(op, &folder, &exe));

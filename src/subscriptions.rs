@@ -47,6 +47,8 @@ pub enum Operation {
     Select(u64),
     Remove(u64),
     Edit {
+        #[serde(default)]
+        interval: Option<u32>,
         id: u64,
         name: String,
         source: Option<Source>,
@@ -60,6 +62,10 @@ pub struct Catalog {
 #[derive(Clone, Serialize, Deserialize)]
 struct Profile {
     #[serde(default)]
+    interval: Option<u32>,
+    #[serde(skip)]
+    attempted: u64,
+    #[serde(default)]
     routes: Routes,
     id: u64,
     name: String,
@@ -70,6 +76,8 @@ struct Profile {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Card {
+    #[serde(default)]
+    pub interval: Option<u32>,
     #[serde(default)]
     pub routes: Routes,
     pub id: u64,
@@ -225,10 +233,42 @@ pub fn now() -> u64 {
 }
 
 impl Catalog {
+    // Mark the attempt before dispatch. Even a failed restart or settings write
+    // leaves the original catalog on cooldown, with its last success intact.
+    pub fn claim_due(&mut self, time: u64) -> Option<u64> {
+        for p in &mut self.items {
+            if let (Source::Remote(_), Some(minutes @ 1..=10080)) = (&p.source, p.interval)
+                && time.saturating_sub(p.updated.max(p.attempted)) >= u64::from(minutes) * 60
+            {
+                p.attempted = time;
+                return Some(p.id);
+            }
+        }
+        None
+    }
+    pub fn refresh_wait(&self, time: u64) -> Option<std::time::Duration> {
+        self.items
+            .iter()
+            .filter_map(|p| {
+                let (Source::Remote(_), Some(minutes @ 1..=10080)) = (&p.source, p.interval) else {
+                    return None;
+                };
+                let due = p
+                    .updated
+                    .max(p.attempted)
+                    .saturating_add(u64::from(minutes) * 60);
+                Some(std::time::Duration::from_secs(
+                    due.saturating_sub(time).clamp(1, 3600),
+                ))
+            })
+            .min()
+    }
     pub fn migrate(&mut self, path: &Path) {
         if self.items.is_empty() && !path.as_os_str().is_empty() {
             let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
             self.items.push(Profile {
+                interval: None,
+                attempted: 0,
                 routes: Routes::default(),
                 id: 1,
                 name: source.label(),
@@ -244,6 +284,7 @@ impl Catalog {
         self.items
             .iter()
             .map(|p| Card {
+                interval: p.interval,
                 routes: p.routes.clone(),
                 id: p.id,
                 name: p.name.clone(),
@@ -382,7 +423,12 @@ impl Catalog {
                     Some(p.name.clone()),
                 )
             }
-            Edit { id, name, source } => {
+            Edit {
+                id,
+                name,
+                source,
+                interval,
+            } => {
                 let name = name.trim().to_owned();
                 if name.is_empty()
                     || name.chars().count() > 64
@@ -391,6 +437,18 @@ impl Catalog {
                     return Err("名称应为 1 到 64 个字符。");
                 }
                 let i = self.index(id)?;
+                if let Some(m) = interval {
+                    if !(1..=10080).contains(&m) {
+                        return Err("自动更新间隔应为 1 到 10080 分钟。");
+                    }
+                    if !matches!(
+                        source.as_ref().unwrap_or(&self.items[i].source),
+                        Source::Remote(_)
+                    ) {
+                        return Err("仅远程订阅支持自动更新。");
+                    }
+                }
+                self.items[i].interval = interval;
                 let Some(s) = source else {
                     self.items[i].name = name;
                     return Ok(self);
@@ -453,6 +511,12 @@ impl Catalog {
         let key = id.unwrap_or_else(|| self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1);
         let (_, path) = tmp.keep().map_err(|_| IO)?;
         let p = Profile {
+            interval: self
+                .items
+                .iter()
+                .find(|p| Some(p.id) == id)
+                .and_then(|p| p.interval),
+            attempted: 0,
             routes,
             id: key,
             name: name.unwrap_or_else(|| source.label()),
@@ -492,6 +556,41 @@ mod tests {
     use crate::service::{self, Action, Message, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};
     #[test]
+    fn refresh_schedule_is_per_remote_and_cools_down_on_failure() {
+        let mut c = Catalog::default();
+        c.migrate(Path::new("local.yaml"));
+        let edit = |id, interval| Operation::Edit {
+            id,
+            interval,
+            name: "test".into(),
+            source: None,
+        };
+        let apply = |c: Catalog, op| c.apply(op, Path::new("."), Path::new("unused"));
+        assert!(apply(c.clone(), edit(1, Some(60))).is_err());
+        for id in [2, 3] {
+            let mut p = c.items[0].clone();
+            p.id = id;
+            p.source = Source::Remote(format!("https://example.org/{id}"));
+            p.updated = 10;
+            c.items.push(p);
+        }
+        assert_eq!(c.refresh_wait(10), None);
+        assert!(apply(c.clone(), edit(2, Some(0))).is_err());
+        for id in [2, 3] {
+            c = apply(c, edit(id, Some(60))).unwrap();
+        }
+        let mut c: Catalog = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(c.refresh_wait(10), Some(Duration::from_secs(3600)));
+        assert_eq!(c.claim_due(3609), None);
+        assert_eq!(c.claim_due(3610), Some(2));
+        assert_eq!(c.claim_due(3610), Some(3));
+        assert_eq!(c.claim_due(7209), None);
+        assert_eq!(c.items[1].updated, 10);
+        c = apply(c, edit(2, None)).unwrap();
+        assert_eq!(c.claim_due(7210), Some(3));
+        assert_eq!(c.claim_due(7210), None);
+    }
+    #[test]
     fn migration_keeps_original_file() {
         let path = Path::new("legacy.yaml");
         let mut catalog = Catalog::default();
@@ -517,6 +616,68 @@ mod tests {
             assert!(Source::Remote(url.into()).normalize().is_err())
         }
         assert!(read(std::io::repeat(0)).is_err());
+    }
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_scheduled_remote() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", server.local_addr().unwrap());
+        let mut files = Files::default();
+        files.prefs.auto_update_check = false;
+        let old = root.path().join("old.yaml");
+        fs::write(&old, "mode: direct\n").unwrap();
+        files.profiles.migrate(&old);
+        let p = &mut files.profiles.items[0];
+        p.source = Source::Remote(url);
+        p.interval = Some(60);
+        p.updated = now() - 3601;
+        files.yaml = old;
+        let path = root.path().join("files.json");
+        fs::write(&path, serde_json::to_vec(&files).unwrap()).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut buf = [0; 4096];
+            stream.read_exact(&mut buf[..4]).unwrap();
+            assert_eq!(&buf[..4], b"GET ");
+            let body = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let (tx, rx) = mpsc::channel();
+        let (done, wait) = mpsc::channel();
+        let svc = service::serve(
+            root.path().into(),
+            exe,
+            move |s| tx.send(s).unwrap(),
+            |_| {},
+            |_| {},
+            move || done.send(()).unwrap(),
+        );
+        let recv = || rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert!(!recv().library.busy);
+        let next = recv();
+        assert!(next.library.busy && next.library.automatic);
+        let result = recv();
+        assert!(
+            matches!(result.library.result, Some(Ok(_))),
+            "{:?}",
+            result.library.result
+        );
+        svc.send(Message::Quit).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let saved: Files = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.profiles.items[0].interval, Some(60));
+        assert!(
+            fs::read_to_string(saved.yaml)
+                .unwrap()
+                .contains("MATCH,DIRECT")
+        );
     }
     #[test]
     #[ignore = "requires packaged Concord"]
@@ -663,6 +824,7 @@ mod tests {
         assert_eq!(before, fs::read(root.join("files.json")).unwrap());
         let s = op(
             Operation::Edit {
+                interval: None,
                 id: 2,
                 name: "工作".into(),
                 source: None,
