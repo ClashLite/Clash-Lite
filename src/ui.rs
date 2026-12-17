@@ -773,7 +773,6 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
             MenuItem::separator(),
             MenuItem::new("系统代理")
                 .checked(status.network.system())
-                .disabled(!cfg!(windows))
                 .on_select(|| {
                     if let Some(msg) = commands::command("system", &session::status()) {
                         session::send(msg);

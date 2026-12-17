@@ -41,7 +41,7 @@ pub(super) fn selected_button(b: nsh_base::ButtonElement) -> nsh_base::ButtonEle
 }
 
 pub(super) const LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#101c38"/><path fill="#72ddff" d="M6 23L16.7 6V21L10 27Z"/><path fill="#5995ff" d="M30 23L19.3 6V21L26 27Z"/><rect x="9" y="27" width="18" height="2.5" rx="1" fill="white"/></svg>"##;
-pub(super) const HORIZON: &str = include_str!("../horizon.svg");
+pub(super) const HORIZON: &str = include_str!("../../assets/horizon.svg");
 const TOGGLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4V20"/></svg>"#;
 
 fn glyph_markup(id: Page) -> String {
