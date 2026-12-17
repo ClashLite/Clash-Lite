@@ -20,14 +20,15 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libxdo-dev libxkbcommon-x11-0
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libxdo-dev libxkbcommon-x11-0 rpm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m unittest scripts/test_packaging.py -v
       - run: python scripts/package.py
       - shell: bash
         run: |
-          python -m zipfile -t target/ClashLite-*.zip
+          python scripts/package.py --verify target/ClashLite-*.zip
           cargo test --release --locked updater::
       - if: runner.os == 'Windows'
         shell: pwsh
@@ -43,7 +44,10 @@ jobs:
             target/ClashLite-*.zip
             target/ClashLite-*-setup.exe
             target/ClashLite-*.dmg
+            target/ClashLite-*.pkg
             target/ClashLite-*.deb
+            target/ClashLite-*.rpm
+            target/ClashLite-*.tar.gz
           compression-level: 0
           if-no-files-found: error
   publish:
@@ -53,9 +57,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           pattern: portable-*
+          path: artifacts
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -64,37 +75,47 @@ jobs:
           tag="$GITHUB_REF_NAME"
           version="${tag#v}"
           base="https://github.com/$GH_REPO/releases/download/$tag/ClashLite-$version"
+          python3 scripts/verify_release.py \
+            --tag "$tag" \
+            --dir artifacts \
+            --write-sums artifacts/SHA256SUMS.txt \
+            --check-release-notes
           files=()
-          for suffix in windows-x64-setup.exe windows-x64.zip macos-arm64.dmg macos-arm64.zip linux-x64.deb linux-x64.zip; do
-            file="ClashLite-$version-$suffix"
-            test -s "$file"
-            files+=("$file")
+          for suffix in \
+            windows-x64-setup.exe \
+            windows-x64.zip \
+            macos-arm64.dmg \
+            macos-arm64.pkg \
+            macos-arm64.zip \
+            linux-x64.deb \
+            linux-x64.rpm \
+            linux-x64.tar.gz \
+            linux-x64.zip; do
+            files+=("artifacts/ClashLite-$version-$suffix")
           done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
           cat > notes.md <<EOF
           ## 下载 Clash Lite $tag
 
           | 平台 | 安装包 | 便携版 |
           | --- | --- | --- |
           | 🪟 Windows 10 / 11 · Intel 或 AMD 64 位 | [下载安装程序 EXE]($base-windows-x64-setup.exe) | [下载 ZIP]($base-windows-x64.zip) |
-          | 🍎 macOS · Apple 芯片 | [下载磁盘映像 DMG]($base-macos-arm64.dmg) | [下载 ZIP]($base-macos-arm64.zip) |
-          | 🐧 Linux · Ubuntu 24.04 x64 | [下载 DEB]($base-linux-x64.deb) | [下载 ZIP]($base-linux-x64.zip) |
+          | 🍎 macOS · Apple 芯片 | [下载磁盘映像 DMG]($base-macos-arm64.dmg) · [下载安装器 PKG]($base-macos-arm64.pkg) | [下载 ZIP]($base-macos-arm64.zip) |
+          | 🐧 Linux · x64 | [下载 DEB]($base-linux-x64.deb) · [下载 RPM]($base-linux-x64.rpm) | [下载 TAR.GZ]($base-linux-x64.tar.gz) · [下载 ZIP]($base-linux-x64.zip) |
 
           所有版本均内置 Concord 和地理规则数据。系统代理和 TUN 目前仅支持 Windows。
 
           ## 本版更新
           EOF
-          # Read the changelog from the exact tagged commit.
-          gh api "repos/$GH_REPO/contents/docs/releases/$tag.md?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' >> notes.md
+          cat "docs/releases/$tag.md" >> notes.md
           cat >> notes.md <<EOF
 
           ## 安装与升级
 
-          - **Windows**　先从托盘退出旧版。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
-          - **macOS**　打开 DMG，将 Clash Lite 拖到 Applications。应用为临时签名，未经 Apple 公证。
-          - **Linux**　下载 DEB 后在下载目录运行 \`sudo apt install ./ClashLite-$version-linux-x64.deb\`。便携版需要 GTK 3 和 AppIndicator。
+          - **Windows**　先从托盘退出旧版（安装程序也会在检测到旧版运行时提醒退出）。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
+          - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
+          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$version-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$version-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 3 和 AppIndicator。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
           [使用手册](https://github.com/$GH_REPO/blob/$tag/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$tag/SHA256SUMS.txt)
           EOF
-          gh release create "$tag" "${files[@]}" SHA256SUMS.txt --verify-tag --title "Clash Lite $tag" --notes-file notes.md
+          gh release create "$tag" "${files[@]}" artifacts/SHA256SUMS.txt --verify-tag --title "Clash Lite $tag" --notes-file notes.md
