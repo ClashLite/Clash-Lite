@@ -118,4 +118,9 @@ jobs:
 
           [使用手册](https://github.com/$GH_REPO/blob/$tag/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$tag/SHA256SUMS.txt)
           EOF
-          gh release create "$tag" "${files[@]}" artifacts/SHA256SUMS.txt --verify-tag --title "Clash Lite $tag" --notes-file notes.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" artifacts/SHA256SUMS.txt --clobber
+            gh release edit "$tag" --title "Clash Lite $tag" --notes-file notes.md
+          else
+            gh release create "$tag" "${files[@]}" artifacts/SHA256SUMS.txt --verify-tag --title "Clash Lite $tag" --notes-file notes.md
+          fi
