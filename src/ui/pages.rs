@@ -324,9 +324,15 @@ fn update_controls(dialog: bool) -> impl IntoElement {
         update = update.child(text(numbered_notes(&pkg.notes)));
     }
     update = match s.update.as_ref() {
-        State::Available(_) => update.child(primary_action("下载更新", true, || {
-            session::send(Message::Update(Update::Download))
-        })),
+        State::Available(pkg) => update
+            .child(subtle(format!(
+                "新版本 {}  ·  大小 {}",
+                pkg.version,
+                bytes(pkg.size)
+            )))
+            .child(primary_action("下载更新", true, || {
+                session::send(Message::Update(Update::Download))
+            })),
         State::Downloading {
             received,
             speed,
@@ -430,7 +436,17 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                 ),
         );
     }
-    update
+    update.child(
+        view()
+            .flex_row()
+            .gap_2()
+            .child(action("发布页面", true, || {
+                crate::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
+            }))
+            .child(action("官网仓库", true, || {
+                crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
+            })),
+    )
 }
 fn numbered_notes(notes: &str) -> String {
     notes
