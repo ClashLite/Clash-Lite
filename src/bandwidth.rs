@@ -1,0 +1,504 @@
+//! Bounded, user-initiated downloads. Never rotate the user's live selector to probe nodes.
+use crate::{
+    core::{Core, Files},
+    proxy::{Group, Reply, Request},
+    subscriptions,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+const ASSET: &str = "https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.1/ClashLite-0.2.1-windows-x64.zip";
+const SIZE: u64 = 4 * 1024 * 1024;
+const PROBE: &str = "LiteDownloadProbe";
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub running: bool,
+    pub message: String,
+    pub rates: BTreeMap<String, u64>,
+}
+enum Event {
+    Node(usize, usize, String),
+    Rate(String, u64),
+    Done(Result<()>),
+}
+pub struct Job {
+    cancelled: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Event>,
+    group: Group,
+    auto: bool,
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn rate(output: &[u8]) -> Option<u64> {
+    let mut fields = std::str::from_utf8(output).ok()?.split_whitespace();
+    if fields.next()? != "206" || fields.next()?.parse::<u64>().ok()? != SIZE {
+        return None;
+    }
+    let sec = fields.next()?.parse::<f64>().ok()?;
+    (sec.is_finite() && sec > 0.).then(|| (SIZE as f64 / sec) as u64)
+}
+fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
+    let mut child = subscriptions::curl()
+        .ok()?
+        .args([
+            "-q",
+            "-sfL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+            "--proxy",
+            &format!("http://127.0.0.1:{port}"),
+            "--noproxy",
+            "localhost",
+            "--range",
+            &format!("0-{}", SIZE - 1),
+            "--max-filesize",
+            &SIZE.to_string(),
+            "--output",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "--write-out",
+            "%{http_code} %{size_download} %{time_total}",
+            "--connect-timeout",
+            "6",
+            "--max-time",
+            "20",
+            ASSET,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                return rate(&child.wait_with_output().ok()?.stdout);
+            }
+            Ok(None) if !cancel.load(Ordering::Relaxed) => {
+                std::thread::sleep(Duration::from_millis(80))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn uplink() -> Result<String> {
+    use std::os::windows::process::CommandExt;
+    const ERR: &str = "无法识别 TUN 外部网卡，已停止测速。";
+    let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(ERR)?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    // Bind only the disposable core's outbound sockets. Don't feed its traffic
+    // back into the live TUN or change the system routing table.
+    let script = r#"
+        [Console]::OutputEncoding=[Text.Encoding]::UTF8
+        Get-NetRoute -DestinationPrefix '0.0.0.0/0' |
+            Where-Object { $_.InterfaceAlias -ne 'ClashLite' -and $_.NextHop -ne '0.0.0.0' } |
+            Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
+            Select-Object -First 1 -ExpandProperty InterfaceAlias
+    "#;
+    let out = std::process::Command::new(exe)
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|_| ERR)?;
+    let name = String::from_utf8(out.stdout).map_err(|_| ERR)?;
+    if !out.status.success() || name.trim().is_empty() {
+        return Err(ERR);
+    }
+    Ok(name.trim().into())
+}
+fn probe(
+    files: Files,
+    group: &Group,
+    _tun: bool,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<Event>,
+) -> Result<()> {
+    const ERR: &str = "无法创建独立测速配置。";
+    let raw = subscriptions::read_snapshot(&files.yaml)?;
+    let profile: Value = serde_yaml::from_str(&raw).map_err(|_| ERR)?;
+    let members: std::collections::HashSet<_> = group.members.iter().map(String::as_str).collect();
+    let mut nodes = Vec::new();
+    let mut names = Vec::new();
+    #[cfg(windows)]
+    let interface = _tun.then(uplink).transpose()?;
+    for node in profile["proxies"]
+        .as_array()
+        .ok_or("此组没有可测速的节点。")?
+    {
+        let Some(name) = node["name"].as_str() else {
+            continue;
+        };
+        if name == PROBE
+            || !members.contains(name)
+            || !node["server"].is_string()
+            || node.get("dialer-proxy").is_some()
+            || matches!(node["type"].as_str(), Some("direct" | "reject" | "dns"))
+        {
+            continue;
+        }
+        #[cfg(not(windows))]
+        let copy = node.clone();
+        #[cfg(windows)]
+        let mut copy = node.clone();
+        #[cfg(windows)]
+        if let Some(n) = &interface
+            && copy.get("interface-name").is_none()
+        {
+            copy["interface-name"] = n.clone().into();
+        }
+        nodes.push(copy);
+        names.push(name.to_owned());
+    }
+    if names.is_empty() {
+        return Err("组内没有独立节点，请展开下级代理组测速。");
+    }
+    let dir = tempfile::tempdir().map_err(|_| ERR)?;
+    let probe = Files {
+        exe: files.exe,
+
+        ..Default::default()
+    };
+    let mut config = json!({
+        "mixed-port":free_port()?, "mode":"rule", "proxies":nodes,
+        "proxy-groups":[{"name":PROBE,"type":"select","proxies":names}],
+        "rules":[format!("MATCH,{PROBE}")]
+    });
+    for key in [
+        "ipv6",
+        "tcp-concurrent",
+        "global-client-fingerprint",
+        "hosts",
+    ] {
+        if let Some(v) = profile.get(key) {
+            config[key] = v.clone();
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    crate::service::verify_core(&probe.exe)?;
+    let mut core = Core::start_raw(&probe, dir.path(), None, &config.to_string())?;
+    let port = core.http_port.ok_or(ERR)?;
+    for (i, name) in names.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if tx
+            .send(Event::Node(i + 1, names.len(), name.clone()))
+            .is_err()
+        {
+            break;
+        }
+        let selected = core
+            .controller
+            .apply(Request::Select(PROBE.into(), name.clone()), &mut core.mode)
+            .is_ok_and(|s| s.groups.iter().any(|g| g.name == PROBE && g.now == *name));
+        let score = selected
+            .then(|| download(port, cancel))
+            .flatten()
+            .unwrap_or_default();
+        if tx.send(Event::Rate(name.clone(), score)).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+fn free_port() -> Result<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|s| s.local_addr())
+        .map(|a| a.port())
+        .map_err(|_| "无法分配测速端口。")
+}
+impl Job {
+    pub fn start(
+        core: &mut Core,
+        files: &Files,
+        name: String,
+        auto: bool,
+        tun: bool,
+    ) -> Result<Self> {
+        let group = core
+            .controller
+            .apply(Request::Refresh, &mut core.mode)
+            .map_err(|_| "读取代理组失败。")?
+            .groups
+            .into_iter()
+            .find(|g| g.name == name)
+            .ok_or("代理组已变化。")?;
+        if auto && !group.selectable() {
+            return Err("此组不支持指定节点。");
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::<AtomicBool>::default();
+        let token = cancelled.clone();
+        let target = group.clone();
+        let files = Files {
+            exe: files.exe.clone(),
+            yaml: files.yaml.clone(),
+            ..Default::default()
+        };
+        std::thread::spawn(move || {
+            let result = probe(files, &target, tun, &token, &tx);
+            let _ = tx.send(Event::Done(result));
+        });
+        Ok(Self {
+            rx,
+            cancelled,
+            group,
+            auto,
+        })
+    }
+    pub fn tick(&self, report: &mut Report, core: &mut Core, groups: &impl Fn(Reply)) -> bool {
+        match self.rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Ok(Event::Node(i, total, name)) => {
+                report.message = format!("{}  ·  {i}/{total}  ·  {name}", self.group.name)
+            }
+            Ok(Event::Rate(name, n)) => {
+                report.rates.insert(name, n);
+            }
+            result => {
+                report.running = false;
+                report.message = match result {
+                    Ok(Event::Done(Ok(()))) => self.finish(report, core, groups),
+                    Ok(Event::Done(Err(e))) => e.into(),
+                    _ => "测速中断，未切换节点。".into(),
+                };
+            }
+        }
+        true
+    }
+    fn finish(&self, report: &Report, core: &mut Core, groups: &impl Fn(Reply)) -> String {
+        let Some((name, n)) = report
+            .rates
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .max_by_key(|(_, n)| *n)
+        else {
+            return "没有成功下载的节点，未切换。".into();
+        };
+        let best = format!("{name}  ·  {}", speed(*n));
+        if !self.auto {
+            return format!("下载最快  ·  {best}");
+        }
+        let before = &self.group;
+        if !core
+            .controller
+            .apply(Request::Refresh, &mut core.mode)
+            .is_ok_and(|s| {
+                s.groups.iter().any(|g| {
+                    g.name == before.name
+                        && g.members == before.members
+                        && g.now == before.now
+                        && g.fixed == before.fixed
+                        && g.selectable()
+                })
+            })
+        {
+            return format!("代理组已变化，未切换  ·  {best}");
+        }
+        let result = core.controller.apply(
+            Request::Select(before.name.clone(), name.clone()),
+            &mut core.mode,
+        );
+        let ok = result.as_ref().is_ok_and(|s| {
+            s.groups
+                .iter()
+                .any(|g| g.name == before.name && g.now == *name)
+        });
+        groups(result);
+        if ok {
+            format!("{} 已选最快  ·  {best}", before.name)
+        } else {
+            format!("无法确认切换结果  ·  {best}")
+        }
+    }
+}
+pub fn speed(n: u64) -> String {
+    if n == 0 {
+        "失败".into()
+    } else if n < 1048576 {
+        format!("{:.0} KiB/s", n as f64 / 1024.)
+    } else {
+        format!("{:.2} MiB/s", n as f64 / 1048576.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sample_must_be_complete() {
+        assert_eq!(rate(b"206 4194304 2.000"), Some(2097152));
+        for v in [
+            "200 4194304 2",
+            "206 1 2",
+            "206 4194304 0",
+            "403 0 0",
+            "206 4194304 NaN",
+        ] {
+            assert_eq!(rate(v.as_bytes()), None)
+        }
+    }
+    #[test]
+    fn cancellation_signals_worker() {
+        let token = Arc::<AtomicBool>::default();
+        let (_tx, rx) = mpsc::channel();
+        let group = Group {
+            name: "A".into(),
+            kind: "Selector".into(),
+            now: "x".into(),
+            fixed: false,
+            members: vec!["x".into()],
+        };
+        drop(Job {
+            cancelled: token.clone(),
+            rx,
+            group,
+            auto: true,
+        });
+        assert!(token.load(Ordering::Relaxed));
+    }
+    #[test]
+    #[ignore = "requires packaged Concord, real test nodes and internet access"]
+    #[cfg(windows)]
+    fn live_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("test.json"),
+            ..Default::default()
+        };
+        let raw = std::fs::read(std::env::var_os("CLASHLITE_TEST_PROFILE").unwrap()).unwrap();
+        let v: Value = serde_yaml::from_slice(&raw).ok().unwrap();
+        let mut nodes = Vec::new();
+        let nic = uplink().unwrap();
+        for node in v["proxies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| matches!(p["type"].as_str(), Some("tuic" | "hysteria2" | "vless")))
+            .take(3)
+        {
+            let mut n = node.clone();
+            n["name"] = format!("Node{}", nodes.len()).into();
+            n["interface-name"] = nic.clone().into();
+            nodes.push(n);
+        }
+        assert_eq!(nodes.len(), 3);
+        let profile = json!({"mixed-port":free_port().unwrap(),"proxies":nodes,"proxy-groups":[{"name":"Pick","type":"select","proxies":["REJECT","Node0","Node1","Node2"]}],"rules":["MATCH,REJECT"]});
+        std::fs::write(&files.yaml, profile.to_string()).unwrap();
+        files.profiles.migrate(&files.yaml);
+        let mut c = Core::start(&files, dir.path()).unwrap();
+        assert!(download(c.http_port.unwrap(), &AtomicBool::default()).is_none());
+        let mut j = Job::start(&mut c, &files, "Pick".into(), false, true).unwrap();
+        let mut r = Report {
+            running: true,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        while r.running {
+            assert!(start.elapsed() < Duration::from_secs(100));
+            if j.tick(&mut r, &mut c, &|_| {}) {
+                println!("{}", r.message)
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("{:?}", r.rates);
+        assert!(r.rates.values().filter(|n| **n > 0).count() >= 2);
+        let best = r.rates.iter().max_by_key(|(_, n)| *n).unwrap().0;
+        // Plain benchmark leaves the live selector on REJECT.
+        let current = |core: &mut Core| {
+            core.controller
+                .apply(Request::Refresh, &mut core.mode)
+                .unwrap()
+                .groups
+                .into_iter()
+                .find(|g| g.name == "Pick")
+                .unwrap()
+                .now
+        };
+        assert_eq!(current(&mut c), "REJECT");
+        j.auto = true;
+        let manual = if best == "Node0" { "Node1" } else { "Node0" };
+        c.controller
+            .apply(Request::Select("Pick".into(), manual.into()), &mut c.mode)
+            .unwrap();
+        assert!(j.finish(&r, &mut c, &|_| {}).contains("未切换"));
+        assert_eq!(current(&mut c), manual);
+        c.controller
+            .apply(Request::Select("Pick".into(), "REJECT".into()), &mut c.mode)
+            .unwrap();
+        println!("{}", j.finish(&r, &mut c, &|_| {}));
+        let chosen = c
+            .controller
+            .apply(Request::Refresh, &mut c.mode)
+            .unwrap()
+            .groups
+            .into_iter()
+            .find(|g| g.name == "Pick")
+            .unwrap()
+            .now;
+        assert_eq!(&chosen, best);
+        drop(c);
+        files.profiles = files
+            .profiles
+            .apply(
+                subscriptions::Operation::Site {
+                    id: 1,
+                    host: crate::routing::GITHUB.into(),
+                    target: Some(chosen),
+                },
+                dir.path(),
+                &files.exe,
+            )
+            .unwrap();
+        let c = Core::start(&files, dir.path()).unwrap();
+        assert_eq!(
+            c.controller.call("GET", "/configs", None).unwrap()["tun"]["enable"],
+            false
+        );
+        let score = download(c.http_port.unwrap(), &AtomicBool::default()).unwrap();
+        println!("GitHub rule + MATCH,REJECT: {}", speed(score));
+        drop(c);
+        files.profiles = files
+            .profiles
+            .apply(
+                subscriptions::Operation::Site {
+                    id: 1,
+                    host: crate::routing::GITHUB.into(),
+                    target: None,
+                },
+                dir.path(),
+                &files.exe,
+            )
+            .unwrap();
+        let c = Core::start(&files, dir.path()).unwrap();
+        assert!(download(c.http_port.unwrap(), &AtomicBool::default()).is_none());
+    }
+}
