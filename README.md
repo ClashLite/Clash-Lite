@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.0"><strong>下载 v0.3.0</strong></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>下载</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">使用手册</a>
   &nbsp;·&nbsp;
