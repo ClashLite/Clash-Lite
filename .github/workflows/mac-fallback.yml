@@ -17,7 +17,7 @@ jobs:
           ditto -xk target/ClashLite-*-macos-arm64.zip unpacked
           codesign --verify --deep --strict "unpacked/Clash Lite.app"
           for file in clashlite concord; do
-            lipo -verify_arch arm64 "unpacked/Clash Lite.app/Contents/MacOS/$file"
+            lipo "unpacked/Clash Lite.app/Contents/MacOS/$file" -verify_arch arm64
           done
       - uses: actions/upload-artifact@v4
         with:
