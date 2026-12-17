@@ -1,5 +1,5 @@
 use super::*;
-use crate::preferences::Change;
+use crate::preferences::{Change, UserAgent};
 use gpui::{FocusHandle, KeyDownEvent};
 use std::num::NonZeroU16;
 
@@ -10,6 +10,9 @@ pub(super) struct Editor {
     pages: Option<usize>,
     anchor: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     menu_focus: Option<FocusHandle>,
+    ua: Option<usize>,
+    ua_anchor: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
+    ua_focus: Option<FocusHandle>,
 }
 impl Editor {
     fn commit(&mut self) {
@@ -101,6 +104,7 @@ impl Dashboard {
                 "▾"
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.editor.ua = None;
                 this.editor.menu_focus = Some(focus.clone());
                 focus.focus(window, cx);
                 this.editor.pages = if this.editor.pages.is_some() {
@@ -173,6 +177,120 @@ impl Dashboard {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 send(Message::Set(Change::Open(page)));
                                 this.editor.pages = None;
+                                cx.notify()
+                            }))
+                    }));
+                v.child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .attach(bounds, Anchor::BottomRight)
+                            .offset(point(px(0.), px(5.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu),
+                    )
+                    .priority(2),
+                )
+            })
+    }
+    fn ua_select(&self, t: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        use gpui::{Anchor, anchored, deferred, point};
+        let options = UserAgent::ALL;
+        let selected = self.state.prefs.user_agent;
+        let selected_idx = options.iter().position(|&u| u == selected).unwrap_or(0);
+        let anchor = self.editor.ua_anchor.clone();
+        let bounds = anchor.get();
+        let focus = self
+            .editor
+            .ua_focus
+            .clone()
+            .unwrap_or_else(|| cx.focus_handle());
+        let trigger = t
+            .control()
+            .id("ua-select")
+            .w(px(196.))
+            .justify_between()
+            .cursor_pointer()
+            .track_focus(&focus)
+            .when(self.editor.ua.is_some(), |v| v.border_color(rgb(t.blue)))
+            .child(div().min_w_0().truncate().child(selected.label()))
+            .child(t.small().child(if self.editor.ua.is_some() {
+                "▴"
+            } else {
+                "▾"
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.editor.pages = None;
+                this.editor.ua_focus = Some(focus.clone());
+                focus.focus(window, cx);
+                this.editor.ua = if this.editor.ua.is_some() {
+                    None
+                } else {
+                    Some(selected_idx)
+                };
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let current = this.editor.ua.unwrap_or(selected_idx);
+                this.editor.ua = match event.keystroke.key.as_str() {
+                    "up" => Some((current + options.len() - 1) % options.len()),
+                    "down" => Some((current + 1) % options.len()),
+                    "escape" => None,
+                    "enter" | "space" if this.editor.ua.is_some() => {
+                        send(Message::Set(Change::UserAgent(options[current])));
+                        None
+                    }
+                    "enter" | "space" => Some(current),
+                    _ => return,
+                };
+                cx.notify()
+            }));
+        div()
+            .child(trigger)
+            .on_children_prepainted(move |items, _, _| {
+                if let Some(b) = items.first() {
+                    anchor.set(*b);
+                }
+            })
+            .when_some(self.editor.ua, |v, current| {
+                let menu = col()
+                    .id("ua-options")
+                    .occlude()
+                    .w(px(216.))
+                    .p_1()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(rgba(t.edge))
+                    .bg(rgb(if t.dark { 0x222329 } else { 0xffffff }))
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(
+                        move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if !bounds.contains(&event.position) {
+                                this.editor.ua = None;
+                                cx.notify()
+                            }
+                        },
+                    ))
+                    .children(options.into_iter().enumerate().map(|(i, ua)| {
+                        row()
+                            .id(("ua-option", i))
+                            .h(px(33.))
+                            .px_3()
+                            .rounded(px(12.))
+                            .cursor_pointer()
+                            .when(i == current, |v| {
+                                v.bg(rgba(if t.dark { 0xffffff16 } else { 0x3567cc16 }))
+                            })
+                            .hover(move |v| {
+                                v.bg(rgba(if t.dark { 0xffffff22 } else { 0x3567cc22 }))
+                            })
+                            .child(div().flex_1().min_w_0().truncate().child(ua.label()))
+                            .when(ua == selected, |v| {
+                                v.child(div().text_color(rgb(t.blue)).child("✓"))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                send(Message::Set(Change::UserAgent(ua)));
+                                this.editor.ua = None;
                                 cx.notify()
                             }))
                     }));
@@ -484,6 +602,21 @@ impl Dashboard {
                             )),
                     )
                     .child(t.small().child("透传 YAML 中的 listeners 复杂入站监听器配置。")),
+            )
+            .child(t.line())
+            .child(
+                col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child("订阅 User-Agent")
+                            .child(self.ua_select(t, cx)),
+                    )
+                    .child(t.small().child(format!(
+                        "导入或更新远程订阅时使用：{}",
+                        prefs.user_agent.header()
+                    ))),
             )
             .child(t.line())
             .child(geodata_controls(t, &s.geodata));

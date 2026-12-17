@@ -128,10 +128,10 @@ impl Source {
                 .unwrap_or_else(|| "远程订阅".into()),
         }
     }
-    fn load(&self) -> Result<String> {
+    fn load(&self, user_agent: crate::preferences::UserAgent) -> Result<String> {
         match self {
             Self::Local(p) => read_snapshot(p),
-            Self::Remote(url) => download(url),
+            Self::Remote(url) => download(url, user_agent.header()),
         }
     }
 }
@@ -164,7 +164,7 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("/usr/bin/curl");
     Ok(cmd)
 }
-fn download(url: &str) -> Result<String> {
+fn download(url: &str, user_agent: &str) -> Result<String> {
     let mut cmd = curl()?;
     // Keep private URLs out of process listings, shell expansion and diagnostic logs.
     let mut child = cmd
@@ -190,7 +190,7 @@ fn download(url: &str) -> Result<String> {
             "--max-time",
             "25",
             "--user-agent",
-            "Clash-Lite/Concord",
+            user_agent,
             "--config",
             "-",
         ])
@@ -413,7 +413,7 @@ impl Catalog {
         }
         let (original, raw) = match draft {
             Some((before, text)) => (Some(before), text),
-            None => (None, source.load()?),
+            None => (None, source.load(prefs.user_agent)?),
         };
         fs::create_dir_all(dir).map_err(|_| IO)?;
         crate::service::verify_core(exe)?;
