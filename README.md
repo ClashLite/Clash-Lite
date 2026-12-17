@@ -10,13 +10,13 @@
 
 ## 下载
 
-**[v0.2.5 · 更新说明](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/tag/v0.2.5)** · [SHA-256](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/SHA256SUMS.txt)
+**[v0.2.6 · 更新说明](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/tag/v0.2.6)** · [SHA-256](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/SHA256SUMS.txt)
 
 | 平台 | 安装包 | 便携版 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [EXE](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/ClashLite-0.2.5-windows-x64-setup.exe) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/ClashLite-0.2.5-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/ClashLite-0.2.5-macos-arm64.dmg) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/ClashLite-0.2.5-macos-arm64.zip) |
-| Linux · Ubuntu 24.04 x64 | [DEB](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/ClashLite-0.2.5-linux-x64.deb) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.5/ClashLite-0.2.5-linux-x64.zip) |
+| Windows 10 / 11 x64 | [EXE](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64-setup.exe) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-windows-x64.zip) |
+| macOS Apple Silicon | [DMG](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.dmg) · [PKG](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.pkg) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-macos-arm64.zip) |
+| Linux x64 | [DEB](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.deb) · [RPM](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.rpm) | [ZIP](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.zip) · [TAR.GZ](https://github.com/ershisiqiaomingyue/Clash-Lite/releases/download/v0.2.6/ClashLite-0.2.6-linux-x64.tar.gz) |
 
 均含 Concord 和地理规则数据。ZIP 请完整解压。Windows 安装包未签名，macOS 应用未经 Apple 公证。
 
