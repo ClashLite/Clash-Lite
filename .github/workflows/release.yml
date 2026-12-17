@@ -1,45 +1,203 @@
 name: Desktop release
+
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Target platforms to build
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+      publish:
+        description: Publish or update GitHub Release (requires platforms=all)
+        type: boolean
+        default: false
+      tag:
+        description: Release tag when publishing manually (default v<Cargo.toml version>)
+        type: string
+        default: ''
+      draft:
+        description: Create release as draft when publishing manually
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.platforms || 'all' }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+  validate:
+    name: Validate & plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      should_publish: ${{ steps.plan.outputs.should_publish }}
+      is_draft: ${{ steps.plan.outputs.is_draft }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libxdo-dev libxkbcommon-x11-0 rpm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest scripts/test_packaging.py -v
-      - run: python scripts/package.py
-      - shell: bash
+      - name: Run packaging unit tests
+        run: python3 -m unittest scripts/test_packaging.py -v
+      - name: Compute release plan & verify metadata
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          INPUT_PUBLISH: ${{ inputs.publish || false }}
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          INPUT_DRAFT: ${{ inputs.draft || false }}
         run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, "scripts")
+          import verify_release
+
+          version = verify_release.cargo_version()
+          event = os.environ["EVENT_NAME"]
+          platforms = os.environ["INPUT_PLATFORMS"] or "all"
+
+          if event == "push":
+              tag = os.environ["REF_NAME"]
+              should_publish = tag.startswith("v")
+              is_draft = False
+          else:
+              tag = os.environ["INPUT_TAG"].strip() or f"v{version}"
+              should_publish = os.environ["INPUT_PUBLISH"].lower() == "true"
+              is_draft = os.environ["INPUT_DRAFT"].lower() == "true"
+
+          if should_publish:
+              if platforms != "all":
+                  raise SystemExit("Publishing requires platforms=all so all release artifacts are present.")
+              if tag != f"v{version}":
+                  raise SystemExit(f"Tag {tag!r} does not match Cargo.toml version {version!r}")
+              notes = Path("docs/releases") / f"{tag}.md"
+              if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
+                  raise SystemExit(f"Missing or empty release notes: {notes}")
+
+          all_targets = [
+              {"platform": "windows", "name": "windows-x64", "runner": "windows-latest"},
+              {"platform": "macos", "name": "macos-arm64", "runner": "macos-15"},
+              {"platform": "linux", "name": "linux-x64", "runner": "ubuntu-24.04"},
+          ]
+          selected = all_targets if platforms == "all" else [t for t in all_targets if t["platform"] == platforms]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version={version}\n")
+              out.write(f"should_publish={'true' if should_publish else 'false'}\n")
+              out.write(f"is_draft={'true' if is_draft else 'false'}\n")
+              out.write(f"matrix={json.dumps({'include': selected}, separators=(',', ':'))}\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"### Release Plan\n")
+              summary.write(f"- **Version**: `{version}` (`{tag}`)\n")
+              summary.write(f"- **Targets**: {', '.join(t['name'] for t in selected)}\n")
+              summary.write(f"- **Publish Release**: `{should_publish}` (draft: `{is_draft}`)\n")
+          PY
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.validate.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux build & packaging dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libfontconfig-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxcb1-dev \
+            libxkbcommon-x11-dev \
+            libvulkan1 \
+            libxdo-dev \
+            libxkbcommon-x11-0 \
+            rpm
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.name }}
+      - name: Build & verify portable ZIP
+        shell: bash
+        run: |
+          python scripts/package.py
           python scripts/package.py --verify target/ClashLite-*.zip
-          cargo test --release --locked updater::
-      - if: runner.os == 'Windows'
+      - name: Run updater tests
+        run: 'cargo test --release --locked updater::'
+      - name: Ensure Inno Setup 6 on Windows
+        if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --yes --no-progress
           }
-      - run: python scripts/installer.py
-      - uses: actions/upload-artifact@v4
+      - name: Build native installers
+        run: python scripts/installer.py
+      - name: Summarize built packages
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          files = sorted(
+              p for p in Path("target").glob("ClashLite-*")
+              if p.is_file() and p.suffix in {".zip", ".exe", ".dmg", ".pkg", ".deb", ".rpm", ".gz"}
+          )
+          lines = [
+              f"### Built Packages ({os.environ.get('MATRIX_NAME', '')})",
+              "",
+              "| File | Size | SHA-256 |",
+              "| --- | ---: | --- |",
+          ]
+          for p in files:
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              mib = p.stat().st_size / (1024 * 1024)
+              lines.append(f"| `{p.name}` | {mib:.2f} MiB | `{digest}` |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+      - name: Upload platform packages
+        uses: actions/upload-artifact@v4
         with:
-          name: portable-${{ runner.os }}
+          name: ClashLite-${{ matrix.name }}
           path: |
             target/ClashLite-*.zip
             target/ClashLite-*-setup.exe
@@ -49,11 +207,15 @@ jobs:
             target/ClashLite-*.rpm
             target/ClashLite-*.tar.gz
           compression-level: 0
+          retention-days: 30
           if-no-files-found: error
+
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
+    name: Verify & publish ${{ needs.validate.outputs.tag }}
+    if: ${{ needs.validate.outputs.should_publish == 'true' }}
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -63,23 +225,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - name: Download all platform packages
+        uses: actions/download-artifact@v4
         with:
-          pattern: portable-*
+          pattern: ClashLite-*
           path: artifacts
           merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Verify artifacts & generate SHA256SUMS.txt
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          version="${tag#v}"
-          base="https://github.com/$GH_REPO/releases/download/$tag/ClashLite-$version"
           python3 scripts/verify_release.py \
-            --tag "$tag" \
+            --tag "$TAG" \
             --dir artifacts \
             --write-sums artifacts/SHA256SUMS.txt \
             --check-release-notes
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClashLite-${{ needs.validate.outputs.tag }}-all
+          path: artifacts/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          IS_DRAFT: ${{ needs.validate.outputs.is_draft }}
+        run: |
+          base="https://github.com/$GH_REPO/releases/download/$TAG/ClashLite-$VERSION"
           files=()
           for suffix in \
             windows-x64-setup.exe \
@@ -91,10 +268,10 @@ jobs:
             linux-x64.rpm \
             linux-x64.tar.gz \
             linux-x64.zip; do
-            files+=("artifacts/ClashLite-$version-$suffix")
+            files+=("artifacts/ClashLite-$VERSION-$suffix")
           done
           cat > notes.md <<EOF
-          ## 下载 Clash Lite $tag
+          ## 下载 Clash Lite $TAG
 
           | 平台 | 安装包 | 便携版 |
           | --- | --- | --- |
@@ -106,21 +283,36 @@ jobs:
 
           ## 本版更新
           EOF
-          cat "docs/releases/$tag.md" >> notes.md
+          cat "docs/releases/$TAG.md" >> notes.md
           cat >> notes.md <<EOF
 
           ## 安装与升级
 
           - **Windows**　先从托盘退出旧版（安装程序也会在检测到旧版运行时提醒退出）。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
           - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
-          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$version-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$version-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 3 和 AppIndicator。
+          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$VERSION-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$VERSION-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 3 和 AppIndicator。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
-          [使用手册](https://github.com/$GH_REPO/blob/$tag/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$tag/SHA256SUMS.txt)
+          [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)
           EOF
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${files[@]}" artifacts/SHA256SUMS.txt --clobber
-            gh release edit "$tag" --title "Clash Lite $tag" --notes-file notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" artifacts/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --title "Clash Lite $TAG" --notes-file notes.md
           else
-            gh release create "$tag" "${files[@]}" artifacts/SHA256SUMS.txt --verify-tag --title "Clash Lite $tag" --notes-file notes.md
+            extra=()
+            if [ "$IS_DRAFT" = "true" ]; then
+              extra+=(--draft)
+            else
+              extra+=(--verify-tag)
+            fi
+            gh release create "$TAG" "${files[@]}" artifacts/SHA256SUMS.txt "${extra[@]}" --title "Clash Lite $TAG" --notes-file notes.md
           fi
+
+          {
+            echo "### Published Release $TAG"
+            echo ""
+            echo '```text'
+            cat artifacts/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
