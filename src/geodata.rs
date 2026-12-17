@@ -68,7 +68,7 @@ pub fn inspect(dir: &Path) -> Status {
     }
 }
 
-fn curl_download(url: &str, dest: &Path, proxy_port: Option<u16>) -> Result<(), String> {
+fn curl_download(url: &str, dest: &Path, proxy_url: Option<&str>) -> Result<(), String> {
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fSL",
@@ -81,9 +81,11 @@ fn curl_download(url: &str, dest: &Path, proxy_port: Option<u16>) -> Result<(), 
     ]);
     #[cfg(not(test))]
     cmd.args(["--proto", "=https"]);
+    #[cfg(windows)]
+    cmd.arg("--ssl-no-revoke");
     cmd.arg("-o").arg(dest);
-    if let Some(port) = proxy_port {
-        cmd.args(["--proxy", &format!("http://127.0.0.1:{port}")]);
+    if let Some(proxy) = proxy_url {
+        cmd.args(["--proxy", proxy, "--noproxy", "localhost,127.0.0.1,::1"]);
     }
     cmd.arg(url)
         .stdin(Stdio::null())
@@ -117,12 +119,25 @@ fn update_from(dir: &Path, sources: &[(&str, &str)], proxy_port: Option<u16>) ->
     for &(name, url) in sources {
         let tmp = tempfile::NamedTempFile::new_in(dir)
             .map_err(|_| "无法创建临时文件，请检查目录权限。".to_owned())?;
-        let attempt = if proxy_port.is_some() {
-            curl_download(url, tmp.path(), proxy_port)
-                .or_else(|_| curl_download(url, tmp.path(), None))
-        } else {
-            curl_download(url, tmp.path(), None)
-        };
+        let mut routes: Vec<Option<String>> = Vec::new();
+        if !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
+            if let Some(port) = proxy_port {
+                routes.push(Some(format!("http://127.0.0.1:{port}")));
+            }
+            if let Some(sys) = crate::network::system_proxy()
+                && !routes.iter().any(|r| r.as_deref() == Some(sys.as_str()))
+            {
+                routes.push(Some(sys));
+            }
+        }
+        routes.push(None);
+        let mut attempt = Err("下载地理规则数据失败，请检查网络连接。".to_owned());
+        for route in routes {
+            attempt = curl_download(url, tmp.path(), route.as_deref());
+            if attempt.is_ok() {
+                break;
+            }
+        }
         attempt.map_err(|e| format!("{name}：{e}"))?;
         let sha = crate::core::digest(tmp.path())
             .map_err(|_| format!("无法校验已下载的 {name}。"))?;

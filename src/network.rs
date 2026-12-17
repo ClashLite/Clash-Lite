@@ -3,6 +3,41 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[cfg(windows)]
 mod windows;
+
+pub fn system_proxy() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let s = windows::read().ok()?;
+        if s.flags & 2 == 0 || s.server.is_empty() {
+            return None;
+        }
+        let raw = String::from_utf16_lossy(&s.server);
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let picked = if raw.contains('=') {
+            raw.split(';')
+                .find_map(|part| part.strip_prefix("https=").or_else(|| part.strip_prefix("http=")))
+                .unwrap_or(raw)
+        } else {
+            raw
+        };
+        let picked = picked.trim();
+        if picked.is_empty() {
+            return None;
+        }
+        if picked.contains("://") {
+            Some(picked.to_owned())
+        } else {
+            Some(format!("http://{picked}"))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]

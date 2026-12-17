@@ -136,10 +136,14 @@ impl Source {
                 .unwrap_or_else(|| "远程订阅".into()),
         }
     }
-    fn load(&self, user_agent: crate::preferences::UserAgent) -> Result<String> {
+    fn load(
+        &self,
+        user_agent: crate::preferences::UserAgent,
+        proxy_port: Option<u16>,
+    ) -> Result<String> {
         match self {
             Self::Local(p) => read_snapshot(p),
-            Self::Remote(url) => download(url, user_agent.header()),
+            Self::Remote(url) => download(url, user_agent.header(), proxy_port),
         }
     }
 }
@@ -172,36 +176,70 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("/usr/bin/curl");
     Ok(cmd)
 }
-fn download(url: &str, user_agent: &str) -> Result<String> {
+fn is_loopback_url(url: &str) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1")
+}
+
+fn download(url: &str, user_agent: &str, proxy_port: Option<u16>) -> Result<String> {
+    let mut routes: Vec<Option<String>> = Vec::new();
+    if !is_loopback_url(url) {
+        if let Some(port) = proxy_port {
+            routes.push(Some(format!("http://127.0.0.1:{port}")));
+        }
+        if let Some(sys) = crate::network::system_proxy()
+            && !routes.iter().any(|r| r.as_deref() == Some(sys.as_str()))
+        {
+            routes.push(Some(sys));
+        }
+    }
+    routes.push(None);
+    let mut last_err = FETCH;
+    for route in routes {
+        match download_once(url, user_agent, route.as_deref()) {
+            Ok(body) => return Ok(body),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn download_once(url: &str, user_agent: &str, proxy: Option<&str>) -> Result<String> {
     let mut cmd = curl()?;
     // Keep private URLs out of process listings, shell expansion and diagnostic logs.
+    cmd.args([
+        "-q",
+        "--globoff",
+        "--fail",
+        "--silent",
+        "--compressed",
+        "--location",
+        "--max-redirs",
+        "5",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        if url.starts_with("https:") {
+            "=https"
+        } else {
+            "=http,https"
+        },
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "30",
+        "--user-agent",
+        user_agent,
+    ]);
+    #[cfg(windows)]
+    cmd.arg("--ssl-no-revoke");
+    if let Some(p) = proxy {
+        cmd.args(["--proxy", p, "--noproxy", "localhost,127.0.0.1,::1"]);
+    }
     let mut child = cmd
-        .args([
-            "-q",
-            "--globoff",
-            "--fail",
-            "--silent",
-            "--compressed",
-            "--location",
-            "--max-redirs",
-            "4",
-            "--proto",
-            "=http,https",
-            "--proto-redir",
-            if url.starts_with("https:") {
-                "=https"
-            } else {
-                "=http,https"
-            },
-            "--connect-timeout",
-            "8",
-            "--max-time",
-            "25",
-            "--user-agent",
-            user_agent,
-            "--config",
-            "-",
-        ])
+        .args(["--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -313,12 +351,23 @@ impl Catalog {
             .position(|p| p.id == id)
             .ok_or("订阅不存在，请重新选择。")
     }
+    #[cfg(test)]
     pub fn apply(
+        self,
+        op: Operation,
+        dir: &Path,
+        exe: &Path,
+        prefs: crate::preferences::Preferences,
+    ) -> Result<Self> {
+        self.apply_with_proxy(op, dir, exe, prefs, None)
+    }
+    pub fn apply_with_proxy(
         mut self,
         op: Operation,
         dir: &Path,
         exe: &Path,
         prefs: crate::preferences::Preferences,
+        proxy_port: Option<u16>,
     ) -> Result<Self> {
         use Operation::*;
         let mut draft = None;
@@ -462,7 +511,7 @@ impl Catalog {
         }
         let (original, raw) = match draft {
             Some((before, text)) => (Some(before), text),
-            None => (None, source.load(prefs.user_agent)?),
+            None => (None, source.load(prefs.user_agent, proxy_port)?),
         };
         fs::create_dir_all(dir).map_err(|_| IO)?;
         crate::service::verify_core(exe)?;

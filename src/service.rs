@@ -242,11 +242,18 @@ pub(crate) fn serve(
                 let exe = files.exe.clone();
                 let folder = dir.clone();
                 let prefs = files.prefs;
+                let proxy_port = core.as_ref().and_then(|c| c.http_port);
                 let (send, receive) = mpsc::channel();
                 pending = Some(receive);
                 auto_updating = Some(due_id);
                 std::thread::spawn(move || {
-                    let _ = send.send(catalog.apply(Operation::Update(due_id), &folder, &exe, prefs));
+                    let _ = send.send(catalog.apply_with_proxy(
+                        Operation::Update(due_id),
+                        &folder,
+                        &exe,
+                        prefs,
+                        proxy_port,
+                    ));
                 });
                 publish(&view, true, &updater, &geo_state);
             }
@@ -482,11 +489,13 @@ pub(crate) fn serve(
                     let exe = files.exe.clone();
                     let folder = dir.clone();
                     let prefs = files.prefs;
+                    let proxy_port = core.as_ref().and_then(|c| c.http_port);
                     let (send, receive) = mpsc::channel();
                     pending = Some(receive);
                     view.library.result = None;
                     std::thread::spawn(move || {
-                        let _ = send.send(catalog.apply(op, &folder, &exe, prefs));
+                        let _ =
+                            send.send(catalog.apply_with_proxy(op, &folder, &exe, prefs, proxy_port));
                     });
                 }
                 Message::Prepared(Err(e)) => {
