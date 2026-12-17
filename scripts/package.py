@@ -110,7 +110,7 @@ def mac_bundle(folder, core, tmp):
     info = dict(CFBundleExecutable="clashlite", CFBundleIdentifier="app.clashlite.desktop",
                 CFBundleName="Clash Lite", CFBundlePackageType="APPL",
                 CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_VERSION,
-                NSHighResolutionCapable=True)
+                NSHighResolutionCapable=True, LSUIElement=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     if not matches(binaries / "concord", BINARY_SHA):

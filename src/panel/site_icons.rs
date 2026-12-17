@@ -899,7 +899,12 @@ fn raster(site: &Site) -> Option<Arc<RenderImage>> {
         }
         return Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])));
     }
-    let tree = usvg::Tree::from_data(site.data, &usvg::Options::default()).ok()?;
+    let tree = usvg::Tree::from_data(
+        site.data,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .ok()?;
     let mut pixmap = Pixmap::new(SIZE, SIZE)?;
     let scale = SIZE as f32 / tree.size().width();
     resvg::render(

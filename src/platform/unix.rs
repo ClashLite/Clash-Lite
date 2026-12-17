@@ -1,10 +1,50 @@
 use std::{
-    os::unix::fs::PermissionsExt,
+    ffi::c_int,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::Path,
     process::{Child, Command, Stdio},
 };
+
+// POSIX `kill(2)`. `pid_t` is `c_int` on every Unix target this app supports.
+unsafe extern "C" {
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+}
+
+const SIGKILL: c_int = 9;
+
+/// Send `sig` to the private process group led by `pgid`.
+///
+/// Returns `false` for an invalid id or a group that no longer exists.
+fn signal_group(pgid: c_int, sig: c_int) -> bool {
+    if pgid <= 0 {
+        return false;
+    }
+    // SAFETY: `kill` takes only scalar arguments and reports errors as -1 with
+    // errno, so the call cannot cause undefined behaviour. `pgid` is the
+    // positive pid of the child spawned with `process_group(0)`; negating it
+    // addresses only that child's dedicated group. The supervisor's own group
+    // (host and panel) is a different one and is never signalled.
+    unsafe { kill(-pgid, sig) == 0 }
+}
+
+/// Holds the kernel's private process group and terminates all of it on drop.
+///
+/// The shared `Drop for Process` in `platform/mod.rs` stops and reaps the direct
+/// child first; this guard runs next and stops any descendants that outlived
+/// the group leader.
+struct ProcessGroup {
+    pgid: c_int,
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        let _ = signal_group(self.pgid, SIGKILL);
+    }
+}
+
 pub struct Process {
     pub child: Child,
+    _group: ProcessGroup,
 }
 pub fn executable(path: &Path) -> Result<(), &'static str> {
     if path.is_absolute()
@@ -20,12 +60,20 @@ pub fn executable(path: &Path) -> Result<(), &'static str> {
 }
 impl Process {
     pub fn spawn(cmd: &mut Command) -> Result<Self, &'static str> {
+        const FAIL: &str = "无法启动内核，请检查文件和权限。";
         let child = cmd
+            .process_group(0)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| "无法启动内核，请检查文件和权限。")?;
-        Ok(Self { child })
+            .map_err(|_| FAIL)?;
+        // `process_group(0)` makes the child pid its group id; std itself
+        // represents pgid as i32, so this conversion cannot truncate.
+        let pgid = c_int::try_from(child.id()).map_err(|_| FAIL)?;
+        Ok(Self {
+            child,
+            _group: ProcessGroup { pgid },
+        })
     }
 }
 
@@ -69,4 +117,69 @@ pub fn primary(
         }
     });
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const DEADLINE: Duration = Duration::from_secs(2);
+    const TICK: Duration = Duration::from_millis(10);
+
+    /// Poll a probe until it yields a value or the deadline expires.
+    fn poll<T>(mut probe: impl FnMut() -> Option<T>) -> Option<T> {
+        let start = Instant::now();
+        loop {
+            if let Some(value) = probe() {
+                return Some(value);
+            }
+            if start.elapsed() >= DEADLINE {
+                return None;
+            }
+            std::thread::sleep(TICK);
+        }
+    }
+
+    fn alive(pid: c_int) -> bool {
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: `kill` takes only scalar arguments and reports failure as
+        // -1/errno, so a zero-signal cannot cause undefined behaviour.
+        unsafe { kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn drop_reaps_entire_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("descendant.pid");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "sh"])
+            .arg(&marker)
+            .stdout(Stdio::null());
+        let process = Process::spawn(&mut cmd).unwrap();
+        let pgid = c_int::try_from(process.child.id()).unwrap();
+        // `process_group(0)` makes the child pid the group id, so this can only
+        // observe the child's private group, never the supervisor's own one.
+        assert!(signal_group(pgid, 0), "child must lead a private group");
+
+        // Do not drop until a real descendant is known to be alive.
+        let descendant: c_int = poll(|| {
+            let pid = std::fs::read_to_string(&marker)
+                .ok()?
+                .trim()
+                .parse::<c_int>()
+                .ok()?;
+            alive(pid).then_some(pid)
+        })
+        .expect("descendant must start before Process::drop");
+
+        drop(process);
+
+        assert!(
+            poll(|| (!signal_group(pgid, 0) && !alive(descendant)).then_some(())).is_some(),
+            "descendant {descendant} outlived Process::drop; group {pgid} still exists"
+        );
+    }
 }
