@@ -1,6 +1,10 @@
 use crate::core::Core;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -79,14 +83,25 @@ impl Backend for Option<&Core> {
     fn read(&self) -> Result<Settings> {
         #[cfg(windows)]
         return windows::read();
-        #[cfg(not(windows))]
-        Err("系统代理目前仅支持 Windows。")
+        #[cfg(target_os = "macos")]
+        return macos::read();
+        #[cfg(target_os = "linux")]
+        return linux::read();
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        Err("系统代理暂不支持当前平台。")
     }
-    fn write(&self, _value: &Settings) -> Result<()> {
+    fn write(&self, value: &Settings) -> Result<()> {
         #[cfg(windows)]
-        return windows::write(_value);
-        #[cfg(not(windows))]
-        Err("系统代理目前仅支持 Windows。")
+        return windows::write(value);
+        #[cfg(target_os = "macos")]
+        return macos::write(value);
+        #[cfg(target_os = "linux")]
+        return linux::write(value);
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            let _ = value;
+            Err("系统代理暂不支持当前平台。")
+        }
     }
     fn tun(&self, enable: bool) -> Result<()> {
         self.ok_or("代理服务未运行。")?.controller.set_tun(enable)

@@ -277,10 +277,25 @@ def prepare_linux_tree(stage, root):
     shutil.copyfile(icon_src, payload / "icon.png")
     (payload / "icon.png").chmod(0o644)
 
-    hicolor = root / "usr/share/icons/hicolor/512x512/apps/clashlite.png"
-    hicolor.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(icon_src, hicolor)
-    hicolor.chmod(0o644)
+    linux_icon_sizes = [16, 32, 48, 128, 256, 512]
+    try:
+        from PIL import Image
+
+        with Image.open(icon_src) as im:
+            rgba = im.convert("RGBA")
+            for sz in linux_icon_sizes:
+                dest = root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if sz == 512 and rgba.size == (512, 512):
+                    shutil.copyfile(icon_src, dest)
+                else:
+                    rgba.resize((sz, sz), Image.Resampling.LANCZOS).save(dest, format="PNG")
+                dest.chmod(0o644)
+    except ImportError:
+        hicolor = root / "usr/share/icons/hicolor/512x512/apps/clashlite.png"
+        hicolor.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(icon_src, hicolor)
+        hicolor.chmod(0o644)
 
     wrapper = root / "usr/bin/clashlite"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
@@ -410,7 +425,7 @@ cp -a "{stage_root}/." %{{buildroot}}/
 %attr(0755,root,root) /opt/clashlite/concord
 %attr(0755,root,root) /usr/bin/clashlite
 /usr/share/applications/clashlite.desktop
-/usr/share/icons/hicolor/512x512/apps/clashlite.png
+/usr/share/icons/hicolor/*/apps/clashlite.png
 /usr/share/doc/clashlite
 
 %post
