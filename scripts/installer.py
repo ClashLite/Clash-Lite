@@ -498,6 +498,12 @@ def linux_tarball(stage, stem, out_dir, *, min_size=1024 * 1024, **_kwargs):
             info.gid = 0
             info.uname = "root"
             info.gname = "root"
+            if info.isdir():
+                info.mode = 0o755
+            elif Path(info.name).name in exec_names:
+                info.mode = 0o755
+            else:
+                info.mode = 0o644
             return info
 
         with tarfile.open(output, "w:gz", compresslevel=9) as tar:
