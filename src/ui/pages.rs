@@ -324,12 +324,19 @@ fn update_controls(dialog: bool) -> impl IntoElement {
         update = update.child(text(numbered_notes(&pkg.notes)));
     }
     update = match s.update.as_ref() {
-        State::Available(_) => update.child(primary_action("下载更新", true, || {
-            session::send(Message::Update(Update::Download))
-        })),
+        State::Available(pkg) => update
+            .child(subtle(format!(
+                "新版本 {}  ·  大小 {}",
+                pkg.version,
+                bytes(pkg.size)
+            )))
+            .child(primary_action("下载更新", true, || {
+                session::send(Message::Update(Update::Download))
+            })),
         State::Downloading {
             received,
             speed,
+            port,
             package,
             retries,
             port,
@@ -344,6 +351,10 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                 route
             };
             let percent = (*received as f32 / package.size.max(1) as f32).clamp(0., 1.);
+            let route = match port {
+                Some(p) => format!("本地代理 127.0.0.1:{p}"),
+                None => "直连".into(),
+            };
             update
                 .child(subtle(format!("v{} · {route}", package.version)))
                 .child(
@@ -356,11 +367,12 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                     ),
                 )
                 .child(subtle(format!(
-                    "{:.1}%   {} / {}    {}/s",
+                    "{:.1}%   {} / {}    {}/s  ·  {}",
                     percent * 100.,
                     bytes(*received),
                     bytes(package.size),
-                    bytes(speed.unwrap_or_default())
+                    bytes(speed.unwrap_or_default()),
+                    route
                 )))
                 .child(danger_action("取消下载", true, || {
                     session::send(Message::Update(Update::Cancel))
@@ -430,7 +442,17 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                 ),
         );
     }
-    update
+    update.child(
+        view()
+            .flex_row()
+            .gap_2()
+            .child(action("发布页面", true, || {
+                crate::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
+            }))
+            .child(action("官方网站", true, || {
+                crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
+            })),
+    )
 }
 fn numbered_notes(notes: &str) -> String {
     notes

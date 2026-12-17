@@ -40,6 +40,20 @@ pub(crate) fn reveal_folder(folder: &std::path::Path) {
     }
 }
 
+pub(crate) fn open_url(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 pub(crate) fn phase_label(s: &Status) -> String {
     match s.phase.as_str() {
         "starting" => "校验中".into(),
