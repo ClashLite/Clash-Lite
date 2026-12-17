@@ -130,7 +130,10 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertTrue((root / "opt/clashlite/clashlite").is_file())
             self.assertTrue((root / "opt/clashlite/concord").is_file())
             self.assertTrue((root / "usr/bin/clashlite").is_file())
-            self.assertTrue((root / "usr/share/icons/hicolor/512x512/apps/clashlite.png").is_file())
+            for sz in (16, 32, 48, 128, 256, 512):
+                self.assertTrue(
+                    (root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png").is_file()
+                )
             self.assertTrue((root / "usr/share/doc/clashlite/copyright").is_file())
             if os.name != "nt":
                 self.assertEqual((root / "usr/bin/clashlite").stat().st_mode & 0o777, 0o755)
@@ -152,7 +155,7 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn("BuildArch:      x86_64", spec)
             self.assertIn("AutoReqProv:    no", spec)
             self.assertIn("/usr/bin/clashlite", spec)
-            self.assertIn("/usr/share/icons/hicolor/512x512/apps/clashlite.png", spec)
+            self.assertIn("/usr/share/icons/hicolor/*/apps/clashlite.png", spec)
 
     def test_linux_tarball_build_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
