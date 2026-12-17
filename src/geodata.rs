@@ -1,11 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, fs, path::Path, process::Stdio};
 
 pub const SOURCES: [(&str, &str); 2] = [
     (
@@ -69,8 +63,10 @@ pub fn inspect(dir: &Path) -> Status {
 }
 
 fn curl_download(url: &str, dest: &Path, proxy_url: Option<&str>) -> Result<(), String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = crate::subscriptions::curl()
+        .map_err(|_| "未找到系统 curl，无法下载地理规则数据。".to_owned())?;
     cmd.args([
+        "-q",
         "-fSL",
         "--connect-timeout",
         "15",
@@ -91,11 +87,6 @@ fn curl_download(url: &str, dest: &Path, proxy_url: Option<&str>) -> Result<(), 
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
     let status = cmd
         .status()
         .map_err(|_| "未找到系统 curl，无法下载地理规则数据。".to_owned())?;
@@ -119,18 +110,7 @@ fn update_from(dir: &Path, sources: &[(&str, &str)], proxy_port: Option<u16>) ->
     for &(name, url) in sources {
         let tmp = tempfile::NamedTempFile::new_in(dir)
             .map_err(|_| "无法创建临时文件，请检查目录权限。".to_owned())?;
-        let mut routes: Vec<Option<String>> = Vec::new();
-        if !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
-            if let Some(port) = proxy_port {
-                routes.push(Some(format!("http://127.0.0.1:{port}")));
-            }
-            if let Some(sys) = crate::network::system_proxy()
-                && !routes.iter().any(|r| r.as_deref() == Some(sys.as_str()))
-            {
-                routes.push(Some(sys));
-            }
-        }
-        routes.push(None);
+        let routes = crate::network::proxy_routes(url, proxy_port);
         let mut attempt = Err("下载地理规则数据失败，请检查网络连接。".to_owned());
         for route in routes {
             attempt = curl_download(url, tmp.path(), route.as_deref());
@@ -149,10 +129,7 @@ fn update_from(dir: &Path, sources: &[(&str, &str)], proxy_port: Option<u16>) ->
             .map_err(|_| format!("无法写入 {name}，请检查文件占用或权限。"))?;
         hashes.insert(name.to_owned(), sha);
     }
-    let updated = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let updated = crate::subscriptions::now();
     let meta = Meta { updated, hashes };
     let mut tmp = tempfile::NamedTempFile::new_in(dir)
         .map_err(|_| "无法保存地理规则元数据。".to_owned())?;

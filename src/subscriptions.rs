@@ -176,28 +176,9 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("/usr/bin/curl");
     Ok(cmd)
 }
-fn is_loopback_url(url: &str) -> bool {
-    Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-        .is_some_and(|h| h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1")
-}
-
 fn download(url: &str, user_agent: &str, proxy_port: Option<u16>) -> Result<String> {
-    let mut routes: Vec<Option<String>> = Vec::new();
-    if !is_loopback_url(url) {
-        if let Some(port) = proxy_port {
-            routes.push(Some(format!("http://127.0.0.1:{port}")));
-        }
-        if let Some(sys) = crate::network::system_proxy()
-            && !routes.iter().any(|r| r.as_deref() == Some(sys.as_str()))
-        {
-            routes.push(Some(sys));
-        }
-    }
-    routes.push(None);
     let mut last_err = FETCH;
-    for route in routes {
+    for route in crate::network::proxy_routes(url, proxy_port) {
         match download_once(url, user_agent, route.as_deref()) {
             Ok(body) => return Ok(body),
             Err(e) => last_err = e,

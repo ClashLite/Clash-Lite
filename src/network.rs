@@ -38,6 +38,29 @@ pub fn system_proxy() -> Option<String> {
         None
     }
 }
+
+pub fn is_loopback_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1")
+}
+
+pub fn proxy_routes(url: &str, core_port: Option<u16>) -> Vec<Option<String>> {
+    let mut routes: Vec<Option<String>> = Vec::new();
+    if !is_loopback_url(url) {
+        if let Some(port) = core_port {
+            routes.push(Some(format!("http://127.0.0.1:{port}")));
+        }
+        if let Some(sys) = system_proxy()
+            && !routes.iter().any(|r| r.as_deref() == Some(sys.as_str()))
+        {
+            routes.push(Some(sys));
+        }
+    }
+    routes.push(None);
+    routes
+}
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]

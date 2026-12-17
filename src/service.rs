@@ -223,10 +223,7 @@ pub(crate) fn serve(
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("地理规则更新任务中断。".into())),
                 _ => None,
             });
-            let now_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
+            let now_secs = crate::subscriptions::now();
             let now_inst = std::time::Instant::now();
             auto_retry.retain(|_, until| *until > now_inst);
             if completed.is_none()
