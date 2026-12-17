@@ -17,7 +17,7 @@
   &nbsp;·&nbsp;
   <a href="docs/ARCHITECTURE.md">Architecture</a>
   &nbsp;·&nbsp;
-  <a href="#qq-group">QQ Group</a>
+  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram Group</a>
   &nbsp;·&nbsp;
   <a href="LICENSE">Noncommercial license</a>
 </p>
@@ -105,12 +105,9 @@ cargo test --locked
 
 `cargo dev` watches the tree. Panel-only edits usually reopen the window and leave the tray and core running. Backend edits restart the dev instance and stop the dev core. Dev data is kept apart from a normal install. The ZIP is written under `target/`. Formatting, tests, and Clippy before a pull request are in [Contributing](CONTRIBUTING.md).
 
-## QQ Group
+## Community
 
-<p align="center">Scan the QR code in QQ or search for group <strong>1138123994</strong> to join the Clash Lite community.</p>
-<p align="center">
-  <a href="docs/qq-group.jpg"><img src="docs/qq-group.jpg" width="280" alt="QR code for the Clash Lite QQ group"></a>
-</p>
+[Join the Clash Lite Telegram group](https://t.me/+aDylVteIMMJhZGU1)
 
 ## License
 
