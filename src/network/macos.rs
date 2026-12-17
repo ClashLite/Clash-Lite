@@ -1,148 +1,164 @@
-use super::{Result, Settings};
-use std::process::Command;
+//! Per-service HTTP/HTTPS ownership. The native layer holds the preferences
+//! lock while comparing the snapshot and committing all edits together.
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-fn network_services() -> Vec<String> {
-    let Ok(out) = Command::new("networksetup")
-        .arg("-listallnetworkservices")
-        .output()
-    else {
-        return vec!["Wi-Fi".into(), "Ethernet".into()];
-    };
-    if !out.status.success() {
-        return vec!["Wi-Fi".into(), "Ethernet".into()];
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let services: Vec<String> = text
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('*'))
-        .map(ToOwned::to_owned)
-        .collect();
-    if services.is_empty() {
-        vec!["Wi-Fi".into(), "Ethernet".into()]
-    } else {
-        services
-    }
+pub(super) type Services = BTreeMap<String, Value>;
+const PROTOCOLS: [&str; 2] = ["HTTP", "HTTPS"];
+
+fn active(row: &Value) -> bool {
+    row["active"] == true
 }
 
-fn parse_field(text: &str, key: &str) -> String {
-    text.lines()
-        .find_map(|line| line.strip_prefix(key))
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-pub fn read() -> Result<Settings> {
-    let services = network_services();
-    let mut enabled = false;
-    let mut server = String::new();
-    let mut bypass = String::new();
-
-    for service in &services {
-        let Ok(out) = Command::new("networksetup")
-            .args(["-getwebproxy", service])
-            .output()
-        else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        if parse_field(&text, "Enabled:") == "Yes" {
-            enabled = true;
-            let host = parse_field(&text, "Server:");
-            let port = parse_field(&text, "Port:");
-            if !host.is_empty() && !port.is_empty() {
-                server = format!("{host}:{port}");
-            }
-            if let Ok(bp) = Command::new("networksetup")
-                .args(["-getproxybypassdomains", service])
-                .output()
-                && bp.status.success()
-            {
-                let items: Vec<&str> = std::str::from_utf8(&bp.stdout)
-                    .unwrap_or_default()
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty() && !l.starts_with("There aren't any"))
-                    .collect();
-                bypass = items.join(";");
-            }
-            break;
-        }
-    }
-
-    Ok(Settings {
-        flags: if enabled { 3 } else { 1 },
-        server: server.encode_utf16().collect(),
-        bypass: bypass.encode_utf16().collect(),
+pub(super) fn occupied(rows: &Services) -> bool {
+    rows.values().filter(|r| active(r)).any(|r| {
+        [
+            "HTTPEnable",
+            "HTTPSEnable",
+            "ProxyAutoConfigEnable",
+            "ProxyAutoDiscoveryEnable",
+            "SOCKSEnable",
+        ]
+        .iter()
+        .any(|key| r[*key] == 1 || r[*key] == true)
     })
 }
 
-pub fn write(s: &Settings) -> Result<()> {
-    let enable = s.flags & 2 != 0;
-    let server = String::from_utf16_lossy(&s.server);
-    let bypass = String::from_utf16_lossy(&s.bypass);
-    let services = network_services();
+fn local(port: u16) -> [Value; 3] {
+    [json!(1), json!("127.0.0.1"), json!(port)]
+}
 
-    if enable {
-        let (host, port) = server
-            .rsplit_once(':')
-            .ok_or("无效的 macOS 系统代理地址。")?;
-        let bypass_items: Vec<&str> = bypass
-            .split(';')
-            .map(str::trim)
-            .filter(|x| !x.is_empty() && *x != "<local>")
-            .collect();
-        for service in &services {
-            let mut ok = true;
-            for flag in [
-                "-setwebproxy",
-                "-setsecurewebproxy",
-                "-setsocksfirewallproxy",
-            ] {
-                ok &= Command::new("networksetup")
-                    .args([flag, service, host, port])
-                    .status()
-                    .is_ok_and(|st| st.success());
-            }
-            if !bypass_items.is_empty() {
-                let mut args = vec!["-setproxybypassdomains", service];
-                args.extend_from_slice(&bypass_items);
-                ok &= Command::new("networksetup")
-                    .args(args)
-                    .status()
-                    .is_ok_and(|st| st.success());
-            }
-            for flag in [
-                "-setwebproxystate",
-                "-setsecurewebproxystate",
-                "-setsocksfirewallproxystate",
-            ] {
-                ok &= Command::new("networksetup")
-                    .args([flag, service, "on"])
-                    .status()
-                    .is_ok_and(|st| st.success());
-            }
-            if !ok {
-                return Err("macOS 拒绝修改系统代理。");
-            }
-        }
-    } else {
-        for service in &services {
-            for flag in [
-                "-setwebproxystate",
-                "-setsecurewebproxystate",
-                "-setsocksfirewallproxystate",
-            ] {
-                let _ = Command::new("networksetup")
-                    .args([flag, service, "off"])
-                    .status();
+fn keys(protocol: &str) -> [String; 3] {
+    ["Enable", "Proxy", "Port"].map(|suffix| format!("{protocol}{suffix}"))
+}
+
+pub(super) fn enable(before: &Services, port: u16) -> super::Result<Services> {
+    if !before.values().any(active) {
+        return Err("没有可用的 Wi-Fi 或以太网服务。");
+    }
+    if occupied(before) {
+        return Err("已有系统代理、SOCKS 或 PAC，请先关闭原代理。");
+    }
+    let mut result = before.clone();
+    for row in result.values_mut().filter(|r| active(r)) {
+        for protocol in PROTOCOLS {
+            for (key, value) in keys(protocol).into_iter().zip(local(port)) {
+                row[key] = value;
             }
         }
     }
-    Ok(())
+    Ok(result)
+}
+
+// A service may have been renamed, disabled or removed while we ran.
+// Restore each endpoint independently, preserving later edits and other keys.
+pub(super) fn restore(before: &Services, current: &Services, port: u16) -> (Services, bool) {
+    let mut result = current.clone();
+    let mut changed = false;
+    for (id, original) in before.iter().filter(|(_, r)| active(r)) {
+        let Some(row) = result.get_mut(id) else {
+            changed = true;
+            continue;
+        };
+        for protocol in PROTOCOLS {
+            let fields = keys(protocol);
+            if fields.iter().zip(local(port)).all(|(k, v)| row[k] == v) {
+                for k in fields {
+                    if let Some(v) = original.get(&k) {
+                        row[k] = v.clone();
+                    } else if let Some(map) = row.as_object_mut() {
+                        map.remove(&k);
+                    }
+                }
+            } else if fields.iter().any(|k| row[k] != original[k]) {
+                changed = true;
+            }
+        }
+    }
+    (result, changed)
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use super::*;
+    use crate::network::{Result, Settings};
+    unsafe extern "C" {
+        fn lite_proxy_read() -> *mut std::ffi::c_char;
+        fn lite_proxy_free(data: *mut std::ffi::c_char);
+        fn lite_proxy_apply(bytes: *const u8, length: usize) -> i32;
+    }
+
+    pub(in crate::network) fn read() -> Result<Settings> {
+        // SAFETY: read returns NULL or a strdup-owned NUL-terminated JSON
+        // string. Parsing produces owned data before the matching free.
+        let ptr = unsafe { lite_proxy_read() };
+        if ptr.is_null() {
+            return Err("无法读取 macOS 网络服务。");
+        }
+        let parsed =
+            unsafe { serde_json::from_slice::<Services>(std::ffi::CStr::from_ptr(ptr).to_bytes()) };
+        // SAFETY: ptr was allocated by lite_proxy_read and is no longer borrowed.
+        unsafe { lite_proxy_free(ptr) };
+        let rows = parsed.map_err(|_| "无法解析 macOS 网络服务。")?;
+        Ok(Settings {
+            flags: if occupied(&rows) { 3 } else { 1 },
+            server: vec![],
+            bypass: vec![],
+            services: Some(rows),
+        })
+    }
+
+    pub(in crate::network) fn write(old: &Settings, new: &Settings) -> Result<()> {
+        let data =
+            serde_json::to_vec(&(&old.services, &new.services)).map_err(|_| super::super::IO)?;
+        // SAFETY: the synchronous call only reads the given slice during the call.
+        match unsafe { lite_proxy_apply(data.as_ptr(), data.len()) } {
+            0 => Ok(()),
+            2 => Err(super::super::CHANGED),
+            _ => Err("macOS 未能应用系统代理，请检查网络设置权限并允许系统授权。"),
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+pub(super) use native::{read, write};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn separate_services_preserve_external_changes() {
+        let before = Services::from([
+            (
+                "wifi".into(),
+                json!({"active":true,"HTTPEnable":0,"HTTPProxy":"old","HTTPPort":9000}),
+            ),
+            ("wired".into(), json!({"active":true,"HTTPSProxy":"other"})),
+            ("inactive".into(), json!({"active":false,"HTTPEnable":1})),
+        ]);
+        let mut current = enable(&before, 7891).unwrap();
+        assert_eq!(current["inactive"], before["inactive"]);
+        assert_eq!(current["wired"]["HTTPSPort"], 7891);
+        assert_eq!(restore(&before, &current, 7891), (before.clone(), false));
+        current.get_mut("wifi").unwrap()["HTTPPort"] = json!(9001);
+        current.get_mut("wired").unwrap()["ProxyAutoConfigEnable"] = json!(1);
+        let (restored, changed) = restore(&before, &current, 7891);
+        assert!(changed);
+        assert_eq!(restored["wifi"]["HTTPPort"], 9001);
+        assert!(restored["wifi"]["HTTPSPort"].is_null());
+        assert_eq!(restored["wired"]["HTTPSProxy"], "other");
+        assert_eq!(restored["wired"]["ProxyAutoConfigEnable"], 1);
+    }
+    #[test]
+    fn refuses_existing_proxy_and_pac() {
+        for key in [
+            "HTTPEnable",
+            "HTTPSEnable",
+            "SOCKSEnable",
+            "ProxyAutoConfigEnable",
+            "ProxyAutoDiscoveryEnable",
+        ] {
+            let before = Services::from([("wifi".into(), json!({"active":true,(key):1}))]);
+            assert!(enable(&before, 7891).is_err());
+        }
+    }
 }

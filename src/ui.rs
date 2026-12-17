@@ -70,6 +70,11 @@ const PAGES: [(Page, &str); 8] = [
 pub fn App() -> impl IntoElement {
     set_quit_mode(QuitMode::Explicit);
     let open = signal(session::start_open());
+    #[cfg(target_os = "macos")]
+    {
+        desktop::on_reopen(move || open.set(true));
+        desktop::on_quit_request(|| session::send(Message::Quit));
+    }
     let page = signal(session::status().prefs.page);
     let rev = signal(0u64);
     let collapsed = signal(false);
@@ -160,7 +165,14 @@ pub fn App() -> impl IntoElement {
             attrs
         })
         .on_close_press(move |_| shown.set(false))
-        .content(move || dynamic(move || shell(shown, current, rev, collapsed, inputs)))
+        .content(move || {
+            #[cfg(target_os = "macos")]
+            {
+                let panel = desktop::current_window();
+                desktop::on_reopen(move || panel.focus());
+            }
+            dynamic(move || shell(shown, current, rev, collapsed, inputs))
+        })
 }
 
 // A click can immediately replace its own button. Keep work that updates
@@ -418,6 +430,8 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
     let phase = match s.phase.as_str() {
         "running" => "运行中",
         "starting" => "正在校验配置",
+        "idle" if s.library.busy => "正在处理订阅",
+        "idle" if empty => "尚未导入订阅",
         "idle" if s.error.is_some() => "已停止",
         "idle" if s.available && !empty => "准备就绪",
         "idle" => "未启动",
@@ -436,8 +450,10 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
         )
     } else if s.phase == "starting" {
         "正在检查版本、端口和规则".into()
+    } else if s.library.busy {
+        "订阅处理完成后即可启动。".into()
     } else if empty {
-        "请导入订阅链接或本地文件".into()
+        "无法启动代理，请先导入订阅链接或本地配置文件。".into()
     } else {
         s.prefs.mixed_port.map_or_else(
             || "使用当前订阅的端口".to_string(),
@@ -452,25 +468,15 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
             .child(
                 view().flex_1().gap(px(2.)).child(title("当前订阅")).child(
-                    text(if empty {
-                        "尚未导入".to_string()
-                    } else {
-                        s.yaml.clone()
-                    })
-                    .number_of_lines(1)
-                    .text_size(px(13.))
-                    .text_color(rgb(muted())),
+                    text(s.yaml.clone())
+                        .number_of_lines(1)
+                        .text_size(px(13.))
+                        .text_color(rgb(muted())),
                 ),
             )
-            .child(action(
-                if empty {
-                    "导入订阅"
-                } else {
-                    "管理订阅"
-                },
-                true,
-                move || navigate(page, Page::Files),
-            )),
+            .child(action("管理订阅", true, move || {
+                navigate(page, Page::Files)
+            })),
     );
     let hero_color = if s.error.is_some() || s.network_error.is_some() {
         danger_color()
@@ -508,6 +514,10 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
         .child(
             (if running {
                 danger_action("停止", true, || session::send(Message::Run(Action::Stop)))
+            } else if empty && s.phase == "idle" {
+                task_action("导入订阅", true, s.library.busy, true, move || {
+                    navigate(page, Page::Files)
+                })
             } else {
                 task_action("启动", can_start(&s), s.phase == "starting", true, || {
                     session::send(Message::Run(Action::Start))
@@ -520,7 +530,10 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
         ("system", "系统代理", s.network.system()),
         ("tun", "TUN 模式", s.network.tun()),
     ] {
-        let enabled = cfg!(windows) && (running || active);
+        if cfg!(target_os = "macos") && key == "tun" {
+            continue;
+        }
+        let enabled = commands::can_toggle(&s, active);
         switches = switches.child(switch(label, active, enabled, move || {
             if let Some(msg) = commands::command(key, &session::status()) {
                 session::send(msg);
@@ -594,10 +607,18 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
         .child(
             text(if s.recovery {
                 "恢复未完成，已暂停网络接管。下次启动时会再次检查。"
+            } else if cfg!(target_os = "macos") {
+                if s.network.system() {
+                    "已接管 Wi-Fi 和以太网的网页代理，停止或退出时自动恢复。"
+                } else {
+                    "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。"
+                }
             } else if !cfg!(windows) {
                 "可在应用中手动填写本地代理地址。"
+            } else if empty {
+                "导入订阅后可开启系统代理或 TUN。"
             } else if !running {
-                "启动后可独立开启系统代理和 TUN。TUN 需要管理员权限。"
+                "开启开关将自动启动代理服务。TUN 需要管理员权限。"
             } else if s.network.tun() {
                 "TUN 正在接管路由和 DNS，请避免与其他 VPN 同时使用。"
             } else if s.network.system() {
@@ -608,7 +629,10 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             .text_color(rgb(muted()))
             .text_size(px(12.)),
         );
-    let left = view().gap_4().child(card(status)).child(files);
+    let left = view()
+        .gap_4()
+        .child(card(status))
+        .when(!empty, |v| v.child(files));
     if columns {
         view()
             .flex_row()
@@ -671,96 +695,122 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
         page.set(id);
         open.set(true);
     };
-    tray()
-        .icon(icons::tray_image(&status))
-        .on_click(move |_| open.set(true))
-        .menu([
-            MenuItem::new("仪表板").on_select(move || show(Page::Home)),
-            MenuItem::separator(),
-            MenuItem::new(label).disabled(true),
-            MenuItem::new("启动")
-                .disabled(!can_start(&status))
-                .on_select(|| session::send(Message::Run(Action::Start))),
-            MenuItem::new("停止")
-                .disabled(!running)
-                .on_select(|| session::send(Message::Run(Action::Stop))),
-            MenuItem::separator(),
-            MenuItem::submenu(
-                match status.mode.as_str() {
-                    "rule" => "出站模式 (规则)",
-                    "global" => "出站模式 (全局)",
-                    "direct" => "出站模式 (直连)",
-                    _ => "出站模式",
-                },
-                [
-                    MenuItem::new("规则")
-                        .checked(running && status.mode == "rule")
-                        .disabled(!running)
-                        .on_select(|| {
-                            session::send(Message::Proxy(crate::proxy::Request::Mode(
-                                "rule".into(),
-                            )))
-                        }),
-                    MenuItem::new("全局")
-                        .checked(running && status.mode == "global")
-                        .disabled(!running)
-                        .on_select(|| {
-                            session::send(Message::Proxy(crate::proxy::Request::Mode(
-                                "global".into(),
-                            )))
-                        }),
-                    MenuItem::new("直连")
-                        .checked(running && status.mode == "direct")
-                        .disabled(!running)
-                        .on_select(|| {
-                            session::send(Message::Proxy(crate::proxy::Request::Mode(
-                                "direct".into(),
-                            )))
-                        }),
-                ],
-            ),
-            profile_menu(&status, move || show(Page::Files)),
-            node_menu(&status, move || show(Page::Proxy)),
-            MenuItem::separator(),
-            MenuItem::new("系统代理")
-                .checked(status.network.system())
-                .disabled(!cfg!(windows))
-                .on_select(|| {
-                    if let Some(msg) = commands::command("system", &session::status()) {
-                        session::send(msg);
-                    }
-                }),
-            MenuItem::new("TUN 模式")
-                .checked(status.network.tun())
-                .disabled(!cfg!(windows))
-                .on_select(|| {
-                    if let Some(msg) = commands::command("tun", &session::status()) {
-                        session::send(msg);
-                    }
-                }),
-            MenuItem::separator(),
-            MenuItem::new("轻量模式")
-                .checked(!open.get_untracked())
-                .on_select(move || open.set(!open.get_untracked())),
-            MenuItem::submenu(
-                "打开目录",
-                [
-                    MenuItem::new("数据目录").on_select(|| reveal("data")),
-                    MenuItem::new("订阅目录").on_select(|| reveal("profiles")),
-                    MenuItem::new("程序目录").on_select(|| reveal("bin")),
-                ],
-            ),
-            MenuItem::submenu(
-                "更多",
-                [
-                    MenuItem::new("连接").on_select(move || show(Page::Links)),
-                    MenuItem::new("日志").on_select(move || show(Page::Logs)),
-                    MenuItem::new("设置").on_select(move || show(Page::Settings)),
-                ],
-            ),
-            MenuItem::separator(),
-            MenuItem::new("退出").on_select(|| session::send(Message::Quit)),
-        ])
+    let needs_profile = status.phase == "idle" && status.yaml.is_empty();
+    let toggle = move |key: &str| {
+        let s = session::status();
+        if s.phase == "idle" && s.yaml.is_empty() {
+            show(Page::Files);
+            return;
+        }
+        if s.phase == "idle" {
+            show(Page::Home);
+        }
+        if let Some(msg) = commands::command(key, &s) {
+            session::send(msg);
+        }
+    };
+    // Let AppKit present the menu on a normal click. A primary click
+    // handler would make the menu accessible only by secondary click.
+    let item = if cfg!(target_os = "macos") {
+        tray().icon(nsh_core::element::ImageSrc::svg_markup(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z"/></svg>"#
+        ))
+    } else {
+        tray()
+            .icon(icons::tray_image(&status))
+            .on_click(move |_| open.set(true))
+    };
+    item.menu([
+        MenuItem::new("仪表板").on_select(move || show(Page::Home)),
+        MenuItem::separator(),
+        MenuItem::new(label).disabled(true),
+        MenuItem::new(if needs_profile {
+            "导入订阅"
+        } else {
+            "启动"
+        })
+        .disabled(!needs_profile && !can_start(&status))
+        .on_select(move || {
+            if needs_profile {
+                show(Page::Files)
+            } else {
+                session::send(Message::Run(Action::Start))
+            }
+        }),
+        MenuItem::new("停止")
+            .disabled(!running)
+            .on_select(|| session::send(Message::Run(Action::Stop))),
+        MenuItem::separator(),
+        MenuItem::submenu(
+            match status.mode.as_str() {
+                "rule" => "出站模式 (规则)",
+                "global" => "出站模式 (全局)",
+                "direct" => "出站模式 (直连)",
+                _ => "出站模式",
+            },
+            [
+                MenuItem::new("规则")
+                    .checked(running && status.mode == "rule")
+                    .disabled(!running)
+                    .on_select(|| {
+                        session::send(Message::Proxy(crate::proxy::Request::Mode("rule".into())))
+                    }),
+                MenuItem::new("全局")
+                    .checked(running && status.mode == "global")
+                    .disabled(!running)
+                    .on_select(|| {
+                        session::send(Message::Proxy(crate::proxy::Request::Mode("global".into())))
+                    }),
+                MenuItem::new("直连")
+                    .checked(running && status.mode == "direct")
+                    .disabled(!running)
+                    .on_select(|| {
+                        session::send(Message::Proxy(crate::proxy::Request::Mode("direct".into())))
+                    }),
+            ],
+        ),
+        profile_menu(&status, move || show(Page::Files)),
+        node_menu(&status, move || show(Page::Proxy)),
+        MenuItem::separator(),
+        MenuItem::new(if needs_profile {
+            "系统代理（请先导入订阅）"
+        } else {
+            "系统代理"
+        })
+        .checked(status.network.system())
+        .disabled(!cfg!(any(windows, target_os = "macos")))
+        .on_select(move || toggle("system")),
+        MenuItem::new(if needs_profile {
+            "TUN 模式（请先导入订阅）"
+        } else {
+            "TUN 模式"
+        })
+        .checked(status.network.tun())
+        .disabled(!cfg!(windows))
+        .on_select(move || toggle("tun")),
+        MenuItem::separator(),
+        MenuItem::new("轻量模式")
+            .checked(!open.get_untracked())
+            .on_select(move || open.set(!open.get_untracked())),
+        MenuItem::submenu(
+            "打开目录",
+            [
+                MenuItem::new("数据目录").on_select(|| reveal("data")),
+                MenuItem::new("订阅目录").on_select(|| reveal("profiles")),
+                MenuItem::new("程序目录").on_select(|| reveal("bin")),
+            ],
+        ),
+        MenuItem::submenu(
+            "更多",
+            [
+                MenuItem::new("连接").on_select(move || show(Page::Links)),
+                MenuItem::new("日志").on_select(move || show(Page::Logs)),
+                MenuItem::new("设置").on_select(move || show(Page::Settings)),
+            ],
+        ),
+        MenuItem::separator(),
+        MenuItem::new("退出").on_select(|| session::send(Message::Quit)),
+    ])
 }
 
 fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
@@ -912,6 +962,26 @@ mod dashboard_test {
             interval: None,
         });
         session::note_status(state);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
+            .unwrap();
+        app.wait_for("编辑文件").unwrap();
+        let saved = session::status();
+        session::note_status(crate::service::Status {
+            phase: "idle".into(),
+            available: true,
+            ..Default::default()
+        });
+        app.press("首页").unwrap();
+        app.wait_for("无法启动代理，请先导入订阅链接或本地配置文件。")
+            .unwrap();
+        app.press("导入订阅").unwrap();
+        app.wait_for("本地文件").unwrap();
+        session::note_status(saved);
         session::note_flows((
             0,
             Ok((0..100)
@@ -923,13 +993,8 @@ mod dashboard_test {
                 })
                 .collect()),
         ));
-        let config = nsh_engine::EngineConfig {
-            ui_sets: vec![widget_registry()],
-            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
-        };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
-            .unwrap();
+        app.press("首页").unwrap();
+        app.press("订阅").unwrap();
         app.wait_for("编辑文件").unwrap();
         app.press("编辑文件").unwrap();
         app.wait_for("保存并应用").unwrap();

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod macos;
 #[cfg(windows)]
 mod windows;
@@ -45,8 +45,19 @@ struct Settings {
     flags: u32,
     server: Vec<u16>,
     bypass: Vec<u16>,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    services: Option<macos::Services>,
 }
 impl Settings {
+    fn owns_any(&self, backup: &Backup) -> bool {
+        #[cfg(target_os = "macos")]
+        if let (Some(before), Some(now)) = (&backup.before.services, &self.services) {
+            return macos::restore(before, now, backup.port).0 != *now;
+        }
+        self.matches_local(backup.port)
+    }
+
     // Some clients append an explicit IPv4 loopback before <local>.
     // It is already covered by 127.*. Accept only this exact redundant entry.
     fn matches_local(&self, port: u16) -> bool {
@@ -62,6 +73,8 @@ impl Settings {
     }
     fn local(port: u16) -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            services: None,
             flags: 3, // PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
             server: format!("127.0.0.1:{port}").encode_utf16().collect(),
             bypass: "localhost;127.*;[::1];<local>".encode_utf16().collect(),
@@ -75,7 +88,7 @@ struct Backup {
 }
 trait Backend {
     fn read(&self) -> Result<Settings>;
-    fn write(&self, value: &Settings) -> Result<()>;
+    fn replace(&self, old: &Settings, value: &Settings) -> Result<()>;
     fn tun(&self, enable: bool) -> Result<()>;
     fn elevated(&self) -> bool;
 }
@@ -90,11 +103,11 @@ impl Backend for Option<&Core> {
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err("系统代理暂不支持当前平台。")
     }
-    fn write(&self, value: &Settings) -> Result<()> {
+    fn replace(&self, _old: &Settings, value: &Settings) -> Result<()> {
         #[cfg(windows)]
         return windows::write(value);
         #[cfg(target_os = "macos")]
-        return macos::write(value);
+        return macos::write(_old, value);
         #[cfg(target_os = "linux")]
         return linux::write(value);
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -115,7 +128,7 @@ impl Backend for Option<&Core> {
 }
 const IO: &str = "无法读写系统代理备份，请检查数据目录。";
 const CHANGED: &str = "系统代理已被其他程序修改，已保留外部设置。";
-const RETRY: &str = "系统代理恢复失败，请重试或检查 Windows 代理设置。";
+const RETRY: &str = "系统代理恢复失败，请重试或检查系统代理设置。";
 pub struct Session<'a> {
     pub mode: Mode,
     dir: &'a Path,
@@ -172,7 +185,7 @@ impl<'a> Session<'a> {
         }
         // Keep the endpoint reserved through the final WinINet read and write.
         // Even an identical proxy tuple may now belong to a different client.
-        let reservation = if b.read()?.matches_local(backup.port) {
+        let reservation = if b.read()?.owns_any(&backup) {
             match TcpListener::bind((Ipv4Addr::LOCALHOST, backup.port)) {
                 Ok(socket) => Some(socket),
                 // Bind can also fail for a reserved port or TIME_WAIT. Only
@@ -214,14 +227,25 @@ impl<'a> Session<'a> {
     fn restore_snapshot(&mut self, b: &impl Backend, backup: Backup) -> Result<()> {
         let path = self.path();
         let current = b.read()?;
-        let ours = current.matches_local(backup.port);
-        let changed = !ours && current != backup.before;
-        if ours {
-            b.write(&backup.before).map_err(|_| RETRY)?;
-            if b.read()? != backup.before {
-                return Err(RETRY);
-            }
-        }
+        #[cfg(target_os = "macos")]
+        let changed =
+            if let (Some(before), Some(now)) = (&backup.before.services, &current.services) {
+                let (rows, changed) = macos::restore(before, now, backup.port);
+                if rows != *now {
+                    let mut target = current.clone();
+                    target.flags = if macos::occupied(&rows) { 3 } else { 1 };
+                    target.services = Some(rows);
+                    b.replace(&current, &target).map_err(|_| RETRY)?;
+                    if b.read()?.services != target.services {
+                        return Err(RETRY);
+                    }
+                }
+                changed
+            } else {
+                Self::restore_single(b, &current, &backup)?
+            };
+        #[cfg(not(target_os = "macos"))]
+        let changed = Self::restore_single(b, &current, &backup)?;
         self.released = Some(backup.before);
         self.mode = self.mode.with_system(false);
         std::fs::remove_file(path).map_err(|_| IO)?;
@@ -232,6 +256,17 @@ impl<'a> Session<'a> {
         }
         Ok(())
     }
+    fn restore_single(b: &impl Backend, current: &Settings, backup: &Backup) -> Result<bool> {
+        let ours = current.matches_local(backup.port);
+        let changed = !ours && current != &backup.before;
+        if ours {
+            b.replace(current, &backup.before).map_err(|_| RETRY)?;
+            if b.read()? != backup.before {
+                return Err(RETRY);
+            }
+        }
+        Ok(changed)
+    }
     fn enable_proxy(&mut self, b: &impl Backend, port: u16) -> Result<()> {
         let before = b.read()?;
         if let Some(expected) = self.released.take()
@@ -240,6 +275,16 @@ impl<'a> Session<'a> {
             return Err(CHANGED);
         }
         let ours = Settings::local(port);
+        #[cfg(target_os = "macos")]
+        let ours = if let Some(rows) = &before.services {
+            Settings {
+                services: Some(macos::enable(rows, port)?),
+                flags: 3,
+                ..before.clone()
+            }
+        } else {
+            ours
+        };
         if before.flags & 2 != 0 && before.server == ours.server {
             return Err("该代理地址已被设置，请先检查系统代理。");
         }
@@ -265,7 +310,11 @@ impl<'a> Session<'a> {
             self.guard = Some(guard);
         }
         self.mode = self.mode.with_system(true);
-        if b.write(&ours).is_err() || !b.read().is_ok_and(|s| s.matches_local(port)) {
+        if let Err(error) = b.replace(&backup.before, &ours) {
+            self.restore(b)?;
+            return Err(error);
+        }
+        if !b.read().is_ok_and(|s| s == ours || s.matches_local(port)) {
             self.restore(b)?;
             return Err("系统代理设置未生效。");
         }
@@ -448,11 +497,16 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     struct Fake(RefCell<Settings>, RefCell<Vec<bool>>, bool);
+    impl Fake {
+        fn write(&self, value: &Settings) -> Result<()> {
+            self.replace(value, value)
+        }
+    }
     impl Backend for Fake {
         fn read(&self) -> Result<Settings> {
             Ok(self.0.borrow().clone())
         }
-        fn write(&self, value: &Settings) -> Result<()> {
+        fn replace(&self, _old: &Settings, value: &Settings) -> Result<()> {
             self.0.replace(value.clone());
             Ok(())
         }
@@ -468,12 +522,63 @@ mod tests {
             true
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_service_backup_recovery() {
+        // Read the system schema, but direct every write at the fake backend.
+        assert!(macos::read().unwrap().services.is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let before = Settings {
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+            services: Some(macos::Services::from([
+                (
+                    "wifi".into(),
+                    serde_json::json!({"active":true,"HTTPProxy":"previous"}),
+                ),
+                (
+                    "ethernet".into(),
+                    serde_json::json!({"active":true,"HTTPSEnable":0}),
+                ),
+            ])),
+        };
+        let b = Fake(RefCell::new(before.clone()), Default::default(), false);
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut s = Session::new(dir.path());
+        s.switch(&b, Mode::System, Some(port)).unwrap();
+        s.switch(&b, Mode::Local, None).unwrap();
+        assert_eq!(b.read().unwrap(), before);
+        s.switch(&b, Mode::System, Some(port)).unwrap();
+        b.0.borrow_mut()
+            .services
+            .as_mut()
+            .unwrap()
+            .get_mut("wifi")
+            .unwrap()["HTTPProxy"] = serde_json::json!("external");
+        let mut cold = Session::new(dir.path());
+        assert_eq!(cold.recover_orphan(&b), Err(CHANGED));
+        let after = b.read().unwrap().services.unwrap();
+        assert_eq!(after["wifi"]["HTTPProxy"], "external");
+        assert_eq!(after["ethernet"], before.services.unwrap()["ethernet"]);
+        assert!(!cold.pending());
+    }
+
     #[test]
     fn saved_modes_restore_then_release() {
         for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {
+            if mode.tun() && !cfg!(windows) {
+                continue;
+            }
             let dir = tempfile::tempdir().unwrap();
             let mut session = Session::new(dir.path());
             let before = Settings {
+                #[cfg(target_os = "macos")]
+                services: None,
                 flags: 1,
                 server: vec![],
                 bypass: vec![],
@@ -510,6 +615,8 @@ mod tests {
         let mut session = Session::new(dir.path());
         for flags in [3, 5, 11, 13, 1, 9] {
             let before = Settings {
+                #[cfg(target_os = "macos")]
+                services: None,
                 flags,
                 server: vec![65],
                 bypass: vec![],
@@ -531,6 +638,8 @@ mod tests {
     fn system_restore_and_external_owner() {
         let dir = tempfile::tempdir().unwrap();
         let old = Settings {
+            #[cfg(target_os = "macos")]
+            services: None,
             flags: 13,
             server: vec![65],
             bypass: vec![66],

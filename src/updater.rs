@@ -1,4 +1,4 @@
-//! GitHub Releases. Launch a verified Windows setup only on explicit user action.
+//! GitHub Releases. Open a verified installer only on explicit user action.
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -33,7 +33,7 @@ pub enum Action {
     Download,
     Cancel,
     Open,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Install,
     Dismiss,
     Details,
@@ -94,8 +94,11 @@ fn filename(version: &str, installer: bool) -> Result<String> {
         _ => return Err("暂不支持此处理器架构。"),
     };
     if installer {
+        if cfg!(target_os = "macos") {
+            return Ok(format!("ClashLite-{version}-macos-{arch}.dmg"));
+        }
         if !cfg!(windows) {
-            return Err("仅支持 Windows 安装包。");
+            return Err("当前平台仅提供压缩包更新。");
         }
         return Ok(format!("ClashLite-{version}-windows-{arch}-setup.exe"));
     }
@@ -487,6 +490,20 @@ impl Package {
     }
 }
 
+// hdiutil UDZO images end with a 512-byte UDIF trailer.
+#[cfg(any(target_os = "macos", test))]
+fn dmg_format(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let mut signature = [0; 4];
+    fs::File::open(path)
+        .and_then(|mut f| {
+            f.seek(SeekFrom::End(-512))?;
+            f.read_exact(&mut signature)
+        })
+        .is_ok()
+        && &signature == b"koly"
+}
+
 fn verified(path: &Path, p: &Package) -> bool {
     let mut magic = [0; 4];
     fs::metadata(path).is_ok_and(|m| m.len() == p.size)
@@ -494,11 +511,39 @@ fn verified(path: &Path, p: &Package) -> bool {
             .and_then(|mut f| f.read_exact(&mut magic))
             .is_ok()
         && (if p.installer {
-            magic.starts_with(b"MZ")
+            #[cfg(target_os = "macos")]
+            {
+                dmg_format(path)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                magic.starts_with(b"MZ")
+            }
         } else {
             magic == *b"PK\x03\x04"
         })
         && crate::core::digest(path).is_ok_and(|hash| hash == p.sha256)
+}
+
+#[cfg(target_os = "macos")]
+fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
+    let path = pkg.path(dir)?;
+    if !pkg.installer
+        || !path.is_absolute()
+        || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+        || !verified(&path, pkg)
+    {
+        return Err("磁盘映像缺失或已被修改，请重新检查更新。");
+    }
+    if std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        Ok(())
+    } else {
+        Err("无法打开磁盘映像，请在下载目录中手动打开。")
+    }
 }
 
 #[cfg(windows)]
@@ -616,7 +661,7 @@ impl Manager {
     }
 
     // Only a package selected by the backend can be installed. Never accept an IPC path.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn install(&mut self) -> bool {
         let State::Ready(pkg) = &self.state else {
             return false;

@@ -7,6 +7,11 @@ pub(crate) fn can_start(s: &Status) -> bool {
     s.phase == "idle" && s.available && !s.yaml.is_empty() && !s.library.busy
 }
 
+pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
+    cfg!(any(windows, target_os = "macos"))
+        && (active || (!s.recovery && (s.phase == "running" || can_start(s))))
+}
+
 pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
     use crate::proxy::Request;
     Some(match id {
@@ -57,6 +62,8 @@ pub(crate) fn open_url(url: &str) {
 pub(crate) fn phase_label(s: &Status) -> String {
     match s.phase.as_str() {
         "starting" => "校验中".into(),
+        "idle" if s.library.busy => "正在处理订阅".into(),
+        "idle" if s.yaml.is_empty() => "尚未导入订阅".into(),
         "running" if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
         "running" => match s.network {
             network::Mode::System => "运行中 · 系统代理".into(),

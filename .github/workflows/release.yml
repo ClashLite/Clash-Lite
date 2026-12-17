@@ -156,6 +156,15 @@ jobs:
           python scripts/package.py --verify target/ClashLite-*.zip
       - name: Run updater tests
         run: 'cargo test --release --locked updater::'
+      - name: Test bundled macOS core with isolated subscriptions and loopback connections
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          ditto -xk target/ClashLite-*-macos-arm64.zip "$RUNNER_TEMP/lite-test"
+          export CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-test/Clash Lite.app/Contents/MacOS/concord"
+          export NO_PROXY=127.0.0.1,localhost
+          cargo test --release --locked -- network::macos::tests network::tests::mac_service_backup_recovery
+          cargo test --release --locked -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
       - name: Ensure Inno Setup 6 on Windows
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -277,7 +286,7 @@ jobs:
           | 🍎 macOS · Apple 芯片 | [下载磁盘映像 DMG]($base-macos-arm64.dmg) · [下载安装器 PKG]($base-macos-arm64.pkg) | [下载 ZIP]($base-macos-arm64.zip) |
           | 🐧 Linux · x64 | [下载 DEB]($base-linux-x64.deb) · [下载 RPM]($base-linux-x64.rpm) | [下载 TAR.GZ]($base-linux-x64.tar.gz) · [下载 ZIP]($base-linux-x64.zip) |
 
-          所有版本均内置 Concord 和地理规则数据。系统代理和 TUN 目前仅支持 Windows。
+          所有版本均内置 Concord 和地理规则数据。Windows 和 macOS 支持系统代理，TUN 仅支持 Windows。
 
           ## 本版更新
           EOF

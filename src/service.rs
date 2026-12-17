@@ -311,7 +311,40 @@ pub(crate) fn serve(
                     Err(_) => break,
                 }
             };
+            // Do not strand macOS web traffic on a dead port if authorization
+            // is denied or the network preferences are currently locked.
+            #[cfg(target_os = "macos")]
+            if matches!(
+                &msg,
+                Message::Quit
+                    | Message::Run(Action::Stop)
+                    | Message::Update(crate::updater::Action::Install)
+            ) && session.mode.system()
+                && let Err(e) = session.release(core.as_ref())
+                && session.mode.system()
+            {
+                view.network_error = Some(format!("{e} 已保留代理服务，请重试。"));
+                publish(&view, pending.is_some(), &updater);
+                crate::session::ask_show();
+                continue;
+            }
             let mut resume = None;
+            // A manual takeover request may also start the local service. Never
+            // retain it across a failed start or a later subscription import.
+            let mut requested_network = None;
+            let msg = match msg {
+                Message::Network(next) if core.is_none() && next != Mode::Local => {
+                    if session.pending() {
+                        view.network_error =
+                            Some("网络恢复未完成，暂时无法开启系统代理或 TUN。".into());
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                    requested_network = Some(next);
+                    Message::Run(Action::Start)
+                }
+                other => other,
+            };
             match msg {
                 Message::Connections(token) => {
                     if let Some(c) = &core
@@ -360,12 +393,7 @@ pub(crate) fn serve(
                     }
                 }
                 Message::Network(next) => {
-                    view.network_error = session.set(core.as_ref(), next).err().map(String::from);
-                    if view.network_error.is_none() {
-                        files.prefs.startup_proxy = session.mode.system();
-                        files.prefs.startup_tun = session.mode.tun();
-                        save_state(&path, &files, &mut view);
-                    }
+                    requested_network = Some(next);
                 }
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
@@ -401,7 +429,7 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Quit => break,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 Message::Update(crate::updater::Action::Install) => {
                     if updater.install() {
                         break;
@@ -592,6 +620,23 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Run(action @ (Action::Start | Action::Restart | Action::Startup)) => {
+                    if core.is_none() && pending.is_some() && matches!(action, Action::Start) {
+                        publish(&view, true, &updater);
+                        continue;
+                    }
+                    if files.yaml.as_os_str().is_empty() {
+                        view.error = Some(
+                            "尚未导入订阅，无法启动代理。请先导入订阅链接或本地配置文件。".into(),
+                        );
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                    if !files.yaml.is_file() {
+                        view.error =
+                            Some("找不到当前订阅的配置文件，请在「订阅」中更新或重新导入。".into());
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
                     let active = session.mode;
                     if let Err(e) = session.release(core.as_ref()) {
                         view.network_error = Some(e.into());
@@ -621,8 +666,9 @@ pub(crate) fn serve(
                             }
                             if matches!(action, Action::Startup) {
                                 view.network_error = startup_error;
-                                if cfg!(windows)
-                                    && (files.prefs.startup_proxy || files.prefs.startup_tun)
+                                if cfg!(any(windows, target_os = "macos"))
+                                    && (files.prefs.startup_proxy
+                                        || (cfg!(windows) && files.prefs.startup_tun))
                                     && !session.pending()
                                     && view.network_error.is_none()
                                 {
@@ -631,7 +677,7 @@ pub(crate) fn serve(
                                             &c,
                                             Mode::Local
                                                 .with_system(files.prefs.startup_proxy)
-                                                .with_tun(files.prefs.startup_tun),
+                                                .with_tun(cfg!(windows) && files.prefs.startup_tun),
                                         )
                                         .err()
                                         .map(String::from);
@@ -646,7 +692,16 @@ pub(crate) fn serve(
                     }
                 }
             }
-            if let Some(active) = resume
+            if let Some(next) = requested_network
+                && (core.is_some() || next == Mode::Local)
+            {
+                view.network_error = session.set(core.as_ref(), next).err().map(String::from);
+                if view.network_error.is_none() {
+                    files.prefs.startup_proxy = session.mode.system();
+                    files.prefs.startup_tun = session.mode.tun();
+                    save_state(&path, &files, &mut view);
+                }
+            } else if let Some(active) = resume
                 && active != Mode::Local
                 && core.is_some()
             {
@@ -670,6 +725,60 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_start_never_applies_network_request() {
+        for (profile, reason) in [
+            ("", "尚未导入订阅"),
+            ("missing.yaml", "找不到当前订阅的配置文件"),
+            ("test.yaml", "内置内核"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("test.yaml"), "rules: ['MATCH,DIRECT']").unwrap();
+            let mut files = Files::default();
+            files.prefs.auto_update_check = false;
+            files.prefs.startup_proxy = false;
+            files.prefs.startup_running = false;
+            if !profile.is_empty() {
+                files.yaml = dir.path().join(profile);
+            }
+            persist(&dir.path().join("files.json"), &files).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let (done, wait) = mpsc::channel();
+            let svc = serve(
+                dir.path().into(),
+                dir.path().join("missing.exe"),
+                move |s| tx.send(s).unwrap(),
+                |_| {},
+                |_| {},
+                move || done.send(()).unwrap(),
+            );
+            let recv = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(recv().phase, "idle");
+            for msg in [
+                Message::Network(Mode::System),
+                Message::Network(Mode::Tun),
+                Message::Run(Action::Start),
+            ] {
+                svc.send(msg).unwrap();
+                let mut status = recv();
+                if status.phase == "starting" {
+                    status = recv();
+                }
+                assert_eq!(status.phase, "idle");
+                assert!(status.error.unwrap().contains(reason));
+                assert_eq!(status.network, Mode::Local);
+                assert!(status.network_error.is_none());
+                assert!(
+                    !status.prefs.startup_running
+                        && !status.prefs.startup_proxy
+                        && !status.prefs.startup_tun
+                );
+            }
+            svc.send(Message::Quit).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
 
     #[test]
     #[ignore = "requires packaged Concord"]
@@ -748,6 +857,67 @@ mod tests {
         assert!(serde_json::to_value(&files).unwrap().get("exe").is_none());
         assert_eq!(files.prefs, Preferences::default());
         assert!(serde_json::from_str::<Message>(r#"{"Pick":[true,"other.exe"]}"#).is_err());
+    }
+
+    #[test]
+    fn upgrade_from_026_retains_subscriptions_and_new_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("files.json");
+        let local = dir.path().join("local.yaml");
+        let cached = dir.path().join("snapshot.yaml");
+        for file in [&local, &cached] {
+            std::fs::write(file, "rules: ['MATCH,DIRECT']").unwrap();
+        }
+        // v0.2.6 predates per-profile choices and startup_running/startup_tun.
+        let old = serde_json::json!({
+            "yaml": cached,
+            "profiles": {"active": 2, "items": [
+                {"id":1,"name":"local","source":{"Local":local},"path":local,"updated":0,"nodes":1},
+                {"id":2,"name":"remote","source":{"Remote":"https://example.invalid/sub"},
+                "path":cached,"updated":crate::subscriptions::now(),"interval":60,"nodes":99,
+                "routes":{"demo.exe":"DIRECT"}}
+            ]},
+            "prefs":{"dark":true,"page":"Files","mixed_port":8888,"fallback":true,
+                "startup_proxy":false,"auto_update_check":false}
+        });
+        std::fs::write(&path, old.to_string()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (done, wait) = mpsc::channel();
+        let svc = serve(
+            dir.path().into(),
+            dir.path().join("missing.exe"),
+            move |s| tx.send(s).unwrap(),
+            |_| {},
+            |_| {},
+            move || done.send(()).unwrap(),
+        );
+        let status = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(status.yaml, "remote");
+        assert_eq!(status.library.cards.len(), 2);
+        assert!(status.library.cards[1].active);
+        assert_eq!(status.library.cards[1].interval, Some(60));
+        assert_eq!(status.library.cards[1].routes.apps["demo.exe"], "DIRECT");
+        assert!(status.prefs.startup_running && !status.prefs.startup_tun);
+        assert_eq!(status.prefs.mixed_port.unwrap().get(), 8888);
+        svc.send(Message::Set(Change::Theme(Some(false)))).unwrap();
+        svc.send(Message::Quit).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut files: Files = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(files.yaml, cached);
+        assert!(
+            files
+                .profiles
+                .remember(crate::proxy::Request::Select("Pick".into(), "A".into()))
+        );
+        persist(&path, &files).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let items = &saved["profiles"]["items"];
+        assert_eq!(items[1]["choices"]["pinned"]["Pick"], "A");
+        for i in 0..2 {
+            assert_eq!(items[i]["source"], old["profiles"]["items"][i]["source"]);
+            assert_eq!(items[i]["path"], old["profiles"]["items"][i]["path"]);
+        }
     }
 
     #[test]

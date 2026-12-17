@@ -111,10 +111,13 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         ("tun", "虚拟网卡模式 (TUN)", s.network.tun()),
         ("system", "系统代理", s.network.system()),
     ] {
+        if cfg!(target_os = "macos") && key == "tun" {
+            continue;
+        }
         system = system.child(setting_switch(
             label,
             active,
-            cfg!(windows) && (s.phase == "running" || active),
+            commands::can_toggle(&s, active),
             move || {
                 if let Some(msg) = commands::command(key, &session::status()) {
                     session::send(msg);
@@ -125,7 +128,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     let system = system.child(setting_switch(
         "启动时开启系统代理",
         s.prefs.startup_proxy,
-        cfg!(windows),
+        cfg!(any(windows, target_os = "macos")),
         || {
             session::send(Message::Set(Change::StartupProxy(
                 !session::status().prefs.startup_proxy,
@@ -373,6 +376,14 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                 }))
         }
         State::Ready(_pkg) => {
+            #[cfg(target_os = "macos")]
+            if _pkg.installer {
+                update = update
+                    .child(subtle("打开 DMG 后 Clash Lite 将退出。请将新版拖入「应用程序」，选择「替换」，再重新打开。订阅和设置会保留。"))
+                    .child(primary_action("打开 DMG 并退出", true, || {
+                        session::send(Message::Update(Update::Install))
+                    }));
+            }
             #[cfg(windows)]
             if _pkg.installer {
                 update = update

@@ -200,7 +200,12 @@ fn download(url: &str) -> Result<String> {
             "--max-time",
             "25",
             "--user-agent",
-            "Clash-Lite/Concord",
+            // Request the extended Clash.Meta format without claiming a third-party version.
+            concat!(
+                "mihomo (Clash.Meta compatible) Clash-Lite/",
+                env!("CARGO_PKG_VERSION"),
+                " Concord"
+            ),
             "--config",
             "-",
         ])
@@ -660,6 +665,73 @@ mod tests {
         }
         assert!(read(std::io::repeat(0)).is_err());
     }
+    #[test]
+    #[ignore = "requires packaged Concord and system curl"]
+    fn live_meta_subscription() {
+        use std::io::{BufRead, BufReader};
+        let root = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut ua = String::new();
+                for line in BufReader::new(&stream).lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("User-Agent")
+                    {
+                        ua = value.trim().to_ascii_lowercase();
+                    }
+                }
+                let mut body = String::from("proxies:\n");
+                for i in 0..83 {
+                    body.push_str(&format!("  - {{name: T{i}, type: trojan, server: 127.0.0.1, port: 443, password: demo}}\n"));
+                }
+                if ua.contains("clash.meta") || ua.starts_with("mihomo") {
+                    for i in 0..16 {
+                        body.push_str(&format!("  - {{name: M{i}, type: mieru, server: 127.0.0.1, port: 443, username: test, password: sample, transport: TCP}}\n"));
+                    }
+                }
+                body.push_str("rules: ['MATCH,DIRECT']\n");
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let old = curl()
+            .unwrap()
+            .args(["-q", "--user-agent", "Clash-Lite/Concord", &url])
+            .output()
+            .unwrap();
+        assert_eq!(
+            crate::core::inspect(
+                &exe,
+                root.path(),
+                &String::from_utf8(old.stdout).unwrap(),
+                &Default::default()
+            )
+            .unwrap(),
+            83
+        );
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Remote(url)), root.path(), &exe)
+            .unwrap();
+        assert_eq!(catalog.cards()[0].nodes, Some(99));
+        let updated = catalog
+            .apply(Operation::Update(1), root.path(), &exe)
+            .unwrap();
+        assert_eq!(updated.cards()[0].nodes, Some(99));
+        peer.join().unwrap();
+    }
+
     #[test]
     #[ignore = "requires packaged Concord"]
     fn live_scheduled_remote() {

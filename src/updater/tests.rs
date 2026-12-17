@@ -379,15 +379,32 @@ fn slow_transfer_resumes_without_losing_prefix() {
     assert!(verified(&pkg.path(dir.path()).unwrap(), &pkg));
 }
 
-#[cfg(windows)]
 #[test]
-fn windows_prefers_installer_and_rechecks_before_launch() {
+fn dmg_requires_udif_trailer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.dmg");
+    fs::write(&path, b"koly").unwrap();
+    assert!(!dmg_format(&path));
+    let mut data = [0; 1024];
+    data[512..516].copy_from_slice(b"koly");
+    fs::write(&path, data).unwrap();
+    assert!(dmg_format(&path));
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn prefers_installer_and_rechecks_before_launch() {
     let (_, json, zip) = fixture();
     assert!(!zip.installer);
     let mut release: serde_json::Value = serde_json::from_slice(&json).unwrap();
     let mut setup = release["assets"][0].clone();
     setup["name"] = filename("9.10.0", true).unwrap().into();
-    let data = b"MZ-test-fixture";
+    let mut data = [0u8; 1024];
+    if cfg!(windows) {
+        data[..2].copy_from_slice(b"MZ");
+    } else {
+        data[512..516].copy_from_slice(b"koly");
+    }
     setup["size"] = data.len().into();
     let sha: String = Sha256::digest(data)
         .iter()
@@ -402,7 +419,7 @@ fn windows_prefers_installer_and_rechecks_before_launch() {
     let (worker, _, server) = mock(vec![full(data.to_vec())]);
     let dir = tempfile::tempdir().unwrap();
     let state = worker.download(dir.path(), &p).unwrap();
-    assert!(server.join().unwrap()[0].contains("-setup.exe"));
+    assert!(server.join().unwrap()[0].contains(if cfg!(windows) { "-setup.exe" } else { ".dmg" }));
     let path = p.path(dir.path()).unwrap();
     assert!(verified(&path, &p));
     fs::write(&path, b"MZ-test-changed").unwrap();
