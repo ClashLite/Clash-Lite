@@ -36,7 +36,7 @@ pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement
 
 pub(super) fn selected_button(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     b.bg(rgb(tone(0x25334d, 0xe8efff)))
-        .border_color(rgb(accent()))
+        .border_color(rgb(tone(0x25334d, 0xe8efff)))
         .text_color(rgb(accent()))
 }
 
@@ -54,7 +54,7 @@ fn glyph_markup(id: Page) -> String {
         Page::Logs => "M5 3H19V21H5ZM9 8H15M9 12H15M9 16H12",
         Page::Test => "M2 12H7L10 4L14 20L17 12H22",
         Page::Settings => {
-            "M3 7H8M12 7H21M3 17H12M16 17H21M8 7A2 2 0 1 0 12 7A2 2 0 1 0 8 7M12 17A2 2 0 1 0 16 17A2 2 0 1 0 12 17"
+            "M19.48 8.90L19.88 10.11L22.26 10.28L22.26 13.72L19.88 13.89L19.48 15.10L18.91 16.23L20.47 18.04L18.04 20.47L16.23 18.91L15.10 19.48L13.89 19.88L13.72 22.26L10.28 22.26L10.11 19.88L8.90 19.48L7.77 18.91L5.96 20.47L3.53 18.04L5.09 16.23L4.52 15.10L4.12 13.89L1.74 13.72L1.74 10.28L4.12 10.11L4.52 8.90L5.09 7.77L3.53 5.96L5.96 3.53L7.77 5.09L8.90 4.52L10.11 4.12L10.28 1.74L13.72 1.74L13.89 4.12L15.10 4.52L16.23 5.09L18.04 3.53L20.47 5.96L18.91 7.77ZM15.4 12A3.4 3.4 0 1 1 8.6 12A3.4 3.4 0 1 1 15.4 12Z"
         }
     };
     format!(

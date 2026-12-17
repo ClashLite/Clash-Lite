@@ -12,6 +12,7 @@ use std::{
 };
 
 struct State {
+    page: crate::preferences::Page,
     tx: Option<Sender<Message>>,
     pending: Vec<Message>,
     status: Status,
@@ -33,6 +34,7 @@ fn state() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     STATE.get_or_init(|| {
         Mutex::new(State {
+            page: Default::default(),
             tx: None,
             pending: Vec::new(),
             status: Status::default(),
@@ -113,6 +115,10 @@ pub(crate) fn send(msg: Message) {
     }
 }
 
+pub(crate) fn set_page(page: crate::preferences::Page) {
+    state().lock().expect("session").page = page;
+}
+pub(crate) static INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub(crate) fn note_status(status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
@@ -160,14 +166,15 @@ pub(crate) fn note_status(status: Status) {
     if VISIBLE.load(Ordering::Relaxed)
         && let Some(tx) = &state.tx
     {
-        if changed && matches!(status.prefs.page, Page::Rules | Page::Proxy | Page::Test) {
+        if changed && matches!(state.page, Page::Rules | Page::Proxy | Page::Test) {
             let _ = tx.send(Message::Proxy(crate::proxy::Request::Refresh));
-            if status.prefs.page == Page::Rules {
+            if state.page == Page::Rules {
                 let _ = tx.send(Message::ReadRules);
             }
         }
         if status.phase == "running"
-            && status.prefs.page == Page::Links
+            && state.page == Page::Links
+            && !PAUSED.load(Ordering::Relaxed)
             && state.last.is_none_or(|t| t.elapsed().as_millis() >= 850)
         {
             let _ = tx.send(Message::Connections(0));
@@ -210,7 +217,11 @@ pub(crate) fn note_status(status: Status) {
     }
     let mut previous = std::mem::replace(&mut state.status, status);
     // A traffic sample alone should not remount another page's editor.
-    if state.status.prefs.page != Page::Home && !SHOW.load(Ordering::Relaxed) {
+    let initial = !INITIALIZED.swap(true, Ordering::Release);
+    if !initial
+        && (state.page != Page::Home || !VISIBLE.load(Ordering::Relaxed))
+        && !SHOW.load(Ordering::Relaxed)
+    {
         previous.rate.clone_from(&state.status.rate);
         previous.samples.clone_from(&state.status.samples);
         if previous == state.status {
@@ -220,6 +231,7 @@ pub(crate) fn note_status(status: Status) {
     poke();
 }
 
+pub(crate) static PAUSED: AtomicBool = AtomicBool::new(false);
 pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
 impl State {
     fn log(&mut self, level: &'static str, msg: String) {
@@ -277,7 +289,7 @@ fn rates(old: &[Flow], new: &mut [Flow], secs: f64) {
 }
 pub(crate) fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
-    if s.status.phase != "running" {
+    if s.status.phase != "running" || PAUSED.load(Ordering::Relaxed) {
         return;
     }
     let now = std::time::Instant::now();

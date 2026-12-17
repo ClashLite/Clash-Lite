@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const SITES: [(&str, &str); 6] = [
+pub(in crate::ui) const SITES: [(&str, &str); 6] = [
     ("Apple", "www.apple.com"),
     ("Microsoft", "www.microsoft.com"),
     ("Google", "www.google.com"),
@@ -68,6 +68,7 @@ fn probe(host: &str, port: u16) -> Result<Measurement, String> {
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Checks {
+    owner: Owner,
     result: Signal<[Option<Result<Measurement, String>>; 6]>,
     busy: Signal<[bool; 6]>,
     generation: Signal<u64>,
@@ -75,6 +76,7 @@ pub(in crate::ui) struct Checks {
 impl Checks {
     pub(in crate::ui) fn new() -> Self {
         Self {
+            owner: Owner::current(),
             result: signal(Default::default()),
             busy: signal([false; 6]),
             generation: signal(0),
@@ -101,7 +103,7 @@ impl Checks {
         std::thread::spawn(move || {
             let _ = tx.send_blocking(probe(SITES[index].1, port));
         });
-        spawn(async move {
+        run_task(self.owner, async move {
             let response = rx.recv().await.unwrap_or(Err("测试已中断".into()));
             if generation != self.generation.get_untracked() {
                 return;
@@ -141,6 +143,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_2()
+                            .child(icons::mark(i, "", "", host, 32.))
                             .child(view().flex_1().child(title(*name)).child(subtle(*host)))
                             .child(action("测试", ready && !busy[index], move || {
                                 checks.run(index)
@@ -177,27 +180,68 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             v.child(empty(page, "启动带 HTTP 或混合端口的代理后即可测试。"))
         })
         .child(grid);
+    let groups = session::groups().unwrap_or_default().groups;
+    let choice = i.speed_group.get();
+    let eligible: Vec<_> = groups
+        .iter()
+        .filter(|g| !g.members.is_empty() && (g.name != "GLOBAL" || s.mode == "global"))
+        .collect();
+    let current = eligible
+        .iter()
+        .find(|g| g.name == choice)
+        .or_else(|| eligible.first());
     let mut rows = view()
         .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(title("下载测速"))
-                .child(action("选择代理组", true, move || {
-                    navigate(page, Page::Proxy)
-                })),
-        )
-        .when(!s.bandwidth.message.is_empty(), |v| {
-            v.child(subtle(s.bandwidth.message.clone()))
-        });
+        .child(title("下载测速"))
+        .child(subtle("GitHub 下载 · 每个独立节点 4 MiB"));
+    if let Some(group) = current {
+        let mut buttons = view().flex_row().flex_wrap().items_center().gap_2().child(
+            nsh_base::select()
+                .items(
+                    eligible
+                        .iter()
+                        .map(|g| nsh_base::SelectItem::new(g.name.clone(), g.name.clone()))
+                        .collect::<Vec<_>>(),
+                )
+                .value(Some(SharedString::from(group.name.clone())))
+                .on_change(move |v: &Option<SharedString>| {
+                    if let Some(name) = v {
+                        i.speed_group.set(name.to_string())
+                    }
+                })
+                .disabled(s.bandwidth.running)
+                .min_w(px(180.))
+                .flex_1(),
+        );
+        for (label, auto) in [("只测速", false), ("测速并选最快", true)] {
+            if auto && !group.selectable() {
+                continue;
+            }
+            let name = group.name.clone();
+            buttons = buttons.child(
+                action(
+                    label,
+                    s.phase == "running" && !s.bandwidth.running,
+                    move || session::send(Message::Bandwidth(Some((name.clone(), auto)))),
+                )
+                .when(auto, selected_button),
+            );
+        }
+        rows = rows.child(buttons);
+    } else {
+        rows = rows.child(subtle("暂无可测速的代理组"));
+    }
+    rows = rows.when(!s.bandwidth.message.is_empty(), |v| {
+        v.child(subtle(s.bandwidth.message.clone()))
+    });
     if s.bandwidth.running {
         rows = rows.child(action("停止", true, || {
             session::send(Message::Bandwidth(None))
         }));
     }
-    for (name, rate) in &s.bandwidth.rates {
+    let mut rates: Vec<_> = s.bandwidth.rates.iter().collect();
+    rates.sort_by_key(|(_, rate)| std::cmp::Reverse(**rate));
+    for (name, rate) in rates {
         rows = rows.child(
             view()
                 .flex_row()
@@ -206,7 +250,41 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .child(text(crate::bandwidth::speed(*rate))),
         );
     }
-    out.child(card(rows))
+    out.child(card(rows)).child(card(
+        view()
+            .gap_3()
+            .child(title("本地启动检查"))
+            .child(subtle("状态来自当前服务。"))
+            .child(check_row(
+                "YAML 配置",
+                if s.yaml.is_empty() {
+                    "未选择"
+                } else {
+                    "已选择"
+                },
+            ))
+            .child(check_row("内核状态", &commands::phase_label(&s)))
+            .child(check_row(
+                "流量采样",
+                if s.rate.is_some() {
+                    "已收到"
+                } else {
+                    "等待采样"
+                },
+            )),
+    ))
+}
+fn check_row(label: &'static str, value: &str) -> impl IntoElement {
+    view()
+        .gap_2()
+        .child(view().h(px(1.)).bg(rgb(edge())))
+        .child(
+            view()
+                .flex_row()
+                .justify_between()
+                .child(text(label))
+                .child(subtle(value.to_owned())),
+        )
 }
 #[test]
 fn http_latency() {

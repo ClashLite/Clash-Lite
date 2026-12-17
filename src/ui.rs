@@ -4,13 +4,25 @@ use crate::preferences::{Change, Page};
 use crate::service::{Action, Message};
 use crate::session;
 use crate::subscriptions::{Operation, Source};
+mod apps;
 mod components;
+#[cfg(windows)]
+mod exe_icon;
+mod icons;
 mod pages;
+mod site_icons;
 use components::*;
 use nsh_base::button;
 use pages::*;
 #[derive(Clone, Copy)]
 struct Inputs {
+    owner: Owner,
+    #[cfg(windows)]
+    icon_rev: Signal<u64>,
+    catalog: Signal<std::rc::Rc<Vec<apps::Application>>>,
+    scanning: Signal<bool>,
+    route_open: Signal<bool>,
+    retarget: Signal<Option<crate::routing::Rule>>,
     url: Signal<String>,
     files: Editor,
     checks: Checks,
@@ -22,6 +34,9 @@ struct Inputs {
     flips: Signal<std::collections::HashSet<String>>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
+    layout: Signal<usize>,
+    settings_query: Signal<String>,
+    speed_group: Signal<String>,
     sort: Signal<(usize, bool)>,
     site: Signal<bool>,
     notice: Signal<String>,
@@ -53,37 +68,19 @@ pub fn App() -> impl IntoElement {
     let page = signal(session::status().prefs.page);
     let rev = signal(0u64);
     let collapsed = signal(false);
-    let inputs = Inputs {
-        url: signal(String::new()),
-        files: Editor::new(),
-        checks: Checks::new(),
-        proxy: Filter::new(),
-        flow_rev: signal(0),
-        links: Filter::new(),
-        rules: Filter::new(),
-        logs: Filter::new(),
-        flips: signal(Default::default()),
-        more: signal(Default::default()),
-        columns: signal(4),
-        sort: signal((0, true)),
-        site: signal(false),
-        notice: signal(String::new()),
-        port_error: signal(false),
-        process: signal(String::new()),
-        target: signal(String::new()),
-        port: signal(
-            session::status()
-                .prefs
-                .mixed_port
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        ),
-    };
+    let inputs = Inputs::new();
+    #[cfg(windows)]
+    icons::init(inputs.icon_rev);
     effect(move || {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+        session::set_page(page.get());
+        set_tray(menu(open, page));
         if visible {
             refresh(page.get());
+            if page.get() == Page::Rules {
+                inputs.scan_apps();
+            }
         }
     });
     let wake = session::take_wake();
@@ -92,6 +89,7 @@ pub fn App() -> impl IntoElement {
     let page_task = page;
     let rev_task = rev;
     spawn(async move {
+        let mut started = false;
         let mut last_check = (String::new(), None);
         loop {
             if wake.recv().await.is_err() {
@@ -120,9 +118,23 @@ pub fn App() -> impl IntoElement {
                 continue;
             }
             let status = session::status();
+            if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
+                started = true;
+                page_task.set(status.prefs.page);
+                inputs.port.set(
+                    status
+                        .prefs
+                        .mixed_port
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                );
+                set_color_scheme(appearance(status.prefs.dark));
+            }
             inputs.files.complete(&status);
             let key = (status.yaml, status.http_port);
             if key != last_check {
+                inputs.route_open.set(false);
+                inputs.retarget.set(None);
                 inputs.checks.reset();
                 last_check = key;
             }
@@ -130,7 +142,6 @@ pub fn App() -> impl IntoElement {
             set_tray(menu(open_task, page_task));
         }
     });
-    set_tray(menu(open, page));
     let shown = open;
     let current = page;
     window()
@@ -147,9 +158,72 @@ pub fn App() -> impl IntoElement {
         .content(move || dynamic(move || shell(shown, current, rev, collapsed, inputs)))
 }
 
+// A click can immediately replace its own button. Keep work that updates
+// app state alive until the application is disposed, across page rebuilds.
+fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
+    owner.run(|| {
+        spawn(task);
+    });
+}
+impl Inputs {
+    fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            #[cfg(windows)]
+            icon_rev: signal(0),
+            catalog: signal(Default::default()),
+            scanning: signal(false),
+            route_open: signal(false),
+            retarget: signal(None),
+            url: signal(String::new()),
+            files: Editor::new(),
+            checks: Checks::new(),
+            proxy: Filter::new(),
+            flow_rev: signal(0),
+            links: Filter::new(),
+            rules: Filter::new(),
+            logs: Filter::new(),
+            flips: signal(Default::default()),
+            more: signal(Default::default()),
+            columns: signal(4),
+            layout: signal(830),
+            settings_query: signal(String::new()),
+            speed_group: signal(String::new()),
+            sort: signal((0, true)),
+            site: signal(false),
+            notice: signal(String::new()),
+            port_error: signal(false),
+            process: signal(String::new()),
+            target: signal(String::new()),
+            port: signal(
+                session::status()
+                    .prefs
+                    .mixed_port
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ),
+        }
+    }
+
+    fn scan_apps(self) {
+        if self.scanning.get_untracked() {
+            return;
+        }
+        self.scanning.set(true);
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(apps::discover());
+        });
+        run_task(self.owner, async move {
+            if let Ok(items) = rx.recv().await {
+                self.catalog.set(std::rc::Rc::new(items));
+            }
+            self.scanning.set(false);
+        });
+    }
+}
 fn navigate(page: Signal<Page>, id: Page) {
     page.set(id);
-    session::send(Message::Set(Change::Open(id)));
 }
 fn refresh(id: Page) {
     match id {
@@ -177,7 +251,7 @@ fn shell(
     let running = status.phase == "running";
     let title = PAGES.iter().find(|p| p.0 == current).unwrap().1;
     let content = if current == Page::Home {
-        home(page).into_element()
+        home(page, inputs.layout.get()).into_element()
     } else {
         page_body(page, inputs)
     };
@@ -191,7 +265,16 @@ fn shell(
         .child(
             view()
                 .flex_1()
-                .bg(rgb(tone(0x303136, 0xebeef6)))
+                .bg(rgb(tone(
+                    if current == Page::Links {
+                        0x18191f
+                    } else if current == Page::Settings {
+                        0x1e2028
+                    } else {
+                        0x303136
+                    },
+                    0xebeef6,
+                )))
                 .rounded_tl(px(24.))
                 .rounded_bl(px(24.))
                 .p_6()
@@ -202,33 +285,68 @@ fn shell(
                         .items_center()
                         .justify_between()
                         .child(text(title).font_weight(FontWeight::BOLD).text_size(px(22.)))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    view()
-                                        .w(px(8.))
-                                        .h(px(8.))
-                                        .rounded(px(4.))
-                                        .bg(rgb(if running { 0x26bf91 } else { muted() })),
-                                )
-                                .child(
-                                    text(commands::phase_label(&status))
-                                        .text_size(px(12.))
-                                        .text_color(rgb(muted())),
-                                ),
-                        ),
+                        .when(current == Page::Settings, |v| {
+                            v.child(
+                                view()
+                                    .w(px(210.))
+                                    .flex_row()
+                                    .child(field(inputs.settings_query, "搜索设置")),
+                            )
+                        })
+                        .when(current != Page::Settings, |v| {
+                            v.child(
+                                view()
+                                    .flex_row()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        view()
+                                            .w(px(8.))
+                                            .h(px(8.))
+                                            .rounded(px(4.))
+                                            .bg(rgb(if running { 0x26bf91 } else { muted() })),
+                                    )
+                                    .child(
+                                        text(commands::phase_label(&status))
+                                            .text_size(px(12.))
+                                            .text_color(rgb(muted())),
+                                    ),
+                            )
+                        }),
                 )
                 .child(
-                    view().flex_1().rounded(px(18.)).overflow_hidden().child(
-                        scroll()
-                            .flex_1()
-                            .child(view().gap_4().pb_3().child(content)),
-                    ),
+                    view()
+                        .flex_1()
+                        .rounded(px(if current == Page::Settings { 10. } else { 18. }))
+                        .overflow_hidden()
+                        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                            let width = frame.size.width.0 as usize;
+                            if width > 0 && width != inputs.layout.get_untracked() {
+                                inputs.layout.set(width);
+                            }
+                        })
+                        .child(if current == Page::Links {
+                            content
+                        } else {
+                            scroll()
+                                .flex_1()
+                                .child(
+                                    view()
+                                        .gap_4()
+                                        .pb_3()
+                                        .when(status.save_failed, |v| {
+                                            v.child(
+                                                text("保存失败，请检查目录权限")
+                                                    .text_color(rgb(0xe66767)),
+                                            )
+                                        })
+                                        .child(content),
+                                )
+                                .into_element()
+                        }),
                 ),
         )
+        .when(status.update_prompt, |v| v.child(pages::update_dialog()))
 }
 fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
     let small = collapsed.get();
@@ -253,9 +371,12 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
         .child(sidebar_toggle(collapsed));
     let nav = move |id, label: &'static str| {
         let selected = page.get() == id;
-        let base = if selected { control() } else { rail() };
+        let base = if selected {
+            tone(0x303032, 0xe5e6ea)
+        } else {
+            rail()
+        };
         interactive(button())
-            .selected(selected)
             .on_press(move || navigate(page, id))
             .accessibility_label(label)
             .flex_row()
@@ -265,8 +386,6 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
             .when(!small, |v| v.px_4())
             .h(px(40.))
             .rounded(px(16.))
-            .border_1()
-            .border_color(rgb(if selected { edge() } else { rail() }))
             .bg(rgb(base))
             .text_color(rgb(if selected { ink() } else { muted() }))
             .child(
@@ -311,81 +430,118 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
     }
 }
 
-fn home(page: Signal<Page>) -> impl IntoElement {
+fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == "running";
     let empty = s.yaml.is_empty();
-    let name = if empty {
-        "添加第一份订阅"
-    } else {
-        &s.yaml
+    let columns = width >= 964;
+    let phase = match s.phase.as_str() {
+        "running" => "运行中",
+        "starting" => "正在校验配置",
+        "idle" if s.error.is_some() => "已停止",
+        "idle" if s.available && !empty => "准备就绪",
+        "idle" => "未启动",
+        _ => "正在连接后台",
     };
-    let desc = if empty {
-        "导入订阅链接或本地 YAML、JSON 文件".to_owned()
-    } else if running {
+    let hint = if running {
         format!(
-            "{}   ·   {}",
+            "{}模式   ·   {}",
             match s.mode.as_str() {
                 "rule" => "规则",
-                "global" => "全局",
                 "direct" => "直连",
-                m => m,
+                "global" => "全局",
+                other => other,
             },
             s.endpoint
         )
+    } else if s.phase == "starting" {
+        "正在检查版本、端口和规则".into()
+    } else if empty {
+        "请导入订阅链接或本地文件".into()
     } else {
-        "当前订阅".to_owned()
+        s.prefs.mixed_port.map_or_else(
+            || "使用当前订阅的端口".to_string(),
+            |p| format!("混合 127.0.0.1:{p}"),
+        )
     };
-    let mut actions = view().flex_row().flex_wrap().gap_2();
-    if !empty {
-        actions = if running {
-            actions
-                .child(action("停止", true, || {
-                    session::send(Message::Run(Action::Stop))
-                }))
-                .child(action("重启", true, || {
-                    session::send(Message::Run(Action::Restart))
-                }))
-        } else {
-            actions.child(action("启动", can_start(&s), || {
-                session::send(Message::Run(Action::Start))
-            }))
-        };
-    }
-    actions = actions.child(action(
-        if empty {
-            "导入订阅"
-        } else {
-            "管理订阅"
-        },
-        true,
-        move || navigate(page, Page::Files),
-    ));
+    let files = card(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(glyph(Page::Files))
+            .child(title("当前订阅"))
+            .child(
+                view().flex_1().child(
+                    text(if empty {
+                        "尚未导入".to_string()
+                    } else {
+                        s.yaml.clone()
+                    })
+                    .number_of_lines(1)
+                    .text_color(rgb(muted())),
+                ),
+            )
+            .child(action(
+                if empty {
+                    "导入订阅"
+                } else {
+                    "管理订阅"
+                },
+                true,
+                move || navigate(page, Page::Files),
+            )),
+    );
     let hero = view()
         .flex_row()
+        .gap_2()
         .items_center()
-        .rounded(px(24.))
-        .p_6()
-        .bg(rgb(surface()))
-        .border_1()
-        .border_color(rgb(edge()))
         .child(
             view()
                 .flex_1()
-                .gap_3()
+                .gap_1()
                 .child(
-                    text(name.to_owned())
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::BOLD),
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(view().w(px(8.)).h(px(8.)).rounded(px(4.)).bg(rgb(
+                            if s.error.is_some() {
+                                latency(0)
+                            } else if running {
+                                0x26bf91
+                            } else {
+                                muted()
+                            },
+                        )))
+                        .child(subtle("代理服务")),
                 )
-                .child(text(desc).text_color(rgb(muted())))
-                .child(actions),
+                .child(text(phase).text_size(px(26.)).font_weight(FontWeight::BOLD))
+                .child(subtle(hint)),
         )
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
-                .flex_1()
-                .h(px(144.)),
-        );
+        .when(!columns && width >= 690, |v| {
+            v.child(
+                svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
+                    .w(px(156.))
+                    .h(px(84.)),
+            )
+        })
+        .when(running, |v| {
+            v.child(action("重启", true, || {
+                session::send(Message::Run(Action::Restart))
+            }))
+        })
+        .child(action(
+            if running { "停止" } else { "启动" },
+            running || can_start(&s),
+            move || {
+                session::send(Message::Run(if running {
+                    Action::Stop
+                } else {
+                    Action::Start
+                }))
+            },
+        ));
     let mut switches = view().flex_row().flex_wrap().gap_4();
     for (key, label, active) in [
         ("system", "系统代理", s.network.system()),
@@ -457,26 +613,68 @@ fn home(page: Signal<Page>) -> impl IntoElement {
                 .w_full()
                 .h(px(96.)),
         );
-    view()
-        .gap_4()
+    let status = view()
+        .gap_3()
         .child(hero)
         .when_some(s.error.or(s.network_error), |v, e| {
             v.child(text(e).text_color(rgb(0xf07070)))
         })
         .child(switches)
-        .child(traffic)
+        .child(
+            text(if s.recovery {
+                "恢复未完成，已暂停网络接管。下次启动时会再次检查。"
+            } else if !cfg!(windows) {
+                "可在应用中手动填写本地代理地址。"
+            } else if !running {
+                "启动后可独立开启系统代理和 TUN。TUN 需要管理员权限。"
+            } else if s.network.tun() {
+                "TUN 正在接管路由和 DNS，请避免与其他 VPN 同时使用。"
+            } else if s.network.system() {
+                "支持系统代理的应用将使用当前端口。"
+            } else {
+                "系统代理与 TUN 均已关闭，可手动使用上方代理地址。"
+            })
+            .text_color(rgb(muted()))
+            .text_size(px(12.)),
+        );
+    let left = view().gap_4().child(card(status)).child(files);
+    if columns {
+        view()
+            .flex_row()
+            .items_start()
+            .gap_4()
+            .child(left.flex_1())
+            .child(view().flex_1().child(traffic))
+    } else {
+        left.child(traffic)
+    }
 }
 fn theme_button(
     label: &'static str,
     value: Option<bool>,
     current: Option<bool>,
 ) -> impl IntoElement {
-    action(label, true, move || {
-        set_color_scheme(appearance(value));
-        session::send(Message::Set(Change::Theme(value)));
-    })
-    .selected(current == value)
-    .when(current == value, selected_button)
+    let selected = current == value;
+    let hover = tone(0x383b48, 0xe1e6ef);
+    button()
+        .cursor_pointer()
+        .selected(selected)
+        .w(px(54.))
+        .h(px(30.))
+        .rounded(px(7.))
+        .items_center()
+        .justify_center()
+        .when(selected, |b| b.bg(rgb(tone(0x424655, 0xffffff))))
+        .when(!selected, |b| b.hover(move |s| s.bg(rgb(hover))))
+        .on_press(move || {
+            set_color_scheme(appearance(value));
+            session::send(Message::Set(Change::Theme(value)));
+        })
+        .child(text(label).text_size(px(13.)).text_color(rgb(if selected {
+            ink()
+        } else {
+            muted()
+        })))
 }
 
 fn reveal(id: &str) {
@@ -517,9 +715,9 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
     let show = move |id: Page| {
         page.set(id);
         open.set(true);
-        session::send(Message::Set(Change::Open(id)));
     };
     tray()
+        .icon(icons::tray_image(&status))
         .tooltip(format!("Clash Lite · {label}"))
         .on_click(move |_| open.set(true))
         .menu([
@@ -537,7 +735,12 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
                 .on_select(|| session::send(Message::Run(Action::Restart))),
             MenuItem::separator(),
             MenuItem::submenu(
-                "出站模式",
+                match status.mode.as_str() {
+                    "rule" => "出站模式 (规则)",
+                    "global" => "出站模式 (全局)",
+                    "direct" => "出站模式 (直连)",
+                    _ => "出站模式",
+                },
                 [
                     MenuItem::new("规则")
                         .checked(running && status.mode == "rule")
@@ -565,8 +768,8 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
                         }),
                 ],
             ),
-            profile_menu(&status),
-            node_menu(&status),
+            profile_menu(&status, move || show(Page::Files)),
+            node_menu(&status, move || show(Page::Proxy)),
             MenuItem::separator(),
             MenuItem::new("系统代理")
                 .checked(status.network.system())
@@ -585,18 +788,32 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
                     }
                 }),
             MenuItem::separator(),
-            MenuItem::new("连接").on_select(move || show(Page::Links)),
-            MenuItem::new("日志").on_select(move || show(Page::Logs)),
-            MenuItem::new("设置").on_select(move || show(Page::Settings)),
+            MenuItem::new("轻量模式")
+                .checked(!open.get_untracked())
+                .on_select(move || open.set(!open.get_untracked())),
+            MenuItem::submenu(
+                "打开目录",
+                [
+                    MenuItem::new("数据目录").on_select(|| reveal("data")),
+                    MenuItem::new("订阅目录").on_select(|| reveal("profiles")),
+                    MenuItem::new("程序目录").on_select(|| reveal("bin")),
+                ],
+            ),
+            MenuItem::submenu(
+                "更多",
+                [
+                    MenuItem::new("连接").on_select(move || show(Page::Links)),
+                    MenuItem::new("日志").on_select(move || show(Page::Logs)),
+                    MenuItem::new("设置").on_select(move || show(Page::Settings)),
+                ],
+            ),
             MenuItem::separator(),
             MenuItem::new("退出").on_select(|| session::send(Message::Quit)),
         ])
 }
 
-fn profile_menu(status: &crate::service::Status) -> MenuItem {
-    let mut items = vec![MenuItem::new("管理订阅").on_select(|| {
-        session::ask_show();
-    })];
+fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
+    let mut items = vec![MenuItem::new("管理订阅").on_select(manage)];
     for card in status.library.cards.iter().take(40) {
         let id = format!("sub:{}", card.id);
         items.push(
@@ -613,8 +830,8 @@ fn profile_menu(status: &crate::service::Status) -> MenuItem {
     MenuItem::submenu("订阅", items)
 }
 
-fn node_menu(status: &crate::service::Status) -> MenuItem {
-    let mut items = vec![MenuItem::new("管理代理").on_select(session::ask_show)];
+fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
+    let mut items = vec![MenuItem::new("管理代理").on_select(manage)];
     if status.phase == "running"
         && let Some(snapshot) = session::groups()
     {
@@ -679,4 +896,146 @@ fn traffic_plot(
     }
     plot.push_str("</svg>");
     plot
+}
+#[cfg(test)]
+mod dashboard_test {
+    use super::*;
+    #[component]
+    fn Preview() -> impl IntoElement {
+        let i = Inputs::new();
+        let visible = signal(true);
+        let page = signal(Page::Files);
+        let rev = signal(0);
+        let collapsed = signal(false);
+        dynamic(move || shell(visible, page, rev, collapsed, i))
+    }
+
+    #[test]
+    fn edit_local_and_navigate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.yaml");
+        std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
+        session::install(dir.path().to_owned(), true, true);
+        let mut state = session::status();
+        state.phase = "running".into();
+        state.yaml = "demo.yaml".into();
+        state.library.cards.push(crate::subscriptions::Card {
+            id: 1,
+            name: "demo".into(),
+            origin: "demo.yaml".into(),
+            local: Some(path.clone()),
+            active: true,
+            updated: 0,
+            remote: false,
+            nodes: None,
+            routes: Default::default(),
+            interval: None,
+        });
+        session::note_status(state);
+        session::note_flows((
+            0,
+            Ok((0..100)
+                .map(|n| crate::connections::Flow {
+                    id: n.to_string(),
+                    host: format!("row-{n}.test"),
+                    down: n,
+                    ..Default::default()
+                })
+                .collect()),
+        ));
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![nsh_base::registry_of([
+                nsh_base::parts::core as nsh_base::parts::Part
+            ])],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
+            .unwrap();
+        app.wait_for("编辑文件").unwrap();
+        app.press("编辑文件").unwrap();
+        app.wait_for("保存并应用").unwrap();
+        app.press("取消").unwrap();
+        app.wait_for("编辑文件").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        app.press("编辑文件").unwrap();
+        app.wait_for("无法读写配置，请检查文件路径与权限。")
+            .unwrap();
+        std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
+        app.press("编辑文件").unwrap();
+        app.wait_for("保存并应用").unwrap();
+        app.press("取消").unwrap();
+        for (page, expected) in [
+            ("首页", "实时流量"),
+            ("代理", "测试延迟"),
+            ("连接", "暂停刷新"),
+            ("规则", "应用与网站分流"),
+            ("日志", "清空"),
+            ("测试", "网站连通性"),
+            ("设置", "本地代理"),
+            ("订阅", "编辑文件"),
+        ] {
+            if page == "首页" || page == "设置" {
+                app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+                    .unwrap();
+            } else if page == "代理" {
+                app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
+                    .unwrap();
+            }
+            app.press(page).unwrap();
+            app.wait_for(expected).unwrap();
+            if page == "连接" {
+                app.wait_for("row-0.test").unwrap();
+                app.scroll("text:row-0.test", px(8000.)).unwrap();
+                app.wait_for("row-99.test").unwrap();
+                app.press("下载量").unwrap();
+                app.wait_for("row-99.test").unwrap();
+            }
+            if page == "代理" {
+                app.press("测试延迟").unwrap();
+            }
+            if page == "日志" {
+                app.press("ERROR").unwrap();
+                app.wait_for("暂无匹配记录").unwrap();
+                app.press("全部").unwrap();
+            }
+            if page == "规则" {
+                assert!(!app.shows("指定网站节点"));
+                app.press("＋").unwrap();
+                app.press("GitHub").unwrap();
+                app.wait_for("分流设置").unwrap();
+                app.press("关闭").unwrap();
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        session::bind_commands(tx);
+        assert!(rx.try_iter().any(
+            |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g=="GLOBAL")
+        ));
+        app.press("编辑文件").unwrap();
+        app.wait_for("保存并应用").unwrap();
+        app.wait_for("text:2").unwrap();
+        app.press("全部折叠").unwrap();
+        app.wait_for_gone("text:2", std::time::Duration::from_secs(2))
+            .unwrap();
+        app.press("全部展开").unwrap();
+        app.wait_for("text:2").unwrap();
+        app.type_text("id:document-text", "new-").unwrap();
+        app.press("全部折叠").unwrap();
+        app.press("保存并应用").unwrap();
+        let Some(Operation::SaveLocal { id, original, text }) =
+            rx.try_iter().find_map(|msg| match msg {
+                Message::Subscription(op) => Some(op),
+                _ => None,
+            })
+        else {
+            panic!("missing save request")
+        };
+        assert_eq!(id, 1);
+        assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
+        assert_eq!(
+            original,
+            crate::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
+        );
+    }
 }

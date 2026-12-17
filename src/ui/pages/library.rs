@@ -1,28 +1,44 @@
 use super::*;
+use nsh_base::editor::{
+    Editor as CodeEditor, EditorApi, EditorCommand, EditorFoldRange, EditorPosition,
+    EditorSelection,
+};
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Editor {
+    owner: Owner,
+    generation: Signal<u64>,
+    crlf: Signal<bool>,
     id: Signal<Option<u64>>,
     name: Signal<String>,
+    auto: Signal<bool>,
     interval: Signal<String>,
     link: Signal<String>,
     saving: Signal<bool>,
     loading: Signal<bool>,
     hash: Signal<Option<String>>,
-    body: Signal<String>,
+    body: Signal<SharedString>,
+    json: Signal<bool>,
+    cursor: Signal<EditorPosition>,
     confirm: Signal<Option<u64>>,
     notice: Signal<String>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
         Self {
+            owner: Owner::current(),
+            generation: signal(0),
+            crlf: signal(false),
             id: signal(None),
             name: signal(String::new()),
+            auto: signal(false),
             interval: signal(String::new()),
             link: signal(String::new()),
             saving: signal(false),
             loading: signal(false),
             hash: signal(None),
-            body: signal(String::new()),
+            body: signal(SharedString::from("")),
+            json: signal(false),
+            cursor: signal(EditorPosition::default()),
             confirm: signal(None),
             notice: signal(String::new()),
         }
@@ -33,17 +49,21 @@ impl Editor {
             && let Some(result) = &status.library.result
         {
             self.saving.set(false);
-            if result.is_ok() {
-                self.close();
+            match result {
+                Ok(_) => self.close(),
+                Err(err) => self.notice.set(err.clone()),
             }
         }
     }
     fn close(self) {
+        self.generation
+            .set(self.generation.get_untracked().wrapping_add(1));
         self.saving.set(false);
         self.id.set(None);
         self.link.set(String::new());
         self.hash.set(None);
-        self.body.set(String::new());
+        self.body.set(SharedString::from(""));
+        self.cursor.set(EditorPosition::default());
         self.notice.set(String::new());
         self.confirm.set(None);
         self.loading.set(false);
@@ -51,21 +71,39 @@ impl Editor {
     fn load(self, id: u64, path: std::path::PathBuf) {
         self.close();
         self.id.set(Some(id));
+        self.json.set(
+            path.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("json")),
+        );
         self.loading.set(true);
+        let token = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(
-                crate::subscriptions::read_snapshot(&path)
-                    .map(|s| (crate::subscriptions::file_hash(&s), s)),
-            );
+            let _ = tx.send_blocking(crate::subscriptions::read_snapshot(&path).map(|s| {
+                let crlf = s.contains("\r\n");
+                let hash = crate::subscriptions::file_hash(&s);
+                (hash, if crlf { s.replace("\r\n", "\n") } else { s }, crlf)
+            }));
         });
-        spawn(async move {
-            let result = rx.recv().await.unwrap_or(Err("读取中断"));
-            if self.id.get_untracked() == Some(id) && self.loading.get_untracked() {
+        run_task(self.owner, async move {
+            let deadline = rx.clone();
+            let timeout = set_timeout(std::time::Duration::from_secs(12), move || {
+                deadline.close();
+            });
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or(Err("读取文件超时或中断，请检查路径和权限后重试。"));
+            timeout.cancel();
+            if self.generation.get_untracked() == token
+                && self.id.get_untracked() == Some(id)
+                && self.loading.get_untracked()
+            {
                 self.loading.set(false);
                 match result {
-                    Ok((hash, raw)) => {
-                        self.body.set(raw);
+                    Ok((hash, raw, crlf)) => {
+                        self.crlf.set(crlf);
+                        self.body.set(raw.into());
                         self.hash.set(Some(hash));
                     }
                     Err(e) => {
@@ -80,8 +118,8 @@ impl Editor {
 fn submit(op: Operation) {
     session::send(Message::Subscription(op));
 }
-fn pick(replace: Option<(u64, String)>) {
-    spawn(async move {
+fn pick(owner: Owner, replace: Option<(u64, String)>) {
+    run_task(owner, async move {
         if let Ok(Some(path)) = file_dialog()
             .title("选择 YAML / JSON 配置")
             .open_file()
@@ -99,6 +137,17 @@ fn pick(replace: Option<(u64, String)>) {
             });
         }
     });
+}
+fn age(time: u64) -> String {
+    if time == 0 {
+        return "尚未更新".into();
+    }
+    match crate::subscriptions::now().saturating_sub(time) {
+        0..60 => "刚刚更新".into(),
+        v @ 60..3600 => format!("{} 分钟前更新", v / 60),
+        v @ 3600..86400 => format!("{} 小时前更新", v / 3600),
+        v => format!("{} 天前更新", v / 86400),
+    }
 }
 fn interval(s: &str) -> Result<Option<u32>, &'static str> {
     if s.trim().is_empty() {
@@ -142,130 +191,154 @@ fn masked(value: Signal<String>, hint: &'static str) -> impl IntoElement {
 }
 pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let s = session::status();
-    let ready = !s.library.busy;
+    let ready = !s.library.busy && s.phase != "starting";
     let e = i.files;
     let url = i.url;
-    let mut out = view()
-        .gap_4()
-        .child(card(
+    let out = view()
+        .gap_3()
+        .child(
+            view().bg(rgb(surface())).p_3().rounded(px(22.)).child(
+                view()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(masked(url, "粘贴订阅链接"))
+                            .child(dynamic(move || {
+                                let blank = url.get().is_empty();
+                                action(if blank { "粘贴" } else { "清空" }, true, move || {
+                                    if blank {
+                                        spawn(async move {
+                                            let value = nsh_core::element::clipboard_text().await;
+                                            if url.get_untracked().is_empty() {
+                                                url.set(value.trim().to_owned());
+                                            }
+                                        });
+                                    } else {
+                                        url.set(String::new());
+                                    }
+                                })
+                                .h(px(32.))
+                                .px_2()
+                            }))
+                            .child(action("导入", ready, move || {
+                                let value = url.get_untracked().trim().to_owned();
+                                if value.is_empty() {
+                                    e.notice.set("请先输入订阅链接".into());
+                                    return;
+                                }
+                                e.notice.set(String::new());
+                                url.set(String::new());
+                                submit(Operation::Import(Source::Remote(value)));
+                            }))
+                            .child(action("本地文件", ready, move || pick(i.owner, None))),
+                    )
+                    .when(!e.notice.get().is_empty(), |v| {
+                        v.child(warning(e.notice.get()))
+                    }),
+            ),
+        )
+        .child(
             view()
+                .flex_row()
                 .gap_3()
+                .items_center()
+                .child(title("我的订阅"))
+                .child(subtle(s.library.cards.len().to_string()))
+                .child(view().flex_1())
+                .child(feedback()),
+        );
+    if s.library.cards.is_empty() {
+        return out.child(card(
+            view()
+                .gap_2()
+                .items_center()
+                .child(glyph(Page::Files))
+                .child(title("添加第一份配置"))
+                .child(subtle(
+                    "导入 Clash 订阅链接或本地 YAML / JSON 文件后自动选中。",
+                )),
+        ));
+    }
+    let columns = profile_columns(i.layout.get());
+    let mut grid = view().gap_3();
+    for chunk in s.library.cards.chunks(columns) {
+        let mut line = view().flex_row().items_start().gap_3();
+        for p in chunk {
+            let id = p.id;
+            let name = p.name.clone();
+            let remote = p.remote;
+            let minutes = p.interval;
+            let color = if remote {
+                accent()
+            } else {
+                tone(0x49dbbc, 0x008571)
+            };
+            let mut body = view()
+                .gap_3()
+                .p_4()
+                .rounded(px(20.))
+                .bg(rgb(if p.active {
+                    tone(0x252c3a, 0xf2f6ff)
+                } else {
+                    surface()
+                }))
                 .child(
                     view()
                         .flex_row()
-                        .flex_wrap()
-                        .gap_2()
                         .items_center()
-                        .child(masked(url, "粘贴订阅链接"))
-                        .child(action("清空", true, move || url.set(String::new())))
-                        .child(action("导入链接", ready, move || {
-                            let value = url.get_untracked().trim().to_owned();
-                            if value.is_empty() {
-                                e.notice.set("请先输入订阅链接".into());
-                                return;
-                            }
-                            e.notice.set(String::new());
-                            submit(Operation::Import(Source::Remote(value)));
-                        }))
-                        .child(action("本地文件", ready, || pick(None))),
-                )
-                .child(feedback())
-                .when(!e.notice.get().is_empty(), |v| {
-                    v.child(warning(e.notice.get()))
-                }),
-        ))
-        .child(title(format!("我的订阅   {}", s.library.cards.len())));
-    if s.library.cards.is_empty() {
-        return out.child(card(subtle(
-            "支持 Clash YAML 和 JSON 配置。每个文件或远程链接对应一份订阅。",
-        )));
-    }
-    let mut grid = view().flex_row().flex_wrap().gap_3();
-    for p in &s.library.cards {
-        let id = p.id;
-        let name = p.name.clone();
-        let remote = p.remote;
-        let minutes = p.interval;
-        let detail = format!(
-            "{}   ·   {}{}",
-            if remote { "远程" } else { "本地" },
-            p.nodes
-                .map_or("节点数未知".into(), |n| format!("{n} 个节点")),
-            minutes
-                .map(|v| format!("   ·   每 {v} 分钟"))
-                .unwrap_or_default()
-        );
-        let mut actions = view()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .child(action(
-                if p.active { "使用中" } else { "切换" },
-                ready && !p.active,
-                move || submit(Operation::Select(id)),
-            ))
-            .child(action(
-                if remote { "更新" } else { "重新加载" },
-                ready,
-                move || submit(Operation::Update(id)),
-            ))
-            .child(action("编辑", ready, move || {
-                e.close();
-                e.name.set(name.clone());
-                e.interval
-                    .set(minutes.map(|v| v.to_string()).unwrap_or_default());
-                e.id.set(Some(id));
-            }));
-        if let Some(path) = p.local.clone() {
-            let label = p.name.clone();
-            actions = actions
-                .child(action("编辑文件", ready, move || {
-                    e.load(id, path.clone())
-                }))
-                .child(action("更换文件", ready, move || {
-                    pick(Some((id, label.clone())))
-                }));
-        }
-        actions = actions.child(action("移除", ready, move || e.confirm.set(Some(id))));
-        let mut body = view()
-            .gap_3()
-            .child(title(format!(
-                "{}{}",
-                if p.active { "✓  " } else { "" },
-                p.name
-            )))
-            .child(subtle(detail))
-            .child(actions);
-        if e.confirm.get() == Some(id) {
-            body = body.child(warning("确认从列表移除这份订阅？")).child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .child(action("取消", true, move || e.confirm.set(None)))
-                    .child(action("确认移除", ready, move || {
-                        e.close();
-                        submit(Operation::Remove(id));
-                    })),
-            );
-        }
-        if e.id.get() == Some(id) {
-            let file = e.hash.get().is_some();
-            if e.loading.get() {
-                body = body.child(subtle("正在读取文件…"));
-            } else if file {
-                body = body
-                    .child(
-                        input()
-                            .multiline(true)
-                            .value(move || e.body.get())
-                            .on_change(move |v: &str| e.body.set(v.to_owned()))
-                            .h(px(300.))
-                            .bg(rgb(control()))
-                            .p_3()
-                            .rounded(px(10.)),
-                    )
-                    .child(subtle("保存将校验配置并写回本地文件。"));
-            } else {
+                        .gap_3()
+                        .child(
+                            view()
+                                .w(px(38.))
+                                .h(px(38.))
+                                .rounded(px(13.))
+                                .bg(rgba((color << 8) | 28))
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(color))
+                                .child(glyph(if remote { Page::Links } else { Page::Files })),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    text(name.clone())
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .number_of_lines(1),
+                                )
+                                .child(
+                                    text(format!(
+                                        "{}  ·  {}",
+                                        if remote { "远程" } else { "本地" },
+                                        p.origin
+                                    ))
+                                    .number_of_lines(1)
+                                    .text_size(px(12.))
+                                    .text_color(rgb(muted())),
+                                ),
+                        )
+                        .when(p.active, |v| {
+                            v.child(text("● 当前").text_size(px(12.)).text_color(rgb(accent())))
+                        }),
+                );
+            if e.confirm.get() == Some(id) {
+                body = body.child(warning("仅移除订阅及缓存，保留源文件。")).child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action("取消", true, move || e.confirm.set(None)))
+                        .child(action("确认移除", ready, move || {
+                            e.close();
+                            submit(Operation::Remove(id));
+                        })),
+                );
+            } else if e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get() {
                 body = body.child(view().flex_row().child(field(e.name, "订阅名称")));
                 if remote {
                     body = body
@@ -274,55 +347,145 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .flex_row()
                                 .child(masked(e.link, "新链接，留空保留原链接")),
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_3()
-                                .child(subtle("自动更新（分钟）"))
-                                .child(field(e.interval, "留空关闭")),
-                        );
+                        .child(view().flex_row().child(switch(
+                            "自动更新",
+                            e.auto.get(),
+                            ready,
+                            move || e.auto.set(!e.auto.get_untracked()),
+                        )))
+                        .when(e.auto.get(), |v| {
+                            v.child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(subtle("每"))
+                                    .child(field(e.interval, "60"))
+                                    .child(subtle("分钟更新")),
+                            )
+                        });
+                } else {
+                    body = body.child(action("更换本地文件", ready, move || {
+                        pick(i.owner, Some((id, name.clone())))
+                    }));
                 }
-            }
-            body = body.child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .child(action("关闭", true, move || e.close()))
-                    .child(action(
-                        if file { "保存文件" } else { "保存" },
-                        ready && !e.loading.get() && !e.saving.get(),
-                        move || {
-                            if let Some(original) = e.hash.get_untracked() {
-                                e.saving.set(true);
-                                submit(Operation::SaveLocal {
-                                    id,
-                                    original,
-                                    text: e.body.get_untracked(),
-                                });
-                            } else {
-                                let Ok(minutes) = interval(&e.interval.get_untracked()) else {
+                body = body.child(
+                    action("移除", ready, move || e.confirm.set(Some(id)))
+                        .text_color(rgb(latency(0))),
+                );
+                body = body.child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action("取消", true, move || e.close()))
+                        .child(action(
+                            "保存",
+                            ready && !e.loading.get() && !e.saving.get(),
+                            move || {
+                                let value = if remote && e.auto.get_untracked() {
+                                    e.interval.get_untracked()
+                                } else {
+                                    String::new()
+                                };
+                                let Ok(minutes) = interval(&value).and_then(|v| {
+                                    if remote && e.auto.get_untracked() && v.is_none() {
+                                        Err("请填写更新间隔")
+                                    } else {
+                                        Ok(v)
+                                    }
+                                }) else {
                                     e.notice.set("更新间隔应为 1 到 10080 分钟".into());
                                     return;
                                 };
                                 let link = e.link.get_untracked().trim().to_string();
+                                e.saving.set(true);
                                 submit(Operation::Edit {
                                     id,
                                     name: e.name.get_untracked().trim().to_string(),
                                     interval: minutes,
                                     source: (!link.is_empty()).then_some(Source::Remote(link)),
                                 });
-                            }
-                            e.notice.set(String::new());
-                        },
-                    )),
-            );
-            out = out.child(card(body));
-        } else {
-            grid = grid.child(view().flex_1().min_w(px(320.)).child(card(body)));
+                                e.notice.set(String::new());
+                            },
+                        )),
+                );
+            } else {
+                let mut actions = view().flex_row().flex_wrap().gap_2();
+                if let Some(path) = p.local.clone() {
+                    actions = actions.child(compact("编辑文件", ready, move || {
+                        e.load(id, path.clone())
+                    }));
+                }
+                actions = actions
+                    .child(compact("更新", ready, move || {
+                        submit(Operation::Update(id))
+                    }))
+                    .child(compact("管理", ready, move || {
+                        e.close();
+                        e.name.set(name.clone());
+                        e.auto.set(minutes.is_some());
+                        e.interval.set(minutes.unwrap_or(60).to_string());
+                        e.id.set(Some(id));
+                    }))
+                    .child(view().flex_1())
+                    .when(!p.active, |v| {
+                        v.child(
+                            compact("切换", ready, move || submit(Operation::Select(id)))
+                                .text_color(rgb(accent())),
+                        )
+                    });
+                body = body
+                    .when_some(minutes, |v, m| {
+                        v.child(
+                            text(format!("每 {m} 分钟自动更新"))
+                                .text_size(px(12.))
+                                .text_color(rgb(accent())),
+                        )
+                    })
+                    .child(
+                        view()
+                            .flex_row()
+                            .justify_between()
+                            .child(subtle(
+                                p.nodes
+                                    .map_or_else(|| "YAML".into(), |n| format!("{n} 个节点")),
+                            ))
+                            .child(subtle(age(p.updated))),
+                    )
+                    .child(view().h(px(1.)).bg(rgb(edge())))
+                    .child(actions);
+            }
+            line = line.child(view().flex_1().child(body));
         }
+        for _ in chunk.len()..columns {
+            line = line.child(view().flex_1());
+        }
+        grid = grid.child(line);
     }
     out.child(grid)
+        .when(e.loading.get() || e.hash.get().is_some(), |v| {
+            v.child(document(e, ready))
+        })
+}
+fn profile_columns(width: usize) -> usize {
+    ((width + 12) / 326).max(1)
+}
+#[test]
+fn profile_grid_tracks_content_width() {
+    assert_eq!(
+        [300, 639, 640, 965, 966].map(profile_columns),
+        [1, 1, 2, 2, 3]
+    );
+}
+fn compact(
+    label: &'static str,
+    ready: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    action(label, ready, press)
+        .h(px(32.))
+        .rounded(px(12.))
+        .px_2()
 }
 #[test]
 fn interval_bounds() {
@@ -330,4 +493,266 @@ fn interval_bounds() {
     assert_eq!(interval("60"), Ok(Some(60)));
     assert!(interval("0").is_err());
     assert!(interval("10081").is_err());
+}
+// YAML allows a sequence to start in the same column as its key.
+// When that occurs, rank list entries between the key and nested fields.
+// Leave ordinary files to NSH's incremental indentation folding.
+fn yaml_folds(body: &str) -> Option<Vec<EditorFoldRange>> {
+    let mut stack: Vec<(usize, u32, bool)> = Vec::new();
+    let mut ranges = Vec::new();
+    let mut extra = false;
+    let mut last = 0;
+    for (index, line) in body.lines().enumerate() {
+        let text = line.trim_start();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let item = text == "-" || text.starts_with("- ");
+        let depth = (line.len() - text.len()) * 2 + usize::from(item);
+        while let Some(&(level, start, key)) = stack.last() {
+            if level < depth && !(level + 1 == depth && item && !key) {
+                extra |= item && level + 1 == depth;
+                break;
+            }
+            stack.pop();
+            if last > start {
+                ranges.push(EditorFoldRange::new(start, last));
+            }
+        }
+        last = index as u32;
+        let key = text
+            .split_once(" #")
+            .map_or(text, |(key, _)| key)
+            .trim_end()
+            .ends_with(':');
+        stack.push((depth, last, key));
+    }
+    if !extra {
+        return None;
+    }
+    for (_, start, _) in stack {
+        if last > start {
+            ranges.push(EditorFoldRange::new(start, last));
+        }
+    }
+    ranges.sort_unstable_by_key(|r| r.start_line);
+    Some(ranges)
+}
+#[test]
+fn yaml_sequence_folds_end_before_the_next_key() {
+    let ranges = yaml_folds(
+        "proxies:\n- name: a\n  type: ss\n- name: b\nrules: # routes\n- MATCH,DIRECT\nmode: rule",
+    )
+    .unwrap();
+    assert_eq!(
+        ranges
+            .iter()
+            .map(|r| (r.start_line, r.end_line))
+            .collect::<Vec<_>>(),
+        [(0, 3), (1, 2), (4, 5)]
+    );
+    assert!(yaml_folds("rules:\n  - MATCH,DIRECT").is_none());
+}
+fn line_hint(body: &str, cursor: EditorPosition) -> String {
+    let row = cursor.line + 1;
+    let mut offset = cursor.column as usize;
+    let line = body
+        .split('\n')
+        .nth(cursor.line as usize)
+        .unwrap_or_default();
+    let col = line
+        .chars()
+        .take_while(|ch| {
+            if offset < ch.len_utf16() {
+                return false;
+            }
+            offset -= ch.len_utf16();
+            true
+        })
+        .count()
+        + 1;
+    let hint = if line.contains("PROCESS-NAME") {
+        "PROCESS-NAME · 按进程文件名匹配，例如 chrome.exe"
+    } else if line.contains("DOMAIN-SUFFIX") {
+        "DOMAIN-SUFFIX · 匹配域名及子域名"
+    } else if line.contains("MATCH") {
+        "MATCH · 匹配其余连接，通常放在规则末尾"
+    } else {
+        "规则按顺序匹配。DIRECT 直连，REJECT 拒绝，也可填写代理组名。"
+    };
+    format!("行 {row}   列 {col}     {hint}")
+}
+#[test]
+fn hints_use_utf16_caret() {
+    assert!(
+        line_hint("中文😀\nMATCH,DIRECT", EditorPosition::new(1, 0))
+            .starts_with("行 2   列 1     MATCH")
+    );
+    assert!(line_hint("😀a", EditorPosition::new(0, 2)).starts_with("行 1   列 2"));
+}
+
+fn document(e: Editor, ready: bool) -> impl IntoElement {
+    let saving = e.saving.get();
+    let loading = e.loading.get();
+    let close = move || {
+        if !e.saving.get_untracked() {
+            e.close()
+        }
+    };
+
+    let code = component_ref::<CodeEditor>();
+    let language = if e.json.get() { "json" } else { "yaml" };
+    // NSH adjusts existing folds on each edit. Re-index YAML only after
+    // typing pauses, so large rule lists aren't scanned for every key.
+    let ranges = signal(None);
+    if !loading && language == "yaml" {
+        let first = std::cell::Cell::new(true);
+        effect(move || {
+            let body = e.body.get();
+            if first.replace(false) {
+                ranges.set(yaml_folds(&body));
+            } else {
+                set_timeout(std::time::Duration::from_millis(250), move || {
+                    ranges.set(yaml_folds(&body))
+                });
+            }
+        });
+    }
+    let fold = move |command| {
+        if let Some(api) = code.api::<EditorApi>() {
+            api.run(command);
+            api.focus();
+        }
+    };
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .flex_wrap()
+        .child(title("编辑配置"))
+        .child(subtle(language.to_uppercase()))
+        .when(!loading, |v| {
+            v.child(compact("全部折叠", !saving, move || {
+                fold(EditorCommand::FoldAll)
+            }))
+            .child(compact("全部展开", !saving, move || {
+                fold(EditorCommand::UnfoldAll)
+            }))
+        })
+        .child(view().flex_1())
+        .child(action("取消", !saving, close))
+        .when(!loading, |v| {
+            v.child(action(
+                if saving {
+                    "校验中…"
+                } else {
+                    "保存并应用"
+                },
+                ready && !saving,
+                move || {
+                    if let (Some(id), Some(original)) =
+                        (e.id.get_untracked(), e.hash.get_untracked())
+                    {
+                        let mut text = e.body.get_untracked().to_string();
+                        if e.crlf.get_untracked() {
+                            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                        }
+                        e.saving.set(true);
+                        e.notice.set(String::new());
+                        submit(Operation::SaveLocal { id, original, text });
+                    }
+                },
+            ))
+        });
+    let panel = view()
+        .w_full()
+        .max_w(px(1040.))
+        .h(relative(0.90))
+        .p_5()
+        .gap_3()
+        .rounded(px(20.))
+        .bg(rgb(surface()))
+        .text_color(rgb(ink()))
+        .child(header);
+    let panel = if loading {
+        panel.child(subtle("正在读取文件…"))
+    } else {
+        panel
+            .child(
+                view()
+                    .test_id("document-text")
+                    .flex_1()
+                    .min_h(px(100.))
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .bg(rgb(control()))
+                    .child(
+                        nsh_base::editor()
+                            .component_ref(&code)
+                            .accessibility_label("配置内容")
+                            .language(language)
+                            .tab_size(2u32)
+                            .line_numbers(true)
+                            .folding(true)
+                            .indent_guides(true)
+                            .fold_ranges(move || ranges.get())
+                            .auto_focus(true)
+                            .read_only(saving)
+                            .default_value(e.body.get_untracked())
+                            .on_change(move |v: &SharedString| e.body.set(v.clone()))
+                            .on_selection_change(move |all: &Vec<EditorSelection>| {
+                                if let Some(sel) = all.last() {
+                                    e.cursor.set(sel.head);
+                                }
+                            })
+                            .size_full(),
+                    ),
+            )
+            .child(dynamic(move || {
+                let cursor = e.cursor.get();
+                subtle(e.body.with(|s| line_hint(s, cursor)))
+            }))
+            .when(!e.notice.get().is_empty(), |v| {
+                v.child(warning(e.notice.get()))
+            })
+    };
+    nsh_core::element::modal()
+        .on_close(close)
+        .close_on_escape(!saving)
+        .child(
+            view()
+                .flex_1()
+                .p_5()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000070))
+                .child(panel),
+        )
+}
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+    #[component]
+    fn JsonDocument() -> impl IntoElement {
+        let e = Editor::new();
+        e.json.set(true);
+        e.body
+            .set("{\n  \"rules\": [\n    \"MATCH,DIRECT\"\n  ]\n}".into());
+        document(e, true)
+    }
+    #[test]
+    fn json_keeps_original_line_numbers_when_collapsed() {
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(1050.), px(720.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<JsonDocument>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("text:3").unwrap();
+        app.press("全部折叠").unwrap();
+        app.wait_for_gone("text:3", std::time::Duration::from_secs(2))
+            .unwrap();
+        app.wait_for("text:5").unwrap();
+        app.press("全部展开").unwrap();
+        app.wait_for("text:3").unwrap();
+    }
 }

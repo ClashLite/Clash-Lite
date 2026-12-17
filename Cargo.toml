@@ -6,11 +6,13 @@ license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/ClashLite/Clash-Lite"
 
 [dependencies]
+image = { version="0.25", default-features=false, features=["png","ico"] }
+resvg = { version="0.48", default-features=false }
 semver = "1"
 url = "2"
 dirs = "7"
 nsh-core = { path = "../nsh-main/crates/nsh-core", features = ["svg"] }
-nsh-base = { path = "../nsh-main/crates/nsh-base", default-features = false }
+nsh-base = { path = "../nsh-main/crates/nsh-base", default-features = false, features = ["editor"] }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -44,3 +46,7 @@ lto = true
 [profile.dev]
 # Keep incremental UI builds small. Override with CARGO_PROFILE_DEV_DEBUG if needed.
 debug = 0
+
+[dev-dependencies]
+nsh-testing = {path="../nsh-main/crates/nsh-testing", default-features=false}
+nsh-engine = {path="../nsh-main/crates/nsh-engine", default-features=false}

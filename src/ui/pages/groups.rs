@@ -44,7 +44,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         );
     }
     let f = i.proxy;
-    let sorted = f.tab.get() == 1;
+
     let tools = view()
         .flex_row()
         .items_center()
@@ -62,10 +62,11 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             })
         }))
         .child(
-            action("按延迟", true, move || f.tab.set(usize::from(!sorted)))
-                .h(px(36.))
-                .px_3()
-                .when(sorted, selected_button),
+            action("测试延迟", running && !s.bandwidth.running, || {
+                session::send(Message::Proxy(Request::Delay("GLOBAL".into())))
+            })
+            .h(px(36.))
+            .px_3(),
         )
         .child(
             action("刷新", !s.yaml.is_empty(), || refresh(Page::Proxy))
@@ -80,7 +81,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         out = out.child(warning(e));
     }
     if !running {
-        out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测速。"));
+        out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测延迟。"));
     }
     data.groups
         .retain(|g| g.name != "GLOBAL" || mode == "global");
@@ -93,22 +94,6 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         });
     }
 
-    let report = s.bandwidth;
-    if running && (report.running || !report.message.is_empty()) {
-        out = out.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(subtle(report.message.clone()))
-                .child(view().flex_1())
-                .when(report.running, |v| {
-                    v.child(action("取消测速", true, || {
-                        session::send(Message::Bandwidth(None))
-                    }))
-                }),
-        );
-    }
     out.child(
         view()
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -197,7 +182,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         head = head.child(
                             action(
                                 if fixed { "恢复自动" } else { "测延迟" },
-                                !report.running,
+                                !s.bandwidth.running,
                                 move || {
                                     session::send(Message::Proxy(if fixed {
                                         Request::Unpin(id.clone())
@@ -221,45 +206,6 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         .p_3()
                         .child(head);
                     if open {
-                        if can && !report.running {
-                            let mut controls = view()
-                                .flex_row()
-                                .items_center()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(subtle("GitHub 下载 · 每节点 4 MiB"))
-                                .child(view().flex_1());
-                            for (label, auto) in [("只测速", false), ("测速并选最快", true)]
-                            {
-                                if auto && !g.selectable() {
-                                    continue;
-                                }
-                                let name = g.name.clone();
-                                controls = controls.child(
-                                    action(label, true, move || {
-                                        session::send(Message::Bandwidth(Some((
-                                            name.clone(),
-                                            auto,
-                                        ))))
-                                    })
-                                    .h(px(30.))
-                                    .px_3()
-                                    .rounded(px(12.))
-                                    .text_size(px(12.))
-                                    .when(auto, selected_button),
-                                );
-                            }
-                            tile = tile.child(controls);
-                        }
-                        if sorted {
-                            members.sort_by_key(|n| {
-                                data.nodes
-                                    .get(*n)
-                                    .and_then(|n| n.delay)
-                                    .filter(|x| *x > 0)
-                                    .unwrap_or(u64::MAX)
-                            });
-                        }
                         let more = members.len() > cols * 10;
                         let expanded = all.contains(&g.name);
                         if !expanded {
@@ -271,13 +217,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         for chunk in members.chunks(cols) {
                             let mut row = view().flex_row().gap_2();
                             for n in chunk {
-                                row = row.child(node(
-                                    g,
-                                    n,
-                                    &data,
-                                    running,
-                                    report.rates.get(*n).copied(),
-                                ));
+                                row = row.child(node(g, n, &data, running));
                             }
                             for _ in chunk.len()..cols {
                                 row = row.child(view().flex_1());
@@ -313,7 +253,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     )
 }
 
-fn node(g: &Group, n: &str, data: &Snapshot, running: bool, rate: Option<u64>) -> impl IntoElement {
+fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement {
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let label = if meta.is_some_and(|v| v.udp) {
@@ -344,13 +284,6 @@ fn node(g: &Group, n: &str, data: &Snapshot, running: bool, rate: Option<u64>) -
             .number_of_lines(1)
             .flex_1(),
     );
-    if let Some(r) = rate {
-        top = top.child(
-            text(crate::bandwidth::speed(r))
-                .text_size(px(11.))
-                .text_color(rgb(accent())),
-        );
-    }
     if selected {
         top = top.child(
             view()
@@ -402,7 +335,11 @@ fn node(g: &Group, n: &str, data: &Snapshot, running: bool, rate: Option<u64>) -
             } else {
                 tone(0x28292f, 0xf9faff)
             }))
-            .border_color(rgb(if selected { accent() } else { edge() }))
+            .border_color(rgb(if selected {
+                tone(0x28364f, 0xe6efff)
+            } else {
+                edge()
+            }))
             .text_color(rgb(ink()))
             .disabled(!enabled)
             .when(enabled, interactive)
