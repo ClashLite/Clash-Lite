@@ -225,15 +225,19 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
                             .text_color(rgb(color)),
                     )
                     .when_some(status.rate.filter(|_| running), |v, r| {
+                        let figure = |s: String| {
+                            text(s)
+                                .number_of_lines(1)
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(rgb(muted()))
+                        };
                         v.child(
-                            text(format!(
-                                "↓ {}   ↑ {}",
-                                dashboard::rate(r.down),
-                                dashboard::rate(r.up)
-                            ))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_x(px(8.))
+                                .child(figure(format!("↓ {}", dashboard::rate(r.down))))
+                                .child(figure(format!("↑ {}", dashboard::rate(r.up)))),
                         )
                     }),
             )
