@@ -260,7 +260,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let f = &t().files;
     let out = view()
         .gap_4()
-        .child(card(
+        .child(toolbar(
             view()
                 .gap_3()
                 .child(
@@ -269,7 +269,13 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         .flex_wrap()
                         .gap_2()
                         .items_center()
-                        .child(masked_field(url, f.paste_link))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(240.))
+                                .flex_row()
+                                .child(masked_field(url, f.paste_link)),
+                        )
                         .child(dynamic(move || {
                             view().when(!url.get().is_empty(), |v| {
                                 v.child(compact(t().common.clear, true, move || {
@@ -317,12 +323,16 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     .child(title(f.first))
                     .child(subtle(f.first_hint)),
             ))
-            .child(backup(i, ready));
+            .child(view().pt_4().child(backup(i, ready)));
     }
     let columns = profile_columns(i.layout.get());
     let mut grid = view().gap_3();
     for chunk in s.library.cards.chunks(columns) {
-        let mut line = view().flex_row().items_start().gap_3();
+        // Rows share a height so actions line up, except while a card in the row is expanded for editing.
+        let editing = chunk
+            .iter()
+            .any(|p| e.id.get() == Some(p.id) || e.confirm.get() == Some(p.id));
+        let mut line = view().flex_row().gap_3().when(editing, |v| v.items_start());
         for p in chunk {
             let id = p.id;
             let name = p.name.clone();
@@ -330,20 +340,13 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             let minutes = p.interval;
             let color = accent();
             let mut body = view()
+                .flex_1()
                 .gap_3()
                 .p_4()
                 .rounded(px(CARD_RADIUS))
                 .border_1()
-                .border_color(rgb(if p.active {
-                    tone(0x3a5485, 0xc0d2fa)
-                } else {
-                    edge()
-                }))
-                .bg(rgb(if p.active {
-                    tone(0x232d42, 0xf2f6ff)
-                } else {
-                    surface()
-                }))
+                .border_color(rgb(if p.active { selected_edge() } else { edge() }))
+                .bg(rgb(if p.active { selected_fill() } else { surface() }))
                 .child(
                     view()
                         .flex_row()
@@ -360,7 +363,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .gap(px(2.))
                                 .child(
                                     text(name.clone())
-                                        .text_size(px(15.))
+                                        .text_size(px(TEXT_ITEM))
                                         .font_weight(FontWeight::BOLD)
                                         .number_of_lines(1),
                                 )
@@ -371,7 +374,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                         p.origin
                                     ))
                                     .number_of_lines(1)
-                                    .text_size(px(12.))
+                                    .text_size(px(TEXT_CAPTION))
                                     .text_color(rgb(muted())),
                                 ),
                         )
@@ -398,7 +401,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         button()
                             .w(px(32.))
                             .h(px(32.))
-                            .rounded(px(8.))
+                            .rounded(px(CHIP_RADIUS))
                             .items_center()
                             .justify_center()
                             .when(true, interactive)
@@ -419,7 +422,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .child(
                                     text(visible.clone().unwrap_or_else(|| f.hidden_link.into()))
                                         .flex_1()
-                                        .text_size(px(12.)),
+                                        .text_size(px(TEXT_CAPTION)),
                                 )
                                 .child(icon(
                                     if visible.is_some() {
@@ -526,7 +529,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     .when_some(minutes, |v, m| {
                         v.child(
                             text(f.auto_every(m))
-                                .text_size(px(12.))
+                                .text_size(px(TEXT_CAPTION))
                                 .text_color(rgb(accent())),
                         )
                     })
@@ -540,6 +543,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             ))
                             .child(subtle(age(p.updated))),
                     )
+                    .child(view().flex_1())
                     .child(divider())
                     .child(actions);
             }
@@ -554,7 +558,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
         .when(e.loading.get() || e.hash.get().is_some(), |v| {
             v.child(document(e, ready))
         })
-        .child(backup(i, ready))
+        .child(view().pt_4().child(backup(i, ready)))
 }
 fn backup(i: Inputs, ready: bool) -> impl IntoElement {
     let links = i.files.links;
@@ -611,7 +615,7 @@ fn backup(i: Inputs, ready: bool) -> impl IntoElement {
                     .into_owned();
                 v.child(
                     text(b.restore_confirm(name))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_CAPTION))
                         .text_color(rgb(warn_color())),
                 )
                 .child(
@@ -855,7 +859,7 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
                     .test_id("document-text")
                     .flex_1()
                     .min_h(px(100.))
-                    .rounded(px(12.))
+                    .rounded(px(CONTROL_RADIUS))
                     .border_1()
                     .border_color(rgb(edge()))
                     .overflow_hidden()

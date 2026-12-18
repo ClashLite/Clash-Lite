@@ -41,10 +41,12 @@ impl Filter {
 pub(super) fn title(t: impl Into<String>) -> impl IntoElement {
     text(t.into())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(16.))
+        .text_size(px(TEXT_TITLE))
 }
 pub(super) fn subtle(t: impl Into<String>) -> impl IntoElement {
-    text(t.into()).text_color(rgb(muted())).text_size(px(13.))
+    text(t.into())
+        .text_color(rgb(muted()))
+        .text_size(px(TEXT_SMALL))
 }
 fn warning(t: impl Into<String>) -> impl IntoElement {
     text(t.into()).text_color(rgb(danger_color()))
@@ -75,10 +77,10 @@ fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
 }
 pub(super) fn latency(ms: u64) -> u32 {
     match ms {
-        1..=99 => tone(0x65d8c1, 0x047760),
+        1..=99 => mint(),
         100..=299 => accent(),
-        300..=500 => tone(0xffce67, 0x936100),
-        _ => tone(0xff958b, 0xb43d38),
+        300..=500 => warn_color(),
+        _ => danger_color(),
     }
 }
 fn bytes(n: u64) -> String {
@@ -212,7 +214,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
             .when(enabled && i.vault_off.get(), |v| {
                 v.child(
                     text(st.system.vault_off_confirm)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_CAPTION))
                         .text_color(rgb(warn_color())),
                 )
                 .child(
@@ -434,34 +436,108 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     ] {
         folders = folders.child(setting_nav(label, move || reveal(key)));
     }
-    let wide = i.layout.get() >= 800;
-    let column = || view().gap_4().when(wide, |v| v.flex_1());
-    let left = column()
-        .when(sys, |v| v.child(card(system)))
-        .when(net, |v| v.child(network))
-        .when(dns, |v| v.child(card(dns_card(i, &s))));
-    let right = column()
-        .when(basic, |v| v.child(appearance))
-        .when(paths, |v| v.child(card(folders)))
-        .when(updates, |v| v.child(card(update_controls(false))));
+    let dns_status = s.clone();
+    type Build = Box<dyn FnOnce() -> AnyElement>;
+    let sections: [(&'static str, bool, Build); 6] = [
+        (
+            st.basic.title,
+            basic,
+            Box::new(move || appearance.into_element()),
+        ),
+        (
+            st.system.title,
+            sys,
+            Box::new(move || card(system).into_element()),
+        ),
+        (
+            st.network.title,
+            net,
+            Box::new(move || network.into_element()),
+        ),
+        (
+            st.dns.title,
+            dns,
+            Box::new(move || card(dns_card(i, &dns_status)).into_element()),
+        ),
+        (
+            st.folders.title,
+            paths,
+            Box::new(move || card(folders).into_element()),
+        ),
+        (
+            t().update.title,
+            updates,
+            Box::new(|| card(update_controls(false)).into_element()),
+        ),
+    ];
+    let any = sections.iter().any(|(_, shown, _)| *shown);
+    // Wide windows show one section at a time beside a section list; a search shows every match.
+    let wide = i.layout.get() >= 860;
+    let searching = !query.is_empty();
+    let tab = i.settings_tab.get().min(sections.len() - 1);
+    let mut nav = view().w(px(168.)).gap_1();
+    let mut body = view().gap_4().when(wide, |v| v.flex_1());
+    for (k, (label, shown, build)) in sections.into_iter().enumerate() {
+        if !shown {
+            continue;
+        }
+        let selected = !searching && k == tab;
+        nav = nav.child(section_tab(label, selected, move || {
+            i.settings_query.set(String::new());
+            i.settings_tab.set(k);
+        }));
+        if !wide || searching || selected {
+            body = body.child(build());
+        }
+    }
     // The header badge is replaced by search here, so restart and rollback failures need their own line.
     let failure = s.error.clone().or_else(|| s.network_error.clone());
     let columns = view()
         .gap_4()
         .when(wide, |v| v.flex_row().items_start())
-        .when(sys || net || dns, |v| v.child(left))
-        .when(basic || paths || updates, |v| v.child(right))
-        .when(!(sys || net || dns || basic || paths || updates), |v| {
-            v.child(card(subtle(st.no_match)))
-        });
+        .when(wide && any, |v| v.child(nav))
+        .when(any, |v| v.child(body))
+        .when(!any, |v| v.child(card(subtle(st.no_match))));
     view()
         .gap_4()
         .when_some(failure, |v, e| {
             v.child(card(
-                text(e).text_size(px(13.)).text_color(rgb(danger_color())),
+                text(e)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(rgb(danger_color())),
             ))
         })
         .child(columns)
+}
+fn section_tab(
+    label: &'static str,
+    selected: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(press)
+        .accessibility_label(label)
+        .cursor_pointer()
+        .flex_row()
+        .items_center()
+        .h(px(36.))
+        .px_3()
+        .rounded(px(CONTROL_RADIUS))
+        .when(selected, |b| b.bg(rgb(selected_fill())))
+        .when(!selected, |b| {
+            b.hover(|v| v.bg(rgb(hover_fill())))
+                .active(|v| v.opacity(PRESSED_OPACITY))
+        })
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if selected { accent() } else { ink() })),
+        )
 }
 fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
     use crate::i18n::{Language, languages, t};

@@ -82,7 +82,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 view()
                     .flex_row()
                     .gap_2()
-                    .text_size(px(13.))
+                    .text_size(px(TEXT_SMALL))
                     .child(status_badge(
                         format!("↓ {}", speed(rate.as_ref().map(|r| r.down))),
                         accent(),
@@ -96,228 +96,245 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             }))
         });
     let table_ref = element_ref();
-    view().flex_1().gap_3().child(tools).child(dynamic(move || {
-        let q = f.query.get().trim().to_lowercase();
-        let (order, desc) = i.sort.get();
-        let data = signal_with(
-            (Vec::<std::sync::Arc<Flow>>::new(), None::<String>, 0usize),
-            nsh_core::element::reactive::SignalEquals::Never,
-        );
-        let filter = q.clone();
-        effect(move || {
-            let _ = i.flow_rev.get();
-            let q = &filter;
-            let (mut flows, error) = session::flows();
-            let total = flows.len();
-            if !q.is_empty() {
-                flows.retain(|flow| matches_flow(flow, q));
-            }
-            if order != 0 {
-                flows.sort_by_key(|v| metric(v, order));
-                if desc {
-                    flows.reverse();
-                }
-            }
-            total_label.set(if q.is_empty() {
-                t().links.total(total)
-            } else {
-                t().links.matching(flows.len(), total)
-            });
-            data.set((flows, error, total));
-        });
-        let header = |k: usize, name: &'static str| {
-            let arrow = if k != order {
-                ""
-            } else if desc {
-                " ↓"
-            } else {
-                " ↑"
-            };
-            button()
-                .cursor_pointer()
-                .w(px(metric_width))
-                .items_end()
-                .h(px(20.))
-                .on_press(move || {
-                    i.sort.set(next_sort((order, desc), k));
-                    table_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
-                })
-                .child(
-                    text(format!("{name}{arrow}"))
-                        .text_size(px(12.))
-                        .text_color(rgb(if k == order { accent() } else { muted() })),
-                )
-        };
-        let l = &t().links;
-        let mut head = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .bg(rgb(surface_alt()))
-            .h(px(if wide { 36. } else { 44. }))
-            .child(view().w(px(process_width)).child(subtle(l.process)))
-            .child(view().flex_1().child(subtle(l.host)))
-            .child(
-                view()
-                    .flex_1()
-                    .child(subtle(if wide { l.chain } else { l.chain_rule })),
+    view()
+        .flex_1()
+        .gap_4()
+        .child(toolbar(tools))
+        .child(dynamic(move || {
+            let q = f.query.get().trim().to_lowercase();
+            let (order, desc) = i.sort.get();
+            let data = signal_with(
+                (Vec::<std::sync::Arc<Flow>>::new(), None::<String>, 0usize),
+                nsh_core::element::reactive::SignalEquals::Never,
             );
-        if wide {
-            head = head
-                .child(view().flex_1().child(subtle(l.rule)))
-                .child(header(1, l.download))
-                .child(header(2, l.upload));
-        }
-        head = head
-            .child(
-                view()
-                    .child(header(3, l.down_speed))
-                    .when(!wide, |v| v.child(header(1, l.download))),
-            )
-            .child(
-                view()
-                    .child(header(4, l.up_speed))
-                    .when(!wide, |v| v.child(header(2, l.upload))),
-            )
-            .child(view().w(px(24.)));
-        let table = view()
-            .flex_1()
-            .border_1()
-            .border_color(rgb(edge()))
-            .rounded(px(20.))
-            .bg(rgb(surface()))
-            .overflow_hidden()
-            .child(head);
-        let message = dynamic(move || {
-            data.with(|(flows, error, total)| {
-                let mut message = view();
-                if !running || flows.is_empty() {
-                    let reason = if !running {
-                        t().links.not_running
-                    } else if let Some(e) = error.as_deref() {
-                        e
-                    } else if *total > 0 {
-                        t().links.no_match
-                    } else {
-                        t().links.none
-                    };
-                    message = message
-                        .absolute()
-                        .inset_0()
-                        .items_center()
-                        .justify_center()
-                        .p_4()
-                        .child(subtle(reason.to_string()));
+            let filter = q.clone();
+            effect(move || {
+                let _ = i.flow_rev.get();
+                let q = &filter;
+                let (mut flows, error) = session::flows();
+                let total = flows.len();
+                if !q.is_empty() {
+                    flows.retain(|flow| matches_flow(flow, q));
                 }
-                message
-            })
-        });
-        let mut body = view().flex_1();
-        let count = move || data.with(|d| d.0.len());
-        if running {
-            let rows = nsh_core::element::list(count, move |at| {
-                dynamic(move || {
-                    let Some(flow) = data.with(|d| d.0.get(at.index()).cloned()) else {
-                        return view();
-                    };
-                    let proc = flow.process.clone();
-                    let context = proc.clone();
-                    let open = move || {
-                        if !context.is_empty() {
-                            i.edit_app(&context);
-                            navigate(page, Page::Rules);
-                        }
-                    };
-                    let cell = |s: &str| text(s.to_string()).number_of_lines(1).text_size(px(12.));
-                    let number =
-                        |val: String| view().w(px(metric_width)).items_end().child(cell(&val));
-                    let speed =
-                        |r: Option<u64>| r.map_or("—".into(), |v| format!("{}/s", bytes(v)));
-                    let on_click = open.clone();
-                    let mut row = view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .h(px(if wide { 41. } else { 54. }))
-                        .hover(|v| v.bg(rgb(tone(0x252b39, 0xeef4ff))))
-                        .on_context_menu(move |_: &nsh_core::element::ContextMenuEvent| open())
-                        .child(
-                            button()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .w(px(process_width))
-                                .on_press(on_click)
-                                .when(!proc.is_empty(), |v| v.cursor_pointer())
-                                .child(icons::mark(i, &proc, &flow.path, "", 19.))
-                                .child(cell(if proc.is_empty() { "—" } else { &proc }).flex_1()),
-                        )
-                        .child(view().flex_1().child(cell(&flow.host)).when(!wide, |v| {
-                            v.child(cell(&flow.network).text_color(rgb(muted())))
-                        }))
-                        .child(
-                            view()
-                                .flex_1()
-                                .child(cell(&flow.chain).text_color(rgb(
-                                    if flow.chain == "DIRECT" {
-                                        accent()
-                                    } else {
-                                        ink()
-                                    },
-                                )))
-                                .when(!wide, |v| {
-                                    v.child(cell(&flow.rule).text_color(rgb(muted())))
-                                }),
-                        );
-                    if wide {
-                        row = row
-                            .child(view().flex_1().child(cell(&flow.rule)))
-                            .child(number(bytes(flow.down)))
-                            .child(number(bytes(flow.up)));
+                if order != 0 {
+                    flows.sort_by_key(|v| metric(v, order));
+                    if desc {
+                        flows.reverse();
                     }
-                    row = row
-                        .child(
-                            view()
-                                .child(number(speed(flow.download_rate)).text_color(rgb(accent())))
-                                .when(!wide, |v| v.child(number(bytes(flow.down)))),
-                        )
-                        .child(
-                            view()
-                                .child(
-                                    number(speed(flow.upload_rate)).text_color(rgb(upload_color)),
-                                )
-                                .when(!wide, |v| v.child(number(bytes(flow.up)))),
-                        );
-                    let id = flow.id.clone();
-                    row = row.child(
-                        button()
-                            .cursor_pointer()
-                            .w(px(24.))
-                            .h(px(24.))
+                }
+                total_label.set(if q.is_empty() {
+                    t().links.total(total)
+                } else {
+                    t().links.matching(flows.len(), total)
+                });
+                data.set((flows, error, total));
+            });
+            let header = |k: usize, name: &'static str| {
+                let arrow = if k != order {
+                    ""
+                } else if desc {
+                    " ↓"
+                } else {
+                    " ↑"
+                };
+                button()
+                    .cursor_pointer()
+                    .w(px(metric_width))
+                    .items_end()
+                    .h(px(20.))
+                    .on_press(move || {
+                        i.sort.set(next_sort((order, desc), k));
+                        table_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
+                    })
+                    .child(
+                        text(format!("{name}{arrow}"))
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(rgb(if k == order { accent() } else { muted() })),
+                    )
+            };
+            let l = &t().links;
+            let mut head = view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .bg(rgb(surface_alt()))
+                .h(px(if wide { 36. } else { 44. }))
+                .child(view().w(px(process_width)).child(subtle(l.process)))
+                .child(view().flex_1().child(subtle(l.host)))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(subtle(if wide { l.chain } else { l.chain_rule })),
+                );
+            if wide {
+                head = head
+                    .child(view().flex_1().child(subtle(l.rule)))
+                    .child(header(1, l.download))
+                    .child(header(2, l.upload));
+            }
+            head = head
+                .child(
+                    view()
+                        .child(header(3, l.down_speed))
+                        .when(!wide, |v| v.child(header(1, l.download))),
+                )
+                .child(
+                    view()
+                        .child(header(4, l.up_speed))
+                        .when(!wide, |v| v.child(header(2, l.upload))),
+                )
+                .child(view().w(px(24.)));
+            let table = view()
+                .flex_1()
+                .border_1()
+                .border_color(rgb(edge()))
+                .rounded(px(CARD_RADIUS))
+                .bg(rgb(surface()))
+                .overflow_hidden()
+                .child(head);
+            let message = dynamic(move || {
+                data.with(|(flows, error, total)| {
+                    let mut message = view();
+                    if !running || flows.is_empty() {
+                        let reason = if !running {
+                            t().links.not_running
+                        } else if let Some(e) = error.as_deref() {
+                            e
+                        } else if *total > 0 {
+                            t().links.no_match
+                        } else {
+                            t().links.none
+                        };
+                        message = message
+                            .absolute()
+                            .inset_0()
                             .items_center()
                             .justify_center()
-                            .rounded(px(6.))
-                            .hover(|v| v.bg(rgb(tone(0x3a2a30, 0xfde8ea))))
-                            .accessibility_label(t().links.close)
-                            .disabled(id.is_empty())
-                            .on_press(move || {
-                                session::send(Message::CloseConnections(Some(id.clone())))
-                            })
-                            .child(text("✕").text_size(px(12.)).text_color(rgb(muted()))),
-                    );
-                    view().child(divider()).child(row)
+                            .p_4()
+                            .child(subtle(reason.to_string()));
+                    }
+                    message
                 })
-            })
-            .element_ref(&table_ref)
-            .scrollbar(true)
-            .w_full()
-            .flex_1();
-            body = body.child(rows);
-        }
-        table.child(body.child(message))
-    }))
+            });
+            let mut body = view().flex_1();
+            let count = move || data.with(|d| d.0.len());
+            if running {
+                let rows = nsh_core::element::list(count, move |at| {
+                    dynamic(move || {
+                        let Some(flow) = data.with(|d| d.0.get(at.index()).cloned()) else {
+                            return view();
+                        };
+                        let proc = flow.process.clone();
+                        let context = proc.clone();
+                        let open = move || {
+                            if !context.is_empty() {
+                                i.edit_app(&context);
+                                navigate(page, Page::Rules);
+                            }
+                        };
+                        let cell = |s: &str| {
+                            text(s.to_string())
+                                .number_of_lines(1)
+                                .text_size(px(TEXT_CAPTION))
+                        };
+                        let number =
+                            |val: String| view().w(px(metric_width)).items_end().child(cell(&val));
+                        let speed =
+                            |r: Option<u64>| r.map_or("—".into(), |v| format!("{}/s", bytes(v)));
+                        let on_click = open.clone();
+                        let mut row = view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .h(px(if wide { 41. } else { 54. }))
+                            .hover(|v| v.bg(rgb(hover_fill())))
+                            .on_context_menu(move |_: &nsh_core::element::ContextMenuEvent| open())
+                            .child(
+                                button()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .w(px(process_width))
+                                    .on_press(on_click)
+                                    .when(!proc.is_empty(), |v| v.cursor_pointer())
+                                    .child(icons::mark(i, &proc, &flow.path, "", 19.))
+                                    .child(
+                                        cell(if proc.is_empty() { "—" } else { &proc }).flex_1(),
+                                    ),
+                            )
+                            .child(view().flex_1().child(cell(&flow.host)).when(!wide, |v| {
+                                v.child(cell(&flow.network).text_color(rgb(muted())))
+                            }))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .child(cell(&flow.chain).text_color(rgb(
+                                        if flow.chain == "DIRECT" {
+                                            accent()
+                                        } else {
+                                            ink()
+                                        },
+                                    )))
+                                    .when(!wide, |v| {
+                                        v.child(cell(&flow.rule).text_color(rgb(muted())))
+                                    }),
+                            );
+                        if wide {
+                            row = row
+                                .child(view().flex_1().child(cell(&flow.rule)))
+                                .child(number(bytes(flow.down)))
+                                .child(number(bytes(flow.up)));
+                        }
+                        row = row
+                            .child(
+                                view()
+                                    .child(
+                                        number(speed(flow.download_rate)).text_color(rgb(accent())),
+                                    )
+                                    .when(!wide, |v| v.child(number(bytes(flow.down)))),
+                            )
+                            .child(
+                                view()
+                                    .child(
+                                        number(speed(flow.upload_rate))
+                                            .text_color(rgb(upload_color)),
+                                    )
+                                    .when(!wide, |v| v.child(number(bytes(flow.up)))),
+                            );
+                        let id = flow.id.clone();
+                        row = row.child(
+                            button()
+                                .cursor_pointer()
+                                .w(px(24.))
+                                .h(px(24.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(CHIP_RADIUS))
+                                .hover(|v| v.bg(rgb(danger_soft())))
+                                .accessibility_label(t().links.close)
+                                .disabled(id.is_empty())
+                                .on_press(move || {
+                                    session::send(Message::CloseConnections(Some(id.clone())))
+                                })
+                                .child(
+                                    text("✕")
+                                        .text_size(px(TEXT_CAPTION))
+                                        .text_color(rgb(muted())),
+                                ),
+                        );
+                        view().child(divider()).child(row)
+                    })
+                })
+                .element_ref(&table_ref)
+                .scrollbar(true)
+                .w_full()
+                .flex_1();
+                body = body.child(rows);
+            }
+            table.child(body.child(message))
+        }))
 }
 fn is_website(name: &str) -> bool {
     name == crate::routing::GITHUB
@@ -426,6 +443,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         i.target.set(v.as_deref().unwrap_or_default().to_string())
     });
     let editing = i.retarget.get();
+    let wide = i.layout.get() >= 980;
     let mut parents = view().flex_row().items_center().flex_wrap().gap_2();
     if i.route_open.get()
         && editing.is_none()
@@ -453,6 +471,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
+                .flex_wrap()
                 .gap_2()
                 .when(editing.is_none(), |v| {
                     v.child(field(
@@ -531,6 +550,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             v.child(warning(i.notice.get()))
         })
         .child(library::feedback());
+    let mut editor = Some(editor);
     let rules = session::rules();
     let tab = f.tab.get();
     let labels = [t().common.all, r.from_profile, r.unset, r.custom];
@@ -601,7 +621,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         }));
     out = out
         .p_5()
-        .rounded(px(20.))
+        .rounded(px(CARD_RADIUS))
         .bg(rgb(surface()))
         .border_1()
         .border_color(rgb(edge()))
@@ -627,10 +647,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(filters)
         .child(library::feedback())
         .when_some(session::error(), |v, e| v.child(warning(e)))
-        .when(i.route_open.get(), |v| {
-            v.child(popup(editor, move || i.route_open.set(false)))
+        .when(!wide && i.route_open.get(), |v| {
+            v.child(popup(editor.take().unwrap_or_else(view), move || {
+                i.route_open.set(false)
+            }))
         });
-    out.child(dynamic(move || {
+    let list = out.child(dynamic(move || {
         let q = f.query.get().trim().to_lowercase();
         let mut list = view().gap_2();
         let catalog = i.catalog.get();
@@ -719,7 +741,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .gap_2()
                 .py_1()
                 .items_center()
-                .child(text("✓").text_color(rgb(accent())).text_size(px(14.)))
+                .child(text("✓").text_color(rgb(accent())).text_size(px(TEXT_BODY)))
                 .child(icons::mark(
                     i,
                     if is_site { "" } else { exe },
@@ -813,7 +835,42 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         })),
                 )
             })
-    }))
+    }));
+    if !wide {
+        return list;
+    }
+    // Wide windows edit beside the list instead of covering it with a dialog.
+    let side = if i.route_open.get() {
+        card(
+            editor
+                .unwrap_or_else(view)
+                .child(compact(t().common.cancel, true, move || {
+                    i.route_open.set(false)
+                })),
+        )
+    } else {
+        card(
+            view()
+                .gap_3()
+                .child(title(r.editor_title))
+                .child(subtle(if s.phase == Phase::Running {
+                    r.hint_running
+                } else {
+                    r.hint_idle
+                }))
+                .child(primary_action(r.add, ready, move || {
+                    let q = f.query.get_untracked();
+                    i.edit_app(q.trim());
+                    i.manual_route.set(true);
+                })),
+        )
+    };
+    view()
+        .flex_row()
+        .items_start()
+        .gap_4()
+        .child(list.flex_1())
+        .child(view().w(px(340.)).child(side))
 }
 const LOG_PAGE: usize = 200;
 pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
@@ -840,7 +897,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             })
             .collect(),
     );
-    let mut rows = view().gap_3().child(
+    let mut controls = view().gap_3().child(
         view()
             .flex_row()
             .items_center()
@@ -866,7 +923,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 })
                 .collect(),
         );
-        rows = rows.child(
+        controls = controls.child(divider()).child(
             view()
                 .flex_row()
                 .items_center()
@@ -887,7 +944,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .map(|e| (e.level.badge(), e.text))
             .collect()
     } else {
-        rows = rows.child(subtle(t().logs.session));
+        controls = controls.child(subtle(t().logs.session));
         session::events()
             .into_iter()
             .map(|(_, level, msg)| (level, msg))
@@ -901,8 +958,12 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .collect();
     let total = matching.len();
     let limit = LOG_PAGE * (f.page.get() + 1);
+    let mut rows = view().p_5().gap_3();
     let mut found = false;
     for (level, msg) in matching.into_iter().take(limit) {
+        if found {
+            rows = rows.child(divider());
+        }
         found = true;
         let level_color = match level {
             "ERROR" => danger_color(),
@@ -910,7 +971,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             "DEBUG" => muted(),
             _ => accent(),
         };
-        rows = rows.child(divider()).child(
+        rows = rows.child(
             view()
                 .flex_row()
                 .items_center()
@@ -920,20 +981,29 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .child(text(msg).flex_1()),
         );
     }
-    card(
-        rows.when(!found, |v| v.child(subtle(t().common.no_records)))
-            .when(total > limit, |v| {
-                v.child(
-                    view()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .child(subtle(t().common.showing(limit, total)))
-                        .child(compact(t().common.show_more, true, move || {
-                            f.page.set(f.page.get_untracked() + 1)
-                        })),
-                )
-            }),
+    let list = rows
+        .when(!found, |v| v.child(subtle(t().common.no_records)))
+        .when(total > limit, |v| {
+            v.child(
+                view()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(subtle(t().common.showing(limit, total)))
+                    .child(compact(t().common.show_more, true, move || {
+                        f.page.set(f.page.get_untracked() + 1)
+                    })),
+            )
+        });
+    view().flex_1().gap_4().child(toolbar(controls)).child(
+        view()
+            .flex_1()
+            .rounded(px(CARD_RADIUS))
+            .bg(rgb(surface()))
+            .border_1()
+            .border_color(rgb(edge()))
+            .overflow_hidden()
+            .child(scroll().flex_1().child(list)),
     )
 }
 /// A header cycles through descending, ascending and the core's own order.

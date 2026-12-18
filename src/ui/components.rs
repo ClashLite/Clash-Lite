@@ -4,10 +4,25 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 pub(super) const BTN_H: f32 = 36.;
+pub(super) const CHIP_RADIUS: f32 = 8.;
 pub(super) const CONTROL_RADIUS: f32 = 10.;
-pub(super) const CARD_RADIUS: f32 = 20.;
 pub(super) const SUBCARD_RADIUS: f32 = 14.;
+pub(super) const CARD_RADIUS: f32 = 20.;
+pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const ICON_BADGE_SIZE: f32 = 38.;
+pub(super) const DISABLED_OPACITY: f32 = 0.5;
+pub(super) const PRESSED_OPACITY: f32 = 0.82;
+
+// Type scale. Pages pick a step instead of a raw size so titles and captions line up.
+pub(super) const TEXT_TAG: f32 = 11.;
+pub(super) const TEXT_CAPTION: f32 = 12.;
+pub(super) const TEXT_SMALL: f32 = 13.;
+pub(super) const TEXT_BODY: f32 = 14.;
+pub(super) const TEXT_ITEM: f32 = 15.;
+pub(super) const TEXT_TITLE: f32 = 16.;
+pub(super) const TEXT_HEADING: f32 = 18.;
+pub(super) const TEXT_PAGE: f32 = 22.;
+pub(super) const TEXT_DISPLAY: f32 = 26.;
 
 pub(super) fn tone(night: u32, day: u32) -> u32 {
     if dark() { night } else { day }
@@ -54,12 +69,43 @@ pub(super) fn warn_color() -> u32 {
 pub(super) fn danger_color() -> u32 {
     tone(0xff7b7b, 0xc9353f)
 }
+/// Hover fill for anything sitting on a card or control surface.
+pub(super) fn hover_fill() -> u32 {
+    tone(0x303443, 0xeef3fd)
+}
+/// Hover fill for items on the darker sidebar rail.
+fn rail_hover() -> u32 {
+    tone(0x252834, 0xe9edf5)
+}
+/// Fill and border of a selected or switched-on item.
+pub(super) fn selected_fill() -> u32 {
+    tone(0x263552, 0xe8efff)
+}
+pub(super) fn selected_edge() -> u32 {
+    tone(0x3a5485, 0xc0d2fa)
+}
+fn danger_fill() -> u32 {
+    0xc73742
+}
+fn danger_hover() -> u32 {
+    0xab2432
+}
+/// Faint red behind destructive icon buttons such as closing a connection.
+pub(super) fn danger_soft() -> u32 {
+    tone(0x3a2a30, 0xfde8ea)
+}
+pub(super) fn warn_soft() -> u32 {
+    tone(0x342f25, 0xfff7e5)
+}
+pub(super) fn warn_edge() -> u32 {
+    tone(0x6a5a2d, 0xf0d79c)
+}
 
 pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
-    let hover = tone(0x303443, 0xeef3fd);
+    let hover = hover_fill();
     b.cursor_pointer()
         .hover(move |s| s.bg(rgb(hover)))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(PRESSED_OPACITY))
 }
 
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
@@ -82,17 +128,17 @@ pub(super) fn add_button(enabled: bool, press: impl Fn() + 'static) -> nsh_base:
     button()
         .w(px(28.))
         .h(px(28.))
-        .rounded(px(8.))
+        .rounded(px(CHIP_RADIUS))
         .items_center()
         .justify_center()
-        .bg(rgb(tone(0x283a59, 0xe8efff)))
+        .bg(rgb(selected_fill()))
         .text_color(rgb(accent()))
         .disabled(!enabled)
-        .when(!enabled, |b| b.opacity(0.48))
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
         .when(enabled, |b| {
             b.cursor_pointer()
                 .hover(move |s| s.bg(rgb(hover)))
-                .active(|s| s.opacity(0.8))
+                .active(|s| s.opacity(PRESSED_OPACITY))
         })
         .on_press(press)
         .child(
@@ -146,12 +192,12 @@ pub(super) fn status_badge(label: String, color: u32, with_dot: bool) -> impl In
         .gap(px(6.))
         .px(px(10.))
         .py(px(4.))
-        .rounded(px(999.))
+        .rounded(px(PILL_RADIUS))
         .bg(rgba((color << 8) | 28))
         .when(with_dot, |v| v.child(status_dot(color, 7.)))
         .child(
             text(label)
-                .text_size(px(12.))
+                .text_size(px(TEXT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(color)),
         )
@@ -174,7 +220,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
         .w(px(38.))
         .p(px(3.))
         .flex_row()
-        .rounded(px(999.))
+        .rounded(px(PILL_RADIUS))
         .bg(rgb(if active {
             primary_fill()
         } else {
@@ -185,13 +231,26 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
             view()
                 .h(px(16.))
                 .w(px(16.))
-                .rounded(px(8.))
+                .rounded(px(PILL_RADIUS))
                 .bg(rgb(0xffffff)),
         )
 }
 
 pub(super) fn card(content: impl IntoElement) -> impl IntoElement {
     card_tinted(surface(), edge(), content)
+}
+
+/// Page-level controls above a list, lighter than a card so the content below stays primary.
+pub(super) fn toolbar(content: impl IntoElement) -> View {
+    view()
+        .px_4()
+        .py_3()
+        .gap_3()
+        .rounded(px(SUBCARD_RADIUS))
+        .bg(rgb(surface()))
+        .border_1()
+        .border_color(rgb(edge()))
+        .child(content)
 }
 
 pub(super) fn card_tinted(bg: u32, border: u32, content: impl IntoElement) -> impl IntoElement {
@@ -217,12 +276,12 @@ pub(super) fn section_header(
         .child(
             text(heading.into())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(16.)),
+                .text_size(px(TEXT_TITLE)),
         )
         .when_some(meta, |v, m| {
             v.child(
                 text(m)
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_CAPTION))
                     .text_color(rgb(muted()))
                     .number_of_lines(1),
             )
@@ -246,14 +305,14 @@ pub(super) fn metric_tile(
         .gap_1()
         .child(
             text(label.into())
-                .text_size(px(12.))
+                .text_size(px(TEXT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(color)),
         )
         .child(
             text(value.into())
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(18.))
+                .text_size(px(TEXT_HEADING))
                 .text_color(rgb(ink())),
         )
 }
@@ -284,7 +343,7 @@ pub(super) fn task_action(
         .border_1()
         .border_color(rgb(if primary { fill } else { edge() }))
         .bg(rgb(fill))
-        .text_size(px(13.))
+        .text_size(px(TEXT_SMALL))
         .text_color(rgb(if primary { 0xffffff } else { accent() }))
         .child(
             text(label.to_owned())
@@ -322,10 +381,10 @@ pub(super) fn action(
         .border_color(rgb(edge()))
         .bg(rgb(control()))
         .text_color(rgb(ink()))
-        .text_size(px(13.))
+        .text_size(px(TEXT_SMALL))
         .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
     if !enabled {
-        return b.opacity(0.48);
+        return b.opacity(DISABLED_OPACITY);
     }
     if label == crate::i18n::t().common.stop {
         danger_style(b)
@@ -350,7 +409,7 @@ pub(super) fn primary_action(
         .border_color(rgb(fill))
         .text_color(rgb(0xffffff))
         .hover(move |s| s.bg(rgb(hover)).border_color(rgb(hover)))
-        .active(|s| s.opacity(0.84))
+        .active(|s| s.opacity(PRESSED_OPACITY))
 }
 
 pub(super) fn danger_action(
@@ -367,11 +426,11 @@ pub(super) fn danger_action(
 
 fn danger_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     b.cursor_pointer()
-        .bg(rgb(0xc73742))
-        .border_color(rgb(0xc73742))
+        .bg(rgb(danger_fill()))
+        .border_color(rgb(danger_fill()))
         .text_color(rgb(0xffffff))
-        .hover(|s| s.bg(rgb(0xab2432)).border_color(rgb(0xab2432)))
-        .active(|s| s.opacity(0.82))
+        .hover(|s| s.bg(rgb(danger_hover())).border_color(rgb(danger_hover())))
+        .active(|s| s.opacity(PRESSED_OPACITY))
 }
 
 pub(super) fn compact(
@@ -413,27 +472,29 @@ pub(super) fn segment_button(
         .items_center()
         .justify_center()
         .rounded(px(CONTROL_RADIUS - 2.))
-        .text_size(px(13.))
+        .text_size(px(TEXT_SMALL))
         .child(text(label.to_owned()).font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         }));
     if !enabled {
-        return b
-            .opacity(0.5)
-            .text_color(rgb(if active { accent() } else { muted() }));
+        return b.opacity(DISABLED_OPACITY).text_color(rgb(if active {
+            accent()
+        } else {
+            muted()
+        }));
     }
     if active {
         b.cursor_pointer()
-            .bg(rgb(tone(0x2b3b5a, 0xe8efff)))
+            .bg(rgb(selected_fill()))
             .text_color(rgb(accent()))
     } else {
-        let hover = tone(0x2c303d, 0xedf1f9);
+        let hover = hover_fill();
         b.cursor_pointer()
             .text_color(rgb(muted()))
             .hover(move |s| s.bg(rgb(hover)).text_color(rgb(ink())))
-            .active(|s| s.opacity(0.8))
+            .active(|s| s.opacity(PRESSED_OPACITY))
     }
 }
 
@@ -446,7 +507,7 @@ pub(super) fn sidebar_toggle(collapsed: Signal<bool>) -> impl IntoElement {
     interactive(button())
         .accessibility_label(hint)
         .on_press(move || collapsed.set(!collapsed.get_untracked()))
-        .rounded(px(10.))
+        .rounded(px(CONTROL_RADIUS))
         .p_2()
         .bg(rgb(rail()))
         .text_color(rgb(muted()))
@@ -464,12 +525,8 @@ pub(super) fn nav_button(
     small: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let base = if selected {
-        tone(0x263148, 0xe6eeff)
-    } else {
-        rail()
-    };
-    let hover = tone(0x252834, 0xe9edf5);
+    let base = if selected { selected_fill() } else { rail() };
+    let hover = rail_hover();
     button()
         .on_press(press)
         .accessibility_label(label)
@@ -480,12 +537,12 @@ pub(super) fn nav_button(
         .when(small, |v| v.justify_center())
         .when(!small, |v| v.px_3())
         .h(px(40.))
-        .rounded(px(12.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(rgb(base))
         .text_color(rgb(if selected { ink() } else { muted() }))
         .when(!selected, |b| {
             b.hover(move |s| s.bg(rgb(hover)).text_color(rgb(ink())))
-                .active(|s| s.opacity(0.82))
+                .active(|s| s.opacity(PRESSED_OPACITY))
         })
         .child(
             view()
@@ -529,7 +586,7 @@ pub(super) fn switch_with_detail(
     button()
         .disabled(!enabled)
         .when(enabled, interactive)
-        .when(!enabled, |b| b.opacity(0.56))
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
         .on_press(press)
         .flex_row()
         .flex_1()
@@ -538,16 +595,12 @@ pub(super) fn switch_with_detail(
         .gap_3()
         .items_center()
         .bg(rgb(if active {
-            tone(0x25344f, 0xeef4ff)
+            selected_fill()
         } else {
             surface_alt()
         }))
         .border_1()
-        .border_color(rgb(if active {
-            tone(0x3a5485, 0xc0d2fa)
-        } else {
-            edge()
-        }))
+        .border_color(rgb(if active { selected_edge() } else { edge() }))
         .rounded(px(SUBCARD_RADIUS))
         .child(
             view()
@@ -557,28 +610,28 @@ pub(super) fn switch_with_detail(
                 .child(
                     text(detail)
                         .text_color(rgb(if active { accent() } else { muted() }))
-                        .text_size(px(12.)),
+                        .text_size(px(TEXT_CAPTION)),
                 ),
         )
         .child(toggle_track(active))
 }
 
 fn row_button(enabled: bool) -> nsh_base::ButtonElement {
-    let hover = tone(0x2f3342, 0xf0f4fc);
+    let hover = hover_fill();
     button()
         .flex_row()
         .items_center()
         .h(px(44.))
         .mx(px(-10.))
         .px(px(10.))
-        .rounded(px(10.))
+        .rounded(px(CONTROL_RADIUS))
         .disabled(!enabled)
         .when(enabled, |b| {
             b.cursor_pointer()
                 .hover(move |s| s.bg(rgb(hover)))
-                .active(|s| s.opacity(0.82))
+                .active(|s| s.opacity(PRESSED_OPACITY))
         })
-        .when(!enabled, |b| b.opacity(0.56))
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
 }
 
 pub(super) fn setting_switch(
@@ -616,14 +669,14 @@ pub(super) fn info_row(
             .child(text(label.into()))
             .child(
                 text(value.into())
-                    .text_size(px(13.))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(rgb(muted())),
             ),
     )
 }
 
 pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::SelectElement {
-    let hover = tone(0x303443, 0xeef3fd);
+    let hover = hover_fill();
     nsh_base::select()
         .trigger(
             view()
@@ -647,7 +700,7 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
             s.bg(rgb(surface()))
                 .border_1()
                 .border_color(rgb(edge()))
-                .rounded(px(10.))
+                .rounded(px(CONTROL_RADIUS))
                 .p_1()
                 .max_h(px(290.))
         })
@@ -659,7 +712,7 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
         })
         .render_group(|g: &nsh_base::SelectGroup| {
             text(g.title.clone())
-                .text_size(px(12.))
+                .text_size(px(TEXT_CAPTION))
                 .text_color(rgb(muted()))
                 .px_2()
                 .py_1()
@@ -670,7 +723,7 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
                 .justify_center()
                 .px_2()
                 .cursor_pointer()
-                .rounded(px(6.))
+                .rounded(px(CHIP_RADIUS))
                 .hover(move |s| s.bg(rgb(hover)))
                 .child(
                     text(e.title.clone())
@@ -768,7 +821,7 @@ pub(super) fn modal_shell(
                         .border_1()
                         .border_color(rgb(edge()))
                         .text_color(rgb(ink()))
-                        .rounded(px(20.))
+                        .rounded(px(CARD_RADIUS))
                         .p_5()
                         .gap_3()
                         .child(panel_content),

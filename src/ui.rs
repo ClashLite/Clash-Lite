@@ -54,6 +54,7 @@ struct Inputs {
     layout: Signal<usize>,
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
     settings_query: Signal<String>,
+    settings_tab: Signal<usize>,
     speed_group: Signal<String>,
     sort: Signal<(usize, bool)>,
     manual_route: Signal<bool>,
@@ -87,6 +88,8 @@ const MAC_TRAFFIC_LIGHTS_Y: f32 = 18.;
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 84.;
 #[cfg(not(target_os = "macos"))]
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.;
+const SIDEBAR_WIDTH: f32 = 176.;
+const CONTENT_MAX_WIDTH: f32 = 1160.;
 
 fn pages() -> [(Page, &'static str); 8] {
     let p = &t().pages;
@@ -389,6 +392,7 @@ impl Inputs {
             layout: signal(830),
             dashboard: signal(None),
             settings_query: signal(String::new()),
+            settings_tab: signal(0),
             speed_group: signal(String::new()),
             sort: signal((0, true)),
             manual_route: signal(false),
@@ -456,90 +460,75 @@ fn shell(
     let _ = open.get();
     let current = page.get();
     let status = session::status();
-    let running = status.phase == Phase::Running;
     let title = pages().iter().find(|p| p.0 == current).unwrap().1;
     let content = if current == Page::Home {
         home(page, inputs).into_element()
     } else {
         page_body(page, inputs)
     };
-    let status_color = if status.error.is_some() || status.network_error.is_some() {
-        danger_color()
-    } else if commands::takeover_warning(&status).is_some() {
-        warn_color()
-    } else if running && (status.network.system() || status.network.tun()) {
-        mint()
-    } else {
-        muted()
+    let subtitle = match current {
+        Page::Home | Page::Logs | Page::Settings => None,
+        Page::Files => Some(t().shell.profile_count(status.library.cards.len())),
+        _ if status.yaml.is_empty() => Some(t().dashboard.not_imported.to_owned()),
+        _ => Some(status.yaml.clone()),
     };
     let page_header = view()
         .flex_row()
         .items_center()
-        .justify_between()
         .gap_3()
-        .child(text(title).font_weight(FontWeight::BOLD).text_size(px(22.)))
+        .child(
+            view()
+                .flex_1()
+                .gap(px(2.))
+                .child(
+                    text(title)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(TEXT_PAGE)),
+                )
+                .when_some(subtitle, |v, s| {
+                    v.child(
+                        text(s)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(rgb(muted())),
+                    )
+                }),
+        )
         .when(current == Page::Settings, |v| {
             v.child(
                 view()
-                    .w(px(220.))
+                    .w(px(240.))
                     .flex_row()
                     .child(field(inputs.settings_query, t().shell.search_settings)),
             )
         })
-        .when(current != Page::Settings, |v| {
-            let label = commands::phase_label(&status);
-            let prefix = t().phase.running_warning("");
-            let badge_text = label.strip_prefix(prefix.as_str()).unwrap_or(&label);
-            v.child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(status_badge(badge_text.to_owned(), status_color, true))
-                    .when(current == Page::Home, |v| {
-                        v.child(compact(t().shell.edit_cards, true, move || {
-                            inputs.dashboard.set(Some(status.prefs.dashboard))
-                        }))
-                    }),
-            )
+        .when(current == Page::Home, |v| {
+            v.child(compact(t().shell.edit_cards, true, move || {
+                inputs.dashboard.set(Some(status.prefs.dashboard))
+            }))
         });
-    let body_frame = view()
-        .flex_1()
-        .rounded(px(16.))
-        .overflow_hidden()
-        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-            let width = frame.size.width.0 as usize;
-            if width > 0 && width != inputs.layout.get_untracked() {
-                inputs.layout.set(width);
-            }
-        })
-        .child(if current == Page::Links {
-            content
-        } else {
-            scroll()
-                .flex_1()
-                .child(
-                    view()
-                        .gap_4()
-                        .pb_3()
-                        .when(status.save_failed, |v| {
-                            v.child(
-                                view()
-                                    .px_4()
-                                    .py_3()
-                                    .rounded(px(12.))
-                                    .bg(rgba((danger_color() << 8) | 24))
-                                    .border_1()
-                                    .border_color(rgb(danger_color()))
-                                    .child(
-                                        text(t().shell.save_failed).text_color(rgb(danger_color())),
-                                    ),
-                            )
-                        })
-                        .child(content),
-                )
-                .into_element()
-        });
+    // Wide windows keep a readable line length instead of stretching every card.
+    let body_frame = view().flex_1().items_center().child(
+        view()
+            .flex_1()
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .rounded(px(SUBCARD_RADIUS))
+            .overflow_hidden()
+            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                let width = frame.size.width.0 as usize;
+                if width > 0 && width != inputs.layout.get_untracked() {
+                    inputs.layout.set(width);
+                }
+            })
+            .child(page_content(current, content, status.save_failed)),
+    );
+    let page_header = view().items_center().child(
+        view()
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .child(page_header),
+    );
     #[cfg(target_os = "macos")]
     let pane = view()
         .flex_1()
@@ -563,8 +552,10 @@ fn shell(
         .border_color(rgb(edge()))
         .rounded_tl(px(22.))
         .rounded_bl(px(22.))
-        .p_6()
-        .gap_5()
+        .px_6()
+        .pt_5()
+        .pb_6()
+        .gap_4()
         .child(page_header)
         .child(body_frame);
     view()
@@ -572,7 +563,7 @@ fn shell(
         .flex_row()
         .bg(rgb(rail()))
         .text_color(rgb(ink()))
-        .text_size(px(14.))
+        .text_size(px(TEXT_BODY))
         .child(sidebar(page, collapsed))
         .child(pane)
         .when(
@@ -597,7 +588,7 @@ fn shell(
                     .child(
                         view()
                             .bg(rgb(surface_alt()))
-                            .rounded(px(22.))
+                            .rounded(px(PILL_RADIUS))
                             .border_1()
                             .border_color(rgb(edge()))
                             .px_4()
@@ -605,9 +596,78 @@ fn shell(
                             .child(
                                 text(inputs.toast.get().1)
                                     .text_color(rgb(ink()))
-                                    .text_size(px(13.)),
+                                    .text_size(px(TEXT_SMALL)),
                             ),
                     ),
+            )
+        })
+}
+fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyElement {
+    let banner = |v: View| {
+        v.when(save_failed, |v| {
+            v.child(
+                view()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(rgba((danger_color() << 8) | 24))
+                    .border_1()
+                    .border_color(rgb(danger_color()))
+                    .child(text(t().shell.save_failed).text_color(rgb(danger_color()))),
+            )
+        })
+    };
+    // Connection and log lists scroll their own rows so the toolbar above them stays put.
+    if matches!(current, Page::Links | Page::Logs) {
+        return banner(view().flex_1().gap_4())
+            .child(content)
+            .into_element();
+    }
+    scroll()
+        .flex_1()
+        .child(banner(view().gap_4().pb_3()).child(content))
+        .into_element()
+}
+/// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
+fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
+    let status = session::status();
+    let running = status.phase == Phase::Running;
+    let color = if status.error.is_some() || status.network_error.is_some() {
+        danger_color()
+    } else if commands::takeover_warning(&status).is_some() {
+        warn_color()
+    } else if running && (status.network.system() || status.network.tun()) {
+        mint()
+    } else if running {
+        accent()
+    } else {
+        muted()
+    };
+    let label = commands::phase_label(&status);
+    let prefix = t().phase.running_warning("");
+    let label = label
+        .strip_prefix(prefix.as_str())
+        .unwrap_or(&label)
+        .to_owned();
+    interactive(button())
+        .accessibility_label(label.clone())
+        .on_press(move || navigate(page, Page::Home))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(36.))
+        .rounded(px(CONTROL_RADIUS))
+        .when(small, |b| b.justify_center())
+        .when(!small, |b| b.px_3().bg(rgba((color << 8) | 24)))
+        .child(status_dot(color, 8.))
+        .when(!small, |b| {
+            b.child(
+                text(label)
+                    .number_of_lines(1)
+                    .flex_1()
+                    .text_size(px(TEXT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(color)),
             )
         })
 }
@@ -651,7 +711,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
                 )
                 .child(
                     text("Clash Lite")
-                        .text_size(px(17.))
+                        .text_size(px(TEXT_HEADING))
                         .font_weight(FontWeight::BOLD)
                         .flex_1(),
                 )
@@ -671,7 +731,11 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
                 )
             });
         view()
-            .w(px(if small { SIDEBAR_COLLAPSED_WIDTH } else { 200. }))
+            .w(px(if small {
+                SIDEBAR_COLLAPSED_WIDTH
+            } else {
+                SIDEBAR_WIDTH
+            }))
             .bg(rgb(rail()))
             .child(top_bar)
             .child(
@@ -682,6 +746,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
                     .gap_4()
                     .child(brand_row)
                     .child(scroll().flex_1().child(items))
+                    .child(service_status(page, small))
                     .child(divider())
                     .child(nav(Page::Settings, t().pages.settings)),
             )
@@ -702,20 +767,25 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
                 )
                 .child(
                     text("Clash Lite")
-                        .text_size(px(17.))
+                        .text_size(px(TEXT_HEADING))
                         .font_weight(FontWeight::BOLD)
                         .flex_1(),
                 )
             })
             .child(sidebar_toggle(collapsed));
         view()
-            .w(px(if small { SIDEBAR_COLLAPSED_WIDTH } else { 200. }))
+            .w(px(if small {
+                SIDEBAR_COLLAPSED_WIDTH
+            } else {
+                SIDEBAR_WIDTH
+            }))
             .px_3()
             .py_4()
             .gap_4()
             .bg(rgb(rail()))
             .child(header)
             .child(scroll().flex_1().child(items))
+            .child(service_status(page, small))
             .child(divider())
             .child(nav(Page::Settings, t().pages.settings))
     }
@@ -739,7 +809,6 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
     let running = s.phase == Phase::Running;
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
-    let columns = width >= 900 && s.prefs.dashboard.traffic;
     let phase = match s.phase {
         Phase::Running => t().home.running,
         Phase::Starting => t().home.starting,
@@ -796,10 +865,14 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                             )))
                         }),
                 )
-                .child(text(phase).text_size(px(26.)).font_weight(FontWeight::BOLD))
+                .child(
+                    text(phase)
+                        .text_size(px(TEXT_DISPLAY))
+                        .font_weight(FontWeight::BOLD),
+                )
                 .child(subtle(hint)),
         )
-        .when((!columns && width >= 690) || width >= 1260, |v| {
+        .when(width >= 690, |v| {
             v.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
                     .w(px(156.))
@@ -830,7 +903,15 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
             })
             .min_w(px(80.)),
         );
-    let mut switches = view().flex_row().flex_wrap().gap_3();
+    // Mode and takeover switches share one row so the service controls read as a single strip.
+    let mut controls = view().flex_row().flex_wrap().items_center().gap_3().child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(subtle(t().mode.title))
+            .child(mode_bar(s.mode, running)),
+    );
     for (key, label, active) in [
         ("system", t().common.system_proxy, s.network.system()),
         ("tun", t().common.tun_mode, s.network.tun()),
@@ -853,7 +934,7 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
             } else {
                 t().common.off
             };
-        switches = switches.child(switch_with_detail(
+        controls = controls.child(switch_with_detail(
             label,
             detail,
             active,
@@ -875,23 +956,18 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                     view()
                         .px_3()
                         .py_2()
-                        .rounded(px(10.))
+                        .rounded(px(CONTROL_RADIUS))
                         .bg(rgba((danger_color() << 8) | 22))
-                        .child(text(e).text_size(px(13.)).text_color(rgb(danger_color()))),
+                        .child(
+                            text(e)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(rgb(danger_color())),
+                        ),
                 )
             },
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .flex_wrap()
-                .gap_2()
-                .justify_between()
-                .child(subtle(t().mode.title))
-                .child(mode_bar(s.mode, running)),
-        )
-        .child(switches)
+        .child(divider())
+        .child(controls)
         .when(
             s.system_proxy.is_some() || (cfg!(target_os = "macos") && s.network.system()),
             |v| {
@@ -937,9 +1013,9 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                 }
             })
             .text_color(rgb(muted()))
-            .text_size(px(12.)),
+            .text_size(px(TEXT_CAPTION)),
         );
-    dashboard::layout(page, inputs, &s, columns, status.into_element())
+    dashboard::layout(page, inputs, &s, status.into_element())
 }
 fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
     let mut parts = Vec::new();
@@ -1009,18 +1085,10 @@ fn system_proxy_status(
     };
     view()
         .p_3()
-        .rounded(px(12.))
-        .bg(rgb(if warn {
-            tone(0x342f25, 0xfff7e5)
-        } else {
-            control()
-        }))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(rgb(if warn { warn_soft() } else { control() }))
         .border_1()
-        .border_color(rgb(if warn {
-            tone(0x6a5a2d, 0xf0d79c)
-        } else {
-            edge()
-        }))
+        .border_color(rgb(if warn { warn_edge() } else { edge() }))
         .flex_row()
         .gap_2()
         .items_start()
@@ -1032,12 +1100,12 @@ fn system_proxy_status(
                 .child(
                     text(label)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(rgb(if warn { warn_color() } else { ink() })),
                 )
                 .child(
                     text(detail)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_CAPTION))
                         .text_color(rgb(muted()))
                         .number_of_lines(2),
                 ),
@@ -1499,6 +1567,8 @@ mod dashboard_test {
             app.press(page).unwrap();
             app.wait_for(expected).unwrap();
             if page == p.settings {
+                assert!(!app.shows(tr.settings.system.login));
+                app.press(tr.settings.system.title).unwrap();
                 app.wait_for(tr.settings.system.login).unwrap();
                 app.wait_for(tr.settings.system.fail_closed).unwrap();
             }

@@ -354,7 +354,8 @@
     "login_off": "Launch at login turned off",
     "search_settings": "Search settings",
     "edit_cards": "Edit cards",
-    "save_failed": "Save failed. Check folder permissions."
+    "save_failed": "Save failed. Check folder permissions.",
+    "profile_count": "{count} subscriptions"
   },
   "home": {
     "running": "Running",

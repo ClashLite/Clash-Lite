@@ -135,7 +135,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 session::send(Message::Set(Change::Probe(target, ms)))
             },
         ));
-    let mut out = view().gap_3().child(tools).child(options);
+    let mut out = view().gap_4().child(toolbar(
+        view().gap_3().child(tools).child(divider()).child(options),
+    ));
     if s.yaml.is_empty() {
         return out.child(empty(page, gt.empty));
     }
@@ -149,7 +151,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             view()
                 .px_3()
                 .py_2()
-                .rounded(px(10.))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(rgba((danger_color() << 8) | 22))
                 .child(warning(banner)),
         );
@@ -217,9 +219,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             .items_center()
                             .gap_2()
                             .h(px(32.))
-                            .rounded(px(10.))
+                            .rounded(px(CONTROL_RADIUS))
                             .cursor_pointer()
-                            .hover(|v| v.bg(rgb(tone(0x2b2c32, 0xf3f6fc))))
+                            .hover(|v| v.bg(rgb(hover_fill())))
                             .on_press(move || {
                                 toggle(i.flips, &name);
                                 f.query.set(String::new());
@@ -228,16 +230,16 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             .child(
                                 text(g.name.clone())
                                     .number_of_lines(1)
-                                    .max_w(px(144.))
+                                    .max_w(px(240.))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_size(px(15.)),
+                                    .text_size(px(TEXT_ITEM)),
                             )
                             .child(status_badge(members.len().to_string(), muted(), false))
                             .child(
                                 text(desc.clone())
                                     .flex_1()
                                     .text_color(rgb(muted()))
-                                    .text_size(px(12.))
+                                    .text_size(px(TEXT_CAPTION))
                                     .number_of_lines(1),
                             ),
                     );
@@ -406,7 +408,7 @@ fn node(
     let enabled = running && g.selectable();
     let mut top = view().flex_row().items_center().gap_1().child(
         text(n.to_string())
-            .text_size(px(13.))
+            .text_size(px(TEXT_SMALL))
             .font_weight(FontWeight::BOLD)
             .number_of_lines(1)
             .flex_1(),
@@ -416,21 +418,21 @@ fn node(
             view()
                 .w(px(15.))
                 .h(px(15.))
-                .rounded(px(8.))
+                .rounded(px(CHIP_RADIUS))
                 .items_center()
                 .justify_center()
                 .bg(rgb(accent()))
                 .child(
                     text(if g.fixed { "◆" } else { "✓" })
                         .text_color(rgb(tone(0x13294b, 0xffffff)))
-                        .text_size(px(11.)),
+                        .text_size(px(TEXT_TAG)),
                 ),
         );
     }
     let bottom = view().flex_row().gap_1().items_center().child(
         text(label)
             .text_color(rgb(muted()))
-            .text_size(px(11.))
+            .text_size(px(TEXT_TAG))
             .flex_1()
             .number_of_lines(1),
     );
@@ -441,7 +443,7 @@ fn node(
         .gap_1()
         .h(px(32.))
         .px_2()
-        .rounded(px(8.))
+        .rounded(px(CHIP_RADIUS))
         .disabled(!can_test)
         .when(can_test, interactive)
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
@@ -463,7 +465,7 @@ fn node(
                 Some(0) => t().probes.timeout.into(),
                 Some(t) => format!("{t} ms"),
             })
-            .text_size(px(11.))
+            .text_size(px(TEXT_TAG))
             .text_color(rgb(color)),
         );
     view()
@@ -472,18 +474,14 @@ fn node(
         .items_center()
         .h(px(62.))
         .px_1()
-        .rounded(px(14.))
+        .rounded(px(SUBCARD_RADIUS))
         .border_1()
         .bg(rgb(if selected {
-            tone(0x263552, 0xe8efff)
+            selected_fill()
         } else {
             surface_alt()
         }))
-        .border_color(rgb(if selected {
-            tone(0x3a5485, 0xc0d2fa)
-        } else {
-            edge()
-        }))
+        .border_color(rgb(if selected { selected_edge() } else { edge() }))
         .child(
             button()
                 .flex_1()
@@ -492,7 +490,7 @@ fn node(
                 .justify_center()
                 .gap_1()
                 .px_2()
-                .rounded(px(12.))
+                .rounded(px(CONTROL_RADIUS))
                 .text_color(rgb(ink()))
                 .disabled(!enabled)
                 .when(enabled, interactive)

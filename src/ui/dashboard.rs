@@ -113,7 +113,7 @@ fn heading(page: Signal<Page>, id: Page, label: &'static str) -> impl IntoElemen
         .gap_2()
         .cursor_pointer()
         .on_press(move || navigate(page, id))
-        .hover(|v| v.opacity(0.78))
+        .hover(|v| v.opacity(PRESSED_OPACITY))
         .child(icon_badge(id, accent(), 30.))
         .child(title(label))
         .child(view().flex_1())
@@ -134,7 +134,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
         .child(
             text(name)
                 .number_of_lines(1)
-                .text_size(px(19.))
+                .text_size(px(TEXT_HEADING))
                 .font_weight(FontWeight::SEMIBOLD),
         );
     if let Some(c) = current {
@@ -179,7 +179,7 @@ fn groups(page: Signal<Page>, running: bool) -> AnyElement {
                         text(if node.is_empty() { d.auto.into() } else { node })
                             .number_of_lines(1)
                             .text_color(rgb(accent()))
-                            .text_size(px(13.)),
+                            .text_size(px(TEXT_SMALL)),
                     ),
                 ),
         );
@@ -214,7 +214,7 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                     } else {
                         label
                     })
-                    .text_size(px(13.))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(rgb(color)),
                 ),
         );
@@ -222,22 +222,12 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
     card(body).into_element()
 }
 
-pub(super) fn layout(
-    page: Signal<Page>,
-    i: Inputs,
-    s: &Status,
-    columns: bool,
-    status: AnyElement,
-) -> AnyElement {
+pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
     let prefs = s.prefs.dashboard;
-    let mut top = view()
-        .gap_4()
-        .when(columns, |v| v.flex_row())
-        .child(view().when(columns, |v| v.flex_1()).child(card(status)));
+    let mut grid = view().gap_4().child(card(status));
     if prefs.traffic {
-        top = top.child(view().when(columns, |v| v.flex_1()).child(traffic(s)));
+        grid = grid.child(traffic(s));
     }
-    let mut grid = view().gap_4().child(top);
     let mut items = Vec::new();
     if prefs.subscription {
         items.push(subscription(page, s));
@@ -272,21 +262,18 @@ pub(super) fn layout(
             .into_element(),
         );
     }
-    let width = i.layout.get();
-    let count = if width >= 1150 && items.len() == 4 {
-        4
-    } else if width >= 855 && items.len() == 3 {
-        3
-    } else if width >= 570 {
-        2
-    } else {
-        1
-    };
+    let count = if i.layout.get() >= 570 { 2 } else { 1 };
     let mut iter = items.into_iter();
     while iter.len() > 0 {
         let mut row = view().flex_row().gap_4();
+        let mut placed = 0;
         for item in iter.by_ref().take(count) {
             row = row.child(view().flex_1().child(item));
+            placed += 1;
+        }
+        // An odd card keeps the column width instead of stretching across the row.
+        for _ in placed..count {
+            row = row.child(view().flex_1());
         }
         grid = grid.child(row);
     }

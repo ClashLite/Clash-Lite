@@ -203,7 +203,15 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let results = checks.result.get();
     let ready = s.http_port.is_some() && s.phase == Phase::Running;
     let p = &t().probes;
-    let mut grid = view().flex_row().flex_wrap().gap_3();
+    let width = i.layout.get();
+    let columns = if width >= 900 {
+        3
+    } else if width >= 560 {
+        2
+    } else {
+        1
+    };
+    let mut tiles = Vec::new();
     for (index, (name, host)) in SITES.iter().enumerate() {
         let (label, color) = if busy[index] {
             (p.testing.to_string(), accent())
@@ -214,38 +222,56 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 Some(Ok(m)) => (format!("HTTP {}   ·   {} ms", m.code, m.ms), latency(m.ms)),
             }
         };
-        grid = grid.child(
-            view().flex_1().min_w(px(240.)).max_w(px(420.)).child(card(
-                view()
-                    .gap_3()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(icons::mark(i, "", "", host, 32.))
-                            .child(
-                                view().flex_1().child(title(*name)).child(
-                                    text(*host)
-                                        .text_size(px(12.))
-                                        .text_color(rgb(muted()))
-                                        .number_of_lines(1),
-                                ),
-                            )
-                            .child(task_action(p.test, ready, busy[index], false, move || {
-                                checks.run(index)
-                            })),
-                    )
-                    .child(view().flex_row().child(status_badge(
-                        label,
-                        color,
-                        busy[index] || results[index].is_some(),
-                    ))),
-            )),
+        tiles.push(
+            view()
+                .flex_1()
+                .p_4()
+                .gap_3()
+                .rounded(px(SUBCARD_RADIUS))
+                .bg(rgb(surface_alt()))
+                .border_1()
+                .border_color(rgb(edge()))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(icons::mark(i, "", "", host, 32.))
+                        .child(
+                            view().flex_1().child(title(*name)).child(
+                                text(*host)
+                                    .text_size(px(TEXT_CAPTION))
+                                    .text_color(rgb(muted()))
+                                    .number_of_lines(1),
+                            ),
+                        )
+                        .child(task_action(p.test, ready, busy[index], false, move || {
+                            checks.run(index)
+                        })),
+                )
+                .child(view().flex_row().child(status_badge(
+                    label,
+                    color,
+                    busy[index] || results[index].is_some(),
+                ))),
         );
     }
-    let out = view()
-        .gap_4()
+    let mut grid = view().gap_3();
+    let mut tiles = tiles.into_iter();
+    while tiles.len() > 0 {
+        let mut row = view().flex_row().gap_3();
+        let mut placed = 0;
+        for tile in tiles.by_ref().take(columns) {
+            row = row.child(tile);
+            placed += 1;
+        }
+        for _ in placed..columns {
+            row = row.child(view().flex_1());
+        }
+        grid = grid.child(row);
+    }
+    let sites = view()
+        .gap_3()
         .child(section_header(
             p.sites,
             None,
@@ -267,6 +293,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         ))
         .when(!ready, |v| v.child(empty(page, p.not_ready)))
         .child(grid);
+    let out = view().gap_4().child(card(sites));
     let groups = session::groups().unwrap_or_default().groups;
     let choice = i.speed_group.get();
     let eligible: Vec<_> = groups
@@ -341,8 +368,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     }
     let mut diagnostics = view()
         .gap_3()
-        .child(title(p.privacy_title))
-        .child(subtle(p.scope))
+        .child(section_header(p.privacy_title, Some(p.scope.into()), None))
         .child(action(p.webrtc, true, move || {
             if !open_diagnostics() {
                 i.notify(t().probes.webrtc_failed);
@@ -384,7 +410,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         );
     }
     diagnostics = diagnostics.child(subtle(p.media_hint));
-    out.child(card(rows)).child(card(diagnostics)).child(card(
+    let local = card(
         view()
             .gap_3()
             .child(section_header(
@@ -411,7 +437,13 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 },
                 true,
             )),
-    ))
+    );
+    let pair = view()
+        .gap_4()
+        .when(width >= 900, |v| v.flex_row().items_start())
+        .child(view().flex_1().child(card(diagnostics)))
+        .child(view().flex_1().child(local));
+    out.child(card(rows)).child(pair)
 }
 fn media_status(code: u16) -> &'static str {
     let p = &t().probes;
