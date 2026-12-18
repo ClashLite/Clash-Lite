@@ -170,4 +170,4 @@ https://www.mozilla.org/MPL/2.0/ and in the `LICENSE` file of https://github.com
 
 ### GPL-3.0-or-later
 
-Applies to Concord itself and to the sing-tun-derived code. The text is in [LICENSE](LICENSE).
+Applies to Concord itself and to the sing-tun-derived code. The text is in [Concord-LICENSE.txt](Concord-LICENSE.txt).

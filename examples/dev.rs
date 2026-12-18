@@ -23,7 +23,14 @@ fn collect(path: &Path, files: &mut Snapshot) -> io::Result<()> {
 }
 fn snapshot() -> io::Result<Snapshot> {
     let mut files = Snapshot::new();
-    for path in ["src", "assets", "Cargo.toml", "Cargo.lock", "build.rs"] {
+    for path in [
+        "src",
+        "assets",
+        "icons",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+    ] {
         collect(Path::new(path), &mut files)?;
     }
     Ok(files)

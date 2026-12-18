@@ -47,10 +47,10 @@ fn main() {
     println!("cargo:rustc-env=CONCORD_VERSION={version}");
     println!("cargo:rustc-env=CONCORD_SHA256={sha}");
     #[cfg(windows)]
-    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
     #[cfg(windows)]
     winresource::WindowsResource::new()
-        .set_icon("assets/icon.ico")
+        .set_icon("icons/icon.ico")
         .compile()
         .unwrap();
 }

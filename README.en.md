@@ -1,7 +1,7 @@
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 <h1 align="center">
-  <img src="assets/icon.png" width="80" alt=""><br>
+  <img src="icons/icon.png" width="80" alt=""><br>
   Clash Lite
 </h1>
 
@@ -23,7 +23,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview.jpg" width="840" alt="Dark dashboard: rule mode running, system proxy on, sample profile Daily.yaml and simulated traffic">
+  <img src="docs/preview.jpg" width="840" alt="Dark dashboard: rule mode running, system proxy on, sample profile Daily.yaml and simulated traffic"><br>
+  <sub>Earlier interface. The NSH dashboard now supports customizable cards.</sub>
 </p>
 
 ## Why it stays light
@@ -32,7 +33,7 @@ The window and tray share a process. Concord runs separately. The interface is d
 
 | After you close the window | When you open it again | Where config lives |
 | --- | --- | --- |
-| The tray and Concord keep running, and established flows continue | Click the tray or launch the app again. The host hands the current state to a new panel | Subscriptions, preferences, and snapshots stay in the local data directory, in plaintext. Do not share that directory |
+| The tray and Concord keep running, and established flows continue | Use the tray or launch the app again to show the window | Windows protects stored remote subscription URLs with DPAPI. Profile snapshots can contain plaintext credentials. Keep the data directory private |
 
 Windows, macOS and Linux (GNOME and KDE) support system proxy controls. macOS may ask for permission and restores previous settings on stop or quit. TUN is available on Windows only.
 
@@ -67,7 +68,7 @@ Sidebar:
 | Subscriptions | A local file or an HTTP(S) URL. A profile is replaced only after it validates. Each one can refresh on its own interval |
 | Connections | Live flows with process, target, matched rule, and rate. Details are fetched only while this page is visible |
 | Rules | Send a process name direct or through a proxy group. Overrides stay with that profile across refreshes |
-| Logs / Tests | App events for this panel session, plus reachability checks for a few sites |
+| Logs / Tests | App events, website connectivity and node download tests |
 | Settings | Theme, default page, mixed port, system proxy on launch, and updates |
 
 Local profiles can be edited in the built-in editor. The file is checked before it is saved. Ports, recovery, and edge cases are in the [guide](docs/GUIDE.md).
@@ -89,8 +90,8 @@ On the same subscription, Clash Lite 0.2.0 used about **94%** less tray memory t
 
 Windows 11 x64, Core Ultra X7 358H, 32 GB RAM.
 
-- [Memory](docs/benchmarks/2026-12-16/) is the mean private working set of each full process tree before later tuning. All three clients used the same real subscription. Verge lightweight mode was off.
-- The [loopback retest](docs/benchmarks/2026-12-16/retest/) used `MATCH,DIRECT` and no TUN. Lite ran with HighQoS. The other two ran their bundled cores alone, on the default Windows scheduler.
+- [Memory](archive/benchmarks/2026-12-16/) is the mean private working set of each full process tree before later tuning. All three clients used the same real subscription. Verge lightweight mode was off.
+- The [loopback retest](archive/benchmarks/2026-12-16/retest/) used `MATCH,DIRECT` and no TUN. Lite ran with HighQoS. The other two ran their bundled cores alone, on the default Windows scheduler.
 - A separate idle run on a synthetic profile, with no system-proxy takeover, dropped the tuned process tree from 51.04 MiB with the window open to 6.14 MiB after it closed. That load is different and is not part of the percentages above.
 
 </details>

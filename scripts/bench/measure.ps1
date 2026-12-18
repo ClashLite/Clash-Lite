@@ -21,12 +21,12 @@ $rows = foreach ($process in $processes) {
     $counter = $memory | Where-Object IDProcess -eq $process.ProcessId
     if (!$counter) { throw 'Process tree changed during sampling. Retry once stable.' }
     $group = if ($process.ProcessId -eq $ClientId) { 'ClashLite' }
-        elseif ($process.Name -eq 'clashlite.exe') { 'GPUI' }
-        elseif ($process.ParentProcessId -eq $ClientId) { 'Core' }
+        elseif ($process.Name -eq 'clashlite.exe') { 'Helper' }
+        elseif ($process.Name -eq 'concord.exe') { 'Core' }
         else { 'Other' }
     [pscustomobject]@{ Group = $group; Bytes = $counter.WorkingSetPrivate }
 }
-foreach ($group in 'ClashLite','GPUI','Core','Other') {
+foreach ($group in 'ClashLite','Helper','Core','Other') {
     $members = @($rows | Where-Object Group -eq $group)
     $bytes = [long](($members | Measure-Object Bytes -Sum).Sum)
     [pscustomobject]@{ Group = $group; Count = $members.Count; Bytes = $bytes; MiB = [math]::Round($bytes / 1MB, 2) }

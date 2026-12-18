@@ -21,7 +21,7 @@ impl TrayColor {
     }
 
     fn pixels(self) -> Vec<u8> {
-        let mut pixels = image::load_from_memory(include_bytes!("../../assets/tray.png"))
+        let mut pixels = image::load_from_memory(include_bytes!("../../icons/tray.png"))
             .expect("bundled tray icon")
             .into_rgba8()
             .into_raw();

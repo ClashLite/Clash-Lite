@@ -6,3 +6,17 @@
 __pycache__/
 .claude/
 .cursor/
+
+# Local notes, IDE files and build output
+/.local/
+/PLAN.md
+/NEXT.md
+/docs/plan.md
+/.idea/
+/.vscode/
+/dist/
+/artifacts/
+/coverage/
+*.bak
+*.tmp
+*.swp

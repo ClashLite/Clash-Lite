@@ -33,4 +33,4 @@ CPU 显示值受短采样窗口和计数器精度限制。关窗后托盘、Conc
 
 ## 数据复核
 
-运行 `python docs/benchmarks/2026-12-16/retest/summary.py`。同目录 JSON 文件名前缀 0、1、2 对应三轮。ms 和 MiBps 为逐次耗时与吞吐，cpu_s 为 CPU 秒数，uss 为前后字节数，policy 为进程执行速度策略的控制与状态掩码。两份 CSV 是独立的开窗和托盘采样。
+运行 `python archive/benchmarks/2026-12-16/retest/summary.py`。同目录 JSON 文件名前缀 0、1、2 对应三轮。ms 和 MiBps 为逐次耗时与吞吐，cpu_s 为 CPU 秒数，uss 为前后字节数，policy 为进程执行速度策略的控制与状态掩码。两份 CSV 是独立的开窗和托盘采样。

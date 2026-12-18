@@ -180,16 +180,19 @@ fn release_notes_skip_download_and_install_sections() {
         panic!()
     };
     assert_eq!(pkg.notes, "- 测速：提速\n- 新图标");
-    assert_eq!(
-        changelog("1. **升级提升**：优化首页"),
-        "1. 升级提升：优化首页"
-    );
-    assert_eq!(changelog("2. **网络**　修复连接"), "2. 网络：修复连接");
-    assert_eq!(
-        changelog("支持 **Windows** 和 macOS"),
-        "支持 Windows 和 macOS"
-    );
-    assert_eq!(changelog("Fixes"), "Fixes");
+}
+
+#[test]
+fn release_notes_normalize_headings_without_changing_inline_emphasis() {
+    for (input, expected) in [
+        ("1. **界面**：调整布局", "1. 界面：调整布局"),
+        ("2. **网络**　修复连接", "2. 网络：修复连接"),
+        ("- **下载:** `ZIP`", "- 下载：ZIP"),
+        ("支持 **Windows** 和 macOS", "支持 Windows 和 macOS"),
+        ("Fixes", "Fixes"),
+    ] {
+        assert_eq!(changelog(input), expected, "{input}");
+    }
     assert!(!changelog("").is_empty());
 }
 

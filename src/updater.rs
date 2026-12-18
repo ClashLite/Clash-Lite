@@ -108,6 +108,26 @@ fn filename(version: &str, installer: bool) -> Result<String> {
     ))
 }
 
+// Older releases separated the bold heading from the description with spaces.
+fn note_text(line: &str) -> String {
+    let line = line.replace('`', "");
+    if let Some((prefix, rest)) = line.split_once("**")
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_digit() || ".、-• ".contains(c))
+        && let Some((title, detail)) = rest.split_once("**")
+        && (detail.starts_with(char::is_whitespace) || detail.starts_with([':', '：']))
+    {
+        let title = title.trim_end_matches([':', '：']);
+        let detail =
+            detail.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：'));
+        if !detail.is_empty() {
+            return format!("{prefix}{title}：{detail}").replace("**", "");
+        }
+    }
+    line.replace("**", "")
+}
+
 // Show just the changelog from our release template, never render remote HTML.
 fn changelog(body: &str) -> String {
     let heading = |line: &str| {
@@ -127,27 +147,7 @@ fn changelog(body: &str) -> String {
             continue;
         }
         let line = line.trim_start_matches('#').trim();
-        // Older release notes separated a bold heading and its description with spaces.
-        let formatted;
-        let line = if let Some((prefix, rest)) = line.split_once("**")
-            && prefix
-                .chars()
-                .all(|c| c.is_ascii_digit() || ".、-• ".contains(c))
-            && let Some((title, detail)) = rest.split_once("**")
-            && !detail.trim().is_empty()
-            && (detail.starts_with(char::is_whitespace) || detail.starts_with([':', '：']))
-        {
-            let title = title.trim_end_matches([':', '：']);
-            let detail = detail
-                .trim_start()
-                .trim_start_matches([':', '：'])
-                .trim_start();
-            formatted = format!("{prefix}{title}：{detail}");
-            &formatted
-        } else {
-            line
-        };
-        let text = line.replace("**", "").replace('`', "");
+        let text = note_text(line);
         if !notes.is_empty() {
             notes.push('\n');
         }
