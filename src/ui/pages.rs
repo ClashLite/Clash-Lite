@@ -105,6 +105,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         "系统设置 订阅链接 密钥环 断网保护 加密 dns doh dot 开机自启 登录 系统代理 tun 模式 虚拟网卡 启动时开启系统代理",
     );
     let net = show("本地代理 端口设置 端口占用时顺延 跟随配置 监听");
+    let dns = show("dns 自定义 dns 主 dns 备用 dns 域名策略 fake-ip 清除 dns 缓存");
     let basic = show("基础设置 界面 主题模式 浅色 深色 跟随系统 启动页面");
     let paths = show("目录 数据目录 订阅目录 程序目录");
     let updates = show("版本与更新 自动检查更新 内核 concord clash lite 下载");
@@ -186,7 +187,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         .child(setting_switch(
             "加密 DNS",
             s.prefs.secure_dns,
-            !s.library.busy,
+            !s.library.busy && !s.dns.custom,
             || {
                 session::send(Message::Set(Change::SecureDns(
                     !session::status().prefs.secure_dns,
@@ -343,7 +344,8 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     let column = || view().gap_4().when(wide, |v| v.flex_1());
     let left = column()
         .when(sys, |v| v.child(card(system)))
-        .when(net, |v| v.child(network));
+        .when(net, |v| v.child(network))
+        .when(dns, |v| v.child(card(dns_card(i, &s))));
     let right = column()
         .when(basic, |v| v.child(appearance))
         .when(paths, |v| v.child(card(folders)))
@@ -351,11 +353,141 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     view()
         .gap_4()
         .when(wide, |v| v.flex_row().items_start())
-        .when(sys || net, |v| v.child(left))
+        .when(sys || net || dns, |v| v.child(left))
         .when(basic || paths || updates, |v| v.child(right))
-        .when(!(sys || net || basic || paths || updates), |v| {
+        .when(!(sys || net || dns || basic || paths || updates), |v| {
             v.child(card(subtle("没有匹配的设置")))
         })
+}
+impl Inputs {
+    pub(super) fn reset_dns(self, dns: &crate::dns::Settings) {
+        self.dns_main
+            .set(crate::dns::format_servers(&dns.nameserver));
+        self.dns_fallback
+            .set(crate::dns::format_servers(&dns.fallback));
+        self.dns_policy.set(crate::dns::format_policy(&dns.policy));
+        self.dns_error.set(String::new());
+    }
+    fn edited_dns(self, base: &crate::dns::Settings) -> Result<crate::dns::Settings, &'static str> {
+        let next = crate::dns::Settings {
+            custom: base.custom,
+            nameserver: crate::dns::parse_servers(&self.dns_main.get_untracked())?,
+            fallback: crate::dns::parse_servers(&self.dns_fallback.get_untracked())?,
+            policy: crate::dns::parse_policy(&self.dns_policy.get_untracked())?,
+            fake_ip: base.fake_ip,
+        };
+        next.validate()?;
+        Ok(next)
+    }
+}
+fn labeled_field(
+    label: &'static str,
+    value: Signal<String>,
+    hint: &'static str,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text(label).w(px(72.)))
+        .child(field(value, hint))
+}
+fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
+    let saved = s.dns.clone();
+    let running = s.phase == "running";
+    let ready = !s.library.busy;
+    let mut body = view().gap_3().child(title("DNS")).child(setting_switch(
+        "自定义 DNS",
+        saved.custom,
+        ready,
+        {
+            let saved = saved.clone();
+            move || {
+                if saved.custom {
+                    session::send(Message::Dns(crate::dns::Settings {
+                        custom: false,
+                        ..saved.clone()
+                    }));
+                    return;
+                }
+                match i.edited_dns(&crate::dns::Settings {
+                    custom: true,
+                    ..saved.clone()
+                }) {
+                    Ok(next) => {
+                        i.dns_error.set(String::new());
+                        session::send(Message::Dns(next));
+                    }
+                    Err(e) => i.dns_error.set(e.into()),
+                }
+            }
+        },
+    ));
+    body = body
+        .child(subtle(if saved.custom {
+            "替换订阅和「加密 DNS」的解析服务器，保留订阅中未覆盖的域名策略。修改会重启服务。"
+        } else {
+            "先填写主 DNS 再开启。未开启时使用订阅设置或「加密 DNS」。"
+        }))
+        .child(labeled_field(
+            "主 DNS",
+            i.dns_main,
+            "223.5.5.5, https://dns.example/dns-query",
+        ))
+        .child(labeled_field("备用 DNS", i.dns_fallback, "可留空"))
+        .child(labeled_field(
+            "域名策略",
+            i.dns_policy,
+            "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
+        ));
+    if cfg!(windows) {
+        let fake = saved.fake_ip;
+        let base = saved.clone();
+        body = body
+            .child(setting_switch(
+                "Fake-IP",
+                fake,
+                ready && saved.custom,
+                move || {
+                    session::send(Message::Dns(crate::dns::Settings {
+                        fake_ip: !fake,
+                        ..base.clone()
+                    }))
+                },
+            ))
+            .child(subtle(
+                "仅在 TUN 模式下生效。关闭 TUN 后部分应用可能需要重新连接。",
+            ));
+    }
+    let edited = i.dns_main.get() != crate::dns::format_servers(&saved.nameserver)
+        || i.dns_fallback.get() != crate::dns::format_servers(&saved.fallback)
+        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy);
+    let error = i.dns_error.get();
+    body.when(!error.is_empty(), |v| v.child(warning(error)))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .justify_end()
+                .when(edited, |v| {
+                    let original = saved.clone();
+                    let base = saved.clone();
+                    v.child(action("取消", true, move || i.reset_dns(&original)))
+                        .child(primary_action("保存 DNS", ready, move || {
+                            match i.edited_dns(&base) {
+                                Ok(next) => {
+                                    i.dns_error.set(String::new());
+                                    session::send(Message::Dns(next));
+                                }
+                                Err(e) => i.dns_error.set(e.into()),
+                            }
+                        }))
+                })
+                .child(action("清除 DNS 缓存", running, || {
+                    session::send(Message::FlushDns)
+                })),
+        )
+        .when_some(s.notice.clone(), |v, n| v.child(subtle(n)))
 }
 fn update_controls(dialog: bool) -> impl IntoElement {
     use crate::updater::{Action as Update, State};

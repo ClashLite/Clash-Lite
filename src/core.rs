@@ -29,6 +29,8 @@ pub struct Files {
     pub profiles: crate::subscriptions::Catalog,
     #[serde(default)]
     pub prefs: Preferences,
+    #[serde(default)]
+    pub dns: crate::dns::Settings,
 }
 
 fn check(path: &Path, ext: &[&str]) -> Result<()> {
@@ -251,9 +253,14 @@ fn prepare(
     api: u16,
     secret: &str,
     prefs: Preferences,
+    dns: &crate::dns::Settings,
 ) -> Result<(Value, Vec<Reservation>)> {
     let mut v = sanitized(raw, api, secret)?;
-    if prefs.secure_dns {
+    if dns.custom {
+        dns.validate()?;
+        dns.apply(&mut v);
+        v["tun"]["enable"] = false.into();
+    } else if prefs.secure_dns {
         v["dns"]["enable"] = true.into();
         v["dns"]["nameserver"] = Value::Sequence(vec![
             "https://1.1.1.1/dns-query".into(),
@@ -443,7 +450,7 @@ impl Core {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| "无法生成控制密钥。")?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs)?;
+        let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
         if let Some(mode) = mode {
             v["mode"] = mode.into();
         }
@@ -601,7 +608,7 @@ mod tests {
             secure_dns: true,
             ..Default::default()
         };
-        let (v, _) = prepare("mode: direct", 1, "test", prefs).unwrap();
+        let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
         assert_eq!(v["dns"]["nameserver"][1], "tls://1.0.0.1:853");
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
@@ -708,6 +715,65 @@ dns:
         resolver.join().unwrap();
         let hits: Vec<_> = rx.try_iter().collect();
         assert!(hits.contains(&true) && hits.contains(&false));
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord; synthetic loopback DNS"]
+    fn live_custom_dns_and_flush() {
+        use std::net::UdpSocket;
+        let dns = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("dns.yaml"),
+            ..Default::default()
+        };
+        files.dns = crate::dns::Settings {
+            custom: true,
+            nameserver: vec![dns.local_addr().unwrap().to_string()],
+            ..Default::default()
+        };
+        fs::write(
+            &files.yaml,
+            format!(
+                "mixed-port: {}\nrules: ['MATCH,DIRECT']\n",
+                free().unwrap().local_addr().unwrap().port()
+            ),
+        )
+        .unwrap();
+        let core = Core::start(&files, dir.path()).unwrap();
+        dns.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let resolver = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut hits = 0;
+            while let Ok((n, addr)) = dns.recv_from(&mut buf) {
+                let Some(end) = buf[12..n].iter().position(|b| *b == 0).map(|i| i + 17) else {
+                    continue;
+                };
+                let a = buf[end - 3] == 1;
+                let mut packet = buf[..end].to_vec();
+                packet[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, u8::from(a), 0, 0, 0, 0]);
+                if a {
+                    hits += 1;
+                    packet.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 77]);
+                }
+                dns.send_to(&packet, addr).unwrap();
+            }
+            hits
+        });
+        let query = || {
+            core.controller
+                .call("GET", "/dns/query?name=custom.probe.test&type=A", None)
+                .unwrap()
+        };
+        assert_eq!(query()["Answer"][0]["data"], "192.0.2.77");
+        // A cached answer is served without asking the resolver again.
+        query();
+        core.controller
+            .call("POST", "/cache/dns/flush", None)
+            .unwrap();
+        assert_eq!(query()["Answer"][0]["data"], "192.0.2.77");
+        assert_eq!(resolver.join().unwrap(), 2);
     }
 
     #[test]
@@ -946,7 +1012,7 @@ rules:
     }
     #[test]
     fn restricts_inbound_and_controller() {
-        let (v,p)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default()).unwrap();
+        let (v,p)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default(),&Default::default()).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(v["mode"], "direct");
         assert_eq!(v["secret"], "new");
@@ -967,7 +1033,10 @@ rules:
             "port: 65536",
             "proxy-providers: {a: {}}",
         ] {
-            assert!(prepare(s, 1, "", Preferences::default()).is_err(), "{s}")
+            assert!(
+                prepare(s, 1, "", Preferences::default(), &Default::default()).is_err(),
+                "{s}"
+            )
         }
     }
     #[test]
@@ -975,7 +1044,8 @@ rules:
         let busy = free().unwrap();
         let first = busy.local_addr().unwrap().port();
         let raw = format!("mixed-port: {first}\nport: {first}");
-        let (v, guards) = prepare(&raw, 1, "", Preferences::default()).unwrap();
+        let (v, guards) =
+            prepare(&raw, 1, "", Preferences::default(), &Default::default()).unwrap();
         assert!(guards[0].number > first);
         // HTTP only requires TCP. A lower port with busy UDP may still be usable.
         assert!(guards[1].number > first);
@@ -1000,7 +1070,7 @@ rules:
             fallback: false,
             ..Default::default()
         };
-        assert!(prepare("mixed-port: 1080", 7890, "", prefs).is_err());
+        assert!(prepare("mixed-port: 1080", 7890, "", prefs, &Default::default()).is_err());
         let (v, ..) = prepare(
             "mixed-port: 1080",
             7890,
@@ -1009,6 +1079,7 @@ rules:
                 fallback: true,
                 ..prefs
             },
+            &Default::default(),
         )
         .unwrap();
         assert!(v["mixed-port"].as_u64().unwrap() > 7890);

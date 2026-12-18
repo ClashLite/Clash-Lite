@@ -163,6 +163,11 @@ pub(crate) fn note_status(status: Status) {
     {
         state.log("WARN", e.clone());
     }
+    if status.notice != state.status.notice
+        && let Some(n) = &status.notice
+    {
+        state.log("INFO", n.clone());
+    }
     if status.save_failed && !state.status.save_failed {
         state.log("ERROR", "保存失败".into());
     }

@@ -3,6 +3,7 @@ mod bandwidth;
 mod commands;
 mod connections;
 mod core;
+mod dns;
 mod logs;
 mod network;
 mod platform;

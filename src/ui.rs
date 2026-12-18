@@ -41,6 +41,10 @@ struct Inputs {
     logs: Filter,
     log_core: Signal<bool>,
     node_sort: Signal<usize>,
+    dns_main: Signal<String>,
+    dns_fallback: Signal<String>,
+    dns_policy: Signal<String>,
+    dns_error: Signal<String>,
     flips: Signal<std::collections::HashSet<String>>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
@@ -139,6 +143,7 @@ pub fn App() -> impl IntoElement {
         let mut started = false;
         let mut previous: Option<(crate::preferences::Preferences, bool, bool)> = None;
         let mut last_check = (String::new(), None);
+        let mut last_dns = crate::dns::Settings::default();
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -184,6 +189,10 @@ pub fn App() -> impl IntoElement {
                         .unwrap_or_default(),
                 );
                 set_color_scheme(appearance(status.prefs.dark));
+            }
+            if started && status.dns != last_dns {
+                inputs.reset_dns(&status.dns);
+                last_dns = status.dns.clone();
             }
             if let Some((prefs, failed, busy)) = previous {
                 if status.save_failed && !failed {
@@ -316,6 +325,10 @@ impl Inputs {
             logs: Filter::new(),
             log_core: signal(false),
             node_sort: signal(0),
+            dns_main: signal(String::new()),
+            dns_fallback: signal(String::new()),
+            dns_policy: signal(String::new()),
+            dns_error: signal(String::new()),
             flips: signal(Default::default()),
             more: signal(Default::default()),
             columns: signal(4),

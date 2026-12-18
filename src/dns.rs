@@ -1,0 +1,261 @@
+//! User DNS settings layered over the profile's DNS section.
+use serde::{Deserialize, Serialize};
+use serde_yaml::Value;
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+const MAX_SERVERS: usize = 8;
+const MAX_POLICIES: usize = 64;
+const FAKE_IP_FILTER: [&str; 6] = [
+    "*.lan",
+    "+.local",
+    "+.home.arpa",
+    "+.msftconnecttest.com",
+    "+.msftncsi.com",
+    "time.*.com",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub custom: bool,
+    pub nameserver: Vec<String>,
+    pub fallback: Vec<String>,
+    pub policy: Vec<(String, Vec<String>)>,
+    pub fake_ip: bool,
+}
+
+fn valid_server(s: &str) -> bool {
+    if s == "system" {
+        return true;
+    }
+    if s.len() > 256 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if let Some((scheme, rest)) = s.split_once("://") {
+        return matches!(scheme, "udp" | "tcp" | "tls" | "https" | "quic")
+            && url::Url::parse(s).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+            && !rest.contains('@');
+    }
+    // A bare address, optionally with a port.
+    s.parse::<std::net::IpAddr>().is_ok() || s.parse::<std::net::SocketAddr>().is_ok()
+}
+
+fn needs_bootstrap(s: &str) -> bool {
+    url::Url::parse(s).is_ok_and(|u| {
+        u.host_str().is_some_and(|h| {
+            h.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_err()
+        })
+    })
+}
+
+fn valid_pattern(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*' | '+' | ':'))
+}
+
+/// Splits on commas, semicolons and whitespace.
+pub fn parse_servers(text: &str) -> Result<Vec<String>> {
+    let servers: Vec<String> = text
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if servers.len() > MAX_SERVERS {
+        return Err("每组最多填写 8 个 DNS 服务器。");
+    }
+    if !servers.iter().all(|s| valid_server(s)) {
+        return Err(
+            "DNS 服务器格式无效。可填写 IP、IP:端口、system，或 udp/tcp/tls/https/quic:// 地址。",
+        );
+    }
+    Ok(servers)
+}
+
+/// Entries look like `+.corp.example=192.0.2.1,192.0.2.2` and are separated by `;` or new lines.
+pub fn parse_policy(text: &str) -> Result<Vec<(String, Vec<String>)>> {
+    let mut out = Vec::new();
+    for entry in text
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        let (pattern, servers) = entry
+            .split_once('=')
+            .ok_or("域名策略格式应为「域名=服务器」，多条用分号分隔。")?;
+        let pattern = pattern.trim();
+        if !valid_pattern(pattern) {
+            return Err("域名策略中的域名格式无效。");
+        }
+        let servers = parse_servers(servers)?;
+        if servers.is_empty() {
+            return Err("域名策略需要至少一个 DNS 服务器。");
+        }
+        out.push((pattern.to_owned(), servers));
+    }
+    if out.len() > MAX_POLICIES {
+        return Err("域名策略最多 64 条。");
+    }
+    Ok(out)
+}
+
+pub fn format_servers(servers: &[String]) -> String {
+    servers.join(", ")
+}
+
+pub fn format_policy(policy: &[(String, Vec<String>)]) -> String {
+    policy
+        .iter()
+        .map(|(pattern, servers)| format!("{pattern}={}", servers.join(",")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+impl Settings {
+    pub fn validate(&self) -> Result<()> {
+        if !self.custom {
+            return Ok(());
+        }
+        if self.nameserver.is_empty() {
+            return Err("请至少填写一个主 DNS 服务器。");
+        }
+        for list in [&self.nameserver, &self.fallback] {
+            if list.len() > MAX_SERVERS || !list.iter().all(|s| valid_server(s)) {
+                return Err("DNS 服务器格式无效。");
+            }
+        }
+        if self.policy.len() > MAX_POLICIES
+            || !self.policy.iter().all(|(pattern, servers)| {
+                valid_pattern(pattern)
+                    && !servers.is_empty()
+                    && servers.len() <= MAX_SERVERS
+                    && servers.iter().all(|s| valid_server(s))
+            })
+        {
+            return Err("域名策略格式无效。");
+        }
+        Ok(())
+    }
+
+    /// Replaces the resolvers while keeping the profile's split-DNS entries
+    /// that the user did not override. No DNS listener is published.
+    pub fn apply(&self, v: &mut Value) {
+        if !self.custom {
+            return;
+        }
+        let mut policy = v
+            .get("dns")
+            .and_then(|d| d.get("nameserver-policy"))
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        for (pattern, servers) in &self.policy {
+            policy.insert(
+                pattern.as_str().into(),
+                Value::Sequence(servers.iter().map(|s| s.as_str().into()).collect()),
+            );
+        }
+        let list =
+            |items: &[String]| Value::Sequence(items.iter().map(|s| s.as_str().into()).collect());
+        let mut dns = Value::Mapping(Default::default());
+        dns["enable"] = true.into();
+        dns["nameserver"] = list(&self.nameserver);
+        if !self.fallback.is_empty() {
+            dns["fallback"] = list(&self.fallback);
+        }
+        let all = || {
+            self.nameserver
+                .iter()
+                .chain(&self.fallback)
+                .chain(self.policy.iter().flat_map(|(_, s)| s))
+        };
+        if all().any(|s| needs_bootstrap(s)) {
+            dns["default-nameserver"] = list(&["system".to_owned()]);
+        }
+        if !policy.is_empty() {
+            dns["nameserver-policy"] = Value::Mapping(policy);
+        }
+        if self.fake_ip {
+            dns["enhanced-mode"] = "fake-ip".into();
+            dns["fake-ip-range"] = "198.18.0.1/16".into();
+            dns["fake-ip-filter"] = Value::Sequence(FAKE_IP_FILTER.map(Into::into).into());
+        }
+        v["dns"] = dns;
+        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_and_policy_round_trip() {
+        let servers =
+            parse_servers("223.5.5.5, https://dns.example/dns-query\ntls://1.1.1.1:853 system")
+                .unwrap();
+        assert_eq!(servers.len(), 4);
+        assert_eq!(parse_servers(&format_servers(&servers)).unwrap(), servers);
+        for bad in [
+            "8.8.8",
+            "ftp://x",
+            "https://user@dns.example/q",
+            "https://",
+            "1.1.1.1 ; rm -rf",
+        ] {
+            assert!(parse_servers(bad).is_err(), "{bad}");
+        }
+        assert!(parse_servers(&"1.1.1.1 ".repeat(9)).is_err());
+        let policy =
+            parse_policy("+.corp.test=192.0.2.1,192.0.2.2; geosite:cn = 223.5.5.5").unwrap();
+        assert_eq!(policy[1], ("geosite:cn".into(), vec!["223.5.5.5".into()]));
+        assert_eq!(parse_policy(&format_policy(&policy)).unwrap(), policy);
+        assert!(parse_policy("corp.test").is_err());
+        assert!(parse_policy("corp test=1.1.1.1").is_err());
+        assert!(parse_policy("corp.test=").is_err());
+        assert!(!needs_bootstrap("tls://1.1.1.1:853"));
+        assert!(!needs_bootstrap("https://[2606:4700::1111]/dns-query"));
+        assert!(needs_bootstrap("quic://dns.example:853"));
+        assert!(!needs_bootstrap("223.5.5.5"));
+    }
+
+    #[test]
+    fn custom_dns_keeps_profile_policy_and_never_listens() {
+        let mut v: Value = serde_yaml::from_str(
+            "dns: {enable: true, nameserver: [system], nameserver-policy: {'+.corp.test': [192.0.2.1], '+.keep.test': [192.0.2.9]}}",
+        )
+        .unwrap();
+        let s = Settings {
+            custom: true,
+            nameserver: vec!["https://dns.example/dns-query".into()],
+            fallback: vec!["1.0.0.1".into()],
+            policy: vec![("+.corp.test".into(), vec!["192.0.2.5".into()])],
+            fake_ip: true,
+        };
+        s.validate().unwrap();
+        s.apply(&mut v);
+        let dns = &v["dns"];
+        assert_eq!(dns["nameserver"][0], "https://dns.example/dns-query");
+        assert_eq!(dns["fallback"][0], "1.0.0.1");
+        assert_eq!(dns["default-nameserver"][0], "system");
+        assert_eq!(dns["nameserver-policy"]["+.corp.test"][0], "192.0.2.5");
+        assert_eq!(dns["nameserver-policy"]["+.keep.test"][0], "192.0.2.9");
+        assert_eq!(dns["enhanced-mode"], "fake-ip");
+        assert!(dns.get("listen").is_none());
+        let mut untouched: Value = serde_yaml::from_str("mode: rule").unwrap();
+        Settings::default().apply(&mut untouched);
+        assert!(untouched.get("dns").is_none());
+        assert!(
+            Settings {
+                custom: true,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+}

@@ -48,6 +48,10 @@ pub struct Status {
     pub network_error: Option<String>,
     #[serde(default)]
     pub library: Box<Library>,
+    #[serde(default)]
+    pub dns: crate::dns::Settings,
+    #[serde(default)]
+    pub notice: Option<String>,
     pub prefs: Preferences,
     pub save_failed: bool,
     pub available: bool,
@@ -88,6 +92,7 @@ impl Status {
         let cards = files.profiles.cards();
         Self {
             prefs: files.prefs,
+            dns: files.dns.clone(),
             available: files.exe.is_file(),
             version: env!("CONCORD_VERSION").into(),
             error: (!files.exe.is_file()).then(|| "内置内核缺失，请重新解压完整软件包。".into()),
@@ -131,6 +136,8 @@ pub enum Message {
     Run(Action),
     Pick(PathBuf),
     Set(Change),
+    Dns(crate::dns::Settings),
+    FlushDns,
     Quit,
 }
 pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
@@ -502,6 +509,23 @@ pub(crate) fn serve(
                     }
                     continue;
                 }
+                Message::FlushDns => {
+                    let Some(c) = &core else {
+                        continue;
+                    };
+                    let flushed = c.controller.call("POST", "/cache/dns/flush", None).is_ok()
+                        && (!files.dns.fake_ip
+                            || c.controller
+                                .call("POST", "/cache/fakeip/flush", None)
+                                .is_ok());
+                    view.notice = Some(if flushed {
+                        "已清除内核 DNS 缓存。".into()
+                    } else {
+                        "清除 DNS 缓存失败，请稍后重试。".into()
+                    });
+                    publish(&view, pending.is_some(), &updater);
+                    continue;
+                }
                 Message::CloseConnections(id) => {
                     if let Some(c) = &core
                         && let Err(e) = crate::connections::close(&c.controller, id.as_deref())
@@ -628,7 +652,10 @@ pub(crate) fn serve(
                     });
                 }
                 Message::Prepared(Err(e)) => view.library.result = Some(Err(e.into())),
-                Message::Prepared(Ok(_)) | Message::Set(_) => {
+                Message::Dns(ref settings) if settings.validate().is_err() => {
+                    view.error = settings.validate().err().map(String::from);
+                }
+                Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
                     match msg {
@@ -652,6 +679,7 @@ pub(crate) fn serve(
                             continue;
                         }
                         Message::Set(change) => next.prefs.apply(change),
+                        Message::Dns(settings) => next.dns = settings,
                         _ => unreachable!(),
                     }
                     let old = files.profiles.clone();
@@ -664,7 +692,8 @@ pub(crate) fn serve(
                     } else if subscription {
                         "订阅变更"
                     } else {
-                        if files.prefs.secure_dns != next.prefs.secure_dns {
+                        if files.prefs.secure_dns != next.prefs.secure_dns || files.dns != next.dns
+                        {
                             "DNS 修改"
                         } else {
                             "端口修改"
@@ -673,6 +702,7 @@ pub(crate) fn serve(
                     if core.is_some()
                         && (files.prefs.mixed_port != next.prefs.mixed_port
                             || files.prefs.secure_dns != next.prefs.secure_dns
+                            || files.dns != next.dns
                             || files.yaml != next.yaml
                             || routing)
                     {
@@ -747,6 +777,7 @@ pub(crate) fn serve(
                         saved = true;
                         files = next;
                         view.prefs = files.prefs;
+                        view.dns = files.dns.clone();
                         view.save_failed = false;
                         if subscription {
                             let status = Status::idle(&files);
