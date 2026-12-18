@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
@@ -174,6 +175,11 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("Version: 0.5.0~alpha.1\n", control)
         spec = installer.render_rpm_spec("0.5.0-alpha.1", "x86_64", Path("."))
         self.assertIn("Version:        0.5.0~alpha.1\n", spec)
+        iss = (package.ROOT / "scripts/windows.iss").read_text(encoding="utf-8")
+        numeric = re.findall(r"^VersionInfo(?!ProductText)\w*Version=(.*)$", iss, re.M)
+        self.assertTrue(numeric)
+        self.assertEqual(set(numeric), {"{#FileVersion}"})
+        self.assertIn("VersionInfoProductTextVersion={#AppVersion}", iss)
 
     def test_linux_tarball_build_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
