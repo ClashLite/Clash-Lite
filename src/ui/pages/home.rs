@@ -125,7 +125,14 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             .min_w(px(80.)),
         );
     // Mode and takeover switches share one row so the service controls read as a single strip.
-    let mut controls = view().flex_row().flex_wrap().items_center().gap_3().child(
+    // The switches wrap together, so a narrow window never strands one beside the mode bar.
+    let mut switches = view()
+        .flex_row()
+        .flex_wrap()
+        .gap_3()
+        .flex_1()
+        .min_w(px(400.));
+    let controls = view().flex_row().flex_wrap().items_center().gap_3().child(
         view()
             .flex_row()
             .items_center()
@@ -155,7 +162,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             } else {
                 t().common.off
             };
-        controls = controls.child(switch_with_detail(
+        switches = switches.child(switch_with_detail(
             label,
             detail,
             active,
@@ -188,7 +195,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             },
         )
         .child(divider())
-        .child(controls)
+        .child(controls.child(switches))
         .when(
             s.system_proxy.is_some() || (cfg!(target_os = "macos") && s.network.system()),
             |v| {
