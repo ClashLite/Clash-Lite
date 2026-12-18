@@ -136,13 +136,13 @@ impl Backend for Option<&Core> {
             linux::read()
         };
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        Err("系统代理暂不支持当前平台。")
+        Err(crate::i18n::t().network.unsupported)
     }
     fn replace(&self, _old: &Settings, value: &Settings) -> Result<()> {
         #[cfg(windows)]
         {
             if windows::read()? != *_old {
-                return Err(CHANGED);
+                return Err(externally_changed());
             }
             windows::write(value)
         }
@@ -157,11 +157,13 @@ impl Backend for Option<&Core> {
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = value;
-            Err("系统代理暂不支持当前平台。")
+            Err(crate::i18n::t().network.unsupported)
         }
     }
     fn tun(&self, enable: bool) -> Result<()> {
-        self.ok_or("代理服务未运行。")?.controller.set_tun(enable)
+        self.ok_or(crate::i18n::t().network.not_running)?
+            .controller
+            .set_tun(enable)
     }
     fn elevated(&self) -> bool {
         #[cfg(windows)]
@@ -179,9 +181,15 @@ pub fn supported() -> bool {
     #[cfg(not(target_os = "linux"))]
     cfg!(any(windows, target_os = "macos"))
 }
-const IO: &str = "无法读写系统代理备份，请检查数据目录。";
-const CHANGED: &str = "系统代理已被其他程序修改，已保留外部设置。";
-const RETRY: &str = "系统代理恢复失败，请重试或检查系统代理设置。";
+fn io() -> &'static str {
+    crate::i18n::t().network.backup_io
+}
+fn externally_changed() -> &'static str {
+    crate::i18n::t().network.changed
+}
+fn retry() -> &'static str {
+    crate::i18n::t().network.retry
+}
 pub struct Session<'a> {
     pub mode: Mode,
     dir: &'a Path,
@@ -218,15 +226,15 @@ impl<'a> Session<'a> {
         if current.flags & 2 != 0 && current.server == Settings::local(port).server {
             return Ok(false);
         }
-        let backup: Backup =
-            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
+            .map_err(|_| io())?;
         if backup.port != port {
-            return Err(IO);
+            return Err(io());
         }
         if b.read()? != current {
             return Ok(false);
         }
-        std::fs::remove_file(self.path()).map_err(|_| IO)?;
+        std::fs::remove_file(self.path()).map_err(|_| io())?;
         self.mode = self.mode.with_system(false);
         self.released = None;
         #[cfg(not(test))]
@@ -260,7 +268,7 @@ impl<'a> Session<'a> {
         for _ in 0..2 {
             match self.recover_orphan(&None) {
                 Ok(()) => return Ok(()),
-                Err(CHANGED) => return Err(CHANGED),
+                Err(e) if e == externally_changed() => return Err(e),
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(150)),
             }
         }
@@ -276,15 +284,15 @@ impl<'a> Session<'a> {
         let data = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(IO),
+            Err(_) => return Err(io()),
         };
-        let backup: Backup = serde_json::from_slice(&data).map_err(|_| IO)?;
+        let backup: Backup = serde_json::from_slice(&data).map_err(|_| io())?;
         if backup.port == 0
             || backup.before.flags & !15 != 0
             || backup.before.server.contains(&0)
             || backup.before.bypass.contains(&0)
         {
-            return Err(IO);
+            return Err(io());
         }
         // Keep the endpoint reserved through the final WinINet read and write.
         // Even an identical proxy tuple may now belong to a different client.
@@ -303,7 +311,7 @@ impl<'a> Session<'a> {
                 {
                     None
                 }
-                Err(_) => return Err("无法确认原代理端口状态，已保留当前设置。"),
+                Err(_) => return Err(crate::i18n::t().network.port_unknown),
             }
         } else {
             None
@@ -312,19 +320,19 @@ impl<'a> Session<'a> {
         match fs::read(&path) {
             Ok(current) if current == data => (),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            _ => return Err(IO),
+            _ => return Err(io()),
         }
         if reservation.is_none() {
             // Retire the stale snapshot so a later restart cannot revert a new owner.
-            return fs::remove_file(path).map_err(|_| IO);
+            return fs::remove_file(path).map_err(|_| io());
         }
         let result = self.restore_snapshot(b, backup);
         self.released = None;
         result
     }
     fn restore(&mut self, b: &impl Backend) -> Result<()> {
-        let backup: Backup =
-            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
+            .map_err(|_| io())?;
         self.restore_snapshot(b, backup)
     }
     fn restore_snapshot(&mut self, b: &impl Backend, backup: Backup) -> Result<()> {
@@ -338,9 +346,9 @@ impl<'a> Session<'a> {
                     let mut target = current.clone();
                     target.flags = if macos::occupied(&rows) { 3 } else { 1 };
                     target.services = Some(rows);
-                    b.replace(&current, &target).map_err(|_| RETRY)?;
+                    b.replace(&current, &target).map_err(|_| retry())?;
                     if b.read()?.services != target.services {
-                        return Err(RETRY);
+                        return Err(retry());
                     }
                 }
                 changed
@@ -352,25 +360,25 @@ impl<'a> Session<'a> {
         self.blocked = None;
         self.released = Some(backup.before);
         self.mode = self.mode.with_system(false);
-        std::fs::remove_file(path).map_err(|_| IO)?;
+        std::fs::remove_file(path).map_err(|_| io())?;
         #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         drop(self.guard.take());
         if changed {
-            return Err(CHANGED);
+            return Err(externally_changed());
         }
         Ok(())
     }
     fn restore_single(b: &impl Backend, current: &Settings, backup: &Backup) -> Result<bool> {
         #[cfg(target_os = "linux")]
         if backup.before.kde.is_some() != current.kde.is_some() {
-            return Err(RETRY);
+            return Err(retry());
         }
         let ours = current.matches_local(backup.port);
         let changed = !ours && current != &backup.before;
         if ours {
-            b.replace(current, &backup.before).map_err(|_| RETRY)?;
+            b.replace(current, &backup.before).map_err(|_| retry())?;
             if b.read()? != backup.before {
-                return Err(RETRY);
+                return Err(retry());
             }
         }
         Ok(changed)
@@ -379,12 +387,12 @@ impl<'a> Session<'a> {
         let before = b.read()?;
         #[cfg(target_os = "linux")]
         if (before.gnome.is_some() || before.kde.is_some()) && before.flags != 1 {
-            return Err("已有系统代理或 PAC，已保留原设置。");
+            return Err(crate::i18n::t().network.existing);
         }
         if let Some(expected) = self.released.take()
             && before != expected
         {
-            return Err(CHANGED);
+            return Err(externally_changed());
         }
         let ours = Settings::local(port);
         #[cfg(target_os = "macos")]
@@ -398,24 +406,24 @@ impl<'a> Session<'a> {
             ours
         };
         if before.flags & 2 != 0 && before.server == ours.server {
-            return Err("该代理地址已被设置，请先检查系统代理。");
+            return Err(crate::i18n::t().network.address_taken);
         }
         let backup = Backup { before, port };
-        let mut file = tempfile::NamedTempFile::new_in(self.dir).map_err(|_| IO)?;
-        serde_json::to_writer(&mut file, &backup).map_err(|_| IO)?;
-        file.as_file().sync_all().map_err(|_| IO)?;
-        file.persist_noclobber(self.path()).map_err(|_| IO)?;
+        let mut file = tempfile::NamedTempFile::new_in(self.dir).map_err(|_| io())?;
+        serde_json::to_writer(&mut file, &backup).map_err(|_| io())?;
+        file.as_file().sync_all().map_err(|_| io())?;
+        file.persist_noclobber(self.path()).map_err(|_| io())?;
         #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         let guard = match Guard::start(self.dir) {
             Ok(g) => g,
             Err(_) => {
                 let _ = std::fs::remove_file(self.path());
-                return Err("无法启动系统代理恢复进程，未接管网络。");
+                return Err(crate::i18n::t().network.guard_failed);
             }
         };
         if b.read()? != backup.before {
             let _ = std::fs::remove_file(self.path());
-            return Err(CHANGED);
+            return Err(externally_changed());
         }
         #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         {
@@ -428,7 +436,7 @@ impl<'a> Session<'a> {
         }
         if !b.read().is_ok_and(|s| s == ours || s.matches_local(port)) {
             self.restore(b)?;
-            return Err("系统代理设置未生效。");
+            return Err(crate::i18n::t().network.not_applied);
         }
         Ok(())
     }
@@ -439,13 +447,13 @@ impl<'a> Session<'a> {
         let start_tun = next.tun() && !self.mode.tun();
         let start_proxy = next.system() && !self.mode.system();
         if (start_proxy || start_tun) && self.pending() {
-            return Err("系统代理备份尚未处理，已暂停网络接管。");
+            return Err(crate::i18n::t().network.pending_backup);
         }
         if start_tun && (!cfg!(windows) || !b.elevated()) {
-            return Err("TUN 需要以管理员身份运行 Windows 版 Clash Lite。");
+            return Err(crate::i18n::t().network.tun_admin);
         }
         if start_proxy && port.is_none() {
-            return Err("请先在设置中指定混合端口。");
+            return Err(crate::i18n::t().network.needs_mixed_port);
         }
         // Always attempt both cleanup paths, even if one fails.
         let restore = if self.mode.system() && !next.system() {
@@ -481,7 +489,7 @@ impl<'a> Session<'a> {
         let before = b.read()?;
         // WinINet PROXY_TYPE_PROXY and PROXY_TYPE_AUTO_PROXY_URL.
         if before.flags & (2 | 4) != 0 {
-            return Err("已有系统代理或 PAC，已保留原设置。");
+            return Err(crate::i18n::t().network.existing);
         }
         // Recheck ownership in enable_proxy before writing.
         self.released = Some(before);
@@ -506,15 +514,15 @@ impl<'a> Session<'a> {
         self.released = None;
         if core.is_none() && self.mode.system() && next == Mode::Local && self.blocked.is_none() {
             let backup: Backup =
-                serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?)
-                    .map_err(|_| IO)?;
+                serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
+                    .map_err(|_| io())?;
             return self.restore_after_failure(&None, &backup);
         }
         self.resume(core, next)
     }
     pub fn resume(&mut self, core: Option<&Core>, next: Mode) -> Result<()> {
         if next != Mode::Local && core.is_none() {
-            return Err("请先启动代理服务。");
+            return Err(crate::i18n::t().network.start_first);
         }
         self.switch(&core, next, core.and_then(|c| c.http_port))
     }
@@ -524,18 +532,18 @@ impl<'a> Session<'a> {
         if self.blocked.is_some() || !self.mode.system() {
             return Ok(());
         }
-        let backup: Backup =
-            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
+            .map_err(|_| io())?;
         if backup.port == 0 {
-            return Err(IO);
+            return Err(io());
         }
         let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
-            .map_err(|_| IO)?;
+            .map_err(|_| io())?;
         #[cfg(windows)]
-        socket.set_exclusive_address(true).map_err(|_| IO)?;
+        socket.set_exclusive_address(true).map_err(|_| io())?;
         socket
             .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], backup.port)).into())
-            .map_err(|_| "无法保留原代理端口，断网保护可能失效，请检查端口占用。")?;
+            .map_err(|_| crate::i18n::t().network.hold_port)?;
         self.blocked = Some(socket);
         Ok(())
     }
@@ -543,8 +551,8 @@ impl<'a> Session<'a> {
         self.blocked = None;
     }
     pub fn reconcile_protected(&mut self, port: Option<u16>) -> Result<()> {
-        let backup: Backup =
-            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
+            .map_err(|_| io())?;
         if Some(backup.port) == port && None.read()?.owns_any(&backup) {
             return Ok(());
         }
@@ -563,9 +571,9 @@ impl<'a> Session<'a> {
             {
                 return Err(err);
             }
-            std::fs::remove_file(self.path()).map_err(|_| IO)?;
+            std::fs::remove_file(self.path()).map_err(|_| io())?;
             self.stopped();
-            return Err(CHANGED);
+            return Err(externally_changed());
         }
         self.restore(b)
     }
@@ -599,7 +607,7 @@ impl<'a> Session<'a> {
     pub fn core_failed(&mut self, protect: bool, core: Option<&Core>) -> Option<&'static str> {
         self.mode = self.mode.with_tun(false);
         if protect && self.mode.system() {
-            return Some("断网保护生效，已保留系统代理。请重新启动服务，或关闭系统代理恢复网络。");
+            return Some(crate::i18n::t().network.fail_closed);
         }
         let issue = self.release(core).err();
         self.stopped();
@@ -777,7 +785,7 @@ mod tests {
             .get_mut("wifi")
             .unwrap()["HTTPProxy"] = serde_json::json!("external");
         let mut cold = Session::new(dir.path());
-        assert_eq!(cold.recover_orphan(&b), Err(CHANGED));
+        assert_eq!(cold.recover_orphan(&b), Err(externally_changed()));
         let after = b.read().unwrap().services.unwrap();
         assert_eq!(after["wifi"]["HTTPProxy"], "external");
         assert_eq!(after["ethernet"], before.services.unwrap()["ethernet"]);
@@ -791,7 +799,7 @@ mod tests {
         assert_eq!(session.prepare_shutdown(None), Ok(None));
         session.mode = Mode::System;
         std::fs::write(session.path(), b"{").unwrap();
-        assert_eq!(session.prepare_shutdown(None), Err(IO));
+        assert_eq!(session.prepare_shutdown(None), Err(io()));
         assert_eq!(session.mode, Mode::System);
         assert_eq!(std::fs::read(session.path()).unwrap(), b"{");
     }
@@ -923,7 +931,10 @@ mod tests {
         let b = Fake(RefCell::new(Settings::local(1)), Default::default(), true);
         s.switch(&b, Mode::System, Some(port)).unwrap();
         let backup = serde_json::from_slice(&std::fs::read(s.path()).unwrap()).unwrap();
-        assert_eq!(s.restore_after_failure(&b, &backup), Err(CHANGED));
+        assert_eq!(
+            s.restore_after_failure(&b, &backup),
+            Err(externally_changed())
+        );
         assert_eq!(b.read().unwrap(), Settings::local(port));
         assert_eq!(s.mode, Mode::Local);
         assert!(!s.pending());
@@ -959,7 +970,10 @@ mod tests {
         assert_eq!(b.read().unwrap(), old);
         cold.switch(&b, Mode::System, Some(port)).unwrap();
         b.write(&Settings::local(8888)).unwrap();
-        assert_eq!(cold.switch(&b, Mode::Local, None), Err(CHANGED));
+        assert_eq!(
+            cold.switch(&b, Mode::Local, None),
+            Err(externally_changed())
+        );
         assert_eq!(b.read().unwrap(), Settings::local(8888));
         assert!(!cold.pending());
     }
@@ -1042,7 +1056,7 @@ mod tests {
             b.write(&existing).unwrap();
             s.enable_proxy(&b, 7892).unwrap();
             b.write(&new_value).unwrap();
-            assert_eq!(s.switch(&b, Mode::Local, None), Err(CHANGED));
+            assert_eq!(s.switch(&b, Mode::Local, None), Err(externally_changed()));
             assert_eq!(b.read().unwrap(), new_value);
         }
     }
@@ -1054,7 +1068,7 @@ mod tests {
         let current = Settings::local(7891);
         let b = Fake(RefCell::new(current.clone()), Default::default(), true);
         std::fs::write(cold.path(), b"{").unwrap();
-        assert_eq!(cold.recover_orphan(&b), Err(IO));
+        assert_eq!(cold.recover_orphan(&b), Err(io()));
         assert!(cold.pending());
         assert_eq!(b.read().unwrap(), current);
     }
@@ -1070,7 +1084,10 @@ mod tests {
         s.switch(&b, Mode::System, Some(7891)).unwrap();
         s.switch(&b, Mode::Local, None).unwrap();
         b.write(&Settings::local(9000)).unwrap();
-        assert_eq!(s.switch(&b, Mode::System, Some(7892)), Err(CHANGED));
+        assert_eq!(
+            s.switch(&b, Mode::System, Some(7892)),
+            Err(externally_changed())
+        );
         assert_eq!(b.read().unwrap(), Settings::local(9000));
     }
     #[cfg(windows)]
@@ -1101,7 +1118,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut s = Session::new(dir.path());
             let error = s.restore_mode(&b, Some(17891), desired).unwrap_err();
-            assert!(error.contains("管理员"));
+            assert_eq!(error, crate::i18n::t().network.tun_admin);
             assert_eq!(s.mode, desired.with_tun(false));
             if desired.system() {
                 assert_eq!(b.read().unwrap(), Settings::local(17891));

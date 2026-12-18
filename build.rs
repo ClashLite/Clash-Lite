@@ -1,4 +1,11 @@
+#[path = "build/i18n.rs"]
+mod i18n;
+
 fn main() {
+    i18n::generate(
+        std::path::Path::new("locales"),
+        &std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("strings.rs"),
+    );
     println!("cargo:rerun-if-changed=scripts/concord.lock");
     let target = std::env::var("TARGET").unwrap();
     if target.ends_with("apple-darwin") {

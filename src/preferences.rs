@@ -37,6 +37,7 @@ pub struct Preferences {
     pub probe_target: crate::proxy::ProbeTarget,
     pub probe_timeout_ms: u16,
     pub allow_lan: bool,
+    pub language: crate::i18n::Language,
 }
 
 impl Preferences {
@@ -66,6 +67,7 @@ impl Default for Preferences {
             probe_target: crate::proxy::ProbeTarget::default(),
             probe_timeout_ms: 3500,
             allow_lan: false,
+            language: crate::i18n::Language::SYSTEM,
         }
     }
 }
@@ -86,6 +88,7 @@ pub enum Change {
     CoreLog(crate::logs::Level),
     Probe(crate::proxy::ProbeTarget, u16),
     AllowLan(bool),
+    Language(crate::i18n::Language),
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -107,6 +110,7 @@ impl Preferences {
             Change::CoreLog(v) => self.core_log = v,
             // macOS confirms proxy ownership through a loopback-only listener.
             Change::AllowLan(v) => self.allow_lan = v && cfg!(not(target_os = "macos")),
+            Change::Language(v) => self.language = v,
             Change::Probe(target, ms) => {
                 self.probe_target = target;
                 self.probe_timeout_ms = ms.clamp(1000, 10000);

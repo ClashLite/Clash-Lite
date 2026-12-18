@@ -54,15 +54,19 @@ fn toggle(set: Signal<std::collections::HashSet<String>>, key: &str) {
 }
 pub(in crate::ui) fn mode_bar(mode: &str, running: bool) -> impl IntoElement + use<> {
     segmented_bar(
-        [("规则", "rule"), ("全局", "global"), ("直连", "direct")]
-            .into_iter()
-            .map(|(label, m)| {
-                segment_button(label, mode == m, running, move || {
-                    session::send(Message::Proxy(Request::Mode(m.into())))
-                })
-                .into_element()
+        [
+            (t().mode.rule, "rule"),
+            (t().mode.global, "global"),
+            (t().mode.direct, "direct"),
+        ]
+        .into_iter()
+        .map(|(label, m)| {
+            segment_button(label, mode == m, running, move || {
+                session::send(Message::Proxy(Request::Mode(m.into())))
             })
-            .collect(),
+            .into_element()
+        })
+        .collect(),
     )
 }
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
@@ -72,6 +76,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     let mode = if running { &s.mode } else { &data.mode };
     let modes = mode_bar(mode, running);
     let f = i.proxy;
+    let gt = &t().groups;
 
     let tools = view()
         .flex_row()
@@ -79,20 +84,22 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .flex_wrap()
         .gap_2()
         .child(modes)
-        .child(f.search("搜索代理组或节点"))
+        .child(f.search(gt.search))
         .child(dynamic(move || {
             view().when(!f.query.get().is_empty(), |v| {
-                v.child(compact("清空", true, move || f.query.set(String::new())))
+                v.child(compact(t().common.clear, true, move || {
+                    f.query.set(String::new())
+                }))
             })
         }))
         .child(task_action(
-            "测试延迟",
+            gt.test_delay,
             running && !s.testing(),
             s.delay_group.as_deref() == Some("GLOBAL"),
             false,
             || session::send(Message::Proxy(Request::Delay("GLOBAL".into()))),
         ))
-        .child(compact("刷新", !s.yaml.is_empty(), || {
+        .child(compact(t().common.refresh, !s.yaml.is_empty(), || {
             refresh(Page::Proxy)
         }));
     let order = i.node_sort.get();
@@ -102,9 +109,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .items_center()
         .flex_wrap()
         .gap_2()
-        .child(subtle("排序"))
+        .child(subtle(gt.sort))
         .child(options_bar(
-            ["原始", "延迟", "名称"]
+            [gt.sort_original, gt.sort_delay, gt.sort_name]
                 .into_iter()
                 .enumerate()
                 .map(|(k, label)| (label.to_owned(), k)),
@@ -112,7 +119,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             true,
             move |k| i.node_sort.set(k),
         ))
-        .child(subtle("测速地址"))
+        .child(subtle(gt.probe_target))
         .child(options_bar(
             crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
             prefs.probe_target,
@@ -122,7 +129,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 session::send(Message::Set(Change::Probe(t, ms)))
             },
         ))
-        .child(subtle("超时"))
+        .child(subtle(gt.timeout))
         .child(options_bar(
             crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
             prefs.probe_timeout_ms,
@@ -134,20 +141,20 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         ));
     let mut out = view().gap_3().child(tools).child(options);
     if s.yaml.is_empty() {
-        return out.child(empty(page, "导入订阅后查看节点和代理组。"));
+        return out.child(empty(page, gt.empty));
     }
     if let Some(e) = session::error() {
         out = out.child(warning(e));
     }
     if !running {
-        out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测试延迟。"));
+        out = out.child(empty(page, gt.preview));
     }
     data.groups
         .retain(|g| g.name != "GLOBAL" || mode == "global");
     if data.groups.is_empty() && !data.nodes.is_empty() {
         data.groups.push(crate::proxy::Group {
-            name: "全部节点".into(),
-            kind: "订阅".into(),
+            name: gt.all_nodes.into(),
+            kind: gt.all_kind.into(),
             members: data.nodes.keys().cloned().collect(),
             ..Default::default()
         });
@@ -227,16 +234,12 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                                     .number_of_lines(1),
                             ),
                     );
-                    let can = running && !g.members.is_empty() && g.kind != "订阅";
+                    let can = running && !g.members.is_empty() && g.kind != gt.all_kind;
                     if can {
                         let id = g.name.clone();
                         let fixed = g.fixed;
                         head = head.child(task_action(
-                            if fixed {
-                                "恢复自动"
-                            } else {
-                                "测试延迟"
-                            },
+                            if fixed { gt.unpin } else { gt.test_delay },
                             !s.testing(),
                             !fixed && s.delay_group.as_ref() == Some(&id),
                             false,
@@ -264,7 +267,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             members.truncate(cols * 10);
                         }
                         if members.is_empty() {
-                            tile = tile.child(subtle("暂无节点"));
+                            tile = tile.child(subtle(gt.no_nodes));
                         }
                         for chunk in members.chunks(cols) {
                             let mut row = view().flex_row().gap_2();
@@ -279,11 +282,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         if more {
                             let name = g.name.clone();
                             tile = tile.child(compact(
-                                if expanded {
-                                    "收起更多"
-                                } else {
-                                    "显示全部节点"
-                                },
+                                if expanded { gt.collapse } else { gt.expand },
                                 true,
                                 move || toggle(i.more, &name),
                             ));
@@ -293,9 +292,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 }
                 list.when(!found, |v| {
                     v.child(card(subtle(if q.is_empty() {
-                        "当前配置没有可显示的代理组。"
+                        gt.none
                     } else {
-                        "没有匹配的代理组或节点"
+                        gt.no_match
                     })))
                 })
             })),
@@ -305,8 +304,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
 
 fn providers_card() -> AnyElement {
     use crate::proxy::ProviderKind;
+    let gt = &t().groups;
     let Some(list) = session::providers() else {
-        return card(subtle("正在读取节点源和规则集…")).into_element();
+        return card(subtle(gt.providers_loading)).into_element();
     };
     if list.is_empty() {
         return view().into_element();
@@ -317,27 +317,27 @@ fn providers_card() -> AnyElement {
             .flex_row()
             .items_center()
             .gap_2()
-            .child(title("节点源与规则集"))
+            .child(title(gt.providers))
             .child(view().flex_1())
             .child(compact(
-                "刷新列表",
+                gt.reload,
                 busy.is_none(),
                 session::reload_providers,
             )),
     );
     for p in list {
         let kind = match p.kind {
-            ProviderKind::Proxy => "节点源",
-            ProviderKind::Rule => "规则集",
+            ProviderKind::Proxy => gt.proxy_provider,
+            ProviderKind::Rule => gt.rule_provider,
         };
         let count = match p.kind {
-            ProviderKind::Proxy => format!("{} 个节点", p.count),
-            ProviderKind::Rule => format!("{} 条规则", p.count),
+            ProviderKind::Proxy => gt.node_count(p.count),
+            ProviderKind::Rule => gt.rule_count(p.count),
         };
         let updated = if p.updated.is_empty() {
-            "尚未下载".to_owned()
+            gt.not_downloaded.to_owned()
         } else {
-            format!("更新于 {}", p.updated)
+            gt.updated(&p.updated)
         };
         let updating = busy.as_deref() == Some(p.name.as_str());
         let remote = p.vehicle == "HTTP";
@@ -353,7 +353,7 @@ fn providers_card() -> AnyElement {
                 .child(subtle(format!("{count}  ·  {updated}")))
                 .when(remote, |v| {
                     v.child(task_action(
-                        "更新",
+                        t().common.update,
                         busy.is_none(),
                         updating,
                         false,
@@ -453,7 +453,7 @@ fn node(
         .child(
             text(match ms {
                 None => "—".into(),
-                Some(0) => "超时".into(),
+                Some(0) => t().probes.timeout.into(),
                 Some(t) => format!("{t} ms"),
             })
             .text_size(px(11.))

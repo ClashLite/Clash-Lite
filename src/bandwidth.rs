@@ -110,8 +110,8 @@ fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
 #[cfg(windows)]
 fn uplink() -> Result<String> {
     use std::os::windows::process::CommandExt;
-    const ERR: &str = "无法识别 TUN 外部网卡，已停止测速。";
-    let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(ERR)?)
+    let err = crate::i18n::t().bandwidth.tun_interface;
+    let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(err)?)
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     // Bind only the disposable core's outbound sockets. Don't feed its traffic
     // back into the live TUN or change the system routing table.
@@ -126,10 +126,10 @@ fn uplink() -> Result<String> {
         .creation_flags(0x08000000)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
-        .map_err(|_| ERR)?;
-    let name = String::from_utf8(out.stdout).map_err(|_| ERR)?;
+        .map_err(|_| err)?;
+    let name = String::from_utf8(out.stdout).map_err(|_| err)?;
     if !out.status.success() || name.trim().is_empty() {
-        return Err(ERR);
+        return Err(err);
     }
     Ok(name.trim().into())
 }
@@ -140,9 +140,9 @@ fn probe(
     cancel: &AtomicBool,
     tx: &mpsc::Sender<Event>,
 ) -> Result<()> {
-    const ERR: &str = "无法创建独立测速配置。";
+    let err = crate::i18n::t().bandwidth.config_failed;
     let raw = subscriptions::read_snapshot(&files.yaml)?;
-    let profile: Value = serde_yaml::from_str(&raw).map_err(|_| ERR)?;
+    let profile: Value = serde_yaml::from_str(&raw).map_err(|_| err)?;
     let members: std::collections::HashSet<_> = group.members.iter().map(String::as_str).collect();
     let mut nodes = Vec::new();
     let mut names = Vec::new();
@@ -150,7 +150,7 @@ fn probe(
     let interface = _tun.then(uplink).transpose()?;
     for node in profile["proxies"]
         .as_array()
-        .ok_or("此组没有可测速的节点。")?
+        .ok_or(crate::i18n::t().bandwidth.no_nodes)?
     {
         let Some(name) = node["name"].as_str() else {
             continue;
@@ -177,9 +177,9 @@ fn probe(
         names.push(name.to_owned());
     }
     if names.is_empty() {
-        return Err("组内没有独立节点，请展开下级代理组测速。");
+        return Err(crate::i18n::t().bandwidth.nested_only);
     }
-    let dir = tempfile::tempdir().map_err(|_| ERR)?;
+    let dir = tempfile::tempdir().map_err(|_| err)?;
     let probe = Files {
         exe: files.exe,
 
@@ -205,7 +205,7 @@ fn probe(
     }
     crate::service::verify_core(&probe.exe)?;
     let mut core = Core::start_raw(&probe, dir.path(), None, &config.to_string())?;
-    let port = core.http_port.ok_or(ERR)?;
+    let port = core.http_port.ok_or(err)?;
     for (i, name) in names.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -234,7 +234,7 @@ fn free_port() -> Result<u16> {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|s| s.local_addr())
         .map(|a| a.port())
-        .map_err(|_| "无法分配测速端口。")
+        .map_err(|_| crate::i18n::t().bandwidth.no_port)
 }
 impl Job {
     pub fn cancel(&self) {
@@ -250,13 +250,13 @@ impl Job {
         let group = core
             .controller
             .apply(Request::Refresh, &mut core.mode)
-            .map_err(|_| "读取代理组失败。")?
+            .map_err(|_| crate::i18n::t().bandwidth.read_groups)?
             .groups
             .into_iter()
             .find(|g| g.name == name)
-            .ok_or("代理组已变化。")?;
+            .ok_or(crate::i18n::t().bandwidth.group_changed)?;
         if auto && !group.selectable() {
-            return Err("此组不支持指定节点。");
+            return Err(crate::i18n::t().bandwidth.not_selectable);
         }
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::<AtomicBool>::default();
@@ -284,7 +284,7 @@ impl Job {
             match self.rx.try_recv() {
                 Ok(Event::Done(_)) | Err(mpsc::TryRecvError::Disconnected) => {
                     report.running = false;
-                    report.message = "已取消，未切换节点。".into();
+                    report.message = crate::i18n::t().bandwidth.cancelled.into();
                     return true;
                 }
                 Err(mpsc::TryRecvError::Empty) => return false,
@@ -309,7 +309,7 @@ impl Job {
                 report.message = match result {
                     Ok(Event::Done(Ok(()))) => self.finish(report, core, groups),
                     Ok(Event::Done(Err(e))) => e.into(),
-                    _ => "测速中断，未切换节点。".into(),
+                    _ => crate::i18n::t().bandwidth.interrupted.into(),
                 };
             }
         }
@@ -322,11 +322,11 @@ impl Job {
             .filter(|(_, n)| **n > 0)
             .max_by_key(|(_, n)| *n)
         else {
-            return "没有成功下载的节点，未切换。".into();
+            return crate::i18n::t().bandwidth.none_succeeded.into();
         };
         let best = format!("{name}  ·  {}", speed(*n));
         if !self.auto {
-            return format!("下载最快  ·  {best}");
+            return crate::i18n::t().bandwidth.fastest(&best);
         }
         let before = &self.group;
         if !core
@@ -342,7 +342,7 @@ impl Job {
                 })
             })
         {
-            return format!("代理组已变化，未切换  ·  {best}");
+            return crate::i18n::t().bandwidth.changed_kept(&best);
         }
         let result = core.controller.apply(
             Request::Select(before.name.clone(), name.clone()),
@@ -356,15 +356,15 @@ impl Job {
         groups(result);
         if ok {
             report.selected = Some((before.name.clone(), name.clone()));
-            format!("{} 已选最快  ·  {best}", before.name)
+            crate::i18n::t().bandwidth.selected(&before.name, &best)
         } else {
-            format!("无法确认切换结果  ·  {best}")
+            crate::i18n::t().bandwidth.unconfirmed(&best)
         }
     }
 }
 pub fn speed(n: u64) -> String {
     if n == 0 {
-        "失败".into()
+        crate::i18n::t().common.failed.into()
     } else if n < 1048576 {
         format!("{:.0} KiB/s", n as f64 / 1024.)
     } else {
@@ -494,7 +494,10 @@ mod tests {
         c.controller
             .apply(Request::Select("Pick".into(), manual.into()), &mut c.mode)
             .unwrap();
-        assert!(j.finish(&mut r, &mut c, &|_| {}).contains("未切换"));
+        assert!(
+            j.finish(&mut r, &mut c, &|_| {})
+                .starts_with(&crate::i18n::t().bandwidth.changed_kept(""))
+        );
         assert_eq!(current(&mut c), manual);
         c.controller
             .apply(Request::Select("Pick".into(), "REJECT".into()), &mut c.mode)

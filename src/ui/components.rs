@@ -276,7 +276,7 @@ pub(super) fn task_action(
     let fill = if primary { primary_fill() } else { control() };
     button()
         .disabled(true)
-        .accessibility_label(format!("{label}中"))
+        .accessibility_label(crate::i18n::t().common.busy(label))
         .test_id("task-spinner")
         .px_3()
         .h(px(BTN_H))
@@ -327,7 +327,7 @@ pub(super) fn action(
     if !enabled {
         return b.opacity(0.48);
     }
-    if label == "停止" {
+    if label == crate::i18n::t().common.stop {
         danger_style(b)
     } else {
         interactive(b)
@@ -439,9 +439,9 @@ pub(super) fn segment_button(
 
 pub(super) fn sidebar_toggle(collapsed: Signal<bool>) -> impl IntoElement {
     let hint = if collapsed.get() {
-        "展开导航"
+        crate::i18n::t().nav.expand
     } else {
-        "收起导航"
+        crate::i18n::t().nav.collapse
     };
     interactive(button())
         .accessibility_label(hint)
@@ -509,7 +509,11 @@ pub(super) fn switch(
 ) -> nsh_base::ButtonElement {
     switch_with_detail(
         label,
-        if active { "已开启" } else { "已关闭" },
+        if active {
+            crate::i18n::t().common.on
+        } else {
+            crate::i18n::t().common.off
+        },
         active,
         enabled,
         press,
@@ -674,7 +678,7 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
                         .number_of_lines(1),
                 )
         })
-        .empty(text("没有匹配的选项").text_color(rgb(muted())))
+        .empty(text(crate::i18n::t().common.no_match).text_color(rgb(muted())))
 }
 
 pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
@@ -775,7 +779,7 @@ pub(super) fn modal_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{PAGES, traffic_plot};
+    use crate::ui::{pages, traffic_plot};
 
     fn check_svg(label: &str, markup: &str) {
         let drawing = nsh_core::svg::drawing(markup).expect("NSH must support SVG");
@@ -796,7 +800,7 @@ mod tests {
     }
     #[test]
     fn collapsed_navigation_is_visible() {
-        for (id, label) in PAGES {
+        for (id, label) in pages() {
             check_svg(label, &glyph_markup(id));
         }
         check_svg("toggle", TOGGLE);

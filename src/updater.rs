@@ -1,4 +1,5 @@
 //! GitHub Releases. Open a verified installer only on explicit user action.
+use crate::i18n::t;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,14 +19,28 @@ use std::{
 const API: &str = "https://api.github.com/repos/ClashLite/Clash-Lite/releases/latest";
 const DISCARD: u8 = 1;
 const EXIT: u8 = 2;
-const INTERRUPTED: &str = "下载连接中断，请重试以继续下载。";
-const RANGE: &str = "服务器不支持续传。";
+// Failures the transfer logic matches on are fixed codes; describe() words them.
+const INTERRUPTED: &str = "interrupted";
+const RANGE: &str = "range";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 const DAY: Duration = Duration::from_secs(86400);
-const IO: &str = "无法写入更新目录，请检查权限和磁盘空间。";
-const NETWORK: &str = "无法访问 GitHub，请检查网络后重试。";
-const BAD_FILE: &str = "下载包校验失败，已丢弃临时文件。";
+const IO: &str = "io";
+const NETWORK: &str = "network";
+const BAD_FILE: &str = "bad-file";
 type Result<T> = std::result::Result<T, &'static str>;
+
+fn describe(e: &'static str) -> String {
+    let t = &t().updater;
+    match e {
+        INTERRUPTED => t.interrupted,
+        RANGE => t.no_resume,
+        IO => t.io,
+        NETWORK => t.network,
+        BAD_FILE => t.bad_file,
+        message => message,
+    }
+    .into()
+}
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Action {
@@ -91,14 +106,14 @@ fn filename(version: &str, installer: bool) -> Result<String> {
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
-        _ => return Err("暂不支持此处理器架构。"),
+        _ => return Err(t().updater.arch),
     };
     if installer {
         if cfg!(target_os = "macos") {
             return Ok(format!("ClashLite-{version}-macos-{arch}.dmg"));
         }
         if !cfg!(windows) {
-            return Err("当前平台仅提供压缩包更新。");
+            return Err(t().updater.archive_only);
         }
         return Ok(format!("ClashLite-{version}-windows-{arch}-setup.exe"));
     }
@@ -113,7 +128,7 @@ fn changelog(body: &str) -> String {
     let heading = |line: &str| {
         matches!(
             line.trim_matches('#').trim().to_ascii_lowercase().as_str(),
-            "本版更新" | "更新内容" | "更新日志" | "what's new" | "changelog" | "release notes"
+            "本版更新" | "更新内容" | "更新日志" | "what's new" | "changelog" | "release notes" // l10n: data
         )
     };
     let start = body.lines().position(|l| heading(l.trim()));
@@ -158,18 +173,17 @@ fn changelog(body: &str) -> String {
         }
     }
     if notes.is_empty() {
-        "此版本未提供更新说明。".into()
+        t().updater.no_notes.into()
     } else {
         notes
     }
 }
 
 fn select(body: &[u8], current: &str) -> Result<State> {
-    let release: Release =
-        serde_json::from_slice(body).map_err(|_| "GitHub 返回的版本信息无效。")?;
+    let release: Release = serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
     let tag = release.tag_name;
     let parse = |s: &str| {
-        Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|_| "版本号格式不正确。")
+        Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|_| t().updater.invalid_version)
     };
     let version = parse(&tag)?;
     if release.draft || release.prerelease || !version.pre.is_empty() {
@@ -193,9 +207,9 @@ fn select(body: &[u8], current: &str) -> Result<State> {
         .as_deref()
         .and_then(|s| s.strip_prefix("sha256:"))
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("发布包缺少有效的 SHA-256，已阻止下载。")?;
+        .ok_or(t().updater.missing_sha)?;
     if !(4..=MAX_PACKAGE).contains(&asset.size) {
-        return Err("发布包大小异常，已阻止下载。");
+        return Err(t().updater.bad_size);
     }
     Ok(State::Available(Package {
         version,
@@ -312,7 +326,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| "无法启动系统 curl。")?;
+            .map_err(|_| t().updater.no_curl)?;
         let mut meter = Meter {
             at: Instant::now(),
             baseline: offset,
@@ -327,7 +341,7 @@ impl Worker {
                 return Err(if len > limit {
                     BAD_FILE
                 } else {
-                    "已取消下载。"
+                    t().updater.cancelled
                 });
             }
             match child.try_wait() {
@@ -365,9 +379,9 @@ impl Worker {
         if !output.status.success() {
             return Err(match output.status.code() {
                 Some(18 | 28 | 52 | 55 | 56 | 92) if package.is_some() => INTERRUPTED,
-                Some(5 | 6) => "无法解析 GitHub 或代理地址，请检查 DNS。",
-                Some(7) if self.port.is_some() => "无法连接本地代理，请检查代理服务和端口。",
-                Some(60) => "GitHub 证书校验失败，请检查系统时间和证书。",
+                Some(5 | 6) => t().updater.dns,
+                Some(7) if self.port.is_some() => t().updater.proxy,
+                Some(60) => t().updater.certificate,
                 Some(23) => IO,
                 Some(63) => BAD_FILE,
                 _ => NETWORK,
@@ -394,7 +408,7 @@ impl Worker {
         }
         match response? {
             404 => Ok(State::Empty),
-            403 | 429 => Err("GitHub 暂时限制了请求，请稍后重试。"),
+            403 | 429 => Err(t().updater.rate_limited),
             200 => {
                 let state = select(
                     &fs::read(tmp.path()).map_err(|_| IO)?,
@@ -439,7 +453,7 @@ impl Worker {
         result?;
         // Only a fully validated file gets its final extension. Keep the partial on exit.
         if self.cancel.load(Ordering::Relaxed) == EXIT {
-            return Err("下载已暂停。");
+            return Err(t().updater.paused);
         }
         fs::rename(part, p.path(dir)?).map_err(|_| IO)?;
         Ok(State::Ready(p.clone()))
@@ -461,7 +475,7 @@ impl Worker {
         // offset, or a previously saved prefix fails the final digest.
         loop {
             if self.cancel.load(Ordering::Relaxed) != 0 {
-                return Err("下载已暂停。");
+                return Err(t().updater.paused);
             }
             let _ = self.events.send(State::Downloading {
                 received: offset.min(p.size),
@@ -561,7 +575,7 @@ fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
         || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
         || !verified(&path, pkg)
     {
-        return Err("磁盘映像缺失或已被修改，请重新检查更新。");
+        return Err(t().updater.dmg_changed);
     }
     if std::process::Command::new("/usr/bin/open")
         .arg(path)
@@ -570,29 +584,29 @@ fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
     {
         Ok(())
     } else {
-        Err("无法打开磁盘映像，请在下载目录中手动打开。")
+        Err(t().updater.dmg_open)
     }
 }
 
 #[cfg(windows)]
 fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
-    const INVALID: &str = "安装包缺失或已被修改，请重新检查更新。";
+    let invalid = t().updater.installer_changed;
     let path = pkg.path(dir)?;
     if !pkg.installer
         || !path.is_absolute()
         || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
     {
-        return Err(INVALID);
+        return Err(invalid);
     }
     // Block writes and replacement throughout the final hash check and process creation.
     let _lock = fs::File::options()
         .read(true)
         .share_mode(1)
         .open(&path)
-        .map_err(|_| INVALID)?;
+        .map_err(|_| invalid)?;
     if !verified(&path, pkg) {
-        return Err(INVALID);
+        return Err(invalid);
     }
     std::process::Command::new(&path)
         .current_dir(dir)
@@ -600,7 +614,7 @@ fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "无法打开安装向导，请在更新目录中手动运行安装包。")?;
+        .map_err(|_| t().updater.installer_open)?;
     Ok(())
 }
 
@@ -672,7 +686,7 @@ impl Manager {
                             self.state,
                             State::Checking | State::Downloading { .. } | State::Verifying(_)
                         ) {
-                            self.state = State::Failed("更新任务意外结束。".into());
+                            self.state = State::Failed(t().updater.task_ended.into());
                             changed = true;
                         }
                         self.job = None;
@@ -702,7 +716,7 @@ impl Manager {
         match launch_setup(&self.dir, pkg) {
             Ok(()) => true,
             Err(err) => {
-                self.state = State::Failed(err.into());
+                self.state = State::Failed(describe(err));
                 self.prompt = true;
                 false
             }
@@ -775,7 +789,7 @@ impl Manager {
                     None => worker.check(&dir, API),
                     Some(p) => worker.download(&dir, p),
                 });
-            let state = result.unwrap_or_else(|e| State::Failed(e.into()));
+            let state = result.unwrap_or_else(|e| State::Failed(describe(e)));
             let _ = worker.events.send(state);
         });
         self.job = Some(Job { rx, cancel, handle });

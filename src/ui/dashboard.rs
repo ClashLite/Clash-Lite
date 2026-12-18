@@ -4,11 +4,12 @@ use crate::service::Status;
 
 pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl IntoElement {
     let close = move || state.set(None);
+    let d = &t().dashboard;
     let mut options = view()
-        .child(title("自定义首页"))
-        .child(subtle("选择要显示的卡片，代理控制始终保留。"));
+        .child(title(d.customize))
+        .child(subtle(d.customize_hint));
     macro_rules! option {
-        ($label:literal,$key:ident) => {
+        ($label:expr,$key:ident) => {
             options = options.child(setting_switch($label, draft.$key, true, move || {
                 state.set(Some(Dashboard {
                     $key: !draft.$key,
@@ -17,11 +18,11 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
             }));
         };
     }
-    option!("实时流量", traffic);
-    option!("当前订阅", subscription);
-    option!("策略组", groups);
-    option!("网站连通性", sites);
-    option!("网络保护", protection);
+    option!(d.traffic, traffic);
+    option!(d.subscription, subscription);
+    option!(d.groups, groups);
+    option!(d.sites, sites);
+    option!(d.protection, protection);
     modal_shell(
         420.,
         None,
@@ -32,12 +33,12 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
                 .flex_row()
                 .gap_2()
                 .pt_3()
-                .child(action("恢复默认", true, move || {
+                .child(action(d.reset, true, move || {
                     state.set(Some(Dashboard::default()))
                 }))
                 .child(view().flex_1())
-                .child(action("取消", true, close))
-                .child(primary_action("保存布局", true, move || {
+                .child(action(t().common.cancel, true, close))
+                .child(primary_action(d.save, true, move || {
                     session::send(Message::Set(Change::Dashboard(draft)));
                     close();
                 })),
@@ -58,16 +59,17 @@ fn traffic(s: &Status) -> AnyElement {
         .samples
         .iter()
         .fold((0, 0), |(d, u), &(down, up)| (d.max(down), u.max(up)));
+    let d = &t().dashboard;
     let data = view()
         .flex_row()
         .gap_3()
         .child(metric_tile(
-            "↓  下载",
+            d.download,
             s.rate.map_or("—".into(), |r| rate(r.down)),
             accent(),
         ))
         .child(metric_tile(
-            "↑  上传",
+            d.upload,
             s.rate.map_or("—".into(), |r| rate(r.up)),
             upload_tint(),
         ));
@@ -76,11 +78,11 @@ fn traffic(s: &Status) -> AnyElement {
         view()
             .gap_3()
             .child(section_header(
-                "实时流量",
+                d.traffic,
                 Some(if s.samples.is_empty() {
-                    "等待连接".into()
+                    d.waiting.into()
                 } else {
-                    format!("最近 {} 次采样", s.samples.len())
+                    d.samples(s.samples.len())
                 }),
                 None,
             ))
@@ -96,8 +98,8 @@ fn traffic(s: &Status) -> AnyElement {
                         .flex_row()
                         .justify_between()
                         .flex_wrap()
-                        .child(subtle(format!("↓ 峰值 {}", rate(peak.0))))
-                        .child(subtle(format!("↑ 峰值 {}", rate(peak.1)))),
+                        .child(subtle(d.down_peak(rate(peak.0))))
+                        .child(subtle(d.up_peak(rate(peak.1)))),
                 )
             }),
     )
@@ -120,14 +122,15 @@ fn heading(page: Signal<Page>, id: Page, label: &'static str) -> impl IntoElemen
 
 fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     let current = s.library.cards.iter().find(|c| c.active);
+    let d = &t().dashboard;
     let name = if s.yaml.is_empty() {
-        "尚未导入".to_string()
+        d.not_imported.to_string()
     } else {
         s.yaml.clone()
     };
     let mut body = view()
         .gap_3()
-        .child(heading(page, Page::Files, "当前订阅"))
+        .child(heading(page, Page::Files, d.subscription))
         .child(
             text(name)
                 .number_of_lines(1)
@@ -135,14 +138,8 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD),
         );
     if let Some(c) = current {
-        let source = if c.remote {
-            "远程订阅"
-        } else {
-            "本地文件"
-        };
-        let nodes = c
-            .nodes
-            .map_or(String::new(), |n| format!("  ·  {n} 个节点"));
+        let source = if c.remote { d.remote } else { d.local };
+        let nodes = c.nodes.map_or(String::new(), |n| d.nodes(n));
         body = body
             .child(subtle(format!("{source}{nodes}")))
             .child(subtle(age(c.updated)));
@@ -154,24 +151,21 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
             body = body.child(subtle(line));
         }
     } else {
-        body = body.child(subtle("前往订阅页管理链接和本地文件"));
+        body = body.child(subtle(d.manage_hint));
     }
     card(body).into_element()
 }
 
 fn groups(page: Signal<Page>, running: bool) -> AnyElement {
-    let mut body = view().gap_3().child(heading(page, Page::Proxy, "策略组"));
+    let d = &t().dashboard;
+    let mut body = view().gap_3().child(heading(page, Page::Proxy, d.groups));
     let groups = if running {
         session::group_preview()
     } else {
         vec![]
     };
     if groups.is_empty() {
-        body = body.child(subtle(if running {
-            "暂无策略组"
-        } else {
-            "启动后显示当前节点"
-        }));
+        body = body.child(subtle(if running { d.no_groups } else { d.groups_idle }));
     }
     for (name, node) in groups {
         body = body.child(
@@ -182,14 +176,10 @@ fn groups(page: Signal<Page>, running: bool) -> AnyElement {
                 .child(view().flex_1().child(text(name).number_of_lines(1)))
                 .child(
                     view().flex_1().items_end().child(
-                        text(if node.is_empty() {
-                            "自动分配".into()
-                        } else {
-                            node
-                        })
-                        .number_of_lines(1)
-                        .text_color(rgb(accent()))
-                        .text_size(px(13.)),
+                        text(if node.is_empty() { d.auto.into() } else { node })
+                            .number_of_lines(1)
+                            .text_color(rgb(accent()))
+                            .text_size(px(13.)),
                     ),
                 ),
         );
@@ -200,7 +190,7 @@ fn groups(page: Signal<Page>, running: bool) -> AnyElement {
 fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
     let mut body = view()
         .gap_2()
-        .child(heading(page, Page::Test, "网站连通性"));
+        .child(heading(page, Page::Test, t().dashboard.sites));
     for index in [3, 2, 0] {
         let (name, host) = SITES[index];
         let (label, color) = i.checks.summary(index);
@@ -219,8 +209,8 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                 .child(text(name))
                 .child(view().flex_1())
                 .child(
-                    text(if ready && label == "未测试" {
-                        "点击测试".into()
+                    text(if ready && label == t().probes.untested {
+                        t().dashboard.tap_test.into()
                     } else {
                         label
                     })
@@ -263,16 +253,18 @@ pub(super) fn layout(
         ));
     }
     if prefs.protection {
-        let on = |v| if v { "已开启" } else { "已关闭" };
+        let on = |v| if v { t().common.on } else { t().common.off };
+        let d = &t().dashboard;
+        let sys = &t().settings.system;
         items.push(
             card(
                 view()
                     .gap_3()
-                    .child(heading(page, Page::Settings, "网络保护"))
-                    .child(info_row("断网保护", on(s.prefs.fail_closed), false))
-                    .child(info_row("加密 DNS", on(s.prefs.secure_dns), false))
+                    .child(heading(page, Page::Settings, d.protection))
+                    .child(info_row(sys.fail_closed, on(s.prefs.fail_closed), false))
+                    .child(info_row(sys.secure_dns, on(s.prefs.secure_dns), false))
                     .child(info_row(
-                        "端口",
+                        d.port,
                         s.http_port.map_or("—".into(), |n| n.to_string()),
                         false,
                     )),

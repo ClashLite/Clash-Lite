@@ -56,7 +56,7 @@ pub fn read() -> Result<Settings> {
             &mut len,
         ) == 0
         {
-            return Err("无法读取 Windows 系统代理。");
+            return Err(crate::i18n::t().proxy_settings.windows_read);
         }
         let take = |p: *mut u16| {
             if p.is_null() {
@@ -97,7 +97,7 @@ pub fn write(s: &Settings) -> Result<()> {
             data.dwSize,
         ) == 0
         {
-            return Err("Windows 拒绝修改系统代理。");
+            return Err(crate::i18n::t().proxy_settings.windows_denied);
         }
         for flag in [INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_OPTION_REFRESH] {
             InternetSetOptionW(null(), flag, null_mut(), 0);

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 type Id = [u8; 16];
 const SERVICE: &str = "app.clashlite.desktop.subscriptions";
 const PREFIX: &str = "vault:v1:";
-const ERROR: &str = "无法解锁订阅链接，请检查系统密钥服务。";
+fn error() -> &'static str {
+    crate::i18n::t().subscription.unlock_failed
+}
 type Cache = Vec<(Id, Arc<LessSafeKey>)>;
 static KEYS: Mutex<Cache> = Mutex::new(Vec::new());
 
@@ -20,11 +22,11 @@ fn hex(bytes: &[u8]) -> String {
 }
 fn decode(s: &str) -> Result<Vec<u8>> {
     if s.len() > 40000 || !s.is_ascii() || !s.len().is_multiple_of(2) {
-        return Err(ERROR);
+        return Err(error());
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| ERROR))
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| error()))
         .collect()
 }
 
@@ -32,9 +34,9 @@ fn decode(s: &str) -> Result<Vec<u8>> {
 fn access(id: &str, store: Option<&str>) -> Result<String> {
     use security_framework::passwords::{get_generic_password, set_generic_password};
     if let Some(key) = store {
-        set_generic_password(SERVICE, id, key.as_bytes()).map_err(|_| ERROR)?;
+        set_generic_password(SERVICE, id, key.as_bytes()).map_err(|_| error())?;
     }
-    String::from_utf8(get_generic_password(SERVICE, id).map_err(|_| ERROR)?).map_err(|_| ERROR)
+    String::from_utf8(get_generic_password(SERVICE, id).map_err(|_| error())?).map_err(|_| error())
 }
 
 #[cfg(target_os = "linux")]
@@ -56,7 +58,7 @@ fn access(id: &str, store: Option<&str>) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| ERROR)?;
+        .map_err(|_| error())?;
     let start = Instant::now();
     let mut run = || -> std::io::Result<String> {
         let mut stdin = child.stdin.take().unwrap();
@@ -67,7 +69,7 @@ fn access(id: &str, store: Option<&str>) -> Result<String> {
         loop {
             if let Some(status) = child.try_wait()? {
                 if !status.success() {
-                    return Err(std::io::Error::other(ERROR));
+                    return Err(std::io::Error::other(error()));
                 }
                 let mut out = String::new();
                 child
@@ -79,7 +81,7 @@ fn access(id: &str, store: Option<&str>) -> Result<String> {
                 return Ok(out.trim_end().to_owned());
             }
             if start.elapsed() > Duration::from_secs(12) {
-                return Err(std::io::Error::other(ERROR));
+                return Err(std::io::Error::other(error()));
             }
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -89,19 +91,19 @@ fn access(id: &str, store: Option<&str>) -> Result<String> {
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(ERROR);
+        return Err(error());
     }
     if store.is_some() {
         access(id, None)
     } else {
-        result.map_err(|_| ERROR)
+        result.map_err(|_| error())
     }
 }
 fn cache(id: Id, bytes: &[u8]) -> Result<Arc<LessSafeKey>> {
     let key = Arc::new(LessSafeKey::new(
-        UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| ERROR)?,
+        UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| error())?,
     ));
-    let mut keys = KEYS.lock().map_err(|_| ERROR)?;
+    let mut keys = KEYS.lock().map_err(|_| error())?;
     keys.retain(|(existing, _)| existing != &id);
     keys.push((id, key.clone()));
     Ok(key)
@@ -115,7 +117,7 @@ fn cached(id: Id) -> Option<Arc<LessSafeKey>> {
 }
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).map_err(|_| ERROR)?;
+    getrandom::fill(&mut bytes).map_err(|_| error())?;
     Ok(bytes)
 }
 pub(crate) fn create(previous: Option<Id>) -> Result<Id> {
@@ -129,7 +131,7 @@ pub(crate) fn create(previous: Option<Id>) -> Result<Id> {
     let bytes = random::<32>()?;
     let value = hex(&bytes);
     if access(&hex(&id), Some(&value))? != value {
-        return Err(ERROR);
+        return Err(error());
     }
     cache(id, &bytes)?;
     Ok(id)
@@ -147,7 +149,7 @@ pub(crate) fn sealed(files: &Files, id: Id) -> Result<Files> {
         if let Source::Remote(url) = &mut p.source
             && !locked(url)
         {
-            let key = cached(id).ok_or(ERROR)?;
+            let key = cached(id).ok_or(error())?;
             let nonce = random::<12>()?;
             let mut data = url.as_bytes().to_vec();
             key.seal_in_place_append_tag(
@@ -155,7 +157,7 @@ pub(crate) fn sealed(files: &Files, id: Id) -> Result<Files> {
                 Aad::from(p.id.to_le_bytes()),
                 &mut data,
             )
-            .map_err(|_| ERROR)?;
+            .map_err(|_| error())?;
             *url = format!("{PREFIX}{}{}", hex(&nonce), hex(&data));
         }
     }
@@ -163,7 +165,11 @@ pub(crate) fn sealed(files: &Files, id: Id) -> Result<Files> {
 }
 pub(crate) fn unlock(files: &mut Files) -> Result<()> {
     let Some(id) = files.prefs.vault else {
-        return if is_locked(files) { Err(ERROR) } else { Ok(()) };
+        return if is_locked(files) {
+            Err(error())
+        } else {
+            Ok(())
+        };
     };
     let key = match cached(id) {
         Some(key) => key,
@@ -175,15 +181,15 @@ pub(crate) fn unlock(files: &mut Files) -> Result<()> {
             && let Some(payload) = url.strip_prefix(PREFIX)
         {
             let mut data = decode(payload)?;
-            let (nonce, cipher) = data.split_at_mut_checked(12).ok_or(ERROR)?;
+            let (nonce, cipher) = data.split_at_mut_checked(12).ok_or(error())?;
             let clear = key
                 .open_in_place(
-                    Nonce::try_assume_unique_for_key(nonce).map_err(|_| ERROR)?,
+                    Nonce::try_assume_unique_for_key(nonce).map_err(|_| error())?,
                     Aad::from(p.id.to_le_bytes()),
                     cipher,
                 )
-                .map_err(|_| ERROR)?;
-            *url = std::str::from_utf8(clear).map_err(|_| ERROR)?.to_owned();
+                .map_err(|_| error())?;
+            *url = std::str::from_utf8(clear).map_err(|_| error())?.to_owned();
         }
     }
     files.profiles = next;

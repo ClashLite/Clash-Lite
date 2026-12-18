@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use serde_yaml::Value;
 use std::collections::BTreeMap;
 
@@ -48,7 +49,7 @@ pub fn valid_field(value: &str) -> bool {
 pub fn validate_process(name: &str) -> Result<()> {
     if !valid_field(name) || name.contains(['/', '\\', '*', '?', ':']) || matches!(name, "." | "..")
     {
-        return Err("请输入进程文件名，例如 chrome.exe。");
+        return Err(t().routing.process_name);
     }
     Ok(())
 }
@@ -62,7 +63,7 @@ fn check_target(v: &Value, target: &str) -> Result<()> {
                     .is_some_and(|groups| groups.iter().any(|g| g["name"].as_str() == Some(target)))
             }))
     {
-        return Err("分流目标不存在或名称不可用，请在「规则」中修改目标。");
+        return Err(t().routing.missing_target);
     }
     Ok(())
 }
@@ -97,10 +98,10 @@ pub fn domain(input: &str) -> Option<String> {
 pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
     for (rule, target) in &routes.overrides {
         if !rule.matches(v) {
-            return Err("订阅规则已变化，请重新读取。");
+            return Err(t().routing.rules_changed);
         }
         check_target(v, target)?;
-        let replacement = rule.retarget(target).ok_or("暂不支持修改此类规则。")?;
+        let replacement = rule.retarget(target).ok_or(t().routing.unsupported_rule)?;
         let lines = if rule.scope.is_empty() {
             &mut v["rules"]
         } else {
@@ -133,7 +134,7 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
             continue;
         }
         if domain(host).as_ref() != Some(host) {
-            return Err("网站域名无效。");
+            return Err(t().routing.invalid_site);
         }
         sites.insert(host.as_str(), target);
     }
@@ -148,10 +149,10 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
             "enable":true, "parse-pure-ip":true, "override-destination":false,
             "sniff":{"HTTP":{"ports":[80]},"TLS":{"ports":[443]},"QUIC":{"ports":[443]}}
         }))
-        .map_err(|_| "无法生成域名识别配置")?;
+        .map_err(|_| t().routing.sniffer_failed)?;
     }
     if let Some(original) = v.get("rules").filter(|v| !v.is_null()) {
-        rules.extend_from_slice(original.as_sequence().ok_or("订阅规则格式无效。")?);
+        rules.extend_from_slice(original.as_sequence().ok_or(t().routing.invalid_rules)?);
     }
     v["rules"] = Value::Sequence(rules);
     if !routes.apps.is_empty() {

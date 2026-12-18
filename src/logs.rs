@@ -41,11 +41,11 @@ impl Level {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Level::Off => "关闭",
-            Level::Error => "错误",
-            Level::Warning => "警告",
-            Level::Info => "信息",
-            Level::Debug => "调试",
+            Level::Off => crate::i18n::t().logs.level.off,
+            Level::Error => crate::i18n::t().logs.level.error,
+            Level::Warning => crate::i18n::t().logs.level.warning,
+            Level::Info => crate::i18n::t().logs.level.info,
+            Level::Debug => crate::i18n::t().logs.level.debug,
         }
     }
     /// The badge used by the log page, shared with application events.

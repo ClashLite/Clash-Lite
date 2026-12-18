@@ -1,8 +1,10 @@
 //! GNOME only. Preserve disabled HTTP(S) values and never toggle another desktop's settings.
-use super::{CHANGED, Result, Settings};
+use super::{Result, Settings, externally_changed};
 use std::process::Command;
 
-const ERROR: &str = "无法读写 GNOME 代理，请检查桌面环境和 gsettings。";
+fn error() -> &'static str {
+    crate::i18n::t().proxy_settings.gnome_error
+}
 const MODE: (&str, &str) = ("org.gnome.system.proxy", "mode");
 const KEYS: [(&str, &str); 4] = [
     ("org.gnome.system.proxy.http", "host"),
@@ -15,12 +17,12 @@ fn get((schema, key): (&str, &str)) -> Result<String> {
     let out = Command::new("gsettings")
         .args(["get", schema, key])
         .output()
-        .map_err(|_| ERROR)?;
+        .map_err(|_| error())?;
     if !out.status.success() {
-        return Err(ERROR);
+        return Err(error());
     }
     Ok(String::from_utf8(out.stdout)
-        .map_err(|_| ERROR)?
+        .map_err(|_| error())?
         .trim()
         .to_owned())
 }
@@ -33,7 +35,7 @@ fn set((schema, key): (&str, &str), value: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(ERROR)
+        Err(error())
     }
 }
 fn fields() -> Result<[String; 4]> {
@@ -41,7 +43,7 @@ fn fields() -> Result<[String; 4]> {
 }
 pub fn read() -> Result<Settings> {
     if !super::supported() {
-        return Err(ERROR);
+        return Err(error());
     }
     let mode = get(MODE)?;
     let values = fields()?;
@@ -71,7 +73,7 @@ pub fn read() -> Result<Settings> {
 
 pub fn write(old: &Settings, new: &Settings) -> Result<()> {
     if read()? != *old {
-        return Err(CHANGED);
+        return Err(externally_changed());
     }
     let enable = new.flags == 3;
     let (from, to) = if enable {
@@ -80,17 +82,17 @@ pub fn write(old: &Settings, new: &Settings) -> Result<()> {
             || get(("org.gnome.system.proxy.socks", "host"))? != "''"
             || get(("org.gnome.system.proxy.ftp", "host"))? != "''"
         {
-            return Err("已有代理、认证或 PAC 设置，已保留原配置。");
+            return Err(crate::i18n::t().proxy_settings.gnome_existing);
         }
-        let addr = String::from_utf16(&new.server).map_err(|_| ERROR)?;
+        let addr = String::from_utf16(&new.server).map_err(|_| error())?;
         let port = addr
             .strip_prefix("127.0.0.1:")
-            .ok_or(ERROR)?
+            .ok_or(error())?
             .parse::<u16>()
-            .map_err(|_| ERROR)?
+            .map_err(|_| error())?
             .to_string();
         (
-            old.gnome.clone().ok_or(ERROR)?,
+            old.gnome.clone().ok_or(error())?,
             [
                 "'127.0.0.1'".into(),
                 port.clone(),
@@ -99,10 +101,10 @@ pub fn write(old: &Settings, new: &Settings) -> Result<()> {
             ],
         )
     } else {
-        let target = new.gnome.clone().ok_or(ERROR)?;
+        let target = new.gnome.clone().ok_or(error())?;
         let from = fields()?;
         if read()? != *old {
-            return Err(CHANGED);
+            return Err(externally_changed());
         }
         set(MODE, "'none'")?;
         (from, target)
@@ -110,14 +112,14 @@ pub fn write(old: &Settings, new: &Settings) -> Result<()> {
     let result = (|| {
         for (i, key) in KEYS.iter().enumerate() {
             if get(MODE)? != "'none'" || get(*key)? != from[i] {
-                return Err(CHANGED);
+                return Err(externally_changed());
             }
             if from[i] != to[i] {
                 set(*key, &to[i])?
             }
         }
         if fields()? != to || get(MODE)? != "'none'" {
-            return Err(CHANGED);
+            return Err(externally_changed());
         }
         if enable {
             set(MODE, "'manual'")?

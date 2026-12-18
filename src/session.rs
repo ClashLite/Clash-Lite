@@ -21,7 +21,7 @@ struct State {
     providers_requested: bool,
     provider_busy: Option<String>,
     rules: Vec<crate::routing::Rule>,
-    route_targets: Vec<(String, &'static str)>,
+    route_targets: Vec<(String, bool)>,
     error: Option<String>,
     events: std::collections::VecDeque<(u64, &'static str, String)>,
     core_logs: std::collections::VecDeque<crate::logs::Entry>,
@@ -178,7 +178,7 @@ pub(crate) fn note_status(status: Status) {
         state.log("INFO", n.clone());
     }
     if status.save_failed && !state.status.save_failed {
-        state.log("ERROR", "保存失败".into());
+        state.log("ERROR", crate::i18n::t().common.save_failed.into());
     }
     if status.library.result != state.status.library.result
         && let Some(r) = &status.library.result
@@ -307,7 +307,7 @@ pub(crate) fn note_core_logs(entries: Vec<crate::logs::Entry>) {
 pub(crate) fn core_logs() -> Vec<crate::logs::Entry> {
     state().lock().unwrap().core_logs.iter().cloned().collect()
 }
-pub(crate) fn route_targets() -> Vec<(String, &'static str)> {
+pub(crate) fn route_targets() -> Vec<(String, bool)> {
     state().lock().unwrap().route_targets.clone()
 }
 pub(crate) fn rules() -> Vec<crate::routing::Rule> {
@@ -334,15 +334,11 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
                     .into_keys()
                     .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
                     .map(|n| {
-                        let kind = if groups.contains(&n) {
-                            "代理组"
-                        } else {
-                            "节点"
-                        };
-                        (n, kind)
+                        let group = groups.contains(&n);
+                        (n, group)
                     })
                     .collect();
-                s.route_targets.sort_by_key(|(_, kind)| *kind == "节点");
+                s.route_targets.sort_by_key(|(_, group)| !group);
             } else {
                 s.groups = Some(snap);
             }

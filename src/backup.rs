@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use crate::{core::Files, preferences::Preferences, subscriptions::Exported};
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path};
@@ -67,34 +68,34 @@ impl Bundle {
 }
 
 pub fn write(path: &Path, bundle: &Bundle) -> Result<()> {
-    const IO: &str = "无法写入备份文件，请检查保存位置的权限。";
-    let dir = path.parent().ok_or(IO)?;
+    let io = t().backup.write_failed;
+    let dir = path.parent().ok_or(io)?;
     // A new temporary file is private to the current user on Unix.
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
-    serde_json::to_writer(&mut tmp, bundle).map_err(|_| IO)?;
-    tmp.as_file().sync_all().map_err(|_| IO)?;
-    tmp.persist(path).map_err(|_| IO)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| io)?;
+    serde_json::to_writer(&mut tmp, bundle).map_err(|_| io)?;
+    tmp.as_file().sync_all().map_err(|_| io)?;
+    tmp.persist(path).map_err(|_| io)?;
     Ok(())
 }
 
 pub fn read(path: &Path) -> Result<Bundle> {
-    let invalid = "不是有效的 Clash Lite 备份文件。";
+    let invalid = t().backup.invalid;
     let mut data = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
-        .map_err(|_| "无法读取备份文件。")?;
+        .map_err(|_| t().backup.read_failed)?;
     if data.len() as u64 > MAX {
-        return Err("备份文件过大。");
+        return Err(t().backup.too_large);
     }
     let bundle: Bundle = serde_json::from_slice(&data).map_err(|_| invalid)?;
     if bundle.format != FORMAT {
         return Err(invalid);
     }
     if bundle.version > VERSION {
-        return Err("备份来自更新版本的 Clash Lite，请先升级。");
+        return Err(t().backup.newer_version);
     }
     if bundle.profiles.len() > PROFILES {
-        return Err("备份中的订阅数量超出上限。");
+        return Err(t().backup.too_many);
     }
     Ok(bundle)
 }
@@ -131,10 +132,7 @@ mod tests {
         std::fs::write(&path, br#"{"format":"other","version":1}"#).unwrap();
         assert!(read(&path).is_err());
         std::fs::write(&path, br#"{"format":"clash-lite-backup","version":9}"#).unwrap();
-        assert_eq!(
-            read(&path).err(),
-            Some("备份来自更新版本的 Clash Lite，请先升级。")
-        );
+        assert_eq!(read(&path).err(), Some(t().backup.newer_version));
         std::fs::write(&path, b"<html>").unwrap();
         assert!(read(&path).is_err());
     }

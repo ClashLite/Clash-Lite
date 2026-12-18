@@ -1,5 +1,6 @@
 //! NSH window and tray. Closing the window hides it. Quit is explicit.
 use crate::commands::{self, can_start};
+use crate::i18n::t;
 use crate::preferences::{Change, Page};
 use crate::service::{Action, Message, Phase};
 use crate::session;
@@ -83,16 +84,28 @@ const SIDEBAR_COLLAPSED_WIDTH: f32 = 84.;
 #[cfg(not(target_os = "macos"))]
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.;
 
-const PAGES: [(Page, &str); 8] = [
-    (Page::Home, "首页"),
-    (Page::Proxy, "代理"),
-    (Page::Files, "订阅"),
-    (Page::Links, "连接"),
-    (Page::Rules, "规则"),
-    (Page::Logs, "日志"),
-    (Page::Test, "测试"),
-    (Page::Settings, "设置"),
-];
+fn pages() -> [(Page, &'static str); 8] {
+    let p = &t().pages;
+    [
+        (Page::Home, p.home),
+        (Page::Proxy, p.proxy),
+        (Page::Files, p.files),
+        (Page::Links, p.links),
+        (Page::Rules, p.rules),
+        (Page::Logs, p.logs),
+        (Page::Test, p.test),
+        (Page::Settings, p.settings),
+    ]
+}
+
+fn mode_name(mode: &str) -> &str {
+    match mode {
+        "rule" => t().mode.rule,
+        "direct" => t().mode.direct,
+        "global" => t().mode.global,
+        other => other,
+    }
+}
 
 #[component]
 pub fn App() -> impl IntoElement {
@@ -108,6 +121,18 @@ pub fn App() -> impl IntoElement {
     let rev = signal(0u64);
     let collapsed = signal(false);
     let inputs = Inputs::new();
+    let language = signal(session::status().prefs.language);
+    effect(move || {
+        let system: Vec<String> = locale_settings()
+            .languages
+            .iter()
+            .map(|l| l.as_str().to_owned())
+            .collect();
+        if crate::i18n::apply(language.get(), system.iter().map(String::as_str)) {
+            rev.set(rev.get_untracked().wrapping_add(1));
+            set_tray(menu(open, page, panel));
+        }
+    });
     spawn(async move {
         inputs.login.set(Some(desktop::launch_at_login().await));
     });
@@ -190,15 +215,18 @@ pub fn App() -> impl IntoElement {
                 );
                 set_color_scheme(appearance(status.prefs.dark));
             }
+            if started && status.prefs.language != language.get_untracked() {
+                language.set(status.prefs.language);
+            }
             if started && status.dns != last_dns {
                 inputs.reset_dns(&status.dns);
                 last_dns = status.dns.clone();
             }
             if let Some((prefs, failed, busy)) = previous {
                 if status.save_failed && !failed {
-                    inputs.notify("设置保存失败，请检查目录权限");
+                    inputs.notify(t().shell.settings_save_failed);
                 } else if prefs != status.prefs && !status.save_failed {
-                    inputs.notify("设置已保存");
+                    inputs.notify(t().shell.settings_saved);
                 } else if busy
                     && !status.library.busy
                     && !status.library.automatic
@@ -297,11 +325,11 @@ impl Inputs {
             let enabled = desktop::launch_at_login().await;
             self.login.set(Some(enabled));
             self.notify(if result.is_err() || enabled == active {
-                "请在系统登录项中检查 Clash Lite 的启动权限"
+                t().shell.login_check
             } else if enabled {
-                "已开启登录自启"
+                t().shell.login_on
             } else {
-                "已关闭登录自启"
+                t().shell.login_off
             });
         });
     }
@@ -401,7 +429,7 @@ fn shell(
     let current = page.get();
     let status = session::status();
     let running = status.phase == Phase::Running;
-    let title = PAGES.iter().find(|p| p.0 == current).unwrap().1;
+    let title = pages().iter().find(|p| p.0 == current).unwrap().1;
     let content = if current == Page::Home {
         home(page, inputs).into_element()
     } else {
@@ -427,12 +455,13 @@ fn shell(
                 view()
                     .w(px(220.))
                     .flex_row()
-                    .child(field(inputs.settings_query, "搜索设置")),
+                    .child(field(inputs.settings_query, t().shell.search_settings)),
             )
         })
         .when(current != Page::Settings, |v| {
             let label = commands::phase_label(&status);
-            let badge_text = label.strip_prefix("运行中 · ").unwrap_or(&label);
+            let prefix = t().phase.running_warning("");
+            let badge_text = label.strip_prefix(prefix.as_str()).unwrap_or(&label);
             v.child(
                 view()
                     .flex_row()
@@ -440,7 +469,7 @@ fn shell(
                     .gap_3()
                     .child(status_badge(badge_text.to_owned(), status_color, true))
                     .when(current == Page::Home, |v| {
-                        v.child(compact("编辑卡片", true, move || {
+                        v.child(compact(t().shell.edit_cards, true, move || {
                             inputs.dashboard.set(Some(status.prefs.dashboard))
                         }))
                     }),
@@ -475,8 +504,7 @@ fn shell(
                                     .border_1()
                                     .border_color(rgb(danger_color()))
                                     .child(
-                                        text("保存失败，请检查目录权限")
-                                            .text_color(rgb(danger_color())),
+                                        text(t().shell.save_failed).text_color(rgb(danger_color())),
                                     ),
                             )
                         })
@@ -563,7 +591,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
         })
     };
     let mut items = view().gap_1();
-    for (id, label) in PAGES {
+    for (id, label) in pages() {
         if id == Page::Settings {
             continue;
         }
@@ -627,7 +655,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
                     .child(brand_row)
                     .child(scroll().flex_1().child(items))
                     .child(divider())
-                    .child(nav(Page::Settings, "设置")),
+                    .child(nav(Page::Settings, t().pages.settings)),
             )
     }
     #[cfg(not(target_os = "macos"))]
@@ -661,7 +689,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
             .child(header)
             .child(scroll().flex_1().child(items))
             .child(divider())
-            .child(nav(Page::Settings, "设置"))
+            .child(nav(Page::Settings, t().pages.settings))
     }
 }
 fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
@@ -685,36 +713,27 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
     let empty = s.yaml.is_empty();
     let columns = width >= 900 && s.prefs.dashboard.traffic;
     let phase = match s.phase {
-        Phase::Running => "运行中",
-        Phase::Starting => "正在校验配置",
-        Phase::Idle if s.library.busy => "正在处理订阅",
-        Phase::Idle if empty => "尚未导入订阅",
-        Phase::Idle if s.error.is_some() => "已停止",
-        Phase::Idle if s.available && !empty => "准备就绪",
-        Phase::Idle => "未启动",
-        Phase::Connecting => "正在连接后台",
+        Phase::Running => t().home.running,
+        Phase::Starting => t().home.starting,
+        Phase::Idle if s.library.busy => t().phase.processing,
+        Phase::Idle if empty => t().phase.no_profile,
+        Phase::Idle if s.error.is_some() => t().phase.stopped,
+        Phase::Idle if s.available && !empty => t().home.ready,
+        Phase::Idle => t().home.idle,
+        Phase::Connecting => t().home.connecting,
     };
     let hint = if running {
-        format!(
-            "{}模式   ·   {}",
-            match s.mode.as_str() {
-                "rule" => "规则",
-                "direct" => "直连",
-                "global" => "全局",
-                other => other,
-            },
-            s.endpoint
-        )
+        t().home.hint_running(mode_name(&s.mode), &s.endpoint)
     } else if s.phase == Phase::Starting {
-        "正在检查版本、端口和规则".into()
+        t().home.hint_starting.into()
     } else if s.library.busy {
-        "订阅处理完成后即可启动。".into()
+        t().home.hint_processing.into()
     } else if empty {
-        "无法启动代理，请先导入订阅链接或本地配置文件。".into()
+        t().home.hint_empty.into()
     } else {
         s.prefs.mixed_port.map_or_else(
-            || "使用当前订阅的端口".to_string(),
-            |p| format!("混合 127.0.0.1:{p}"),
+            || t().home.profile_ports.to_string(),
+            |p| t().home.mixed_port(p),
         )
     };
     let hero_color = if s.error.is_some() || s.network_error.is_some() {
@@ -738,7 +757,7 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                         .gap_2()
                         .items_center()
                         .child(status_dot(hero_color, 8.))
-                        .child(subtle("代理服务"))
+                        .child(subtle(t().home.service))
                         .when(running && s.started_at != 0, |v| {
                             let t = crate::subscriptions::now().saturating_sub(s.started_at);
                             v.child(subtle(format!(
@@ -761,14 +780,20 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         })
         .child(
             (if running {
-                danger_action("停止", true, || session::send(Message::Run(Action::Stop)))
-            } else if empty && s.phase == Phase::Idle {
-                task_action("导入订阅", true, s.library.busy, true, move || {
-                    navigate(page, Page::Files)
+                danger_action(t().common.stop, true, || {
+                    session::send(Message::Run(Action::Stop))
                 })
+            } else if empty && s.phase == Phase::Idle {
+                task_action(
+                    t().common.import_subscription,
+                    true,
+                    s.library.busy,
+                    true,
+                    move || navigate(page, Page::Files),
+                )
             } else {
                 task_action(
-                    "启动",
+                    t().common.start,
                     can_start(&s),
                     s.phase == Phase::Starting,
                     true,
@@ -779,8 +804,8 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         );
     let mut switches = view().flex_row().flex_wrap().gap_3();
     for (key, label, active) in [
-        ("system", "系统代理", s.network.system()),
-        ("tun", "TUN 模式", s.network.tun()),
+        ("system", t().common.system_proxy, s.network.system()),
+        ("tun", t().common.tun_mode, s.network.tun()),
     ] {
         if !cfg!(windows) && key == "tun" {
             continue;
@@ -788,14 +813,14 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         let enabled = commands::can_toggle(&s, active);
         let detail = if key == "system" && cfg!(target_os = "macos") {
             if active {
-                warning.unwrap_or("接管已生效")
+                warning.unwrap_or(t().home.takeover_active)
             } else {
-                "未启用接管"
+                t().home.takeover_off
             }
         } else if active {
-            "已开启"
+            t().common.on
         } else {
-            "已关闭"
+            t().common.off
         };
         switches = switches.child(switch_with_detail(
             label,
@@ -832,7 +857,7 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                 .flex_wrap()
                 .gap_2()
                 .justify_between()
-                .child(subtle("出站模式"))
+                .child(subtle(t().mode.title))
                 .child(mode_bar(&s.mode, running)),
         )
         .child(switches)
@@ -840,30 +865,33 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
             v.child(system_proxy_status(&proxy))
         })
         .child(
-            text(if s.recovery {
-                "恢复未完成，已暂停网络接管。下次启动时会再次检查。"
-            } else if cfg!(target_os = "macos") {
-                if warning.is_some() {
-                    "无法确认 Clash Lite 正在接管网页代理。可关闭接管开关，保留其他程序的设置。"
+            text({
+                let n = &t().home.note;
+                if s.recovery {
+                    n.recovery
+                } else if cfg!(target_os = "macos") {
+                    if warning.is_some() {
+                        n.mac_unconfirmed
+                    } else if s.network.system() {
+                        n.mac_active
+                    } else {
+                        n.mac_hint
+                    }
+                } else if !cfg!(windows) && crate::network::supported() {
+                    n.desktop
+                } else if !cfg!(windows) {
+                    n.manual
+                } else if empty {
+                    n.empty
+                } else if !running {
+                    n.idle
+                } else if s.network.tun() {
+                    n.tun
                 } else if s.network.system() {
-                    "Clash Lite 正在接管网页代理，停止或退出时尝试恢复原有设置。"
+                    n.system
                 } else {
-                    "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。"
+                    n.neither
                 }
-            } else if !cfg!(windows) && crate::network::supported() {
-                "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。"
-            } else if !cfg!(windows) {
-                "可在应用中手动填写本地代理地址。"
-            } else if empty {
-                "导入订阅后可开启系统代理或 TUN。"
-            } else if !running {
-                "开启开关将自动启动代理服务。TUN 需要管理员权限。"
-            } else if s.network.tun() {
-                "TUN 正在接管路由和 DNS，请避免与其他 VPN 同时使用。"
-            } else if s.network.system() {
-                "支持系统代理的应用将使用当前端口。"
-            } else {
-                "系统代理与 TUN 均已关闭，可手动使用上方代理地址。"
             })
             .text_color(rgb(muted()))
             .text_size(px(12.)),
@@ -873,16 +901,19 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
 fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
     let mut parts = Vec::new();
     if !proxy.endpoints.is_empty() {
-        parts.push(format!("当前系统代理 {}", proxy.endpoints.join("、")));
+        parts.push(
+            t().system_proxy
+                .current(proxy.endpoints.join(t().common.list_separator)),
+        );
     }
     if proxy.automatic {
-        parts.push("PAC 或自动代理发现已启用".into());
+        parts.push(t().system_proxy.automatic.into());
     }
     if proxy.incomplete {
-        parts.push("代理地址或端口配置不完整".into());
+        parts.push(t().system_proxy.incomplete.into());
     }
     if parts.is_empty() {
-        "未提供代理地址".into()
+        t().system_proxy.no_address.into()
     } else {
         parts.join(" · ")
     }
@@ -892,19 +923,19 @@ fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement 
     let (color, label, detail) = if !proxy.active {
         (
             muted(),
-            "系统代理未开启",
-            "macOS 当前没有生效的系统代理。".to_string(),
+            t().system_proxy.off,
+            t().system_proxy.mac_none.to_string(),
         )
     } else if proxy.managed_by_us {
         (
             accent(),
-            "系统代理由 Clash Lite 管理",
+            t().system_proxy.managed,
             system_proxy_detail(proxy),
         )
     } else {
         (
             warn_color(),
-            "系统代理已开启，未确认由 Clash Lite 管理",
+            t().system_proxy.external,
             system_proxy_detail(proxy),
         )
     };
@@ -970,20 +1001,19 @@ fn reveal(id: &str) {
 
 fn update_label(state: &crate::updater::State) -> String {
     use crate::updater::State::*;
+    let u = &t().update_state;
     match state {
-        Idle => "尚未检查更新".into(),
-        Checking => "正在检查更新".into(),
-        Empty | Current => "已是当前版本".into(),
-        Missing(version) => format!("v{version} 暂无适用于当前平台的安装包"),
+        Idle => u.idle.into(),
+        Checking => u.checking.into(),
+        Empty | Current => u.current.into(),
+        Missing(version) => u.missing(version),
         Failed(err) => err.clone(),
-        Available(pkg) => format!("可更新到 {}", pkg.version),
+        Available(pkg) => u.available(&pkg.version),
         Downloading {
             received, package, ..
-        } => {
-            format!("正在下载 {}（{received} 字节）", package.version)
-        }
-        Verifying(_) => "正在校验".into(),
-        Ready(pkg) => format!("{} 已下载", pkg.version),
+        } => u.downloading(&package.version, received),
+        Verifying(_) => u.verifying.into(),
+        Ready(pkg) => u.ready(&pkg.version),
     }
 }
 
@@ -1036,13 +1066,13 @@ fn menu(
             .on_click(move |_| show_panel(open, panel))
     };
     item.menu([
-        MenuItem::new("仪表板").on_select(move || show(Page::Home)),
+        MenuItem::new(t().tray.dashboard).on_select(move || show(Page::Home)),
         MenuItem::separator(),
         MenuItem::new(label).disabled(true),
         MenuItem::new(if needs_profile {
-            "导入订阅"
+            t().common.import_subscription
         } else {
-            "启动"
+            t().common.start
         })
         .disabled(!needs_profile && !can_start(&status))
         .on_select(move || {
@@ -1052,31 +1082,29 @@ fn menu(
                 session::send(Message::Run(Action::Start))
             }
         }),
-        MenuItem::new("停止")
+        MenuItem::new(t().common.stop)
             .disabled(!running)
             .on_select(|| session::send(Message::Run(Action::Stop))),
         MenuItem::separator(),
         MenuItem::submenu(
             match status.mode.as_str() {
-                "rule" => "出站模式 (规则)",
-                "global" => "出站模式 (全局)",
-                "direct" => "出站模式 (直连)",
-                _ => "出站模式",
+                mode @ ("rule" | "global" | "direct") => t().tray.mode(mode_name(mode)),
+                _ => t().mode.title.into(),
             },
             [
-                MenuItem::new("规则")
+                MenuItem::new(t().mode.rule)
                     .checked(running && status.mode == "rule")
                     .disabled(!running)
                     .on_select(|| {
                         session::send(Message::Proxy(crate::proxy::Request::Mode("rule".into())))
                     }),
-                MenuItem::new("全局")
+                MenuItem::new(t().mode.global)
                     .checked(running && status.mode == "global")
                     .disabled(!running)
                     .on_select(|| {
                         session::send(Message::Proxy(crate::proxy::Request::Mode("global".into())))
                     }),
-                MenuItem::new("直连")
+                MenuItem::new(t().mode.direct)
                     .checked(running && status.mode == "direct")
                     .disabled(!running)
                     .on_select(|| {
@@ -1088,50 +1116,50 @@ fn menu(
         node_menu(&status, move || show(Page::Proxy)),
         MenuItem::separator(),
         MenuItem::new(if needs_profile {
-            "系统代理（请先导入订阅）"
+            t().tray.system_needs_profile
         } else if cfg!(target_os = "macos") {
-            "系统代理接管"
+            t().tray.system_takeover
         } else {
-            "系统代理"
+            t().common.system_proxy
         })
         .checked(status.network.system())
         .disabled(!crate::network::supported())
         .on_select(move || toggle("system")),
         MenuItem::new(if needs_profile {
-            "TUN 模式（请先导入订阅）"
+            t().tray.tun_needs_profile
         } else {
-            "TUN 模式"
+            t().common.tun_mode
         })
         .checked(status.network.tun())
         .disabled(!cfg!(windows))
         .on_select(move || toggle("tun")),
         MenuItem::separator(),
-        MenuItem::new("轻量模式")
+        MenuItem::new(t().tray.lite)
             .checked(!open.get_untracked())
             .on_select(move || open.set(!open.get_untracked())),
         MenuItem::submenu(
-            "打开目录",
+            t().tray.open_folder,
             [
-                MenuItem::new("数据目录").on_select(|| reveal("data")),
-                MenuItem::new("订阅目录").on_select(|| reveal("profiles")),
-                MenuItem::new("程序目录").on_select(|| reveal("bin")),
+                MenuItem::new(t().tray.data_folder).on_select(|| reveal("data")),
+                MenuItem::new(t().tray.profiles_folder).on_select(|| reveal("profiles")),
+                MenuItem::new(t().tray.app_folder).on_select(|| reveal("bin")),
             ],
         ),
         MenuItem::submenu(
-            "更多",
+            t().tray.more,
             [
-                MenuItem::new("连接").on_select(move || show(Page::Links)),
-                MenuItem::new("日志").on_select(move || show(Page::Logs)),
-                MenuItem::new("设置").on_select(move || show(Page::Settings)),
+                MenuItem::new(t().pages.links).on_select(move || show(Page::Links)),
+                MenuItem::new(t().pages.logs).on_select(move || show(Page::Logs)),
+                MenuItem::new(t().pages.settings).on_select(move || show(Page::Settings)),
             ],
         ),
         MenuItem::separator(),
-        MenuItem::new("退出").on_select(|| session::send(Message::Quit)),
+        MenuItem::new(t().tray.quit).on_select(|| session::send(Message::Quit)),
     ])
 }
 
 fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
-    let mut items = vec![MenuItem::new("管理订阅").on_select(manage)];
+    let mut items = vec![MenuItem::new(t().tray.manage_subscriptions).on_select(manage)];
     for card in status.library.cards.iter().take(40) {
         let id = format!("sub:{}", card.id);
         items.push(
@@ -1145,11 +1173,11 @@ fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) ->
                 }),
         );
     }
-    MenuItem::submenu("订阅", items)
+    MenuItem::submenu(t().pages.files, items)
 }
 
 fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
-    let mut items = vec![MenuItem::new("管理代理").on_select(manage)];
+    let mut items = vec![MenuItem::new(t().tray.manage_proxies).on_select(manage)];
     if status.phase == Phase::Running
         && let Some(snapshot) = session::groups()
     {
@@ -1176,7 +1204,7 @@ fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> Me
             items.push(MenuItem::submenu(group.name.clone(), nodes));
         }
     }
-    MenuItem::submenu("代理", items)
+    MenuItem::submenu(t().pages.proxy, items)
 }
 
 fn appearance(value: Option<bool>) -> Appearance {
@@ -1275,9 +1303,9 @@ mod dashboard_test {
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProxyStatusPreview>())
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("系统代理已开启，未确认由 Clash Lite 管理")
+        app.wait_for(t().system_proxy.external).unwrap();
+        app.wait_for(&t().system_proxy.current("127.0.0.1:7893"))
             .unwrap();
-        app.wait_for("当前系统代理 127.0.0.1:7893").unwrap();
     }
 
     #[test]
@@ -1332,24 +1360,24 @@ mod dashboard_test {
             app.wait_for("id:sidebar-title-bar").unwrap();
             app.wait_for("id:content-title-bar").unwrap();
             app.wait_for("Clash Lite").unwrap();
-            app.press("收起导航").unwrap();
-            app.wait_for("展开导航").unwrap();
+            app.press(t().nav.collapse).unwrap();
+            app.wait_for(t().nav.expand).unwrap();
             assert!(!app.shows("Clash Lite"));
-            app.press("展开导航").unwrap();
+            app.press(t().nav.expand).unwrap();
             app.wait_for("Clash Lite").unwrap();
         }
-        app.wait_for("编辑文件").unwrap();
+        let tr = t();
+        app.wait_for(tr.files.edit_file).unwrap();
         let saved = session::status();
         session::note_status(crate::service::Status {
             phase: Phase::Idle,
             available: true,
             ..Default::default()
         });
-        app.press("首页").unwrap();
-        app.wait_for("无法启动代理，请先导入订阅链接或本地配置文件。")
-            .unwrap();
-        app.press("导入订阅").unwrap();
-        app.wait_for("本地文件").unwrap();
+        app.press(tr.pages.home).unwrap();
+        app.wait_for(tr.home.hint_empty).unwrap();
+        app.press(tr.common.import_subscription).unwrap();
+        app.wait_for(tr.files.local_file).unwrap();
         session::note_status(saved);
         session::note_flows((
             0,
@@ -1362,55 +1390,55 @@ mod dashboard_test {
                 })
                 .collect()),
         ));
-        app.press("首页").unwrap();
-        app.press("订阅").unwrap();
-        app.wait_for("编辑文件").unwrap();
-        app.press("编辑文件").unwrap();
-        app.wait_for("保存并应用").unwrap();
-        app.press("取消").unwrap();
-        app.wait_for("编辑文件").unwrap();
+        app.press(tr.pages.home).unwrap();
+        app.press(tr.pages.files).unwrap();
+        app.wait_for(tr.files.edit_file).unwrap();
+        app.press(tr.files.edit_file).unwrap();
+        app.wait_for(tr.files.editor.save).unwrap();
+        app.press(tr.common.cancel).unwrap();
+        app.wait_for(tr.files.edit_file).unwrap();
         std::fs::remove_file(&path).unwrap();
-        app.press("编辑文件").unwrap();
-        app.wait_for("无法读写配置，请检查文件路径与权限。")
-            .unwrap();
+        app.press(tr.files.edit_file).unwrap();
+        app.wait_for(tr.subscription.io).unwrap();
         std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
-        app.press("编辑文件").unwrap();
-        app.wait_for("保存并应用").unwrap();
-        app.press("取消").unwrap();
+        app.press(tr.files.edit_file).unwrap();
+        app.wait_for(tr.files.editor.save).unwrap();
+        app.press(tr.common.cancel).unwrap();
+        let p = &tr.pages;
         for (page, expected) in [
-            ("首页", "实时流量"),
-            ("代理", "测试延迟"),
-            ("连接", "暂停刷新"),
-            ("规则", "应用与网站分流"),
-            ("日志", "清空"),
-            ("测试", "网站连通性"),
-            ("设置", "本地代理"),
-            ("订阅", "编辑文件"),
+            (p.home, tr.dashboard.traffic),
+            (p.proxy, tr.groups.test_delay),
+            (p.links, tr.links.pause),
+            (p.rules, tr.rules.title),
+            (p.logs, tr.logs.clear),
+            (p.test, tr.probes.sites),
+            (p.settings, tr.settings.network.title),
+            (p.files, tr.files.edit_file),
         ] {
-            if page == "首页" || page == "设置" {
+            if page == p.home || page == p.settings {
                 app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                     .unwrap();
-            } else if page == "代理" {
+            } else if page == p.proxy {
                 app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
                     .unwrap();
             }
             app.press(page).unwrap();
             app.wait_for(expected).unwrap();
-            if page == "设置" {
-                app.wait_for("开机自启").unwrap();
-                app.wait_for("断网保护").unwrap();
+            if page == p.settings {
+                app.wait_for(tr.settings.system.login).unwrap();
+                app.wait_for(tr.settings.system.fail_closed).unwrap();
             }
-            if page == "首页" {
+            if page == p.home {
                 assert!(!app.shows("重启"));
-                app.press("编辑卡片").unwrap();
-                app.wait_for("自定义首页").unwrap();
-                app.wait_for("保存布局").unwrap();
-                app.press("取消").unwrap();
-                app.wait_for_gone("自定义首页", std::time::Duration::from_secs(2))
+                app.press(tr.shell.edit_cards).unwrap();
+                app.wait_for(tr.dashboard.customize).unwrap();
+                app.wait_for(tr.dashboard.save).unwrap();
+                app.press(tr.common.cancel).unwrap();
+                app.wait_for_gone(tr.dashboard.customize, std::time::Duration::from_secs(2))
                     .unwrap();
-                app.wait_for("出站模式").unwrap();
+                app.wait_for(tr.mode.title).unwrap();
             }
-            if page == "连接" {
+            if page == p.links {
                 app.wait_for("row-0.test").unwrap();
                 // macOS can retain row zero as a measurement row in the test tree.
                 // At this viewport the compact rows are 54 points tall.
@@ -1419,48 +1447,50 @@ mod dashboard_test {
                 app.wait_for("row-62.test").unwrap();
                 app.wait_for_gone("text:row-3.test", std::time::Duration::from_secs(5))
                     .unwrap();
-                app.press("下载量").unwrap();
+                app.press(tr.links.download).unwrap();
                 app.wait_for("row-4999.test").unwrap();
-                app.press("暂停刷新").unwrap();
-                app.wait_for("继续刷新").unwrap();
+                app.press(tr.links.pause).unwrap();
+                app.wait_for(tr.links.resume).unwrap();
                 session::note_flows((0, Ok(Vec::new())));
                 assert_eq!(session::flows().0.len(), 5000);
-                app.press("继续刷新").unwrap();
-                app.wait_for("暂停刷新").unwrap();
+                app.press(tr.links.resume).unwrap();
+                app.wait_for(tr.links.pause).unwrap();
             }
-            if page == "代理" {
-                app.press("测试延迟").unwrap();
+            if page == p.proxy {
+                app.press(tr.groups.test_delay).unwrap();
             }
-            if page == "日志" {
+            if page == p.logs {
                 app.press("ERROR").unwrap();
-                app.wait_for("暂无匹配记录").unwrap();
-                app.press("全部").unwrap();
+                app.wait_for(tr.common.no_records).unwrap();
+                app.press(tr.common.all).unwrap();
             }
-            if page == "规则" {
+            if page == p.rules {
                 assert!(!app.shows("指定网站节点"));
                 let profile = dir.path().join("targets.yaml");
                 std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
                 session::note_groups(crate::proxy::read_profile(&profile, true));
                 app.press("id:add-route").unwrap();
-                app.wait_for("分流设置").unwrap();
+                let r = &tr.rules;
+                let combobox = format!("role:combobox[{}]", r.target);
+                app.wait_for(r.editor_title).unwrap();
                 app.wait_for("id:modal-backdrop").unwrap();
                 assert!(!app.shows("GitHub"));
-                app.press("role:combobox[分流目标]").unwrap();
+                app.press(&combobox).unwrap();
                 app.press("role:option[测试组]").unwrap();
                 app.wait_for("测试组").unwrap();
-                app.press("关闭").unwrap();
-                app.press("指定目标").unwrap();
-                app.wait_for("指定规则目标").unwrap();
+                app.press(tr.common.close).unwrap();
+                app.press(r.retarget).unwrap();
+                app.wait_for(r.retarget_title).unwrap();
                 app.wait_for("id:modal-backdrop").unwrap();
-                app.press("role:combobox[分流目标]").unwrap();
-                app.press("role:option[直连 · DIRECT]").unwrap();
-                app.wait_for("指定规则目标").unwrap();
+                app.press(&combobox).unwrap();
+                app.press(&format!("role:option[{}]", r.direct)).unwrap();
+                app.wait_for(r.retarget_title).unwrap();
                 app.press_at("id:modal-backdrop", nsh_core::Point::new(px(5.), px(5.)))
                     .unwrap();
-                app.wait_for_gone("指定规则目标", std::time::Duration::from_secs(2))
+                app.wait_for_gone(r.retarget_title, std::time::Duration::from_secs(2))
                     .unwrap();
             }
-            if page == "测试" {
+            if page == p.test {
                 app.wait_for("x.com").unwrap();
                 assert!(!app.shows("Wikipedia"));
             }
@@ -1470,17 +1500,18 @@ mod dashboard_test {
         assert!(rx.try_iter().any(
             |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g=="GLOBAL")
         ));
-        app.press("编辑文件").unwrap();
-        app.wait_for("保存并应用").unwrap();
+        let ed = &tr.files.editor;
+        app.press(tr.files.edit_file).unwrap();
+        app.wait_for(ed.save).unwrap();
         app.wait_for("text:2").unwrap();
-        app.press("全部折叠").unwrap();
+        app.press(ed.fold_all).unwrap();
         app.wait_for_gone("text:2", std::time::Duration::from_secs(2))
             .unwrap();
-        app.press("全部展开").unwrap();
+        app.press(ed.unfold_all).unwrap();
         app.wait_for("text:2").unwrap();
         app.type_text("id:document-text", "new-").unwrap();
-        app.press("全部折叠").unwrap();
-        app.press("保存并应用").unwrap();
+        app.press(ed.fold_all).unwrap();
+        app.press(ed.save).unwrap();
         let Some(Operation::SaveLocal { id, original, text }) =
             rx.try_iter().find_map(|msg| match msg {
                 Message::Subscription(op) => Some(op),
@@ -1513,8 +1544,8 @@ mod dashboard_test {
         };
         session::note_status(state.clone());
         let mut app = preview();
-        app.wait_for("后台下载").unwrap();
-        app.press("后台下载").unwrap();
+        app.wait_for(tr.update.background).unwrap();
+        app.press(tr.update.background).unwrap();
         assert!(
             rx.try_iter()
                 .any(|m| matches!(m, Message::Update(Action::Dismiss)))
@@ -1525,9 +1556,9 @@ mod dashboard_test {
         session::note_status(state);
         drop(app);
         let mut app = preview();
-        app.wait_for("确认").unwrap();
-        assert!(!app.shows("后台下载"));
-        app.press("取消").unwrap();
+        app.wait_for(tr.common.confirm).unwrap();
+        assert!(!app.shows(tr.update.background));
+        app.press(tr.common.cancel).unwrap();
         assert!(
             rx.try_iter()
                 .any(|m| matches!(m, Message::Update(Action::Dismiss)))

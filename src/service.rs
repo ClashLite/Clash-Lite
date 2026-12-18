@@ -1,4 +1,5 @@
 use crate::core::{Core, Files, Rate};
+use crate::i18n::t;
 use crate::network::{Mode, Session};
 use crate::preferences::{Change, Preferences};
 use crate::subscriptions::{Card, Catalog, Operation};
@@ -106,7 +107,7 @@ impl Status {
             dns: files.dns.clone(),
             available: files.exe.is_file(),
             version: env!("CONCORD_VERSION").into(),
-            error: (!files.exe.is_file()).then(|| "内置内核缺失，请重新解压完整软件包。".into()),
+            error: (!files.exe.is_file()).then(|| t().service.core_missing.into()),
             yaml: cards
                 .iter()
                 .find(|p| p.active)
@@ -157,10 +158,9 @@ pub enum Message {
     Quit,
 }
 pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
-    if crate::core::digest(path).map_err(|_| "无法读取内置内核，请重新解压完整软件包。")?
-        != env!("CONCORD_SHA256")
+    if crate::core::digest(path).map_err(|_| t().service.core_unreadable)? != env!("CONCORD_SHA256")
     {
-        return Err("内核文件与软件包不匹配，请重新解压完整软件包。");
+        return Err(t().service.core_mismatch);
     }
     Ok(())
 }
@@ -179,15 +179,15 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
         return None;
     }
     Some(if routing {
-        "应用分流"
+        t().service.restart.routing
     } else if subscription || yaml {
-        "订阅变更"
+        t().service.restart.subscription
     } else if dns {
-        "DNS 修改"
+        t().service.restart.dns
     } else if lan {
-        "局域网设置"
+        t().service.restart.lan
     } else {
-        "端口修改"
+        t().service.restart.port
     })
 }
 
@@ -243,11 +243,10 @@ fn load_files(path: &Path) -> (Files, Option<String>) {
 fn quarantine(path: &Path) -> String {
     let aside = path.with_file_name(format!("files.broken-{}.json", crate::subscriptions::now()));
     match std::fs::rename(path, &aside) {
-        Ok(()) => format!(
-            "设置文件无法读取，已另存为 {}，本次使用默认设置。",
-            aside.file_name().unwrap_or_default().to_string_lossy()
-        ),
-        Err(_) => "设置文件无法读取，也无法另存，请检查数据目录权限。".into(),
+        Ok(()) => t()
+            .service
+            .settings_moved(aside.file_name().unwrap_or_default().to_string_lossy()),
+        Err(_) => t().service.settings_stuck.into(),
     }
 }
 
@@ -262,6 +261,14 @@ pub fn start(
     let exe = std::env::current_exe()
         .expect("application path")
         .with_file_name(format!("concord{}", std::env::consts::EXE_SUFFIX));
+    // Messages from loading settings appear before the window can report the
+    // system's languages, so start from the saved choice and the environment.
+    let saved = std::fs::read(dir.join("files.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Files>(&b).ok())
+        .map(|f| f.prefs.language)
+        .unwrap_or_default();
+    crate::i18n::apply(saved, crate::i18n::environment().iter().map(String::as_str));
     serve(dir, exe, publish, groups, flows, logs, finished)
 }
 pub(crate) fn serve(
@@ -291,8 +298,7 @@ pub(crate) fn serve(
         }
         #[cfg(unix)]
         if locked {
-            view.error =
-                Some("订阅链接尚未解锁，请解锁系统密钥环后重新打开。缓存仍可使用。".into());
+            view.error = Some(t().service.links_locked.into());
         }
         view.network_error = recovery_error;
         view.recovery = session.pending();
@@ -344,8 +350,7 @@ pub(crate) fn serve(
             {
                 view.network = session.mode;
                 view.recovery = session.pending();
-                view.network_error =
-                    Some("Windows 系统代理已被关闭或更改，Clash Lite 已停止接管。".into());
+                view.network_error = Some(t().service.windows_proxy_changed.into());
                 publish(&view, pending.is_some(), &updater);
             }
             let refresh = SYSTEM_PROXY_REFRESH.filter(|_| {
@@ -402,7 +407,9 @@ pub(crate) fn serve(
             if let Some(rx) = &delay {
                 let completed = match rx.try_recv() {
                     Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Disconnected) => Some(Err("延迟测试中断。".into())),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err(t().service.delay_interrupted.into()))
+                    }
                     Err(mpsc::TryRecvError::Empty) => None,
                 };
                 if let Some(result) = completed {
@@ -422,7 +429,7 @@ pub(crate) fn serve(
             }
             let completed = pending.as_ref().and_then(|r| match r.try_recv() {
                 Ok(value) => Some(value),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("订阅任务中断。")),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(t().service.task_interrupted)),
                 _ => None,
             });
             let mut automatic = false;
@@ -464,7 +471,7 @@ pub(crate) fn serve(
                             let error = session
                                 .set(Some(c), next)
                                 .err()
-                                .unwrap_or("恢复进程已退出，已关闭系统代理。");
+                                .unwrap_or(t().service.guard_exited);
                             view.network = session.mode;
                             view.recovery = session.pending();
                             view.network_error = Some(error.into());
@@ -539,7 +546,7 @@ pub(crate) fn serve(
                     Err(e) => {
                         view.network = session.mode;
                         view.recovery = session.pending();
-                        view.network_error = Some(format!("{e} 已保留代理服务，请重试。"));
+                        view.network_error = Some(t().service.proxy_kept(e));
                         publish(&view, pending.is_some(), &updater);
                         crate::session::ask_show();
                         continue;
@@ -553,8 +560,7 @@ pub(crate) fn serve(
             let msg = match msg {
                 Message::Network(next) if core.is_none() && next != Mode::Local => {
                     if session.pending() {
-                        view.network_error =
-                            Some("网络恢复未完成，暂时无法开启系统代理或 TUN。".into());
+                        view.network_error = Some(t().service.recovery_pending.into());
                         publish(&view, pending.is_some(), &updater);
                         continue;
                     }
@@ -587,9 +593,9 @@ pub(crate) fn serve(
                                 .call("POST", "/cache/fakeip/flush", None)
                                 .is_ok());
                     view.notice = Some(if flushed {
-                        "已清除内核 DNS 缓存。".into()
+                        t().service.dns_flushed.into()
                     } else {
-                        "清除 DNS 缓存失败，请稍后重试。".into()
+                        t().service.dns_flush_failed.into()
                     });
                     publish(&view, pending.is_some(), &updater);
                     continue;
@@ -627,7 +633,7 @@ pub(crate) fn serve(
                                 job = Some(j);
                                 view.bandwidth.running = true;
                                 view.bandwidth_auto = auto;
-                                view.bandwidth.message = "准备独立下载测速…".into();
+                                view.bandwidth.message = t().service.speed_preparing.into();
                             }
                             Err(e) => view.bandwidth.message = e.into(),
                         }
@@ -636,7 +642,7 @@ pub(crate) fn serve(
                 Message::Bandwidth(None) => {
                     if let Some(j) = &job {
                         j.cancel();
-                        view.bandwidth.message = "正在取消测速…".into();
+                        view.bandwidth.message = t().service.speed_cancelling.into();
                     }
                 }
                 Message::Network(next) => {
@@ -646,7 +652,7 @@ pub(crate) fn serve(
                     use crate::proxy::Request;
                     if let (Some(c), Request::UpdateProvider(kind, name)) = (core.as_ref(), &req) {
                         if provider_job.is_some() {
-                            groups(Err("正在更新其他节点源或规则集。".into()));
+                            groups(Err(t().service.provider_busy.into()));
                             continue;
                         }
                         let controller = c.controller.clone();
@@ -662,7 +668,7 @@ pub(crate) fn serve(
                         let single = matches!(req, Request::NodeDelay(_));
                         if let Request::Delay(group) | Request::NodeDelay(group) = req {
                             if view.testing() {
-                                groups(Err("测速正在进行。".into()));
+                                groups(Err(t().service.speed_busy.into()));
                                 continue;
                             }
                             let controller = c.controller.clone();
@@ -694,7 +700,7 @@ pub(crate) fn serve(
                     } else if matches!(req, Request::Refresh) {
                         groups(crate::proxy::preview(&files.yaml));
                     } else {
-                        groups(Err("请先启动代理服务。".into()))
+                        groups(Err(t().service.start_first.into()))
                     }
                     continue;
                 }
@@ -735,8 +741,8 @@ pub(crate) fn serve(
                         crate::backup::write(&path, &bundle)
                             .map_err(String::from)
                             .map(|_| match skipped {
-                                0 => format!("已导出 {count} 份订阅和设置"),
-                                n => format!("已导出 {count} 份订阅和设置，{n} 份缓存缺失未导出"),
+                                0 => t().service.exported(count),
+                                n => t().service.exported_partial(count, n),
                             }),
                     );
                 }
@@ -780,9 +786,8 @@ pub(crate) fn serve(
                                 let added = profiles.cards().len() - files.profiles.cards().len();
                                 if added == 0 && total > 0 {
                                     profiles.cleanup(&files, &dir);
-                                    view.library.result = Some(Err(
-                                        "备份中的订阅都无法恢复：配置校验失败或链接已存在。".into(),
-                                    ));
+                                    view.library.result =
+                                        Some(Err(t().service.restore_none.into()));
                                     publish(&view, false, &updater);
                                     continue;
                                 }
@@ -793,8 +798,7 @@ pub(crate) fn serve(
                             next.yaml = profiles.current();
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
-                                view.library.result =
-                                    Some(Err("请先停止服务再移除最后一个订阅。".into()));
+                                view.library.result = Some(Err(t().service.remove_last.into()));
                                 publish(&view, false, &updater);
                                 continue;
                             }
@@ -803,7 +807,7 @@ pub(crate) fn serve(
                         Message::Set(Change::Vault(_))
                             if crate::subscriptions::vault::is_locked(&files) =>
                         {
-                            view.error = Some("请先解锁原订阅，再修改链接保护。".into());
+                            view.error = Some(t().service.unlock_first.into());
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
@@ -855,7 +859,7 @@ pub(crate) fn serve(
                             routing.then_some(previous_mode.as_str()),
                         )
                         .and_then(|c| {
-                            persist(&path, &next).map_err(|_| "无法保存设置。")?;
+                            persist(&path, &next).map_err(|_| t().service.save_failed)?;
                             Ok(c)
                         });
                         match result {
@@ -874,13 +878,10 @@ pub(crate) fn serve(
                                     Ok(c) => {
                                         view = Status::running(&files, &c);
                                         core = Some(c);
-                                        view.error =
-                                            Some(format!("{action}失败，已恢复原设置。{e}"));
+                                        view.error = Some(t().service.change_reverted(action, e));
                                     }
                                     Err(reason) => {
-                                        view.error = Some(format!(
-                                            "{action}失败，原设置已保留，恢复运行失败。{reason}"
-                                        ))
+                                        view.error = Some(t().service.change_stuck(action, reason))
                                     }
                                 }
                             }
@@ -909,20 +910,18 @@ pub(crate) fn serve(
                             old.cleanup(&files, &dir);
                             if let Some((added, skipped)) = restored {
                                 Ok(match skipped {
-                                    0 => format!("已恢复设置和 {added} 份订阅"),
-                                    n => format!(
-                                        "已恢复设置和 {added} 份订阅，{n} 份因校验失败或链接重复而跳过"
-                                    ),
+                                    0 => t().service.restored(added),
+                                    n => t().service.restored_partial(added, n),
                                 })
                             } else {
                                 Ok(if routing {
                                     if resume.is_some() {
-                                        "分流已保存，内核已重启"
+                                        t().service.routing_restarted
                                     } else {
-                                        "分流已保存，下次启动时生效"
+                                        t().service.routing_later
                                     }
                                 } else {
-                                    "订阅已保存"
+                                    t().service.subscription_saved
                                 }
                                 .into())
                             }
@@ -931,7 +930,7 @@ pub(crate) fn serve(
                             Err(view
                                 .error
                                 .clone()
-                                .unwrap_or_else(|| "无法保存订阅，请检查目录权限。".into()))
+                                .unwrap_or_else(|| t().service.subscription_save_failed.into()))
                         });
                     }
                 }
@@ -963,15 +962,12 @@ pub(crate) fn serve(
                         continue;
                     }
                     if files.yaml.as_os_str().is_empty() {
-                        view.error = Some(
-                            "尚未导入订阅，无法启动代理。请先导入订阅链接或本地配置文件。".into(),
-                        );
+                        view.error = Some(t().service.no_profile.into());
                         publish(&view, pending.is_some(), &updater);
                         continue;
                     }
                     if !files.yaml.is_file() {
-                        view.error =
-                            Some("找不到当前订阅的配置文件，请在「订阅」中更新或重新导入。".into());
+                        view.error = Some(t().service.profile_missing.into());
                         publish(&view, pending.is_some(), &updater);
                         continue;
                     }
@@ -1100,10 +1096,11 @@ mod tests {
 
     #[test]
     fn failed_start_never_applies_network_request() {
-        for (profile, reason) in [
-            ("", "尚未导入订阅"),
-            ("missing.yaml", "找不到当前订阅的配置文件"),
-            ("test.yaml", "内置内核"),
+        let s = &t().service;
+        for (profile, reasons) in [
+            ("", vec![s.no_profile]),
+            ("missing.yaml", vec![s.profile_missing]),
+            ("test.yaml", vec![s.core_missing, s.core_unreadable]),
         ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("test.yaml"), "rules: ['MATCH,DIRECT']").unwrap();
@@ -1139,7 +1136,8 @@ mod tests {
                     status = recv();
                 }
                 assert_eq!(status.phase, Phase::Idle);
-                assert!(status.error.unwrap().contains(reason));
+                let error = status.error.unwrap();
+                assert!(reasons.iter().any(|r| error.contains(r)), "{error}");
                 assert_eq!(status.network, Mode::Local);
                 assert!(status.network_error.is_none());
                 assert!(
@@ -1204,7 +1202,7 @@ mod tests {
             links: false,
         })
         .unwrap();
-        assert_eq!(finish(&rx).1, Ok("已导出 1 份订阅和设置".into()));
+        assert_eq!(finish(&rx).1, Ok(t().service.exported(1)));
         svc.send(Message::Quit).unwrap();
 
         let new = tempfile::tempdir().unwrap();
@@ -1214,7 +1212,7 @@ mod tests {
         assert!(finish(&rx).1.is_err());
         svc.send(Message::Restore(bundle)).unwrap();
         let (status, result) = finish(&rx);
-        assert_eq!(result, Ok("已恢复设置和 1 份订阅".into()));
+        assert_eq!(result, Ok(t().service.restored(1)));
         assert_eq!(status.library.cards.len(), 1);
         assert!(!status.prefs.startup_running);
         assert_eq!(status.phase, Phase::Idle);
@@ -1304,16 +1302,34 @@ mod tests {
         let startup = changed(&|f| f.prefs.startup_proxy = !f.prefs.startup_proxy);
         assert_eq!(restart_reason(&old, &startup, false), None);
         let port = changed(&|f| f.prefs.mixed_port = std::num::NonZeroU16::new(7999));
-        assert_eq!(restart_reason(&old, &port, false), Some("端口修改"));
-        assert_eq!(restart_reason(&old, &port, true), Some("订阅变更"));
+        assert_eq!(
+            restart_reason(&old, &port, false),
+            Some(t().service.restart.port)
+        );
+        assert_eq!(
+            restart_reason(&old, &port, true),
+            Some(t().service.restart.subscription)
+        );
         let lan = changed(&|f| f.prefs.allow_lan = true);
-        assert_eq!(restart_reason(&old, &lan, false), Some("局域网设置"));
+        assert_eq!(
+            restart_reason(&old, &lan, false),
+            Some(t().service.restart.lan)
+        );
         let secure = changed(&|f| f.prefs.secure_dns = true);
-        assert_eq!(restart_reason(&old, &secure, false), Some("DNS 修改"));
+        assert_eq!(
+            restart_reason(&old, &secure, false),
+            Some(t().service.restart.dns)
+        );
         let dns = changed(&|f| f.dns.fake_ip = true);
-        assert_eq!(restart_reason(&old, &dns, false), Some("DNS 修改"));
+        assert_eq!(
+            restart_reason(&old, &dns, false),
+            Some(t().service.restart.dns)
+        );
         let yaml = changed(&|f| f.yaml = "/profiles/next.yaml".into());
-        assert_eq!(restart_reason(&old, &yaml, true), Some("订阅变更"));
+        assert_eq!(
+            restart_reason(&old, &yaml, true),
+            Some(t().service.restart.subscription)
+        );
     }
 
     #[test]

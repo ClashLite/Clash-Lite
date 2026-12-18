@@ -83,16 +83,16 @@ impl Editor {
                 return;
             }
             let Some(url) = url else {
-                i.notify("无法读取链接，请检查当前账户权限");
+                i.notify(t().files.link_unreadable);
                 return;
             };
             if copy {
                 let result = nsh_core::element::set_clipboard_text(url).await;
                 i.notify(
                     if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                        "复制失败，请重试"
+                        t().files.copy_failed
                     } else {
-                        "已复制"
+                        t().files.copied
                     },
                 );
             } else {
@@ -141,10 +141,7 @@ impl Editor {
             let timeout = set_timeout(std::time::Duration::from_secs(12), move || {
                 deadline.close();
             });
-            let result = rx
-                .recv()
-                .await
-                .unwrap_or(Err("读取文件超时或中断，请检查路径和权限后重试。"));
+            let result = rx.recv().await.unwrap_or(Err(t().files.read_timeout));
             timeout.cancel();
             if self.generation.get_untracked() == token
                 && self.id.get_untracked() == Some(id)
@@ -171,11 +168,7 @@ fn submit(op: Operation) {
 }
 fn pick(owner: Owner, replace: Option<(u64, String)>) {
     run_task(owner, async move {
-        if let Ok(Some(path)) = file_dialog()
-            .title("选择 YAML / JSON 配置")
-            .open_file()
-            .await
-        {
+        if let Ok(Some(path)) = file_dialog().title(t().files.pick_title).open_file().await {
             let source = Source::Local(path);
             submit(match replace {
                 Some((id, name)) => Operation::Edit {
@@ -190,14 +183,15 @@ fn pick(owner: Owner, replace: Option<(u64, String)>) {
     });
 }
 pub(in crate::ui) fn age(time: u64) -> String {
+    let f = &t().files;
     if time == 0 {
-        return "尚未更新".into();
+        return f.never_updated.into();
     }
     match crate::subscriptions::now().saturating_sub(time) {
-        0..60 => "刚刚更新".into(),
-        v @ 60..3600 => format!("{} 分钟前更新", v / 60),
-        v @ 3600..86400 => format!("{} 小时前更新", v / 3600),
-        v => format!("{} 天前更新", v / 86400),
+        0..60 => f.just_updated.into(),
+        v @ 60..3600 => f.minutes_ago(v / 60),
+        v @ 3600..86400 => f.hours_ago(v / 3600),
+        v => f.days_ago(v / 86400),
     }
 }
 // Days since 1970-01-01 to a proleptic Gregorian date, in UTC.
@@ -213,22 +207,20 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 pub(in crate::ui) fn usage_line(u: &crate::subscriptions::Usage, now: u64) -> String {
+    let f = &t().files;
     let mut parts = Vec::new();
     if u.total > 0 {
-        parts.push(format!(
-            "已用 {} / {}",
-            super::bytes(u.used()),
-            super::bytes(u.total)
-        ));
+        parts.push(f.usage(super::bytes(u.used()), super::bytes(u.total)));
     } else if u.used() > 0 {
-        parts.push(format!("已用 {}", super::bytes(u.used())));
+        parts.push(f.used(super::bytes(u.used())));
     }
     if let Some(expire) = u.expire {
         let (y, m, d) = civil((expire / 86400) as i64);
+        let date = format!("{y}-{m:02}-{d:02}");
         parts.push(if expire <= now {
-            format!("已于 {y}-{m:02}-{d:02} 到期")
+            f.expired(date)
         } else {
-            format!("{y}-{m:02}-{d:02} 到期")
+            f.expires(date)
         });
     }
     parts.join("  ·  ")
@@ -242,13 +234,13 @@ fn interval(s: &str) -> Result<Option<u32>, &'static str> {
         .ok()
         .filter(|n| (1..=10080).contains(n))
         .map(Some)
-        .ok_or("请输入 1 到 10080 分钟，留空关闭定时更新。")
+        .ok_or(t().subscription.interval_range)
 }
 pub(super) fn feedback() -> impl IntoElement {
     let s = session::status();
     let mut v = view();
     if s.library.busy {
-        return v.child(subtle("正在校验并应用配置…"));
+        return v.child(subtle(crate::i18n::t().files.applying));
     }
     if let Some(r) = s.library.result {
         v = match r {
@@ -263,6 +255,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let ready = !s.library.busy && s.phase != Phase::Starting;
     let e = i.files;
     let url = i.url;
+    let f = &t().files;
     let out = view()
         .gap_4()
         .child(card(
@@ -274,23 +267,25 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         .flex_wrap()
                         .gap_2()
                         .items_center()
-                        .child(masked_field(url, "粘贴订阅链接"))
+                        .child(masked_field(url, f.paste_link))
                         .child(dynamic(move || {
                             view().when(!url.get().is_empty(), |v| {
-                                v.child(compact("清空", true, move || url.set(String::new())))
+                                v.child(compact(t().common.clear, true, move || {
+                                    url.set(String::new())
+                                }))
                             })
                         }))
-                        .child(primary_action("导入", ready, move || {
+                        .child(primary_action(f.import, ready, move || {
                             let value = url.get_untracked().trim().to_owned();
                             if value.is_empty() {
-                                e.notice.set("请先输入订阅链接".into());
+                                e.notice.set(f.link_required.into());
                                 return;
                             }
                             e.notice.set(String::new());
                             url.set(String::new());
                             submit(Operation::Import(Source::Remote(value)));
                         }))
-                        .child(action("本地文件", ready, move || pick(i.owner, None))),
+                        .child(action(f.local_file, ready, move || pick(i.owner, None))),
                 )
                 .when(!e.notice.get().is_empty(), |v| {
                     v.child(warning(e.notice.get()))
@@ -301,7 +296,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                 .flex_row()
                 .gap_3()
                 .items_center()
-                .child(title("我的订阅"))
+                .child(title(f.mine))
                 .child(status_badge(
                     s.library.cards.len().to_string(),
                     muted(),
@@ -317,10 +312,8 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     .gap_2()
                     .items_center()
                     .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
-                    .child(title("添加第一份配置"))
-                    .child(subtle(
-                        "导入 Clash 订阅链接或本地 YAML / JSON 文件后自动选中。",
-                    )),
+                    .child(title(f.first))
+                    .child(subtle(f.first_hint)),
             ))
             .child(backup(i, ready));
     }
@@ -372,7 +365,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .child(
                                     text(format!(
                                         "{}  ·  {}",
-                                        if remote { "远程" } else { "本地" },
+                                        if remote { f.remote } else { f.local },
                                         p.origin
                                     ))
                                     .number_of_lines(1)
@@ -381,22 +374,22 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 ),
                         )
                         .when(p.active, |v| {
-                            v.child(status_badge("当前".into(), accent(), true))
+                            v.child(status_badge(f.current.into(), accent(), true))
                         }),
                 );
             if e.confirm.get() == Some(id) {
-                body = body.child(warning("仅移除订阅及缓存，保留源文件。")).child(
+                body = body.child(warning(f.remove_hint)).child(
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(action("取消", true, move || e.confirm.set(None)))
-                        .child(danger_action("确认移除", ready, move || {
+                        .child(action(t().common.cancel, true, move || e.confirm.set(None)))
+                        .child(danger_action(f.confirm_remove, ready, move || {
                             e.close();
                             submit(Operation::Remove(id));
                         })),
                 );
             } else if e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get() {
-                body = body.child(view().flex_row().child(field(e.name, "订阅名称")));
+                body = body.child(view().flex_row().child(field(e.name, f.name)));
                 if remote {
                     let visible = e.revealed.get();
                     let icon = |shape: &'static str, copy: bool| {
@@ -422,11 +415,9 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    text(
-                                        visible.clone().unwrap_or_else(|| "原链接 ••••••••".into()),
-                                    )
-                                    .flex_1()
-                                    .text_size(px(12.)),
+                                    text(visible.clone().unwrap_or_else(|| f.hidden_link.into()))
+                                        .flex_1()
+                                        .text_size(px(12.)),
                                 )
                                 .child(icon(
                                     if visible.is_some() {
@@ -438,13 +429,9 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 ))
                                 .child(icon(include_str!("../../../assets/ui/copy.svg"), true)),
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .child(masked_field(e.link, "新链接，留空保留原链接")),
-                        )
+                        .child(view().flex_row().child(masked_field(e.link, f.new_link)))
                         .child(view().flex_row().child(switch(
-                            "自动更新",
+                            f.auto_update,
                             e.auto.get(),
                             ready,
                             move || e.auto.set(!e.auto.get_untracked()),
@@ -455,27 +442,27 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(subtle("每"))
+                                    .child(subtle(f.every))
                                     .child(field(e.interval, "60"))
-                                    .child(subtle("分钟更新")),
+                                    .child(subtle(f.minutes_update)),
                             )
                         });
                 } else {
-                    body = body.child(action("更换本地文件", ready, move || {
+                    body = body.child(action(f.replace_file, ready, move || {
                         pick(i.owner, Some((id, name.clone())))
                     }));
                 }
                 body = body.child(
-                    action("移除", ready, move || e.confirm.set(Some(id)))
+                    action(t().common.remove, ready, move || e.confirm.set(Some(id)))
                         .text_color(rgb(latency(0))),
                 );
                 body = body.child(
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(action("取消", true, move || e.close()))
+                        .child(action(t().common.cancel, true, move || e.close()))
                         .child(primary_action(
-                            "保存",
+                            t().common.save,
                             ready && !e.loading.get() && !e.saving.get(),
                             move || {
                                 let value = if remote && e.auto.get_untracked() {
@@ -483,14 +470,11 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 } else {
                                     String::new()
                                 };
-                                let Ok(minutes) = interval(&value).and_then(|v| {
-                                    if remote && e.auto.get_untracked() && v.is_none() {
-                                        Err("请填写更新间隔")
-                                    } else {
-                                        Ok(v)
-                                    }
-                                }) else {
-                                    e.notice.set("更新间隔应为 1 到 10080 分钟".into());
+                                let Some(minutes) = interval(&value)
+                                    .ok()
+                                    .filter(|v| !(remote && e.auto.get_untracked() && v.is_none()))
+                                else {
+                                    e.notice.set(t().subscription.interval_range.into());
                                     return;
                                 };
                                 let link = e.link.get_untracked().trim().to_string();
@@ -508,15 +492,15 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             } else {
                 let mut actions = view().flex_row().flex_wrap().gap_2();
                 if let Some(path) = p.local.clone() {
-                    actions = actions.child(compact("编辑文件", ready, move || {
+                    actions = actions.child(compact(f.edit_file, ready, move || {
                         e.load(id, path.clone())
                     }));
                 }
                 actions = actions
-                    .child(compact("更新", ready, move || {
+                    .child(compact(t().common.update, ready, move || {
                         submit(Operation::Update(id))
                     }))
-                    .child(compact("管理", ready, move || {
+                    .child(compact(t().common.manage, ready, move || {
                         e.close();
                         e.name.set(name.clone());
                         e.auto.set(minutes.is_some());
@@ -526,8 +510,10 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     .child(view().flex_1())
                     .when(!p.active, |v| {
                         v.child(
-                            compact("切换", ready, move || submit(Operation::Select(id)))
-                                .text_color(rgb(accent())),
+                            compact(t().common.switch, ready, move || {
+                                submit(Operation::Select(id))
+                            })
+                            .text_color(rgb(accent())),
                         )
                     });
                 let usage = p
@@ -537,7 +523,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                 body = body
                     .when_some(minutes, |v, m| {
                         v.child(
-                            text(format!("每 {m} 分钟自动更新"))
+                            text(f.auto_every(m))
                                 .text_size(px(12.))
                                 .text_color(rgb(accent())),
                         )
@@ -548,8 +534,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             .flex_row()
                             .justify_between()
                             .child(subtle(
-                                p.nodes
-                                    .map_or_else(|| "YAML".into(), |n| format!("{n} 个节点")),
+                                p.nodes.map_or_else(|| "YAML".into(), |n| f.nodes(n)),
                             ))
                             .child(subtle(age(p.updated))),
                     )
@@ -571,29 +556,25 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
 }
 fn backup(i: Inputs, ready: bool) -> impl IntoElement {
     let links = i.files.links;
+    let b = &t().files.backup;
     card(
         view()
             .gap_3()
-            .child(title("备份与恢复"))
-            .child(subtle(
-                "备份包含设置、DNS、分流和各订阅的配置内容，配置中的节点密码会一并保存，请妥善保管。链接保护密钥不会导出。恢复时追加到现有订阅，逐份校验，不覆盖已有内容。",
-            ))
-            .child(setting_switch(
-                "包含订阅链接",
-                links.get(),
-                ready,
-                move || links.set(!links.get_untracked()),
-            ))
+            .child(title(b.title))
+            .child(subtle(b.hint))
+            .child(setting_switch(b.links, links.get(), ready, move || {
+                links.set(!links.get_untracked())
+            }))
             .child(
                 view()
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(action("导出备份", ready, move || {
+                    .child(action(b.export, ready, move || {
                         let links = links.get_untracked();
                         run_task(i.owner, async move {
                             if let Ok(Some(mut path)) = file_dialog()
-                                .title("导出 Clash Lite 备份")
+                                .title(b.export_title)
                                 .file_name("clash-lite-backup.json")
                                 .filter(FileFilter::new("JSON", ["json"]))
                                 .save_file()
@@ -606,10 +587,10 @@ fn backup(i: Inputs, ready: bool) -> impl IntoElement {
                             }
                         });
                     }))
-                    .child(action("从备份恢复", ready, move || {
+                    .child(action(b.restore, ready, move || {
                         run_task(i.owner, async move {
                             if let Ok(Some(path)) = file_dialog()
-                                .title("选择 Clash Lite 备份")
+                                .title(b.restore_title)
                                 .filter(FileFilter::new("JSON", ["json"]))
                                 .open_file()
                                 .await
@@ -642,11 +623,16 @@ fn usage_and_expiry_text() {
         total: 10 * 1073741824,
         expire: Some(1798761600),
     };
+    let f = &t().files;
     assert_eq!(
         usage_line(&u, 1798761599),
-        "已用 1.00 GiB / 10.00 GiB  ·  2027-01-01 到期"
+        format!(
+            "{}  ·  {}",
+            f.usage("1.00 GiB", "10.00 GiB"),
+            f.expires("2027-01-01")
+        )
     );
-    assert!(usage_line(&u, 1798761600).ends_with("已于 2027-01-01 到期"));
+    assert!(usage_line(&u, 1798761600).ends_with(&f.expired("2027-01-01")));
     assert_eq!(usage_line(&Usage::default(), 0), "");
 }
 #[test]
@@ -733,24 +719,29 @@ fn line_hint(body: &str, cursor: EditorPosition) -> String {
         })
         .count()
         + 1;
+    let ed = &t().files.editor;
     let hint = if line.contains("PROCESS-NAME") {
-        "PROCESS-NAME · 按进程文件名匹配，例如 chrome.exe"
+        ed.process_name
     } else if line.contains("DOMAIN-SUFFIX") {
-        "DOMAIN-SUFFIX · 匹配域名及子域名"
+        ed.domain_suffix
     } else if line.contains("MATCH") {
-        "MATCH · 匹配其余连接，通常放在规则末尾"
+        ed.match_rule
     } else {
-        "规则按顺序匹配。DIRECT 直连，REJECT 拒绝，也可填写代理组名。"
+        ed.general
     };
-    format!("行 {row}   列 {col}     {hint}")
+    ed.position(row, col, hint)
 }
 #[test]
 fn hints_use_utf16_caret() {
-    assert!(
-        line_hint("中文😀\nMATCH,DIRECT", EditorPosition::new(1, 0))
-            .starts_with("行 2   列 1     MATCH")
+    let ed = &t().files.editor;
+    assert_eq!(
+        line_hint("中文😀\nMATCH,DIRECT", EditorPosition::new(1, 0)),
+        ed.position(2, 1, ed.match_rule)
     );
-    assert!(line_hint("😀a", EditorPosition::new(0, 2)).starts_with("行 1   列 2"));
+    assert_eq!(
+        line_hint("😀a", EditorPosition::new(0, 2)),
+        ed.position(1, 2, ed.general)
+    );
 }
 
 fn document(e: Editor, ready: bool) -> impl IntoElement {
@@ -786,30 +777,27 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
             api.focus();
         }
     };
+    let ed = &t().files.editor;
     let header = view()
         .flex_row()
         .items_center()
         .gap_3()
         .flex_wrap()
-        .child(title("编辑配置"))
+        .child(title(ed.title))
         .child(status_badge(language.to_uppercase(), accent(), false))
         .when(!loading, |v| {
-            v.child(compact("全部折叠", !saving, move || {
+            v.child(compact(ed.fold_all, !saving, move || {
                 fold(EditorCommand::FoldAll)
             }))
-            .child(compact("全部展开", !saving, move || {
+            .child(compact(ed.unfold_all, !saving, move || {
                 fold(EditorCommand::UnfoldAll)
             }))
         })
         .child(view().flex_1())
-        .child(action("取消", !saving, close))
+        .child(action(t().common.cancel, !saving, close))
         .when(!loading, |v| {
             v.child(primary_action(
-                if saving {
-                    "校验中…"
-                } else {
-                    "保存并应用"
-                },
+                if saving { ed.checking } else { ed.save },
                 ready && !saving,
                 move || {
                     if let (Some(id), Some(original)) =
@@ -831,7 +819,7 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
             .flex_1()
             .gap_3()
             .child(header)
-            .child(subtle("正在读取文件…"))
+            .child(subtle(ed.reading))
     } else {
         view()
             .flex_1()
@@ -850,7 +838,7 @@ fn document(e: Editor, ready: bool) -> impl IntoElement {
                     .child(
                         nsh_base::editor()
                             .component_ref(&code)
-                            .accessibility_label("配置内容")
+                            .accessibility_label(ed.content)
                             .language(language)
                             .tab_size(2u32)
                             .line_numbers(true)
@@ -898,11 +886,11 @@ mod fold_tests {
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("text:3").unwrap();
-        app.press("全部折叠").unwrap();
+        app.press(t().files.editor.fold_all).unwrap();
         app.wait_for_gone("text:3", std::time::Duration::from_secs(2))
             .unwrap();
         app.wait_for("text:5").unwrap();
-        app.press("全部展开").unwrap();
+        app.press(t().files.editor.unfold_all).unwrap();
         app.wait_for("text:3").unwrap();
     }
 }

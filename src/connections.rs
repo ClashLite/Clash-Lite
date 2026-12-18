@@ -26,24 +26,24 @@ pub struct Flow {
 pub fn fetch(api: &Controller) -> Result<Vec<Flow>, String> {
     let v = api
         .call("GET", "/connections", None)
-        .map_err(|_| "无法读取活动连接")?;
+        .map_err(|_| crate::i18n::t().connections.read_failed)?;
     match v.get("connections") {
         Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => Ok(items.iter().map(parse).collect()),
-        _ => Err("内核返回的连接数据无效".into()),
+        _ => Err(crate::i18n::t().connections.invalid_data.into()),
     }
 }
 
 /// Closes one connection by id, or every connection when `id` is `None`.
 pub fn close(api: &Controller, id: Option<&str>) -> Result<(), String> {
     let path = match id {
-        Some("") => return Err("连接缺少编号，无法断开".into()),
+        Some("") => return Err(crate::i18n::t().connections.missing_id.into()),
         Some(id) => format!("/connections/{}", crate::proxy::segment(id)),
         None => "/connections".into(),
     };
     api.call("DELETE", &path, None)
         .map(|_| ())
-        .map_err(|_| "无法断开连接，请刷新后重试".into())
+        .map_err(|_| crate::i18n::t().connections.close_failed.into())
 }
 
 fn parse(v: &Value) -> Flow {

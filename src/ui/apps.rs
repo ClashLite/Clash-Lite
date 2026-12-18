@@ -17,22 +17,22 @@ fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, runnin
     let key = exe.to_lowercase();
     if !running
         && (key.starts_with("unins")
-            || title.contains("卸载")
+            || title.contains("卸载") // l10n: data
             || title.to_lowercase().starts_with("uninstall"))
     {
         return;
     }
     let alias = match key.as_str() {
-        "wechat.exe" | "weixin.exe" => "微信 WeChat",
-        "wxwork.exe" => "企业微信 WeCom",
-        "chrome.exe" => "谷歌浏览器 Google Chrome",
-        "msedge.exe" => "微软浏览器 Microsoft Edge",
-        "firefox.exe" => "火狐 Firefox",
-        "feishu.exe" => "飞书 Feishu",
-        "dingtalk.exe" => "钉钉 DingTalk",
+        "wechat.exe" | "weixin.exe" => "微信 WeChat", // l10n: data
+        "wxwork.exe" => "企业微信 WeCom",             // l10n: data
+        "chrome.exe" => "谷歌浏览器 Google Chrome",   // l10n: data
+        "msedge.exe" => "微软浏览器 Microsoft Edge",  // l10n: data
+        "firefox.exe" => "火狐 Firefox",              // l10n: data
+        "feishu.exe" => "飞书 Feishu",                // l10n: data
+        "dingtalk.exe" => "钉钉 DingTalk",            // l10n: data
         "code.exe" => "Visual Studio Code",
-        "cloudmusic.exe" => "网易云音乐",
-        "telegram.exe" => "电报 Telegram",
+        "cloudmusic.exe" => "网易云音乐",  // l10n: data
+        "telegram.exe" => "电报 Telegram", // l10n: data
         _ => "",
     };
     let item = map.entry(key.clone()).or_insert_with(|| Application {

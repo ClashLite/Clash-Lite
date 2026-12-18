@@ -14,17 +14,18 @@ struct Measurement {
 }
 impl Measurement {
     fn parse(text: &str) -> Result<Self, String> {
-        let (code, secs) = text.trim().split_once(' ').ok_or("无响应")?;
+        let none = t().probes.no_response;
+        let (code, secs) = text.trim().split_once(' ').ok_or(none)?;
         let code = code
             .parse()
             .ok()
             .filter(|n| (100..600).contains(n))
-            .ok_or("无响应")?;
+            .ok_or(none)?;
         let seconds = secs
             .parse::<f64>()
             .ok()
             .filter(|n| n.is_finite() && *n >= 0.)
-            .ok_or("无响应")?;
+            .ok_or(none)?;
         // A zero delay in the node UI means timeout. A completed request never does.
         Ok(Self {
             code,
@@ -61,17 +62,17 @@ fn request(host: &str, port: u16, media: bool) -> Result<(Measurement, Option<St
             &format!("https://{host}/"),
         ])
         .output()
-        .map_err(|_| "无法启动 curl")?;
+        .map_err(|_| t().probes.no_curl)?;
     if !output.status.success() {
         return Err(if output.status.code() == Some(28) {
-            "超时"
+            t().probes.timeout
         } else {
-            "连接失败"
+            t().probes.connect_failed
         }
         .into());
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let (metrics, url) = text.split_once('\n').ok_or("无响应")?;
+    let (metrics, url) = text.split_once('\n').ok_or(t().probes.no_response)?;
     Ok((
         Measurement::parse(metrics)?,
         media.then(|| site_locale(host, url)).flatten(),
@@ -124,7 +125,7 @@ impl Checks {
     }
     fn media(self, index: usize, host: &'static str, port: u16) {
         let mut values = self.streams.get_untracked();
-        values[index] = "检测中…".into();
+        values[index] = t().probes.detecting.into();
         self.streams.set(values);
         let generation = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
@@ -132,12 +133,15 @@ impl Checks {
             let _ = tx.send_blocking(request(host, port, true));
         });
         run_task(self.owner, async move {
-            let result = rx.recv().await.unwrap_or(Err("检测中断".into()));
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or(Err(t().probes.detect_interrupted.into()));
             if generation == self.generation.get_untracked() {
                 let mut items = self.streams.get_untracked();
                 items[index] = match result {
                     Ok((m, Some(locale))) if (200..300).contains(&m.code) => {
-                        format!("网站可达 · 页面地区 {locale}")
+                        t().probes.reachable_region(locale)
                     }
                     Ok((m, _)) => media_status(m.code).to_string(),
                     Err(err) => err,
@@ -148,11 +152,11 @@ impl Checks {
     }
     pub(in crate::ui) fn summary(self, index: usize) -> (String, u32) {
         if self.busy.get()[index] {
-            return ("测试中…".into(), accent());
+            return (t().probes.testing.into(), accent());
         }
         self.result.with(|items| match &items[index] {
-            None => ("未测试".into(), muted()),
-            Some(Err(_)) => ("失败".into(), danger_color()),
+            None => (t().probes.untested.into(), muted()),
+            Some(Err(_)) => (t().common.failed.into(), danger_color()),
             Some(Ok(m)) if m.code >= 400 => (format!("HTTP {}", m.code), danger_color()),
             Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
         })
@@ -173,7 +177,10 @@ impl Checks {
             let _ = tx.send_blocking(probe(SITES[index].1, port));
         });
         run_task(self.owner, async move {
-            let response = rx.recv().await.unwrap_or(Err("测试已中断".into()));
+            let response = rx
+                .recv()
+                .await
+                .unwrap_or(Err(t().probes.test_interrupted.into()));
             if generation != self.generation.get_untracked() {
                 return;
             }
@@ -195,13 +202,14 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let busy = checks.busy.get();
     let results = checks.result.get();
     let ready = s.http_port.is_some() && s.phase == Phase::Running;
+    let p = &t().probes;
     let mut grid = view().flex_row().flex_wrap().gap_3();
     for (index, (name, host)) in SITES.iter().enumerate() {
         let (label, color) = if busy[index] {
-            ("测试中…".to_string(), accent())
+            (p.testing.to_string(), accent())
         } else {
             match &results[index] {
-                None => ("未测试".into(), muted()),
+                None => (p.untested.into(), muted()),
                 Some(Err(e)) => (e.clone(), latency(0)),
                 Some(Ok(m)) => (format!("HTTP {}   ·   {} ms", m.code, m.ms), latency(m.ms)),
             }
@@ -224,13 +232,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                         .number_of_lines(1),
                                 ),
                             )
-                            .child(task_action(
-                                "测试",
-                                ready,
-                                busy[index],
-                                false,
-                                move || checks.run(index),
-                            )),
+                            .child(task_action(p.test, ready, busy[index], false, move || {
+                                checks.run(index)
+                            })),
                     )
                     .child(view().flex_row().child(status_badge(
                         label,
@@ -243,11 +247,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let out = view()
         .gap_4()
         .child(section_header(
-            "网站连通性",
+            p.sites,
             None,
             Some(
                 task_action(
-                    "测试全部",
+                    p.test_all,
                     ready && !busy.contains(&true),
                     checks.all.get() && busy.contains(&true),
                     true,
@@ -261,9 +265,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .into_element(),
             ),
         ))
-        .when(!ready, |v| {
-            v.child(empty(page, "启动带 HTTP 或混合端口的代理后即可测试。"))
-        })
+        .when(!ready, |v| v.child(empty(page, p.not_ready)))
         .child(grid);
     let groups = session::groups().unwrap_or_default().groups;
     let choice = i.speed_group.get();
@@ -276,8 +278,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .find(|g| g.name == choice)
         .or_else(|| eligible.first());
     let mut rows = view().gap_3().child(section_header(
-        "下载测速",
-        Some("GitHub 下载 · 每个独立节点 4 MiB".into()),
+        p.speed_title,
+        Some(p.speed_hint.into()),
         None,
     ));
     if let Some(group) = current {
@@ -302,7 +304,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .min_w(px(180.))
             .flex_1(),
         );
-        for (label, auto) in [("只测速", false), ("测速并选最快", true)] {
+        for (label, auto) in [(p.speed_only, false), (p.speed_select, true)] {
             if auto && !group.selectable() {
                 continue;
             }
@@ -319,16 +321,16 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         }
         rows = rows.child(buttons);
         if s.delay_group.is_some() {
-            rows = rows.child(subtle("正在测试延迟，完成后可开始下载测速。"));
+            rows = rows.child(subtle(p.delay_running));
         }
     } else {
-        rows = rows.child(subtle("暂无可测速的代理组"));
+        rows = rows.child(subtle(p.no_groups));
     }
     rows = rows.when(!s.bandwidth.message.is_empty(), |v| {
         v.child(subtle(s.bandwidth.message.clone()))
     });
     if s.bandwidth.running {
-        rows = rows.child(danger_action("停止", true, || {
+        rows = rows.child(danger_action(t().common.stop, true, || {
             session::send(Message::Bandwidth(None))
         }));
     }
@@ -337,14 +339,13 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     for (name, rate) in rates {
         rows = rows.child(info_row(name.clone(), crate::bandwidth::speed(*rate), true));
     }
-    let scope = "系统代理仅覆盖遵循代理的请求。TUN 处理进入虚拟网卡的流量，双开仍遵循分流规则。浏览器可能独立解析 DNS 或发送 WebRTC 流量。";
     let mut diagnostics = view()
         .gap_3()
-        .child(title("隐私与流媒体检测"))
-        .child(subtle(scope))
-        .child(action("检测 WebRTC 和公网 IP", true, move || {
+        .child(title(p.privacy_title))
+        .child(subtle(p.scope))
+        .child(action(p.webrtc, true, move || {
             if !open_diagnostics() {
-                i.notify("无法打开本地检测页");
+                i.notify(t().probes.webrtc_failed);
             }
         }));
     for (index, (name, host)) in [
@@ -364,63 +365,62 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .child(text(name))
                 .child(view().flex_1())
                 .child(subtle(if result.is_empty() {
-                    "未验证"
+                    p.unverified
                 } else {
                     result.as_str()
                 }))
                 .child(action(
-                    "检测",
-                    ready && result != "检测中…",
+                    p.detect,
+                    ready && result != p.detecting,
                     move || {
                         if let Some(port) = session::status().http_port {
                             checks.media(index, host, port)
                         }
                     },
                 ))
-                .child(action("打开官网", true, move || {
+                .child(action(p.open_site, true, move || {
                     commands::open_url(&format!("https://{host}/"))
                 })),
         );
     }
-    diagnostics = diagnostics.child(subtle(
-        "通过当前代理检查站点响应。页面地区来自跳转网址，播放权限请登录官网确认。",
-    ));
+    diagnostics = diagnostics.child(subtle(p.media_hint));
     out.child(card(rows)).child(card(diagnostics)).child(card(
         view()
             .gap_3()
             .child(section_header(
-                "本地启动检查",
-                Some("状态来自当前服务。".into()),
+                p.local_title,
+                Some(p.local_hint.into()),
                 None,
             ))
             .child(info_row(
-                "YAML 配置",
+                p.yaml,
                 if s.yaml.is_empty() {
-                    "未选择"
+                    p.unselected
                 } else {
-                    "已选择"
+                    p.selected
                 },
                 true,
             ))
-            .child(info_row("内核状态", commands::phase_label(&s), true))
+            .child(info_row(p.service_status, commands::phase_label(&s), true))
             .child(info_row(
-                "流量采样",
+                p.traffic,
                 if s.rate.is_some() {
-                    "已收到"
+                    p.received
                 } else {
-                    "等待采样"
+                    p.waiting
                 },
                 true,
             )),
     ))
 }
 fn media_status(code: u16) -> &'static str {
+    let p = &t().probes;
     match code {
-        200..=299 => "网站可达",
-        300..=399 => "网站重定向",
-        403 => "访问被拒绝",
-        451 => "地区或法律限制",
-        _ => "未验证",
+        200..=299 => p.reachable,
+        300..=399 => p.redirected,
+        403 => p.forbidden,
+        451 => p.restricted,
+        _ => p.unverified,
     }
 }
 #[test]
@@ -437,9 +437,10 @@ fn reachability_does_not_assert_playback() {
         site_locale("www.netflix.com", "https://example.test/us/"),
         None
     );
-    assert_eq!(media_status(200), "网站可达");
-    assert_eq!(media_status(403), "访问被拒绝");
-    assert_eq!(media_status(500), "未验证");
+    let p = &t().probes;
+    assert_eq!(media_status(200), p.reachable);
+    assert_eq!(media_status(403), p.forbidden);
+    assert_eq!(media_status(500), p.unverified);
 }
 fn open_diagnostics() -> bool {
     let dir = session::data_dir();

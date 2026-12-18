@@ -14,10 +14,18 @@ use std::{
 
 type Result<T> = std::result::Result<T, &'static str>;
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
-const PORT: &str = "没有可用的本地代理端口，请检查端口占用或配置。";
-const INVALID: &str = "YAML 格式无效，请检查配置文件。";
-const IO: &str = "无法读写本地文件，请检查路径和权限。";
-const LOST: &str = "内核意外退出或控制连接已断开，请重新启动。";
+fn no_port() -> &'static str {
+    crate::i18n::t().core.no_port
+}
+fn invalid() -> &'static str {
+    crate::i18n::t().core.invalid_yaml
+}
+fn io() -> &'static str {
+    crate::i18n::t().core.io
+}
+fn lost() -> &'static str {
+    crate::i18n::t().core.lost
+}
 const SHORT: Duration = Duration::from_millis(150);
 // Private, link-local and loopback ranges. Public addresses stay rejected.
 const LAN_RANGES: [&str; 8] = [
@@ -60,7 +68,7 @@ fn check(path: &Path, ext: &[&str]) -> Result<()> {
             .iter()
             .any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
     {
-        return Err("请选择有效的本地 Concord 程序和 YAML 文件。");
+        return Err(crate::i18n::t().core.invalid_files);
     }
     Ok(())
 }
@@ -101,7 +109,7 @@ fn command(exe: &Path, dir: &Path) -> Command {
 }
 
 fn free() -> Result<TcpListener> {
-    TcpListener::bind((LOCAL, 0)).map_err(|_| PORT)
+    TcpListener::bind((LOCAL, 0)).map_err(|_| no_port())
 }
 pub const DEFAULT_PORT: u16 = 7890;
 
@@ -141,7 +149,7 @@ fn reserve(
             _udp: socket,
         });
     }
-    Err(PORT)
+    Err(no_port())
 }
 
 // Never let a subscription choose a file to read or overwrite.
@@ -152,12 +160,12 @@ fn providers(v: &mut Value) -> Result<()> {
         };
         for (index, (name, entry)) in entries
             .as_mapping_mut()
-            .ok_or(INVALID)?
+            .ok_or(invalid())?
             .iter_mut()
             .enumerate()
         {
-            name.as_str().filter(|s| !s.is_empty()).ok_or(INVALID)?;
-            let fields = entry.as_mapping_mut().ok_or(INVALID)?;
+            name.as_str().filter(|s| !s.is_empty()).ok_or(invalid())?;
+            let fields = entry.as_mapping_mut().ok_or(invalid())?;
             fields.remove("path");
             match fields.get("type").and_then(Value::as_str) {
                 Some("http") => {
@@ -166,7 +174,7 @@ fn providers(v: &mut Value) -> Result<()> {
                         .and_then(Value::as_str)
                         .and_then(|s| url::Url::parse(s).ok())
                         .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
-                        .ok_or("外部规则集或节点源需要有效的 HTTP(S) 链接。")?;
+                        .ok_or(crate::i18n::t().core.provider_url)?;
                     fields.insert(
                         "path".into(),
                         format!("./providers/{key}-{index}.yaml").into(),
@@ -177,14 +185,12 @@ fn providers(v: &mut Value) -> Result<()> {
                     fields
                         .get("payload")
                         .and_then(Value::as_sequence)
-                        .ok_or(INVALID)?;
+                        .ok_or(invalid())?;
                 }
                 Some("file") => {
-                    return Err(
-                        "订阅引用了本地文件，请将规则集或节点源改为 HTTP(S) 链接或内嵌内容。",
-                    );
+                    return Err(crate::i18n::t().core.provider_local);
                 }
-                _ => return Err("规则集或节点源类型无效，请使用 http 或 inline。"),
+                _ => return Err(crate::i18n::t().core.provider_type),
             }
         }
     }
@@ -192,8 +198,8 @@ fn providers(v: &mut Value) -> Result<()> {
 }
 
 fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
-    let mut v: Value = serde_yaml::from_str(raw).map_err(|_| INVALID)?;
-    v.apply_merge().map_err(|_| INVALID)?;
+    let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
+    v.apply_merge().map_err(|_| invalid())?;
     providers(&mut v)?;
     // Keep split DNS for internal domains without publishing the profile's
     // DNS listener or changing resolution for unrelated hosts.
@@ -203,7 +209,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         .and_then(|d| d.get("nameserver-policy"))
         .filter(|policy| policy.as_mapping().is_some_and(|m| !m.is_empty()))
         .cloned();
-    let map = v.as_mapping_mut().ok_or(INVALID)?;
+    let map = v.as_mapping_mut().ok_or(invalid())?;
     map.retain(|key, _| {
         matches!(
             key.as_str(),
@@ -240,14 +246,14 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     .iter()
     .any(|key| map.contains_key(*key))
     {
-        return Err(INVALID);
+        return Err(invalid());
     }
     let mode = match v.get("mode") {
         None => "rule".to_owned(),
-        Some(m) => m.as_str().ok_or(INVALID)?.to_ascii_lowercase(),
+        Some(m) => m.as_str().ok_or(invalid())?.to_ascii_lowercase(),
     };
     if !matches!(mode.as_str(), "direct" | "rule" | "global") {
-        return Err("仅支持规则、全局或直连模式。");
+        return Err(crate::i18n::t().core.mode);
     }
     if let Some(policy) = split_dns {
         let mut dns = Value::Mapping(Default::default());
@@ -303,7 +309,7 @@ fn prepare(
             let p = x
                 .as_u64()
                 .and_then(|n| u16::try_from(n).ok())
-                .ok_or("端口应为 0 到 65535 的整数。")?;
+                .ok_or(crate::i18n::t().core.port_range)?;
             if p == 0 {
                 continue;
             }
@@ -352,13 +358,13 @@ fn stage_geo(exe: &Path, dir: &Path) -> Result<()> {
             continue;
         }
         let mut src = fs::File::open(exe.with_file_name(name))
-            .map_err(|_| "缺少地理规则数据，请重新解压完整软件包。")?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
-        std::io::copy(&mut src, &mut tmp).map_err(|_| IO)?;
-        if digest(tmp.path()).map_err(|_| IO)? != expected {
-            return Err("地理规则数据损坏，请重新解压完整软件包。");
+            .map_err(|_| crate::i18n::t().core.geodata_missing)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| io())?;
+        std::io::copy(&mut src, &mut tmp).map_err(|_| io())?;
+        if digest(tmp.path()).map_err(|_| io())? != expected {
+            return Err(crate::i18n::t().core.geodata_corrupt);
         }
-        tmp.persist(dest).map_err(|_| IO)?;
+        tmp.persist(dest).map_err(|_| io())?;
     }
     Ok(())
 }
@@ -379,21 +385,21 @@ pub fn digest(path: &Path) -> std::io::Result<String> {
 }
 
 fn validated(exe: &Path, dir: &Path, v: &Value) -> Result<tempfile::NamedTempFile> {
-    let mut config = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
-    serde_yaml::to_writer(&mut config, v).map_err(|_| IO)?;
-    config.flush().map_err(|_| IO)?;
+    let mut config = tempfile::NamedTempFile::new_in(dir).map_err(|_| io())?;
+    serde_yaml::to_writer(&mut config, v).map_err(|_| io())?;
+    config.flush().map_err(|_| io())?;
     let mut cmd = command(exe, dir);
     // Capture diagnostics in an anonymous file: large warning lists can fill a pipe.
     // Never forward the raw diagnostic text, which may contain credentials.
     use std::io::Seek;
-    let mut report = tempfile::tempfile_in(dir).map_err(|_| IO)?;
+    let mut report = tempfile::tempfile_in(dir).map_err(|_| io())?;
     cmd.args(["-t", "-c"])
         .arg(config.path())
-        .stdout(report.try_clone().map_err(|_| IO)?);
+        .stdout(report.try_clone().map_err(|_| io())?);
     let result = Process::spawn(&mut cmd)?.verify(
         Duration::from_secs(30),
-        "配置校验超过 30 秒，请检查规则与地理数据。",
-        "Concord 配置校验失败，请检查节点和规则。",
+        crate::i18n::t().core.check_timeout,
+        crate::i18n::t().core.check_failed,
     );
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if result.is_err()
@@ -409,15 +415,15 @@ fn validated(exe: &Path, dir: &Path, v: &Value) -> Result<tempfile::NamedTempFil
                         .is_some_and(|minor| minor < 38)
             })
     {
-        return Err("当前内置 Concord 需要 glibc 2.38 或更高版本，请检查 Linux 发行版兼容性。");
+        return Err(crate::i18n::t().core.glibc);
     }
     result?;
-    report.rewind().map_err(|_| IO)?;
-    let diagnostics: serde_json::Value =
-        serde_json::from_reader(report.take(8388608)).map_err(|_| "无法读取 Concord 校验结果。")?;
-    let warnings = diagnostics["warnings"].as_array().ok_or(INVALID)?;
+    report.rewind().map_err(|_| io())?;
+    let diagnostics: serde_json::Value = serde_json::from_reader(report.take(8388608))
+        .map_err(|_| crate::i18n::t().core.report_unreadable)?;
+    let warnings = diagnostics["warnings"].as_array().ok_or(invalid())?;
     if warnings.iter().any(|w| w["level"] != "info") {
-        return Err("Concord 报告配置兼容性警告，已取消加载以避免忽略节点或规则。");
+        return Err(crate::i18n::t().core.warnings);
     }
     Ok(config)
 }
@@ -447,12 +453,12 @@ impl Core {
         check(&files.yaml, &["yaml", "yml", "json"])?;
         let mut raw = String::new();
         fs::File::open(&files.yaml)
-            .map_err(|_| IO)?
+            .map_err(|_| io())?
             .take(8388609)
             .read_to_string(&mut raw)
-            .map_err(|_| IO)?;
+            .map_err(|_| io())?;
         if raw.len() > 8388608 {
-            return Err("配置文件超过 8 MiB。");
+            return Err(crate::i18n::t().proxy.too_large);
         }
         let choices = files.profiles.choices();
         let saved = choices
@@ -471,9 +477,9 @@ impl Core {
         raw: &str,
     ) -> Result<Self> {
         let guard = free()?;
-        let addr = guard.local_addr().map_err(|_| PORT)?;
+        let addr = guard.local_addr().map_err(|_| no_port())?;
         let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(|_| "无法生成控制密钥。")?;
+        getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
         let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
         if let Some(mode) = mode {
@@ -487,13 +493,13 @@ impl Core {
         let home = tempfile::Builder::new()
             .prefix("run-")
             .tempdir_in(dir)
-            .map_err(|_| IO)?;
+            .map_err(|_| io())?;
         for line in include_str!("../scripts/geodata.lock").lines() {
             let name = line.split_whitespace().next().unwrap();
             let src = dir.join(name);
             let dest = home.path().join(name);
             if fs::hard_link(&src, &dest).is_err() {
-                fs::copy(src, dest).map_err(|_| IO)?;
+                fs::copy(src, dest).map_err(|_| io())?;
             }
         }
         let version = env!("CONCORD_VERSION").to_owned();
@@ -511,35 +517,35 @@ impl Core {
         process.prefer_throughput();
         let start = Instant::now();
         loop {
-            if process.child.try_wait().map_err(|_| LOST)?.is_some() {
-                return Err(LOST);
+            if process.child.try_wait().map_err(|_| lost())?.is_some() {
+                return Err(lost());
             }
             if start.elapsed() > Duration::from_secs(10) {
-                return Err("内核启动超时，请检查端口和配置。");
+                return Err(crate::i18n::t().core.start_timeout);
             }
             if let Ok(mut socket) = TcpStream::connect_timeout(&addr, SHORT) {
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
-                    .map_err(|_| LOST)?;
-                socket.set_write_timeout(Some(SHORT)).map_err(|_| LOST)?;
+                    .map_err(|_| lost())?;
+                socket.set_write_timeout(Some(SHORT)).map_err(|_| lost())?;
                 write!(
                     socket,
                     "GET /traffic HTTP/1.0\r\nHost: {addr}\r\nAuthorization: Bearer {key}\r\n\r\n"
                 )
-                .map_err(|_| LOST)?;
+                .map_err(|_| lost())?;
                 let mut stream = BufReader::new(socket);
                 let mut line = String::new();
-                stream.read_line(&mut line).map_err(|_| LOST)?;
+                stream.read_line(&mut line).map_err(|_| lost())?;
                 if !line.starts_with("HTTP/1.") || !line.contains(" 200 ") {
-                    return Err(LOST);
+                    return Err(lost());
                 }
                 // Consume headers before reporting the stream as ready.
                 loop {
                     line.clear();
-                    if stream.read_line(&mut line).map_err(|_| LOST)? == 0
+                    if stream.read_line(&mut line).map_err(|_| lost())? == 0
                         || start.elapsed() > Duration::from_secs(10)
                     {
-                        return Err(LOST);
+                        return Err(lost());
                     }
                     if line == "\r\n" {
                         break;
@@ -547,11 +553,11 @@ impl Core {
                 }
                 for p in &ports {
                     TcpStream::connect_timeout(&SocketAddr::from((LOCAL, *p)), SHORT)
-                        .map_err(|_| PORT)?;
+                        .map_err(|_| no_port())?;
                 }
                 let endpoint = ["mixed-port", "port", "socks-port"]
                     .into_iter()
-                    .zip(["混合", "HTTP", "SOCKS"])
+                    .zip([crate::i18n::t().core.mixed, "HTTP", "SOCKS"])
                     .filter_map(|(k, name)| {
                         v[k].as_u64()
                             .filter(|p| *p > 0)
@@ -582,15 +588,15 @@ impl Core {
         }
     }
     pub fn poll(&mut self) -> Result<Option<Rate>> {
-        if self.process.child.try_wait().map_err(|_| LOST)?.is_some() {
-            return Err(LOST);
+        if self.process.child.try_wait().map_err(|_| lost())?.is_some() {
+            return Err(lost());
         }
         if self.stream.buffer().is_empty() {
             let s = self.stream.get_ref();
             s.set_read_timeout(Some(Duration::from_millis(20)))
-                .map_err(|_| LOST)?;
+                .map_err(|_| lost())?;
             match s.peek(&mut [0]) {
-                Ok(0) => return Err(LOST),
+                Ok(0) => return Err(lost()),
                 Ok(_) => {}
                 Err(e)
                     if matches!(
@@ -601,25 +607,25 @@ impl Core {
                     // A slow TUN transition may have queued several valid samples.
                     // Only expire a stream that has no data waiting.
                     if self.last.elapsed() > Duration::from_secs(6) {
-                        return Err(LOST);
+                        return Err(lost());
                     }
                     return Ok(None);
                 }
-                Err(_) => return Err(LOST),
+                Err(_) => return Err(lost()),
             }
         }
         self.stream
             .get_ref()
             .set_read_timeout(Some(SHORT))
-            .map_err(|_| LOST)?;
+            .map_err(|_| lost())?;
         let mut line = String::new();
-        if self.stream.read_line(&mut line).map_err(|_| LOST)? == 0 {
-            return Err(LOST);
+        if self.stream.read_line(&mut line).map_err(|_| lost())? == 0 {
+            return Err(lost());
         }
         if !line.starts_with('{') {
             return Ok(None);
         }
-        let rate = serde_json::from_str(&line).map_err(|_| LOST)?;
+        let rate = serde_json::from_str(&line).map_err(|_| lost())?;
         self.last = Instant::now();
         Ok(Some(rate))
     }
@@ -1183,9 +1189,9 @@ rules:
         let mut child = Process::spawn(&mut cmd).unwrap();
         assert!(
             child
-                .verify(SHORT, "测试超时", "failed")
+                .verify(SHORT, "timed out", "failed")
                 .unwrap_err()
-                .contains("超时")
+                .contains("timed out")
         );
         drop(child);
     }
@@ -1289,7 +1295,7 @@ rules:
         let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
         let raw = "proxies: [{name: sample, type: nonexistent, server: 127.0.0.1, port: 1234}]\nrules: ['MATCH,DIRECT']";
         let err = inspect(&exe, dir.path(), raw, &Default::default()).unwrap_err();
-        assert!(err.contains("兼容性警告"));
+        assert!(err.contains(crate::i18n::t().core.warnings));
         assert!(!err.contains("sample"));
     }
     #[test]

@@ -5,6 +5,7 @@ mod commands;
 mod connections;
 mod core;
 mod dns;
+mod i18n;
 mod logs;
 mod network;
 mod platform;

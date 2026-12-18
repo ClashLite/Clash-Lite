@@ -14,6 +14,7 @@
 | 内核管理 | [core.rs](../src/core.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程 |
 | 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复 |
 | 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照和每个订阅的规则覆盖 |
+| 界面语言 | [i18n.rs](../src/i18n.rs)、[build/i18n.rs](../build/i18n.rs)、[locales/](../locales/) | 构建时把语言文件生成带类型的文案表，运行时按设置或系统语言选择 |
 
 应用流量由 Concord 直接转发。Windows 通过 Job Object 约束内核生命周期。运行中的转发子进程会尝试使用 HighQoS，保留显式调度策略。申请失败仍可正常启动。校验进程、托盘和面板不申请此策略。
 
@@ -31,6 +32,10 @@
 ## NSH 界面如何构建
 
 [App](../src/ui.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 `page_body` 里按 [Page](../src/preferences.rs) 切换。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
+
+## 界面语言
+
+`build.rs` 读取 `locales/*.json`，生成 `Strings` 结构：普通文案是 `&'static str` 字段，带占位符的文案是方法。各语言的键和占位符必须与 `zh-CN.json` 一致，否则编译失败。服务启动时按 `files.json` 里的语言设置和环境变量选择语言；窗口打开后改用 NSH 读到的系统语言列表。匹配顺序是完整标签、仅语言部分，最后回退到英文。切换语言立即生效并重建托盘菜单。已经生成的状态文字和错误信息保持原语言，直到下一次刷新。新增语言的步骤见[贡献指南](../CONTRIBUTING.md#界面文案与多语言)。
 
 ## 验证边界
 

@@ -17,7 +17,7 @@ pub fn executable(path: &Path) -> Result<(), &'static str> {
     {
         Ok(())
     } else {
-        Err("请选择有效的本地 Concord EXE。")
+        Err(crate::i18n::t().platform.windows_exe)
     }
 }
 pub struct Process {
@@ -81,12 +81,12 @@ impl Process {
     }
 
     pub fn spawn(cmd: &mut Command) -> Result<Self, &'static str> {
-        const FAIL: &str = "无法启动或隔离内核，请检查文件与权限。";
+        let fail = crate::i18n::t().platform.windows_start;
         // The job handle is private to this supervisor. Closing it also covers forced app exit.
         let job = unsafe {
             let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if h.is_null() {
-                return Err(FAIL);
+                return Err(fail);
             }
             let job = OwnedHandle::from_raw_handle(h);
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -98,7 +98,7 @@ impl Process {
                 size_of_val(&info) as u32,
             ) == 0
             {
-                return Err(FAIL);
+                return Err(fail);
             }
             job
         };
@@ -107,11 +107,11 @@ impl Process {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| FAIL)?;
+            .map_err(|_| fail)?;
         let p = Self { child, _job: job };
         if unsafe { AssignProcessToJobObject(p._job.as_raw_handle(), p.child.as_raw_handle()) } == 0
         {
-            return Err(FAIL);
+            return Err(fail);
         }
         Ok(p)
     }

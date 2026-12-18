@@ -55,12 +55,12 @@ pub fn executable(path: &Path) -> Result<(), &'static str> {
     {
         Ok(())
     } else {
-        Err("请选择有执行权限的 Concord 文件。")
+        Err(crate::i18n::t().platform.unix_exe)
     }
 }
 impl Process {
     pub fn spawn(cmd: &mut Command) -> Result<Self, &'static str> {
-        const FAIL: &str = "无法启动内核，请检查文件和权限。";
+        let fail = crate::i18n::t().platform.unix_start;
         #[cfg(target_os = "linux")]
         {
             let parent = std::process::id();
@@ -83,10 +83,10 @@ impl Process {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| FAIL)?;
+            .map_err(|_| fail)?;
         // `process_group(0)` makes the child pid its group id; std itself
         // represents pgid as i32, so this conversion cannot truncate.
-        let pgid = c_int::try_from(child.id()).map_err(|_| FAIL)?;
+        let pgid = c_int::try_from(child.id()).map_err(|_| fail)?;
         Ok(Self {
             child,
             _group: ProcessGroup { pgid },

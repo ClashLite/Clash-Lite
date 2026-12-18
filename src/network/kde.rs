@@ -1,10 +1,12 @@
 //! KDE Plasma 5/6. Use KConfig for defaults, policy locks and escaping.
-use super::{CHANGED, Result, Settings};
+use super::{Result, Settings, externally_changed};
 use std::process::Command;
 
 pub(super) type Values = [Option<String>; 3];
 const KEYS: [&str; 3] = ["ProxyType", "httpProxy", "httpsProxy"];
-const ERROR: &str = "无法配置 KDE 代理，请检查 KConfig 和桌面会话。";
+fn error() -> &'static str {
+    crate::i18n::t().proxy_settings.kde_error
+}
 const MISSING: &str = "__clashlite_missing_key__";
 
 pub fn active() -> bool {
@@ -41,17 +43,17 @@ fn config(key: &str, write: Option<&Option<String>>) -> Result<Option<String>> {
         match cmd.output() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Ok(out) if out.status.success() => {
-                let s = String::from_utf8(out.stdout).map_err(|_| ERROR)?;
+                let s = String::from_utf8(out.stdout).map_err(|_| error())?;
                 let v = s.strip_suffix('\n').unwrap_or(&s);
                 if v.contains(['\n', '\r', '@']) {
-                    return Err(ERROR);
+                    return Err(error());
                 }
                 return Ok((v != MISSING).then(|| v.to_owned()));
             }
-            _ => return Err(ERROR),
+            _ => return Err(error()),
         }
     }
-    Err(ERROR)
+    Err(error())
 }
 fn snapshot() -> Result<Values> {
     for key in ["socksProxy", "ftpProxy", "AuthMode", "ReversedException"] {
@@ -59,7 +61,7 @@ fn snapshot() -> Result<Values> {
             config(key, None)?.as_deref(),
             None | Some("" | "0" | "false")
         ) {
-            return Err("已有其他代理或认证设置，已保留原配置。");
+            return Err(crate::i18n::t().proxy_settings.kde_existing);
         }
     }
     Ok([
@@ -108,29 +110,29 @@ fn notify() -> Result<()> {
         .ok()
         .filter(|o| o.status.success())
         .map(|_| ())
-        .ok_or(ERROR)
+        .ok_or(error())
 }
 fn target(old: &Settings, new: &Settings) -> Result<Values> {
     if old.flags == 1 && new.flags == 3 && new.kde.is_none() {
-        let addr = String::from_utf16(&new.server).map_err(|_| ERROR)?;
+        let addr = String::from_utf16(&new.server).map_err(|_| error())?;
         let port = addr
             .strip_prefix("127.0.0.1:")
             .and_then(|s| s.parse::<u16>().ok())
             .filter(|p| *p != 0)
-            .ok_or(ERROR)?;
+            .ok_or(error())?;
         let url = Some(format!("http://127.0.0.1 {port}"));
         Ok([Some("1".into()), url.clone(), url])
     } else if old.flags == 3 && new.flags == 1 {
-        new.kde.clone().ok_or(ERROR)
+        new.kde.clone().ok_or(error())
     } else {
-        Err(CHANGED)
+        Err(externally_changed())
     }
 }
 pub fn write(old: &Settings, new: &Settings) -> Result<()> {
-    let from = old.kde.as_ref().ok_or(ERROR)?;
+    let from = old.kde.as_ref().ok_or(error())?;
     let to = target(old, new)?;
     if snapshot()? != *from {
-        return Err(CHANGED);
+        return Err(externally_changed());
     }
     // Disable before restoring fields. Enable only after both URLs are verified.
     let order = if old.flags == 1 { [1, 2, 0] } else { [0, 1, 2] };
@@ -138,7 +140,7 @@ pub fn write(old: &Settings, new: &Settings) -> Result<()> {
     let result = (|| {
         for i in order {
             if snapshot()? != expected {
-                return Err(CHANGED);
+                return Err(externally_changed());
             }
             if expected[i] != to[i] {
                 config(KEYS[i], Some(&to[i]))?;
@@ -146,7 +148,7 @@ pub fn write(old: &Settings, new: &Settings) -> Result<()> {
             }
         }
         if snapshot()? != to {
-            return Err(ERROR);
+            return Err(error());
         }
         notify()
     })();

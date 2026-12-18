@@ -39,10 +39,10 @@ fn keys(protocol: &str) -> [String; 3] {
 
 pub(super) fn enable(before: &Services, port: u16) -> super::Result<Services> {
     if !before.values().any(active) {
-        return Err("没有可用的 Wi-Fi 或以太网服务。");
+        return Err(crate::i18n::t().proxy_settings.macos_no_service);
     }
     if occupied(before) {
-        return Err("已有系统代理、SOCKS 或 PAC，请先关闭原代理。");
+        return Err(crate::i18n::t().proxy_settings.macos_existing);
     }
     let mut result = before.clone();
     for row in result.values_mut().filter(|r| active(r)) {
@@ -163,13 +163,13 @@ mod native {
         // string. Parsing produces owned data before the matching free.
         let ptr = unsafe { lite_proxy_read() };
         if ptr.is_null() {
-            return Err("无法读取 macOS 网络服务。");
+            return Err(crate::i18n::t().proxy_settings.macos_read);
         }
         let parsed =
             unsafe { serde_json::from_slice::<Services>(std::ffi::CStr::from_ptr(ptr).to_bytes()) };
         // SAFETY: ptr was allocated by lite_proxy_read and is no longer borrowed.
         unsafe { lite_proxy_free(ptr) };
-        let rows = parsed.map_err(|_| "无法解析 macOS 网络服务。")?;
+        let rows = parsed.map_err(|_| crate::i18n::t().proxy_settings.macos_parse)?;
         Ok(Settings {
             flags: if occupied(&rows) { 3 } else { 1 },
             server: vec![],
@@ -214,7 +214,7 @@ mod native {
         match unsafe { lite_proxy_apply(data.as_ptr(), data.len()) } {
             0 => Ok(()),
             2 => Err(super::super::CHANGED),
-            _ => Err("macOS 未能应用系统代理，请检查网络设置权限并允许系统授权。"),
+            _ => Err(crate::i18n::t().proxy_settings.macos_apply),
         }
     }
 }

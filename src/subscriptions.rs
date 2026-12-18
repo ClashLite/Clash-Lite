@@ -1,4 +1,5 @@
 use crate::core::Files;
+use crate::i18n::t;
 use crate::routing::Routes;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,8 +17,12 @@ mod protected;
 pub(crate) mod vault;
 
 type Result<T> = std::result::Result<T, &'static str>;
-const IO: &str = "无法读写配置，请检查文件路径与权限。";
-const FETCH: &str = "下载失败，请检查订阅链接、网络或订阅有效期。";
+fn io() -> &'static str {
+    crate::i18n::t().subscription.io
+}
+fn fetch() -> &'static str {
+    crate::i18n::t().subscription.fetch
+}
 const MAX: u64 = 8 * 1024 * 1024;
 
 /// Traffic reported by the provider's `subscription-userinfo` header.
@@ -248,12 +253,12 @@ impl Source {
                             || s.eq_ignore_ascii_case("yml")
                     })
                 {
-                    return Err("请选择 YAML 或 JSON 文件。");
+                    return Err(t().subscription.pick_file);
                 }
-                Ok(Self::Local(p.canonicalize().map_err(|_| IO)?))
+                Ok(Self::Local(p.canonicalize().map_err(|_| io())?))
             }
             Self::Remote(s) => {
-                let invalid = "请输入有效的 HTTP 或 HTTPS 订阅链接。";
+                let invalid = t().subscription.invalid_link;
                 let mut u = Url::parse(s.trim()).map_err(|_| invalid)?;
                 if s.len() > 16384
                     || s.trim().chars().any(char::is_whitespace)
@@ -279,7 +284,7 @@ impl Source {
             Self::Remote(s) => Url::parse(s)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_else(|| "远程订阅".into()),
+                .unwrap_or_else(|| t().subscription.remote.into()),
         }
     }
     fn load(&self) -> Result<Fetched> {
@@ -290,12 +295,12 @@ impl Source {
                 title: None,
             },
             Self::Remote(url) if locked(url) => {
-                return Err("当前用户无法解密订阅，请重新填写链接。");
+                return Err(t().subscription.locked);
             }
             Self::Remote(url) => download(url)?,
         };
         if looks_like_html(&fetched.body) {
-            return Err("订阅返回的是网页而不是配置，请检查链接是否过期或需要登录。");
+            return Err(t().subscription.html);
         }
         Ok(fetched)
     }
@@ -308,20 +313,23 @@ pub fn file_hash(text: &str) -> String {
         .collect()
 }
 pub fn read_snapshot(path: &Path) -> Result<String> {
-    read(fs::File::open(path).map_err(|_| IO)?)
+    read(fs::File::open(path).map_err(|_| io())?)
 }
 fn read(input: impl Read) -> Result<String> {
     let mut data = Vec::new();
-    input.take(MAX + 1).read_to_end(&mut data).map_err(|_| IO)?;
+    input
+        .take(MAX + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| io())?;
     if data.len() as u64 > MAX {
-        return Err("配置不能超过 8 MiB。");
+        return Err(t().subscription.too_large);
     }
-    String::from_utf8(data).map_err(|_| "需要 UTF-8 编码的 Clash YAML 配置。")
+    String::from_utf8(data).map_err(|_| t().subscription.utf8)
 }
 pub(crate) fn curl() -> Result<Command> {
     #[cfg(windows)]
     let mut cmd = Command::new(
-        PathBuf::from(std::env::var_os("SystemRoot").ok_or(IO)?).join("System32/curl.exe"),
+        PathBuf::from(std::env::var_os("SystemRoot").ok_or(io())?).join("System32/curl.exe"),
     );
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
@@ -334,7 +342,7 @@ pub(crate) fn curl() -> Result<Command> {
 }
 fn download(url: &str) -> Result<Fetched> {
     // Headers go to a private file and only two of them are kept. Cookies are discarded.
-    let headers = tempfile::NamedTempFile::new().map_err(|_| IO)?;
+    let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut cmd = curl()?;
     // Keep private URLs out of process listings, shell expansion and diagnostic logs.
@@ -374,23 +382,23 @@ fn download(url: &str) -> Result<Fetched> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "无法启动系统 curl。")?;
+        .map_err(|_| t().subscription.no_curl)?;
     let written = writeln!(
         child.stdin.take().unwrap(),
         "url = \"{}\"\ndump-header = \"{}\"",
         quote(url),
         quote(&headers.path().to_string_lossy())
     )
-    .map_err(|_| FETCH);
+    .map_err(|_| fetch());
     // Close the config pipe before waiting for curl to produce output.
     let result = written.and_then(|_| read(child.stdout.take().unwrap()));
     if result.is_err() {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|_| FETCH)?;
+    let status = child.wait().map_err(|_| fetch())?;
     let body = result?;
     if !status.success() {
-        return Err(FETCH);
+        return Err(fetch());
     }
     let mut dump = String::new();
     let _ =
@@ -526,7 +534,7 @@ impl Catalog {
         self.items
             .iter()
             .position(|p| p.id == id)
-            .ok_or("订阅不存在，请重新选择。")
+            .ok_or(t().subscription.missing)
     }
     pub fn apply(mut self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
         use Operation::*;
@@ -535,17 +543,17 @@ impl Catalog {
             SaveLocal { id, original, text } => {
                 let p = &self.items[self.index(id)?];
                 let Source::Local(path) = &p.source else {
-                    return Err("仅支持编辑本地文件。");
+                    return Err(t().subscription.local_only);
                 };
                 if text.len() as u64 > MAX {
-                    return Err("配置不能超过 8 MiB。");
+                    return Err(t().subscription.too_large);
                 }
                 if path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("json"))
                     && serde_json::from_str::<serde_json::Value>(&text).is_err()
                 {
-                    return Err("JSON 格式有误，请检查引号和逗号。");
+                    return Err(t().subscription.invalid_json);
                 }
                 draft = Some((original, text));
                 (
@@ -556,7 +564,7 @@ impl Catalog {
             }
             Retarget { id, rule, target } => {
                 if Some(id) != self.active {
-                    return Err("当前订阅已变更，请重新选择。");
+                    return Err(t().subscription.changed);
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -571,7 +579,7 @@ impl Catalog {
             }
             Site { id, host, target } => {
                 if Some(id) != self.active {
-                    return Err("当前订阅已变更，请重新选择。");
+                    return Err(t().subscription.changed);
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -591,7 +599,7 @@ impl Catalog {
                 target,
             } => {
                 if Some(id) != self.active {
-                    return Err("当前订阅已变更，请重新选择。");
+                    return Err(t().subscription.changed);
                 }
                 crate::routing::validate_process(&process)?;
                 let i = self.index(id)?;
@@ -617,7 +625,7 @@ impl Catalog {
             }
             Select(id) => {
                 let p = &self.items[self.index(id)?];
-                let raw = read(fs::File::open(&p.path).map_err(|_| "缓存不存在，请先更新订阅。")?)?;
+                let raw = read(fs::File::open(&p.path).map_err(|_| t().subscription.no_cache)?)?;
                 crate::service::verify_core(exe)?;
                 crate::core::inspect(exe, dir, &raw, &p.routes)?;
                 self.active = Some(id);
@@ -643,18 +651,18 @@ impl Catalog {
                     || name.chars().count() > 64
                     || name.chars().any(char::is_control)
                 {
-                    return Err("名称应为 1 到 64 个字符。");
+                    return Err(t().subscription.name_length);
                 }
                 let i = self.index(id)?;
                 if let Some(m) = interval {
                     if !(1..=10080).contains(&m) {
-                        return Err("自动更新间隔应为 1 到 10080 分钟。");
+                        return Err(t().subscription.interval_range);
                     }
                     if !matches!(
                         source.as_ref().unwrap_or(&self.items[i].source),
                         Source::Remote(_)
                     ) {
-                        return Err("仅远程订阅支持自动更新。");
+                        return Err(t().subscription.remote_only);
                     }
                 }
                 self.items[i].interval = interval;
@@ -670,7 +678,7 @@ impl Catalog {
             .iter()
             .any(|p| Some(p.id) != id && p.source == source)
         {
-            return Err("此来源已导入，请在原卡片上更新。");
+            return Err(t().subscription.duplicate);
         }
         let (original, raw, usage, title) = match draft {
             Some((before, text)) => (Some(before), text, None, None),
@@ -681,7 +689,7 @@ impl Catalog {
         };
         // The provider's title only names a new import; user-chosen names are kept.
         let name = name.or(title.filter(|_| id.is_none()));
-        fs::create_dir_all(dir).map_err(|_| IO)?;
+        fs::create_dir_all(dir).map_err(|_| io())?;
         crate::service::verify_core(exe)?;
         let mut routes = if let Some(id) = id {
             self.items[self.index(id)?].routes.clone()
@@ -692,13 +700,13 @@ impl Catalog {
         let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
         if let (Some(before), Source::Local(path)) = (original, &source) {
             let mut tmp =
-                tempfile::NamedTempFile::new_in(path.parent().ok_or(IO)?).map_err(|_| IO)?;
-            tmp.write_all(raw.as_bytes()).map_err(|_| IO)?;
-            tmp.as_file().sync_all().map_err(|_| IO)?;
+                tempfile::NamedTempFile::new_in(path.parent().ok_or(io())?).map_err(|_| io())?;
+            tmp.write_all(raw.as_bytes()).map_err(|_| io())?;
+            tmp.as_file().sync_all().map_err(|_| io())?;
             if file_hash(&read_snapshot(path)?) != before {
-                return Err("原文件已被其他程序修改，请重新打开。");
+                return Err(t().subscription.file_changed);
             }
-            tmp.persist(path).map_err(|_| IO)?;
+            tmp.persist(path).map_err(|_| io())?;
         }
         // A refresh returning the same bytes must not interrupt live connections.
         if let Some(id) = id {
@@ -716,15 +724,15 @@ impl Catalog {
             }
         }
         let cache = dir.join("profiles");
-        fs::create_dir_all(&cache).map_err(|_| IO)?;
+        fs::create_dir_all(&cache).map_err(|_| io())?;
         let mut tmp = tempfile::Builder::new()
             .prefix("profile-")
             .suffix(".yaml")
             .tempfile_in(cache)
-            .map_err(|_| IO)?;
-        tmp.write_all(raw.as_bytes()).map_err(|_| IO)?;
+            .map_err(|_| io())?;
+        tmp.write_all(raw.as_bytes()).map_err(|_| io())?;
         let key = id.unwrap_or_else(|| self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1);
-        let (_, path) = tmp.keep().map_err(|_| IO)?;
+        let (_, path) = tmp.keep().map_err(|_| io())?;
         let p = Profile {
             choices: Default::default(),
             interval: self
@@ -776,7 +784,7 @@ impl Catalog {
     /// is created by the app inside `dir`; nothing in the backup names a path.
     /// Profiles that fail validation or repeat an existing link are skipped.
     pub fn restore(mut self, saved: Vec<Exported>, dir: &Path, exe: &Path) -> Result<Self> {
-        fs::create_dir_all(dir).map_err(|_| IO)?;
+        fs::create_dir_all(dir).map_err(|_| io())?;
         crate::service::verify_core(exe)?;
         let mut accepted = Vec::new();
         for mut e in saved {
@@ -810,15 +818,15 @@ impl Catalog {
             accepted.push((e, link, nodes));
         }
         let keep = |folder: &Path, prefix: &str, text: &str| -> Result<PathBuf> {
-            fs::create_dir_all(folder).map_err(|_| IO)?;
+            fs::create_dir_all(folder).map_err(|_| io())?;
             let mut tmp = tempfile::Builder::new()
                 .prefix(prefix)
                 .suffix(".yaml")
                 .tempfile_in(folder)
-                .map_err(|_| IO)?;
-            tmp.write_all(text.as_bytes()).map_err(|_| IO)?;
-            tmp.as_file().sync_all().map_err(|_| IO)?;
-            Ok(tmp.keep().map_err(|_| IO)?.1)
+                .map_err(|_| io())?;
+            tmp.write_all(text.as_bytes()).map_err(|_| io())?;
+            tmp.as_file().sync_all().map_err(|_| io())?;
+            Ok(tmp.keep().map_err(|_| io())?.1)
         };
         let mut first = None;
         for (e, link, nodes) in accepted {
@@ -1099,7 +1107,7 @@ mod tests {
             .apply(Operation::Update(1), root.path(), &exe)
             .err()
             .unwrap();
-        assert!(error.contains("网页"));
+        assert_eq!(error, t().subscription.html);
         peer.join().unwrap();
     }
 

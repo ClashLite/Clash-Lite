@@ -1,4 +1,5 @@
 //! User DNS settings layered over the profile's DNS section.
+use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
@@ -66,12 +67,10 @@ pub fn parse_servers(text: &str) -> Result<Vec<String>> {
         .map(str::to_owned)
         .collect();
     if servers.len() > MAX_SERVERS {
-        return Err("每组最多填写 8 个 DNS 服务器。");
+        return Err(t().dns.too_many_servers);
     }
     if !servers.iter().all(|s| valid_server(s)) {
-        return Err(
-            "DNS 服务器格式无效。可填写 IP、IP:端口、system，或 udp/tcp/tls/https/quic:// 地址。",
-        );
+        return Err(t().dns.invalid_server_hint);
     }
     Ok(servers)
 }
@@ -84,21 +83,19 @@ pub fn parse_policy(text: &str) -> Result<Vec<(String, Vec<String>)>> {
         .map(str::trim)
         .filter(|e| !e.is_empty())
     {
-        let (pattern, servers) = entry
-            .split_once('=')
-            .ok_or("域名策略格式应为「域名=服务器」，多条用分号分隔。")?;
+        let (pattern, servers) = entry.split_once('=').ok_or(t().dns.policy_format)?;
         let pattern = pattern.trim();
         if !valid_pattern(pattern) {
-            return Err("域名策略中的域名格式无效。");
+            return Err(t().dns.policy_domain);
         }
         let servers = parse_servers(servers)?;
         if servers.is_empty() {
-            return Err("域名策略需要至少一个 DNS 服务器。");
+            return Err(t().dns.policy_needs_server);
         }
         out.push((pattern.to_owned(), servers));
     }
     if out.len() > MAX_POLICIES {
-        return Err("域名策略最多 64 条。");
+        return Err(t().dns.policy_too_many);
     }
     Ok(out)
 }
@@ -121,11 +118,11 @@ impl Settings {
             return Ok(());
         }
         if self.nameserver.is_empty() {
-            return Err("请至少填写一个主 DNS 服务器。");
+            return Err(t().dns.needs_nameserver);
         }
         for list in [&self.nameserver, &self.fallback] {
             if list.len() > MAX_SERVERS || !list.iter().all(|s| valid_server(s)) {
-                return Err("DNS 服务器格式无效。");
+                return Err(t().dns.invalid_server);
             }
         }
         if self.policy.len() > MAX_POLICIES
@@ -136,7 +133,7 @@ impl Settings {
                     && servers.iter().all(|s| valid_server(s))
             })
         {
-            return Err("域名策略格式无效。");
+            return Err(t().dns.invalid_policy);
         }
         Ok(())
     }

@@ -96,8 +96,10 @@ impl Choices {
         if self.pinned.is_empty() {
             return Ok(());
         }
-        let value = controller.call("GET", "/proxies", None).map_err(|_| FAIL)?;
-        for group in snapshot(value, mode).map_err(|_| FAIL)?.groups {
+        let value = controller
+            .call("GET", "/proxies", None)
+            .map_err(|_| fail())?;
+        for group in snapshot(value, mode).map_err(|_| fail())?.groups {
             if let Some(node) = self.pinned.get(&group.name)
                 && group.selectable()
                 && group.members.contains(node)
@@ -105,14 +107,16 @@ impl Choices {
             {
                 controller
                     .select(&group.name, node)
-                    .map_err(|_| "无法恢复代理组选择，请检查订阅。")?;
+                    .map_err(|_| crate::i18n::t().proxy.restore_failed)?;
             }
         }
         Ok(())
     }
 }
 pub type Reply = Result<Snapshot, String>;
-const FAIL: &str = "无法读取代理组，请刷新重试。";
+fn fail() -> &'static str {
+    crate::i18n::t().proxy.read_failed
+}
 
 /// Well-known connectivity endpoints. Users pick one; arbitrary URLs are not accepted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,11 +192,12 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
     let mut buf = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(8388609).read_to_end(&mut buf))
-        .map_err(|_| "无法打开配置文件。")?;
+        .map_err(|_| crate::i18n::t().proxy.open_failed)?;
     if buf.len() > 8388608 {
-        return Err("配置文件超过 8 MiB。".into());
+        return Err(crate::i18n::t().proxy.too_large.into());
     }
-    let value: Value = serde_yaml::from_slice(&buf).map_err(|_| "无法解析 YAML 配置。")?;
+    let value: Value =
+        serde_yaml::from_slice(&buf).map_err(|_| crate::i18n::t().proxy.parse_failed)?;
     let mut data = Snapshot {
         rules: rules.then(|| crate::routing::imported(&value)),
         mode: value["mode"]
@@ -269,7 +274,7 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 fn snapshot(value: Value, mode: &str) -> Reply {
-    let map = value["proxies"].as_object().ok_or(FAIL)?;
+    let map = value["proxies"].as_object().ok_or(fail())?;
     let mut data = Snapshot {
         mode: mode.to_owned(),
         ..Default::default()
@@ -341,31 +346,31 @@ impl Controller {
     ) -> Result<Value, String> {
         let body = body.map(|v| v.to_string()).unwrap_or_default();
         let mut socket = TcpStream::connect_timeout(&self.address, Duration::from_millis(400))
-            .map_err(|_| FAIL)?;
-        socket.set_read_timeout(Some(timeout)).map_err(|_| FAIL)?;
+            .map_err(|_| fail())?;
+        socket.set_read_timeout(Some(timeout)).map_err(|_| fail())?;
         socket
             .set_write_timeout(Some(Duration::from_secs(2)))
-            .map_err(|_| FAIL)?;
-        write!(socket,"{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",self.address,self.secret,body.len()).map_err(|_|FAIL)?;
+            .map_err(|_| fail())?;
+        write!(socket,"{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",self.address,self.secret,body.len()).map_err(|_|fail())?;
         let mut bytes = Vec::new();
         socket
             .take(16 * 1024 * 1024)
             .read_to_end(&mut bytes)
-            .map_err(|_| FAIL)?;
-        let response = std::str::from_utf8(&bytes).map_err(|_| FAIL)?;
-        let (header, payload) = response.split_once("\r\n\r\n").ok_or(FAIL)?;
+            .map_err(|_| fail())?;
+        let response = std::str::from_utf8(&bytes).map_err(|_| fail())?;
+        let (header, payload) = response.split_once("\r\n\r\n").ok_or(fail())?;
         match header.split_whitespace().nth(1) {
-            Some("200") => serde_json::from_str(payload).map_err(|_| FAIL.into()),
+            Some("200") => serde_json::from_str(payload).map_err(|_| fail().into()),
             Some("204") => Ok(Value::Null),
-            Some("504") => Err("测速超时，请检查节点或网络。".into()),
-            _ => Err("操作未生效，请刷新代理组。".into()),
+            Some("504") => Err(crate::i18n::t().proxy.timeout.into()),
+            _ => Err(crate::i18n::t().proxy.not_applied.into()),
         }
     }
     pub fn set_tun(&self, enable: bool) -> Result<(), &'static str> {
         let failure = if enable {
-            "TUN 启动失败，请检查管理员权限或其他 VPN。"
+            crate::i18n::t().proxy.tun_start
         } else {
-            "无法确认 TUN 已关闭，请停止服务并检查网络。"
+            crate::i18n::t().proxy.tun_stop
         };
         let patch = json!({"tun":{"enable":enable,"device":"ClashLite","auto-route":true}});
         let sent = self.call("PATCH", "/configs", Some(patch));
@@ -383,7 +388,7 @@ impl Controller {
     fn measure(&self, group: &str, url: &str, ms: u64) -> Result<Value, String> {
         let count = self.call("GET", "/proxies", None)?["proxies"][group]["all"]
             .as_array()
-            .ok_or("代理组已变化，请刷新重试。")?
+            .ok_or(crate::i18n::t().proxy.group_changed)?
             .len();
         let path = format!(
             "/group/{}/delay?url={}&timeout={ms}",
@@ -412,7 +417,7 @@ impl Controller {
         for kind in [ProviderKind::Proxy, ProviderKind::Rule] {
             let value = self
                 .call("GET", kind.path(), None)
-                .map_err(|_| "无法读取节点源和规则集。")?;
+                .map_err(|_| crate::i18n::t().proxy.providers_failed)?;
             all.extend(parse_providers(kind, &value));
         }
         Ok(Snapshot {
@@ -428,7 +433,7 @@ impl Controller {
             None,
             Duration::from_secs(45),
         )
-        .map_err(|_| format!("更新「{name}」失败，请检查网络或链接。"))?;
+        .map_err(|_| crate::i18n::t().proxy.provider_update_failed(name))?;
         self.providers()
     }
     fn select(&self, group: &str, node: &str) -> Result<(), String> {
@@ -444,7 +449,7 @@ impl Controller {
             Request::Refresh => {}
             Request::Mode(next) => {
                 if !matches!(next.as_str(), "rule" | "global" | "direct") {
-                    return Err("无效的代理模式。".into());
+                    return Err(crate::i18n::t().proxy.invalid_mode.into());
                 }
                 self.call("PATCH", "/configs", Some(json!({"mode":next})))?;
                 *mode = next;

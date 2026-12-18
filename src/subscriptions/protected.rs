@@ -56,8 +56,9 @@ pub(super) fn serialize<S: Serializer>(source: &Source, s: S) -> Result<S::Ok, S
     if let Source::Remote(url) = source
         && !url.starts_with("dpapi:")
     {
-        let bytes = transform(url.as_bytes(), true)
-            .ok_or_else(|| serde::ser::Error::custom("订阅链接加密失败"))?;
+        let bytes = transform(url.as_bytes(), true).ok_or_else(|| {
+            serde::ser::Error::custom(crate::i18n::t().subscription.encrypt_failed)
+        })?;
         let mut value = PREFIX.to_string();
         use std::fmt::Write;
         for b in bytes {
