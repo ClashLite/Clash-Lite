@@ -55,6 +55,16 @@ class ChangelogTests(unittest.TestCase):
         self.assertFalse(list(self.pending.iterdir()))
         self.assertFalse(self.git("diff", "--cached"))
 
+    def test_pre_releases_keep_pending_notes(self):
+        self.commit("feature")
+        self.cli("release", "v1.1.0-alpha.1")
+        output = self.pending.parent / "v1.1.0-alpha.1.md"
+        self.assertEqual(output.read_text(encoding="utf-8"), "1. **A**：说明\n")
+        self.assertTrue(self.note.exists())
+        for tag in ("v1.1.0-", "v1.1.0-alpha..1", "v1.1.0-alpha/1"):
+            with self.subTest(tag=tag):
+                self.cli("release", tag, ok=False)
+
     def test_protect_inputs_and_existing_notes(self):
         self.cli("release", "v1.1.0", ok=False)
         self.commit("feature")

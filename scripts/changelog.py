@@ -7,6 +7,9 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PENDING = "docs/releases/pending"
 VERSION = r"v[0-9]+\.[0-9]+\.[0-9]+"
+# Alpha and beta tags such as v0.5.0-alpha.1. They snapshot the pending notes and keep
+# them, so the next final release still lists everything since the last final tag.
+PRERELEASE = VERSION + r"-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*"
 
 
 def git(*args):
@@ -55,8 +58,9 @@ def check():
 
 
 def release(tag, notes):
-    if not re.fullmatch(VERSION, tag):
-        raise ValueError("版本格式应为 vX.Y.Z")
+    final = re.fullmatch(VERSION, tag)
+    if not final and not re.fullmatch(PRERELEASE, tag):
+        raise ValueError("版本格式应为 vX.Y.Z 或 vX.Y.Z-alpha.N")
     if not notes:
         raise ValueError("暂无待发布更新")
     if git("status", "--porcelain", "--untracked-files=all", "--", PENDING):
@@ -67,6 +71,9 @@ def release(tag, notes):
     with target.open("x", encoding="utf-8") as output:
         for i, line in enumerate(notes, 1):
             output.write(f"{i}. {line}\n")
+    if not final:
+        print(f"已生成 {target.name}，预发布版保留待发布记录，请审核新增文件。")
+        return
     # Only remove committed inputs after the complete output has been closed.
     for path in notes.values():
         path.unlink()

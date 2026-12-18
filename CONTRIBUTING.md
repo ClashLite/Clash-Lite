@@ -83,7 +83,7 @@ cargo dev
 
 - `python3 scripts/changelog.py preview` 按文件名排序，显示记录及最近提交该文件的作者。补写记录时，作者可能与功能开发者不同。
 - `python3 scripts/changelog.py check` 需要完整历史和标签。它列出当前分支可达的最高正式版本标签之后的非合并提交，提示哪些提交没有同时修改待发布目录。请结合实际差异核对遗漏、补写、撤销和验证范围。提示仅供审核，不阻止提交。
-- 仅在发版时运行 `python3 scripts/changelog.py release v0.3.5`，将示例版本换成目标版本。先提交待发布记录。脚本按预览顺序编号，生成 `docs/releases/v0.3.5.md`，成功写入后移除已汇总的记录。已有文件不会被覆盖。检查 `git status -sb`、新文件正文和删除差异，再一起提交。脚本不会修改包版本、暂存、提交、打标签或推送。
+- 仅在发版时运行 `python3 scripts/changelog.py release v0.3.5`，将示例版本换成目标版本。先提交待发布记录。脚本按预览顺序编号，生成 `docs/releases/v0.3.5.md`，成功写入后移除已汇总的记录。已有文件不会被覆盖。预发布标签（如 `v0.5.0-alpha.1`）同样生成说明，但保留待发布记录，由下一个正式版统一汇总。检查 `git status -sb`、新文件正文和删除差异，再一起提交。脚本不会修改包版本、暂存、提交、打标签或推送。
 - 发布上传后，用发布产物和 `SHA256SUMS.txt` 生成网站更新清单：`python3 scripts/update_manifest.py --tag v0.3.5 --dir artifacts --notes docs/releases/v0.3.5.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json`。预览版标签带 `-beta.1` 等后缀，只进入预览通道并保留当前稳定版。应用先读这份清单，没有匹配项时才查 GitHub。不要手改地址、大小或 SHA-256。
 
 ## 3. 提交前检查
