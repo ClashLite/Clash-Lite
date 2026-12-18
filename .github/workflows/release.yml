@@ -156,6 +156,14 @@ jobs:
           python scripts/package.py --verify target/ClashLite-*.zip
       - name: Run updater tests
         run: 'cargo test --release --locked updater::'
+      - name: Test slow proxy groups and loopback connections
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) export CLASHLITE_TEST_EXE="$(cygpath -w "$PWD/target/release/concord.exe")" ;;
+            Linux|macOS) export CLASHLITE_TEST_EXE="$PWD/target/release/concord" ;;
+          esac
+          cargo test --release --locked -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
       - name: Test bundled macOS core with isolated subscriptions and loopback connections
         if: matrix.platform == 'macos'
         shell: bash
@@ -283,7 +291,7 @@ jobs:
           | 平台 | 安装包 | 便携版 |
           | --- | --- | --- |
           | 🪟 Windows 10 / 11 · Intel 或 AMD 64 位 | [下载安装程序 EXE]($base-windows-x64-setup.exe) | [下载 ZIP]($base-windows-x64.zip) |
-          | 🍎 macOS · Apple 芯片 | [下载磁盘映像 DMG]($base-macos-arm64.dmg) · [下载安装器 PKG]($base-macos-arm64.pkg) | [下载 ZIP]($base-macos-arm64.zip) |
+          | 🍎 macOS 13+ · Apple 芯片 | [下载磁盘映像 DMG]($base-macos-arm64.dmg) · [下载安装器 PKG]($base-macos-arm64.pkg) | [下载 ZIP]($base-macos-arm64.zip) |
           | 🐧 Linux · x64 | [下载 DEB]($base-linux-x64.deb) · [下载 RPM]($base-linux-x64.rpm) | [下载 TAR.GZ]($base-linux-x64.tar.gz) · [下载 ZIP]($base-linux-x64.zip) |
 
           所有版本均内置 Concord 和地理规则数据。Windows 和 macOS 支持系统代理，TUN 仅支持 Windows。
@@ -297,7 +305,7 @@ jobs:
 
           - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
           - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
-          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$VERSION-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$VERSION-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4。
+          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$VERSION-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$VERSION-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4 和 glibc 2.38 或更高版本。Ubuntu 22.04 默认环境无法启动内核，建议使用 Ubuntu 24.04。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
           [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)

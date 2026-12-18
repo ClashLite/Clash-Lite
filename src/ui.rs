@@ -70,6 +70,7 @@ const PAGES: [(Page, &str); 8] = [
 pub fn App() -> impl IntoElement {
     set_quit_mode(QuitMode::Explicit);
     let open = signal(session::start_open());
+    let panel = signal(None::<desktop::WindowRef>);
     #[cfg(target_os = "macos")]
     {
         desktop::on_reopen(move || open.set(true));
@@ -85,12 +86,15 @@ pub fn App() -> impl IntoElement {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
-        set_tray(menu(open, page));
+        set_tray(menu(open, page, panel));
         if visible {
             refresh(page.get());
             if page.get() == Page::Rules {
                 inputs.scan_apps();
             }
+        } else {
+            // Reopening after close or lightweight mode reuses the same window ID.
+            panel.set(None);
         }
     });
     let wake = session::take_wake();
@@ -119,7 +123,7 @@ pub fn App() -> impl IntoElement {
                 break;
             }
             if session::take_show() {
-                open_task.set(true);
+                show_panel(open_task, panel);
             }
             inputs
                 .flow_rev
@@ -149,7 +153,7 @@ pub fn App() -> impl IntoElement {
                 last_check = key;
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            set_tray(menu(open_task, page_task));
+            set_tray(menu(open_task, page_task, panel));
         }
     });
     let shown = open;
@@ -166,6 +170,7 @@ pub fn App() -> impl IntoElement {
         })
         .on_close_press(move |_| shown.set(false))
         .content(move || {
+            panel.set(Some(desktop::current_window()));
             #[cfg(target_os = "macos")]
             {
                 let panel = desktop::current_window();
@@ -687,13 +692,28 @@ fn update_label(state: &crate::updater::State) -> String {
     }
 }
 
-fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::Tray {
+fn show_panel(open: Signal<bool>, panel: Signal<Option<desktop::WindowRef>>) {
+    // Setting an already true signal won't restore a minimized or covered window.
+    if open.get_untracked() {
+        if let Some(window) = panel.get_untracked() {
+            window.focus();
+        }
+    } else {
+        open.set(true);
+    }
+}
+
+fn menu(
+    open: Signal<bool>,
+    page: Signal<Page>,
+    panel: Signal<Option<desktop::WindowRef>>,
+) -> nsh_core::element::desktop::Tray {
     let status = session::status();
-    let label = commands::phase_label(&status);
+    let label = commands::tray_label(&status);
     let running = status.phase == "running";
     let show = move |id: Page| {
         page.set(id);
-        open.set(true);
+        show_panel(open, panel);
     };
     let needs_profile = status.phase == "idle" && status.yaml.is_empty();
     let toggle = move |key: &str| {
@@ -718,7 +738,7 @@ fn menu(open: Signal<bool>, page: Signal<Page>) -> nsh_core::element::desktop::T
     } else {
         tray()
             .icon(icons::tray_image(&status))
-            .on_click(move |_| open.set(true))
+            .on_click(move |_| show_panel(open, panel))
     };
     item.menu([
         MenuItem::new("仪表板").on_select(move || show(Page::Home)),

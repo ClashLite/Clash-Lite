@@ -43,7 +43,7 @@ pub struct Job {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancel();
     }
 }
 
@@ -237,6 +237,9 @@ fn free_port() -> Result<u16> {
         .map_err(|_| "无法分配测速端口。")
 }
 impl Job {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
     pub fn start(
         core: &mut Core,
         files: &Files,
@@ -275,7 +278,24 @@ impl Job {
             auto,
         })
     }
+    fn poll_cancelled(&self, report: &mut Report) -> bool {
+        // Discard queued scores. Keep the slot until curl and the probe core exit.
+        loop {
+            match self.rx.try_recv() {
+                Ok(Event::Done(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    report.running = false;
+                    report.message = "已取消，未切换节点。".into();
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Ok(_) => {}
+            }
+        }
+    }
     pub fn tick(&self, report: &mut Report, core: &mut Core, groups: &impl Fn(Reply)) -> bool {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return self.poll_cancelled(report);
+        }
         match self.rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
             Ok(Event::Node(i, total, name)) => {
@@ -367,6 +387,28 @@ mod tests {
         ] {
             assert_eq!(rate(v.as_bytes()), None)
         }
+    }
+    #[test]
+    fn cancelled_auto_test_holds_slot_until_worker_finishes() {
+        let (tx, rx) = mpsc::channel();
+        let job = Job {
+            rx,
+            cancelled: Default::default(),
+            group: Default::default(),
+            auto: true,
+        };
+        let mut report = Report {
+            running: true,
+            ..Default::default()
+        };
+        tx.send(Event::Rate("A".into(), 1000)).unwrap();
+        job.cancel();
+        assert!(!job.poll_cancelled(&mut report));
+        assert!(report.running);
+        tx.send(Event::Done(Ok(()))).unwrap();
+        assert!(job.poll_cancelled(&mut report));
+        assert!(!report.running);
+        assert!(report.rates.is_empty() && report.selected.is_none());
     }
     #[test]
     fn cancellation_signals_worker() {

@@ -406,6 +406,17 @@ impl<'a> Session<'a> {
         }
         self.set(core, Mode::Local)
     }
+    // An external owner is a warning, not a reason to prevent shutdown.
+    // A failed restore while we still own the proxy must keep the core alive.
+    pub fn prepare_shutdown(&mut self, core: Option<&Core>) -> Result<Option<&'static str>> {
+        if !self.mode.system() {
+            return Ok(None);
+        }
+        match self.release(core) {
+            Err(e) if self.mode.system() => Err(e),
+            result => Ok(result.err()),
+        }
+    }
     #[cfg(all(windows, not(test)))]
     pub fn guard_failed(&mut self) -> bool {
         self.mode.system()
@@ -568,6 +579,17 @@ mod tests {
         assert!(!cold.pending());
     }
 
+    #[test]
+    fn shutdown_requires_a_readable_backup_before_stopping_the_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(dir.path());
+        assert_eq!(session.prepare_shutdown(None), Ok(None));
+        session.mode = Mode::System;
+        std::fs::write(session.path(), b"{").unwrap();
+        assert_eq!(session.prepare_shutdown(None), Err(IO));
+        assert_eq!(session.mode, Mode::System);
+        assert_eq!(std::fs::read(session.path()).unwrap(), b"{");
+    }
     #[test]
     fn saved_modes_restore_then_release() {
         for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {

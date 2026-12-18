@@ -86,6 +86,14 @@ impl Choices {
 }
 pub type Reply = Result<Snapshot, String>;
 const FAIL: &str = "无法读取代理组，请刷新重试。";
+const PROBE_MS: u64 = 3500;
+
+fn group_timeout(count: usize) -> Duration {
+    // Concord limits group delay probes to ten at once. Queued probes
+    // get their full individual timeout once a slot becomes available.
+    let batches = count.max(1).div_ceil(10) as u64;
+    Duration::from_millis(batches * PROBE_MS + 2500)
+}
 
 pub fn preview(path: &Path) -> Reply {
     read_profile(path, false)
@@ -201,20 +209,28 @@ impl Controller {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, String> {
+        let timeout = if path == "/configs" && body.as_ref().is_some_and(|v| v.get("tun").is_some())
+        {
+            15
+        } else {
+            2
+        };
+        self.call_with_timeout(method, path, body, Duration::from_secs(timeout))
+    }
+    fn call_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let body = body.map(|v| v.to_string()).unwrap_or_default();
         let mut socket = TcpStream::connect_timeout(&self.address, Duration::from_millis(400))
             .map_err(|_| FAIL)?;
-        let timeout = Some(Duration::from_secs(
-            if path == "/configs" && body.contains("\"tun\"") {
-                15
-            } else if path.contains("/delay?") {
-                6
-            } else {
-                2
-            },
-        ));
-        socket.set_read_timeout(timeout).map_err(|_| FAIL)?;
-        socket.set_write_timeout(timeout).map_err(|_| FAIL)?;
+        socket.set_read_timeout(Some(timeout)).map_err(|_| FAIL)?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .map_err(|_| FAIL)?;
         write!(socket,"{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",self.address,self.secret,body.len()).map_err(|_|FAIL)?;
         let mut bytes = Vec::new();
         socket
@@ -250,12 +266,20 @@ impl Controller {
         Ok(())
     }
     fn measure(&self, group: &str, url: &str) -> Result<Value, String> {
+        let count = self.call("GET", "/proxies", None)?["proxies"][group]["all"]
+            .as_array()
+            .ok_or("代理组已变化，请刷新重试。")?
+            .len();
         let path = format!(
-            "/group/{}/delay?url={}&timeout=3500",
+            "/group/{}/delay?url={}&timeout={PROBE_MS}",
             segment(group),
             segment(url)
         );
-        self.call("GET", &path, None)
+        self.call_with_timeout("GET", &path, None, group_timeout(count))
+    }
+    pub fn test_delay(&self, group: &str) -> Result<(), String> {
+        self.measure(group, "https://www.gstatic.com/generate_204")
+            .map(|_| ())
     }
     fn select(&self, group: &str, node: &str) -> Result<(), String> {
         self.call(
@@ -282,7 +306,7 @@ impl Controller {
                 self.call("DELETE", &format!("/proxies/{}", segment(&group)), None)?;
             }
             Request::Delay(group) => {
-                self.measure(&group, "https://www.gstatic.com/generate_204")?;
+                self.test_delay(&group)?;
             }
         }
         snapshot(self.call("GET", "/proxies", None)?, mode)
@@ -295,6 +319,119 @@ fn segment(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delay_budget_covers_every_batch() {
+        for (nodes, ms) in [(1, 6000), (10, 6000), (11, 9500), (25, 13000), (99, 37500)] {
+            assert_eq!(group_timeout(nodes), Duration::from_millis(ms));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord and three slow local probe batches"]
+    fn live_slow_group() {
+        use std::io::BufRead;
+        use std::net::TcpListener;
+        use std::thread;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::core::Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let names: Vec<_> = (0..25).map(|i| format!("n{i}")).collect();
+        let nodes: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "name":name, "type":"http", "server":"127.0.0.1","port":port
+                })
+            })
+            .collect();
+        let local = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let raw = json!({
+            "mixed-port":local, "proxies":nodes,
+            "proxy-groups":[{"name":"G","type":"select","proxies":names}],
+            "rules":["MATCH,REJECT"]
+        });
+        let mut c =
+            crate::core::Core::start_raw(&files, dir.path(), None, &raw.to_string()).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = std::time::Instant::now();
+                while !done.load(std::sync::atomic::Ordering::Relaxed)
+                    && start.elapsed().as_secs() < 16
+                {
+                    let Ok((socket, _)) = server.accept() else {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    scope.spawn(move || {
+                        socket.set_nonblocking(false).unwrap();
+                        socket
+                            .set_read_timeout(Some(Duration::from_secs(3)))
+                            .unwrap();
+                        let mut reader = std::io::BufReader::new(socket);
+                        for _ in 0..2 {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap() == 0 {
+                                return;
+                            }
+                            let connect = line.starts_with("CONNECT ");
+                            loop {
+                                line.clear();
+                                if reader.read_line(&mut line).unwrap() == 0 {
+                                    return;
+                                }
+                                if line.trim().is_empty() {
+                                    break;
+                                }
+                            }
+                            if connect {
+                                reader
+                                    .get_mut()
+                                    .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                                    .unwrap();
+                            } else {
+                                thread::sleep(Duration::from_millis(2250));
+                                reader
+                                    .get_mut()
+                                    .write_all(
+                                        b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                                    )
+                                    .unwrap();
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let api = c.controller.clone();
+            let worker = scope.spawn(move || api.measure("G", "http://127.0.0.1:80/generate_204"));
+            thread::sleep(Duration::from_millis(500));
+            c.controller
+                .apply(Request::Select("G".into(), "n7".into()), &mut c.mode)
+                .unwrap();
+            c.controller
+                .apply(Request::Mode("global".into()), &mut c.mode)
+                .unwrap();
+            let scores = worker.join().unwrap();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(scores.unwrap().as_object().unwrap().len(), 25);
+            let fresh = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
+            assert_eq!(fresh.mode, "global");
+            assert_eq!(
+                fresh.groups.iter().find(|g| g.name == "G").unwrap().now,
+                "n7"
+            );
+        });
+    }
     #[test]
     fn mock_tun_patch_and_readback() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

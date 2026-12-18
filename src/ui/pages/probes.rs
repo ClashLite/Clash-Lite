@@ -241,7 +241,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 continue;
             }
             let name = group.name.clone();
-            let enabled = s.phase == "running" && !s.bandwidth.running;
+            let enabled = s.phase == "running" && !s.testing();
             let press = move || session::send(Message::Bandwidth(Some((name.clone(), auto))));
             buttons = buttons.child(task_action(
                 label,
@@ -252,6 +252,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             ));
         }
         rows = rows.child(buttons);
+        if s.delay_group.is_some() {
+            rows = rows.child(subtle("正在测试延迟，完成后可开始下载测速。"));
+        }
     } else {
         rows = rows.child(subtle("暂无可测速的代理组"));
     }

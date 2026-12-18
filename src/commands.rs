@@ -59,6 +59,15 @@ pub(crate) fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+// Native menus size themselves to their longest entry. Match the width
+// of “系统代理” without shortening the more detailed dashboard text.
+pub(crate) fn tray_label(s: &Status) -> String {
+    if s.phase == "running" && s.network_error.is_none() && s.network == network::Mode::Local {
+        return "运行中 · 本地代理".into();
+    }
+    phase_label(s)
+}
+
 pub(crate) fn phase_label(s: &Status) -> String {
     match s.phase.as_str() {
         "starting" => "校验中".into(),
@@ -79,6 +88,19 @@ pub(crate) fn phase_label(s: &Status) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_system_tray_labels_use_equal_width_cjk_text() {
+        let mut status = Status {
+            phase: "running".into(),
+            ..Default::default()
+        };
+        let local = tray_label(&status);
+        assert_eq!(local, "运行中 · 本地代理");
+        assert!(phase_label(&status).contains("均未开启"));
+        status.network = network::Mode::System;
+        assert_eq!(local.chars().count(), tray_label(&status).chars().count());
+    }
 
     #[test]
     fn tray_commands_preserve_other_switch_and_names() {

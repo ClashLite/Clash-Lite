@@ -52,7 +52,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         }))
         .child(task_action(
             "测试延迟",
-            running && !s.bandwidth.running && s.delay_group.is_none(),
+            running && !s.testing(),
             s.delay_group.as_deref() == Some("GLOBAL"),
             false,
             || session::send(Message::Proxy(Request::Delay("GLOBAL".into()))),
@@ -163,7 +163,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             } else {
                                 "测试延迟"
                             },
-                            !s.bandwidth.running && s.delay_group.is_none(),
+                            !s.testing(),
                             !fixed && s.delay_group.as_ref() == Some(&id),
                             false,
                             move || {

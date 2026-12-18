@@ -38,13 +38,13 @@ Windows 和 macOS 支持系统代理。macOS 首次开启时可能要求授权�
 
 ## 下载
 
-**[v0.3.1 · 更新说明](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.1)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/SHA256SUMS.txt)
+**[v0.3.2 · 更新说明](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.2)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/SHA256SUMS.txt)
 
 | 平台 | 安装包 | 便携版 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-macos-arm64.zip) |
-| Linux x64 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.1/ClashLite-0.3.1-linux-x64.tar.gz) |
+| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-windows-x64.zip) |
+| macOS 13+ Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-macos-arm64.zip) |
+| Linux x64 · GTK 4 · glibc ≥ 2.38 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.tar.gz) |
 
 安装包内含 Concord 和地理规则数据。ZIP 请完整解压后再运行。Windows 安装包未签名，macOS 应用未经 Apple 公证。GitHub 自动附带的 Source code 资产是源码包。
 

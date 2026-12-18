@@ -52,6 +52,9 @@ pub struct Status {
     pub samples: std::collections::VecDeque<(u64, u64)>,
 }
 impl Status {
+    pub fn testing(&self) -> bool {
+        self.bandwidth.running || self.delay_group.is_some()
+    }
     fn running(files: &Files, c: &Core) -> Self {
         Self {
             phase: "running".into(),
@@ -183,7 +186,7 @@ pub(crate) fn serve(
         let mut fetching: Option<mpsc::Receiver<crate::connections::Response>> = None;
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
-        let mut delay: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
+        let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
         loop {
             if let (Some(j), Some(c)) = (&job, core.as_mut())
                 && j.tick(&mut view.bandwidth, c, &groups)
@@ -223,7 +226,14 @@ pub(crate) fn serve(
                 if let Some(result) = completed {
                     delay = None;
                     view.delay_group = None;
-                    groups(result);
+                    // Only the service thread may publish a proxy snapshot. A selector
+                    // or mode may have changed while the worker was measuring.
+                    if let Some(c) = core.as_mut() {
+                        groups(result.and_then(|()| {
+                            c.controller
+                                .apply(crate::proxy::Request::Refresh, &mut c.mode)
+                        }));
+                    }
                     publish(&view, pending.is_some(), &updater);
                 }
             }
@@ -311,22 +321,28 @@ pub(crate) fn serve(
                     Err(_) => break,
                 }
             };
-            // Do not strand macOS web traffic on a dead port if authorization
-            // is denied or the network preferences are currently locked.
-            #[cfg(target_os = "macos")]
-            if matches!(
-                &msg,
-                Message::Quit
-                    | Message::Run(Action::Stop)
-                    | Message::Update(crate::updater::Action::Install)
-            ) && session.mode.system()
-                && let Err(e) = session.release(core.as_ref())
-                && session.mode.system()
-            {
-                view.network_error = Some(format!("{e} 已保留代理服务，请重试。"));
-                publish(&view, pending.is_some(), &updater);
-                crate::session::ask_show();
-                continue;
+            // Keep the listener alive if the OS still points at this instance.
+            #[cfg(any(windows, target_os = "macos"))]
+            let before_shutdown = session.mode;
+            let mut release_warning = None;
+            let shutting_down = match &msg {
+                Message::Quit | Message::Run(Action::Stop) => true,
+                #[cfg(any(windows, target_os = "macos"))]
+                Message::Update(crate::updater::Action::Install) => true,
+                _ => false,
+            };
+            if shutting_down {
+                match session.prepare_shutdown(core.as_ref()) {
+                    Ok(warning) => release_warning = warning,
+                    Err(e) => {
+                        view.network = session.mode;
+                        view.recovery = session.pending();
+                        view.network_error = Some(format!("{e} 已保留代理服务，请重试。"));
+                        publish(&view, pending.is_some(), &updater);
+                        crate::session::ask_show();
+                        continue;
+                    }
+                }
             }
             let mut resume = None;
             // A manual takeover request may also start the local service. Never
@@ -364,7 +380,7 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Bandwidth(Some((name, auto))) => {
-                    if job.is_some() {
+                    if view.testing() {
                         continue;
                     }
                     if let Some(c) = core.as_mut() {
@@ -387,9 +403,9 @@ pub(crate) fn serve(
                     }
                 }
                 Message::Bandwidth(None) => {
-                    if job.take().is_some() {
-                        view.bandwidth.running = false;
-                        view.bandwidth.message = "已取消，未切换节点。".into();
+                    if let Some(j) = &job {
+                        j.cancel();
+                        view.bandwidth.message = "正在取消测速…".into();
                     }
                 }
                 Message::Network(next) => {
@@ -398,19 +414,18 @@ pub(crate) fn serve(
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
                     if let Some(c) = core.as_mut() {
-                        if let Request::Delay(name) = &req {
-                            if delay.is_some() {
+                        if let Request::Delay(group) = req {
+                            if view.testing() {
                                 groups(Err("测速正在进行。".into()));
                                 continue;
                             }
                             let controller = c.controller.clone();
-                            let mut mode = c.mode.clone();
                             let (tx, rx) = mpsc::channel();
                             delay = Some(rx);
-                            view.delay_group = Some(name.clone());
+                            view.delay_group = Some(group.clone());
                             publish(&view, pending.is_some(), &updater);
                             std::thread::spawn(move || {
-                                let _ = tx.send(controller.apply(req, &mut mode));
+                                let _ = tx.send(controller.test_delay(&group));
                             });
                         } else {
                             let reply = c.controller.apply(req.clone(), &mut c.mode);
@@ -433,6 +448,11 @@ pub(crate) fn serve(
                 Message::Update(crate::updater::Action::Install) => {
                     if updater.install() {
                         break;
+                    }
+                    if before_shutdown.system() {
+                        view.network_error = release_warning
+                            .or_else(|| session.resume(core.as_ref(), before_shutdown).err())
+                            .map(String::from);
                     }
                 }
                 Message::Update(action) => updater.command(action),
@@ -600,7 +620,7 @@ pub(crate) fn serve(
                 Message::Run(Action::Stop) => {
                     // Quit and internal restarts must not overwrite the user's intent.
                     files.prefs.startup_running = false;
-                    let issue = session.release(core.as_ref()).err();
+                    let issue = session.release(core.as_ref()).err().or(release_warning);
                     session.stopped();
                     fetching = None;
                     delay = None;
@@ -725,6 +745,19 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_probe_types_share_the_same_busy_state() {
+        let mut view = Status::default();
+        assert!(!view.testing());
+        view.delay_group = Some("GLOBAL".into());
+        assert!(view.testing());
+        view.delay_group = None;
+        view.bandwidth.running = true;
+        assert!(view.testing());
+        view.bandwidth.running = false;
+        assert!(!view.testing());
+    }
 
     #[test]
     fn failed_start_never_applies_network_request() {

@@ -173,6 +173,14 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| INVALID)?;
     v.apply_merge().map_err(|_| INVALID)?;
     providers(&mut v)?;
+    // Keep split DNS for internal domains without publishing the profile's
+    // DNS listener or changing resolution for unrelated hosts.
+    let split_dns = v
+        .get("dns")
+        .filter(|d| d.get("enable").and_then(Value::as_bool) == Some(true))
+        .and_then(|d| d.get("nameserver-policy"))
+        .filter(|policy| policy.as_mapping().is_some_and(|m| !m.is_empty()))
+        .cloned();
     let map = v.as_mapping_mut().ok_or(INVALID)?;
     map.retain(|key, _| {
         matches!(
@@ -218,6 +226,13 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     };
     if !matches!(mode.as_str(), "direct" | "rule" | "global") {
         return Err("仅支持规则、全局或直连模式。");
+    }
+    if let Some(policy) = split_dns {
+        let mut dns = Value::Mapping(Default::default());
+        dns["enable"] = true.into();
+        dns["nameserver"] = Value::Sequence(vec!["system".into()]);
+        dns["nameserver-policy"] = policy;
+        v["dns"] = dns;
     }
     v["mode"] = mode.into();
     v["allow-lan"] = false.into();
@@ -549,6 +564,72 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_dns_keeps_domain_policy_without_exposing_a_listener() {
+        let raw = r#"rules: ['DOMAIN-SUFFIX,corp.test,DIRECT']
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  nameserver-policy:
+    '+.corp.test': [192.0.2.1, 192.0.2.2]
+"#;
+        let v = sanitized(raw, 1, "test").unwrap();
+        assert_eq!(v["dns"]["nameserver-policy"]["+.corp.test"][1], "192.0.2.2");
+        assert_eq!(v["dns"]["nameserver"][0], "system");
+        assert!(v["dns"].get("listen").is_none());
+        assert!(v["dns"].get("enhanced-mode").is_none());
+        let disabled = sanitized(&raw.replace("enable: true", "enable: false"), 1, "test").unwrap();
+        assert!(disabled.get("dns").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord and a split DNS test domain"]
+    fn live_split_dns() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = free().unwrap().local_addr().unwrap().port();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("test.yaml"),
+            ..Default::default()
+        };
+        let suffix = std::env::var("CLASHLITE_TEST_SUFFIX").unwrap();
+        let dns: Vec<std::net::Ipv4Addr> = std::env::var("CLASHLITE_TEST_NS")
+            .unwrap()
+            .split(',')
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let url = std::env::var("CLASHLITE_TEST_URL").unwrap();
+        let raw = serde_json::json!({
+            "port":port, "rules":[format!("DOMAIN-SUFFIX,{suffix},DIRECT"),"MATCH,REJECT".to_string()],
+            "dns":{"enable":true,"nameserver-policy":{(format!("+.{suffix}")):dns}}
+        });
+        fs::write(&files.yaml, raw.to_string()).unwrap();
+        let core = Core::start(&files, dir.path()).unwrap();
+        let result = crate::subscriptions::curl()
+            .unwrap()
+            .args([
+                "-q",
+                "--silent",
+                "--head",
+                "--noproxy",
+                "",
+                "--proxy",
+                &format!("http://127.0.0.1:{}", core.http_port.unwrap()),
+                "--max-time",
+                "10",
+                "--output",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+                "--write-out",
+                "%{http_code}",
+                "--url",
+                &url,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(result.stdout, b"200");
+    }
+
     #[test]
     fn provider_paths_are_private() {
         let v = sanitized("rules: [MATCH]\nbase: &base {type: http, path: '../../config.yaml'}\nrule-providers:\n  '../foo': {<<: *base, url: 'https://example.org/list'}\nproxy-providers:\n  p: {type: inline, payload: [], path: /private}\nlisteners: [{}]\ndns: {enable: true}",1,"test").unwrap();
