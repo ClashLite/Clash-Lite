@@ -8,7 +8,7 @@
 
 | 组件 | 入口 | 生命周期与职责 |
 | --- | --- | --- |
-| 桌面界面 | [main.rs](../src/main.rs)、[ui.rs](../src/ui.rs) | NSH 窗口和托盘。关窗隐藏，退出才结束进程 |
+| 桌面界面 | [main.rs](../src/main.rs)、[ui.rs](../src/ui.rs)、[ui/](../src/ui/) | NSH 窗口和托盘。关窗隐藏，退出才结束进程 |
 | 服务线程 | [service.rs](../src/service.rs) | 串行执行启停和配置变更，协调异步工作，发布状态 |
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
 | 内核管理 | [core.rs](../src/core.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程 |
@@ -22,7 +22,7 @@
 
 以修改混合端口为例。正在使用代理时更换端口会重启内核，请在隔离环境验证。
 
-1. [设置页](../src/ui.rs) 在窗口里维护输入草稿。用户确认后，通过 `Message::Set` 提交 [Change](../src/preferences.rs)。
+1. [设置页](../src/ui/pages/settings.rs) 在窗口里维护输入草稿。用户确认后，通过 `Message::Set` 提交 [Change](../src/preferences.rs)。
 2. 窗口把 `Message` 送进服务线程的通道。不要在界面线程里等待内核或写配置。
 3. 服务线程检查变更，准备运行配置。内核管理模块检查端口可用性，根据用户偏好决定是否顺延，生成本地控制端口和随机密钥。
 4. 运行中的配置需要重新启动时，服务线程协调内核与网络接入。新的 `Status` 回到窗口，页面按实际监听地址刷新。失败时要保留错误信息和恢复路径。
@@ -31,7 +31,7 @@
 
 ## NSH 界面如何构建
 
-[App](../src/ui.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 `page_body` 里按 [Page](../src/preferences.rs) 切换。首页卡片及可见性编辑见 [dashboard.rs](../src/ui/dashboard.rs)。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
+[App](../src/ui.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 [shell.rs](../src/ui/shell.rs) 的 `page_body` 里按 [Page](../src/preferences.rs) 切换。首页卡片及可见性编辑见 [dashboard.rs](../src/ui/dashboard.rs)。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
 
 ## 界面语言
 

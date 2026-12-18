@@ -66,6 +66,35 @@ pub struct Entry {
     pub text: String,
 }
 
+// Days since 1970-01-01 to a proleptic Gregorian date, in UTC.
+pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// One line per entry in the order shown, stamped in UTC so a shared file reads the same anywhere.
+pub(crate) fn export<'a>(entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>) -> String {
+    let mut out = String::new();
+    for (time, level, text) in entries {
+        let (y, m, d) = civil((time / 86400) as i64);
+        let s = time % 86400;
+        out.push_str(&format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z  {level:<5}  {text}\n",
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        ));
+    }
+    out
+}
+
 const MAX_LINE: usize = 4096;
 const FLUSH: Duration = Duration::from_millis(250);
 
@@ -198,6 +227,16 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn civil_dates_and_export_lines_use_utc() {
+        assert_eq!(super::civil(0), (1970, 1, 1));
+        assert_eq!(super::civil(19782), (2024, 2, 29));
+        let text = super::export([(1709164805, "WARN", "port busy"), (0, "INFO", "start")]);
+        assert_eq!(
+            text,
+            "2024-02-29 00:00:05Z  WARN   port busy\n1970-01-01 00:00:00Z  INFO   start\n"
+        );
+    }
     use super::*;
 
     #[test]

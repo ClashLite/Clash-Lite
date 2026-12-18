@@ -128,8 +128,8 @@ flowchart LR
 应用流量直接经过 Concord。窗口只接收显示所需的数据，关闭窗口不会销毁后台服务。详见[进程生命周期和端口修改流程](ARCHITECTURE.md)。
 
 - `src/main.rs` 启动服务线程，并用 NSH 打开窗口和托盘。关闭窗口只隐藏界面。托盘和窗口把 `Message` 送进服务线程，服务线程把 `Status`、代理组和连接明细送回界面。控制密钥留在服务线程。
-- [ui.rs](../src/ui.rs) 管理窗口和托盘，页面实现在 [ui/](../src/ui/) 下，首页卡片见 [dashboard.rs](../src/ui/dashboard.rs)。
-- `src/service.rs` 在后台线程串行执行操作。只有该线程拥有 Concord 子进程。`src/core.rs` 负责校验、回环流量读取、退出检测和超时处理。
+- [ui.rs](../src/ui.rs) 声明窗口，[shell.rs](../src/ui/shell.rs) 负责侧栏和页面外框，[tray.rs](../src/ui/tray.rs) 负责托盘菜单。各页面在 [ui/pages/](../src/ui/pages/) 下按页面分文件，首页卡片见 [dashboard.rs](../src/ui/dashboard.rs)。
+- `src/service.rs` 在后台线程串行执行操作，状态与消息类型在 `src/service/status.rs`，设置文件读写在 `src/service/store.rs`。只有该线程拥有 Concord 子进程。`src/core.rs` 负责校验、回环流量读取、退出检测和超时处理。
 - `src/platform/` 使用 Windows 会话事件或 Unix 文件锁及本地域套接字实现单实例。Windows 额外使用 Job Object 处理异常退出。Linux 通过父进程退出信号在客户端被强制结束时一并结束内核（带能力的 TUN 内核由普通权限守护进程看护），macOS 的内核通过 IPC 会话运行，客户端被强制结束时连接断开，内核随之退出。图标来自 CrewPier-legacy。
 
 ## 配置边界

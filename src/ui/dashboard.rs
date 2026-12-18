@@ -99,6 +99,9 @@ fn traffic(s: &Status) -> AnyElement {
                         .justify_between()
                         .flex_wrap()
                         .child(subtle(d.down_peak(rate(peak.0))))
+                        .child(subtle(
+                            d.session_total(bytes(s.totals.0), bytes(s.totals.1)),
+                        ))
                         .child(subtle(d.up_peak(rate(peak.1)))),
                 )
             }),

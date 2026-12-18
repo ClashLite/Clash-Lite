@@ -26,7 +26,11 @@
     "not_running": "Logging starts once the service is running. Up to 1000 entries are kept.",
     "off": "Core logging is off.",
     "live": "Reading core logs live. Up to 1000 entries are kept and nothing is written to disk.",
-    "session": "This session · App logs"
+    "session": "This session · App logs",
+    "export": "Export",
+    "export_title": "Export logs",
+    "exported": "Exported {n} log lines.",
+    "export_failed": "Couldn't export the logs. Try another location."
   },
   "platform": {
     "windows_exe": "Choose a valid local Concord EXE.",
@@ -387,7 +391,9 @@
       "mac_external": "The current system proxy is not controlled by Clash Lite. Turning takeover off keeps other apps' settings.",
       "mac_tun": "TUN is on and controls routing and DNS. It will be restored at the next launch."
     },
-    "waiting_auth": "Waiting for authorization"
+    "waiting_auth": "Waiting for authorization",
+    "copy_env": "Copy terminal proxy",
+    "env_copied": "Copied. Paste it into a terminal to send that window's command-line tools through the proxy."
   },
   "system_proxy": {
     "current": "Current system proxy {list}",
@@ -480,7 +486,9 @@
       "theme": "Theme",
       "light": "Light",
       "dark": "Dark",
-      "system": "System"
+      "system": "System",
+      "shortcuts": "Global shortcuts",
+      "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
     },
     "folders": {
       "title": "Folders"
@@ -499,6 +507,19 @@
       "fake_ip_hint": "Only takes effect in TUN mode. Changing it restarts the service. Some apps may need to reconnect after TUN is turned off.",
       "save": "Save DNS",
       "flush": "Clear DNS cache"
+    },
+    "about": {
+      "title": "About",
+      "keywords": "version license notices website community about",
+      "tagline": "A lightweight desktop proxy client.",
+      "version": "Version {version}",
+      "core": "Core",
+      "license": "License",
+      "license_note": "Personal use, study and changes are welcome; don't use the original code for profit without separate permission. The Concord core is a separate program under GPL-3.0-or-later.",
+      "source": "Source code",
+      "website": "Website",
+      "community": "Community",
+      "notices": "Third-party notices"
     }
   },
   "update": {
@@ -562,7 +583,14 @@
     "not_running": "Start the service to see connections through Clash Lite.",
     "no_match": "No matching connections",
     "none": "No active connections",
-    "close": "Close this connection"
+    "close": "Close this connection",
+    "detail_title": "Connection details",
+    "open_detail": "View connection details",
+    "path": "Program path",
+    "ip": "Destination IP",
+    "source": "Source",
+    "inbound": "Inbound",
+    "started": "Started"
   },
   "rules": {
     "running": "Running",
@@ -734,7 +762,8 @@
     "groups_idle": "Current nodes appear after starting",
     "auto": "Automatic",
     "tap_test": "Click to test",
-    "port": "Port"
+    "port": "Port",
+    "session_total": "This session ↓ {down}  ↑ {up}"
   },
   "groups": {
     "search": "Search proxy groups or nodes",

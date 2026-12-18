@@ -263,6 +263,7 @@ pub(crate) fn note_status(status: Status) {
         }
         previous.rate.clone_from(&state.status.rate);
         previous.samples.clone_from(&state.status.samples);
+        previous.totals = state.status.totals;
         if previous == state.status {
             return;
         }

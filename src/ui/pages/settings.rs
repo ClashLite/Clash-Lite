@@ -1,0 +1,758 @@
+use super::*;
+pub(in crate::ui) fn settings(i: Inputs) -> impl IntoElement {
+    dynamic(move || settings_content(i))
+}
+fn settings_content(i: Inputs) -> impl IntoElement {
+    let s = session::status();
+    let port = i.port;
+
+    let query = i.settings_query.get().trim().to_lowercase();
+    let show = |words: &[&str]| words.join(" ").to_lowercase().contains(&query);
+    let st = &t().settings;
+    let sys = show(&[
+        st.system.title,
+        st.system.keywords,
+        st.system.tun,
+        t().common.system_proxy,
+        t().common.tun_mode,
+        st.system.vault,
+        st.system.login,
+        st.system.fail_closed,
+        st.system.secure_dns,
+        st.system.startup_proxy,
+    ]);
+    let net = show(&[
+        st.network.title,
+        st.network.keywords,
+        st.network.port,
+        st.network.follow_profile,
+        st.network.fallback,
+        st.network.allow_lan,
+    ]);
+    let dns = show(&[
+        "dns",
+        st.dns.keywords,
+        st.dns.custom,
+        st.dns.main,
+        st.dns.fallback,
+        st.dns.policy,
+        st.dns.flush,
+    ]);
+    let basic = show(&[
+        st.basic.title,
+        st.basic.keywords,
+        st.basic.start_page,
+        st.basic.theme,
+        st.basic.light,
+        st.basic.dark,
+        st.basic.system,
+        t().language.title,
+        t().language.follow_system,
+        st.basic.shortcuts,
+    ]);
+    let paths = show(&[
+        st.folders.title,
+        t().tray.data_folder,
+        t().tray.profiles_folder,
+        t().tray.app_folder,
+    ]);
+    let updates = show(&[
+        t().update.title,
+        t().update.keywords,
+        t().update.auto_check,
+        t().update.channel,
+        t().update.stable,
+        t().update.beta,
+    ]);
+    let about = show(&[
+        st.about.title,
+        st.about.keywords,
+        st.about.license,
+        st.about.notices,
+        st.about.community,
+    ]);
+    let core_version = s.version.clone();
+    let mut system = view().gap_1().child(title(st.system.title));
+    for (key, label, active) in [
+        ("tun", st.system.tun, s.network.tun()),
+        ("system", t().common.system_proxy, s.network.system()),
+    ] {
+        if key == "tun" && !crate::network::tun_supported() {
+            continue;
+        }
+        system = system.child(setting_switch(
+            label,
+            active,
+            commands::can_toggle(&s, key, active),
+            move || {
+                if let Some(msg) = commands::command(key, &session::status()) {
+                    session::send(msg);
+                }
+            },
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let enabled = s.prefs.vault.is_some();
+        let previous = s.prefs.previous_vault;
+        system = system
+            .child(setting_switch(
+                st.system.vault,
+                enabled,
+                !s.library.busy && !i.vault_busy.get(),
+                move || {
+                    if enabled {
+                        i.vault_off.set(true);
+                        return;
+                    }
+                    i.vault_busy.set(true);
+                    let (tx, rx) = async_channel::bounded(1);
+                    std::thread::spawn(move || {
+                        let _ = tx.send_blocking(crate::subscriptions::vault::create(previous));
+                    });
+                    run_task(i.owner, async move {
+                        let created = rx.recv().await;
+                        i.vault_busy.set(false);
+                        match created {
+                            Ok(Ok(id)) => session::send(Message::Set(Change::Vault(Some(id)))),
+                            _ => i.notify(t().settings.system.vault_unavailable),
+                        }
+                    });
+                },
+            ))
+            .child(subtle(if cfg!(target_os = "macos") {
+                st.system.vault_mac
+            } else {
+                st.system.vault_linux
+            }))
+            .when(enabled && i.vault_off.get(), |v| {
+                v.child(
+                    text(st.system.vault_off_confirm)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(rgb(warn_color())),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action(t().common.cancel, true, move || {
+                            i.vault_off.set(false)
+                        }))
+                        .child(danger_action(
+                            st.system.vault_off_apply,
+                            !s.library.busy,
+                            move || {
+                                i.vault_off.set(false);
+                                session::send(Message::Set(Change::Vault(None)));
+                            },
+                        )),
+                )
+            });
+    }
+    let login = i.login.get();
+    let system = system
+        .child(setting_switch(
+            st.system.login,
+            login.unwrap_or(false),
+            login.is_some(),
+            move || i.toggle_login(),
+        ))
+        .child(subtle(st.system.login_hint))
+        .child(setting_switch(
+            st.system.fail_closed,
+            s.prefs.fail_closed,
+            crate::network::supported(),
+            || {
+                session::send(Message::Set(Change::FailClosed(
+                    !session::status().prefs.fail_closed,
+                )))
+            },
+        ))
+        .child(subtle(st.system.fail_closed_hint))
+        .child(setting_switch(
+            st.system.secure_dns,
+            s.prefs.secure_dns,
+            !s.library.busy && s.phase != Phase::Starting && !s.dns.custom,
+            || {
+                session::send(Message::Set(Change::SecureDns(
+                    !session::status().prefs.secure_dns,
+                )))
+            },
+        ))
+        .child(subtle(st.system.secure_dns_hint))
+        .child(setting_switch(
+            st.system.startup_proxy,
+            s.prefs.startup_proxy,
+            crate::network::supported(),
+            || {
+                session::send(Message::Set(Change::StartupProxy(
+                    !session::status().prefs.startup_proxy,
+                )))
+            },
+        ))
+        .child(subtle(st.system.startup_proxy_hint));
+    let saved = s
+        .prefs
+        .mixed_port
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let settled = s.phase != Phase::Starting;
+    let network = card(
+        view()
+            .gap_3()
+            .child(title(st.network.title))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(text(st.network.port))
+                    .child(view().flex_1())
+                    .child(
+                        view()
+                            .w(px(120.))
+                            .flex_row()
+                            .child(field(port, st.network.follow_profile)),
+                    ),
+            )
+            .child(dynamic(move || {
+                view().gap_2().when(port.get() != saved, |v| {
+                    v.child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .justify_end()
+                            .child(action(t().common.cancel, true, {
+                                let original = saved.clone();
+                                move || {
+                                    port.set(original.clone());
+                                    i.port_error.set(false);
+                                }
+                            }))
+                            .child(primary_action(
+                                t().settings.network.save_port,
+                                settled,
+                                move || {
+                                    let raw = port.get_untracked();
+                                    let raw = raw.trim();
+                                    let parsed = (raw.len() <= 5
+                                        && raw.bytes().all(|c| c.is_ascii_digit()))
+                                    .then(|| raw.parse().ok())
+                                    .flatten();
+                                    let err = !raw.is_empty() && parsed.is_none();
+                                    i.port_error.set(err);
+                                    if !err {
+                                        session::send(Message::Set(Change::MixedPort(parsed)));
+                                    }
+                                },
+                            )),
+                    )
+                    .child(subtle(t().settings.network.port_hint))
+                })
+            }))
+            .when(i.port_error.get(), |v| {
+                v.child(warning(st.network.port_invalid))
+            })
+            .when(s.phase == Phase::Running, |v| {
+                v.child(subtle(
+                    st.network.listening(s.endpoint.replace("127.0.0.1:", "")),
+                ))
+            })
+            .child(setting_switch(
+                st.network.fallback,
+                s.prefs.fallback,
+                true,
+                || {
+                    session::send(Message::Set(Change::Fallback(
+                        !session::status().prefs.fallback,
+                    )))
+                },
+            ))
+            .child(subtle(st.network.fallback_hint))
+            .child(setting_switch(
+                st.network.allow_lan,
+                s.prefs.allow_lan,
+                cfg!(not(target_os = "macos")) && !s.library.busy && s.phase != Phase::Starting,
+                || {
+                    session::send(Message::Set(Change::AllowLan(
+                        !session::status().prefs.allow_lan,
+                    )))
+                },
+            ))
+            .child(subtle(lan_hint(&s))),
+    );
+    let appearance = card(
+        view()
+            .gap_3()
+            .child(title(st.basic.title))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(st.basic.start_page))
+                    .child(view().flex_1())
+                    .child(
+                        dropdown(move || {
+                            pages()
+                                .iter()
+                                .find(|(id, _)| *id == s.prefs.page)
+                                .unwrap()
+                                .1
+                                .to_owned()
+                        })
+                        .items(
+                            pages()
+                                .iter()
+                                .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
+                                .collect::<Vec<_>>(),
+                        )
+                        .value(Some(SharedString::from(
+                            pages()
+                                .iter()
+                                .find(|(id, _)| *id == s.prefs.page)
+                                .unwrap()
+                                .1,
+                        )))
+                        .on_change(|value: &Option<SharedString>| {
+                            if let Some((id, _)) = pages()
+                                .iter()
+                                .find(|(_, name)| value.as_deref() == Some(*name))
+                            {
+                                session::send(Message::Set(Change::Open(*id)));
+                            }
+                        })
+                        .w(px(126.)),
+                    ),
+            )
+            .child(language_row(s.prefs.language))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(text(st.basic.theme))
+                    .child(view().flex_1())
+                    .child(segmented_bar(vec![
+                        theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
+                        theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
+                        theme_button(st.basic.system, None, s.prefs.dark).into_element(),
+                    ])),
+            )
+            .child(
+                view()
+                    .gap_1()
+                    .child(setting_switch(
+                        st.basic.shortcuts,
+                        s.prefs.global_shortcuts,
+                        true,
+                        || {
+                            session::send(Message::Set(Change::GlobalShortcuts(
+                                !session::status().prefs.global_shortcuts,
+                            )))
+                        },
+                    ))
+                    .child(subtle(st.basic.shortcuts_hint)),
+            ),
+    );
+    let mut folders = view().gap_1().child(title(st.folders.title));
+    for (label, key) in [
+        (t().tray.data_folder, "data"),
+        (t().tray.profiles_folder, "profiles"),
+        (t().tray.app_folder, "bin"),
+    ] {
+        folders = folders.child(setting_nav(label, move || reveal(key)));
+    }
+    let dns_status = s.clone();
+    type Build = Box<dyn FnOnce() -> AnyElement>;
+    let sections: [(&'static str, bool, Build); 7] = [
+        (
+            st.basic.title,
+            basic,
+            Box::new(move || appearance.into_element()),
+        ),
+        (
+            st.system.title,
+            sys,
+            Box::new(move || card(system).into_element()),
+        ),
+        (
+            st.network.title,
+            net,
+            Box::new(move || network.into_element()),
+        ),
+        (
+            st.dns.title,
+            dns,
+            Box::new(move || card(dns_card(i, &dns_status)).into_element()),
+        ),
+        (
+            st.folders.title,
+            paths,
+            Box::new(move || card(folders).into_element()),
+        ),
+        (
+            t().update.title,
+            updates,
+            Box::new(|| card(update_controls(false)).into_element()),
+        ),
+        (
+            st.about.title,
+            about,
+            Box::new(move || about_card(&core_version).into_element()),
+        ),
+    ];
+    let any = sections.iter().any(|(_, shown, _)| *shown);
+    // Wide windows show one section at a time beside a section list; a search shows every match.
+    let wide = i.layout.get() >= 860;
+    let searching = !query.is_empty();
+    let tab = i.settings_tab.get().min(sections.len() - 1);
+    let mut nav = view().w(px(168.)).gap_1();
+    let mut body = view().gap_4().when(wide, |v| v.flex_1());
+    for (k, (label, shown, build)) in sections.into_iter().enumerate() {
+        if !shown {
+            continue;
+        }
+        let selected = !searching && k == tab;
+        nav = nav.child(section_tab(label, selected, move || {
+            i.settings_query.set(String::new());
+            i.settings_tab.set(k);
+        }));
+        if !wide || searching || selected {
+            body = body.child(build());
+        }
+    }
+    // The header badge is replaced by search here, so restart and rollback failures need their own line.
+    let failure = s.error.clone().or_else(|| s.network_error.clone());
+    let columns = view()
+        .gap_4()
+        .when(wide, |v| v.flex_row().items_start())
+        .when(wide && any, |v| v.child(nav))
+        .when(any, |v| v.child(body))
+        .when(!any, |v| v.child(card(subtle(st.no_match))));
+    view()
+        .gap_4()
+        .when_some(failure, |v, e| {
+            v.child(card(
+                text(e)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(rgb(danger_color())),
+            ))
+        })
+        .child(columns)
+}
+fn section_tab(
+    label: &'static str,
+    selected: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(press)
+        .accessibility_label(label)
+        .cursor_pointer()
+        .flex_row()
+        .items_center()
+        .h(px(36.))
+        .px_3()
+        .rounded(px(CONTROL_RADIUS))
+        .when(selected, |b| b.bg(rgb(selected_fill())))
+        .when(!selected, |b| {
+            b.hover(|v| v.bg(rgb(hover_fill())))
+                .active(|v| v.opacity(PRESSED_OPACITY))
+        })
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if selected { accent() } else { ink() })),
+        )
+}
+const SOURCE_URL: &str = "https://github.com/ClashLite/Clash-Lite";
+const RELEASES_URL: &str = "https://github.com/ClashLite/Clash-Lite/releases";
+const WEBSITE_URL: &str = "https://clashlite.github.io/ClashLite-web/";
+const COMMUNITY_URL: &str = "https://t.me/+aDylVteIMMJhZGU1";
+/// Bundled programs and assets whose licenses ask to be credited where users can see them.
+const NOTICES: [(&str, &str); 5] = [
+    ("Concord", "GPL-3.0-or-later"),
+    ("Lucide", "ISC"),
+    ("Twemoji", "CC-BY 4.0"),
+    ("Devicon", "MIT"),
+    ("Simple Icons", "CC0 1.0"),
+];
+fn about_card(core_version: &str) -> impl IntoElement {
+    let a = &t().settings.about;
+    let link = |label: &'static str, url: &'static str| {
+        action(label, true, move || commands::open_url(url))
+    };
+    let mut notices = view().gap_1().child(title(a.notices));
+    for (name, license) in NOTICES {
+        notices = notices.child(info_row(name, license, true));
+    }
+    card(
+        view()
+            .gap_3()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                            .w(px(44.))
+                            .h(px(44.)),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(
+                                text("Clash Lite")
+                                    .text_size(px(TEXT_HEADING))
+                                    .font_weight(FontWeight::BOLD),
+                            )
+                            .child(subtle(a.tagline)),
+                    )
+                    .child(status_badge(
+                        a.version(env!("CARGO_PKG_VERSION")),
+                        accent(),
+                        false,
+                    )),
+            )
+            .child(info_row(
+                a.core,
+                if core_version.is_empty() {
+                    "—".to_owned()
+                } else {
+                    format!("Concord {core_version}")
+                },
+                true,
+            ))
+            .child(info_row(a.license, "PolyForm Noncommercial 1.0.0", true))
+            .child(subtle(a.license_note))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(link(a.source, SOURCE_URL))
+                    .child(link(a.website, WEBSITE_URL))
+                    .child(link(a.community, COMMUNITY_URL))
+                    .child(link(t().update.releases, RELEASES_URL)),
+            )
+            .child(divider())
+            .child(notices),
+    )
+}
+fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
+    use crate::i18n::{Language, languages};
+    let mut options = vec![(Language::SYSTEM, t().language.follow_system)];
+    options.extend(languages().map(|(tag, name)| (Language::fixed(tag), name)));
+    let mut list = view()
+        .gap_1()
+        .child(text(t().language.title))
+        .child(view().h(px(4.)));
+    for (value, name) in options {
+        let selected = value == choice;
+        list = list.child(
+            button()
+                .on_press(move || session::send(Message::Set(Change::Language(value))))
+                .accessibility_label(name)
+                .cursor_pointer()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .h(px(40.))
+                .px_3()
+                .rounded(px(CONTROL_RADIUS))
+                .border_1()
+                .border_color(rgb(if selected { selected_edge() } else { edge() }))
+                .bg(rgb(if selected { selected_fill() } else { surface() }))
+                .when(!selected, |b| {
+                    b.hover(|v| v.bg(rgb(hover_fill())))
+                        .active(|v| v.opacity(PRESSED_OPACITY))
+                })
+                .child(emoji(language_flag(value.tag()), 18.))
+                .child(text(name).flex_1().number_of_lines(1))
+                .when(selected, |b| b.child(status_dot(accent(), 8.))),
+        );
+    }
+    list
+}
+/// Flags are emoji text, kept out of the translations so every locale shows the same set.
+fn language_flag(tag: Option<&str>) -> &'static str {
+    match tag {
+        Some("zh-CN") => "🇨🇳",
+        Some("en") => "🇺🇸",
+        _ => "🌐",
+    }
+}
+fn lan_hint(s: &crate::service::Status) -> String {
+    let lan = &t().settings.lan;
+    if cfg!(target_os = "macos") {
+        return lan.mac.into();
+    }
+    if !s.prefs.allow_lan {
+        return lan.off.into();
+    }
+    let state = match (
+        s.phase == Phase::Running,
+        crate::core::lan_address(),
+        s.http_port,
+    ) {
+        (true, Some(ip), Some(port)) => lan.address(ip, port),
+        _ => lan.pending.into(),
+    };
+    format!("{state}{}", lan.private_only)
+}
+impl Inputs {
+    pub(in crate::ui) fn reset_dns(self, dns: &crate::dns::Settings) {
+        self.dns_main
+            .set(crate::dns::format_servers(&dns.nameserver));
+        self.dns_fallback
+            .set(crate::dns::format_servers(&dns.fallback));
+        self.dns_policy.set(crate::dns::format_policy(&dns.policy));
+        self.dns_error.set(String::new());
+    }
+    fn edited_dns(self, base: &crate::dns::Settings) -> Result<crate::dns::Settings, &'static str> {
+        let next = crate::dns::Settings {
+            custom: base.custom,
+            nameserver: crate::dns::parse_servers(&self.dns_main.get_untracked())?,
+            fallback: crate::dns::parse_servers(&self.dns_fallback.get_untracked())?,
+            policy: crate::dns::parse_policy(&self.dns_policy.get_untracked())?,
+            fake_ip: base.fake_ip,
+        };
+        next.validate()?;
+        Ok(next)
+    }
+}
+fn labeled_field(
+    label: &'static str,
+    value: Signal<String>,
+    hint: &'static str,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text(label).w(px(104.)))
+        .child(field(value, hint))
+}
+fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
+    let saved = s.dns.clone();
+    let running = s.phase == Phase::Running;
+    let ready = !s.library.busy && s.phase != Phase::Starting;
+    let d = &t().settings.dns;
+    let mut body = view().gap_3().child(title(d.title)).child(setting_switch(
+        d.custom,
+        saved.custom,
+        ready,
+        {
+            let saved = saved.clone();
+            move || {
+                if saved.custom {
+                    session::send(Message::Dns(crate::dns::Settings {
+                        custom: false,
+                        ..saved.clone()
+                    }));
+                    return;
+                }
+                match i.edited_dns(&crate::dns::Settings {
+                    custom: true,
+                    ..saved.clone()
+                }) {
+                    Ok(next) => {
+                        i.dns_error.set(String::new());
+                        session::send(Message::Dns(next));
+                    }
+                    Err(e) => i.dns_error.set(e.into()),
+                }
+            }
+        },
+    ));
+    body = body
+        .child(subtle(if saved.custom {
+            d.custom_on
+        } else {
+            d.custom_off
+        }))
+        .child(labeled_field(
+            d.main,
+            i.dns_main,
+            "223.5.5.5, https://dns.example/dns-query",
+        ))
+        .child(labeled_field(d.fallback, i.dns_fallback, d.optional))
+        .child(labeled_field(
+            d.policy,
+            i.dns_policy,
+            "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
+        ));
+    if crate::dns::FAKE_IP_SUPPORTED {
+        let fake = saved.fake_ip;
+        let base = saved.clone();
+        body = body
+            .child(setting_switch(
+                d.fake_ip,
+                fake,
+                ready && saved.custom,
+                move || {
+                    session::send(Message::Dns(crate::dns::Settings {
+                        fake_ip: !fake,
+                        ..base.clone()
+                    }))
+                },
+            ))
+            .child(subtle(d.fake_ip_hint));
+    }
+    let edited = i.dns_main.get() != crate::dns::format_servers(&saved.nameserver)
+        || i.dns_fallback.get() != crate::dns::format_servers(&saved.fallback)
+        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy);
+    let error = i.dns_error.get();
+    body.when(!error.is_empty(), |v| v.child(warning(error)))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .justify_end()
+                .when(edited, |v| {
+                    let original = saved.clone();
+                    let base = saved.clone();
+                    v.child(action(t().common.cancel, true, move || {
+                        i.reset_dns(&original)
+                    }))
+                    .child(primary_action(d.save, ready, move || {
+                        match i.edited_dns(&base) {
+                            Ok(next) => {
+                                i.dns_error.set(String::new());
+                                session::send(Message::Dns(next));
+                            }
+                            Err(e) => i.dns_error.set(e.into()),
+                        }
+                    }))
+                })
+                .child(action(d.flush, running, || {
+                    session::send(Message::FlushDns)
+                })),
+        )
+        .when_some(s.notice.clone(), |v, n| v.child(subtle(n)))
+}
+#[test]
+fn every_language_flag_is_in_the_bundled_font() {
+    let kept: Vec<_> = include_str!("../../../assets/emoji/emoji.txt")
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or_default().trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let globe = language_flag(None);
+    assert!(kept.contains(&globe));
+    for (tag, _) in crate::i18n::languages() {
+        let flag = language_flag(Some(tag));
+        assert_ne!(flag, globe, "{tag} needs a flag");
+        assert!(kept.contains(&flag), "{tag}: {flag} is not in emoji.txt");
+    }
+}

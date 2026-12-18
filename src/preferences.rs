@@ -50,6 +50,7 @@ pub struct Preferences {
     pub probe_timeout_ms: u16,
     pub allow_lan: bool,
     pub language: crate::i18n::Language,
+    pub global_shortcuts: bool,
 }
 
 impl Preferences {
@@ -99,6 +100,7 @@ impl Default for Preferences {
             probe_timeout_ms: 3500,
             allow_lan: false,
             language: crate::i18n::Language::SYSTEM,
+            global_shortcuts: false,
         }
     }
 }
@@ -121,6 +123,7 @@ pub enum Change {
     Probe(crate::proxy::ProbeTarget, u16),
     AllowLan(bool),
     Language(crate::i18n::Language),
+    GlobalShortcuts(bool),
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -144,6 +147,7 @@ impl Preferences {
             // macOS confirms proxy ownership through a loopback-only listener.
             Change::AllowLan(v) => self.allow_lan = v && cfg!(not(target_os = "macos")),
             Change::Language(v) => self.language = v,
+            Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::Probe(target, ms) => {
                 self.probe_target = target;
                 // Backups may carry any value; the picker only offers the presets.

@@ -1,0 +1,4 @@
+# Emoji kept in ClashLiteEmoji.ttf. Regenerate with scripts/emoji_font.py after editing.
+🌐 # follow system language
+🇨🇳 # zh-CN
+🇺🇸 # en

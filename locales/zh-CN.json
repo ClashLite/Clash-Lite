@@ -26,7 +26,11 @@
     "not_running": "服务启动后开始记录，最多保留 1000 条。",
     "off": "已关闭内核日志。",
     "live": "实时读取内核日志，最多保留 1000 条，不写入磁盘。",
-    "session": "本次面板会话 · 应用日志"
+    "session": "本次面板会话 · 应用日志",
+    "export": "导出",
+    "export_title": "导出日志",
+    "exported": "已导出 {n} 条日志。",
+    "export_failed": "日志导出失败，请换个位置再试。"
   },
   "platform": {
     "windows_exe": "请选择有效的本地 Concord EXE。",
@@ -387,7 +391,9 @@
       "mac_external": "当前系统代理未由 Clash Lite 接管。关闭接管开关会保留其他程序的设置。",
       "mac_tun": "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。"
     },
-    "waiting_auth": "等待授权"
+    "waiting_auth": "等待授权",
+    "copy_env": "复制终端代理",
+    "env_copied": "已复制，粘贴到终端后，该窗口的命令行程序会走代理。"
   },
   "system_proxy": {
     "current": "当前系统代理 {list}",
@@ -480,7 +486,9 @@
       "theme": "主题模式",
       "light": "浅色",
       "dark": "深色",
-      "system": "系统"
+      "system": "系统",
+      "shortcuts": "全局快捷键",
+      "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
     },
     "folders": {
       "title": "目录"
@@ -499,6 +507,19 @@
       "fake_ip_hint": "仅在 TUN 模式下生效，修改会重启服务。关闭 TUN 后部分应用可能需要重新连接。",
       "save": "保存 DNS",
       "flush": "清除 DNS 缓存"
+    },
+    "about": {
+      "title": "关于",
+      "keywords": "版本 许可 声明 官网 交流群 关于",
+      "tagline": "轻量桌面代理客户端。",
+      "version": "版本 {version}",
+      "core": "内核",
+      "license": "许可",
+      "license_note": "个人使用、学习和修改都可以；未经另行授权，不要把原创代码用于盈利。Concord 内核是独立程序，以 GPL-3.0-or-later 分发。",
+      "source": "源代码",
+      "website": "官网",
+      "community": "交流群",
+      "notices": "第三方声明"
     }
   },
   "update": {
@@ -562,7 +583,14 @@
     "not_running": "启动服务后可查看经过 Clash Lite 的连接。",
     "no_match": "没有匹配的连接",
     "none": "暂无活动连接",
-    "close": "断开此连接"
+    "close": "断开此连接",
+    "detail_title": "连接详情",
+    "open_detail": "查看连接详情",
+    "path": "程序路径",
+    "ip": "目标 IP",
+    "source": "来源地址",
+    "inbound": "入站类型",
+    "started": "开始时间"
   },
   "rules": {
     "running": "运行中",
@@ -734,7 +762,8 @@
     "groups_idle": "启动后显示当前节点",
     "auto": "自动分配",
     "tap_test": "点击测试",
-    "port": "端口"
+    "port": "端口",
+    "session_total": "本次 ↓ {down}  ↑ {up}"
   },
   "groups": {
     "search": "搜索代理组或节点",

@@ -115,6 +115,6 @@ jobs:
       - name: Test macOS title bar, proxy detection and recovery
         if: runner.os == 'macOS'
         run: |
-          cargo test --locked -- ui::dashboard_test:: commands::tests:: subscriptions::vault:: network::macos::tests:: network::tests::mac_service_backup_recovery
+          cargo test --locked -- ui::tests:: commands::tests:: subscriptions::vault:: network::macos::tests:: network::tests::mac_service_backup_recovery
           python3 scripts/package.py --prepare "$RUNNER_TEMP/lite-core"
           CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --locked -- --ignored --exact core::tests::live_connections

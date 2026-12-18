@@ -196,18 +196,6 @@ pub(in crate::ui) fn age(time: u64) -> String {
         v => f.days_ago(v / 86400),
     }
 }
-// Days since 1970-01-01 to a proleptic Gregorian date, in UTC.
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
 pub(in crate::ui) fn usage_line(u: &crate::subscriptions::Usage, now: u64) -> String {
     let f = &t().files;
     let mut parts = Vec::new();
@@ -217,7 +205,7 @@ pub(in crate::ui) fn usage_line(u: &crate::subscriptions::Usage, now: u64) -> St
         parts.push(f.used(super::bytes(u.used())));
     }
     if let Some(expire) = u.expire {
-        let (y, m, d) = civil((expire / 86400) as i64);
+        let (y, m, d) = crate::logs::civil((expire / 86400) as i64);
         let date = format!("{y}-{m:02}-{d:02}");
         parts.push(if expire <= now {
             f.expired(date)
@@ -644,8 +632,6 @@ fn profile_grid_tracks_content_width() {
 #[test]
 fn usage_and_expiry_text() {
     use crate::subscriptions::Usage;
-    assert_eq!(civil(0), (1970, 1, 1));
-    assert_eq!(civil(19782), (2024, 2, 29));
     let u = Usage {
         upload: 512 * 1048576,
         download: 512 * 1048576,

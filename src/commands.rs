@@ -44,6 +44,28 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
     })
 }
 
+/// System-wide keystrokes and what they do. Off unless the user turns them on,
+/// since another app may already rely on the same keys.
+pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
+    ("ctrl+alt+c", "show"),
+    ("ctrl+alt+p", "system"),
+    ("ctrl+alt+m", "next_mode"),
+];
+
+/// The message a global shortcut sends, if the service can act on it now.
+/// Opening the window stays in the UI, so "show" has none.
+pub(crate) fn shortcut(id: &str, s: &Status) -> Option<Message> {
+    match id {
+        "system" if can_toggle(s, "system", s.network.system()) => command("system", s),
+        "next_mode" if s.phase == Phase::Running => {
+            let all = crate::proxy::ProxyMode::ALL;
+            let next = all[(all.iter().position(|m| *m == s.mode)? + 1) % all.len()];
+            Some(Message::Proxy(crate::proxy::Request::Mode(next)))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn reveal_folder(folder: &std::path::Path) {
     if std::fs::create_dir_all(folder).is_ok() {
         let opener = if cfg!(windows) {
@@ -123,8 +145,51 @@ pub(crate) fn phase_label(s: &Status) -> String {
     }
 }
 
+/// Shell lines that send a terminal's HTTP clients through the local proxy port.
+/// PowerShell is the default Windows terminal; Unix shells take `export`.
+pub(crate) fn proxy_env(port: u16, powershell: bool) -> String {
+    let url = format!("http://127.0.0.1:{port}");
+    let bypass = "localhost,127.0.0.1,::1";
+    if powershell {
+        format!("$env:HTTP_PROXY=\"{url}\"; $env:HTTPS_PROXY=\"{url}\"; $env:NO_PROXY=\"{bypass}\"")
+    } else {
+        format!(
+            "export http_proxy={url} https_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} no_proxy={bypass}"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shortcuts_parse_and_only_act_when_ready() {
+        use crate::proxy::{ProxyMode, Request};
+        for (keys, _) in super::SHORTCUTS {
+            assert!(
+                nsh_core::desktop::Shortcut::parse(keys, false).is_ok(),
+                "{keys}"
+            );
+        }
+        let mut s = super::Status::default();
+        assert!(super::shortcut("next_mode", &s).is_none());
+        s.phase = super::Phase::Running;
+        s.mode = ProxyMode::Direct;
+        assert!(matches!(
+            super::shortcut("next_mode", &s),
+            Some(super::Message::Proxy(Request::Mode(ProxyMode::Rule)))
+        ));
+        assert!(super::shortcut("show", &s).is_none());
+    }
+    #[test]
+    fn proxy_env_names_the_local_port_for_each_shell() {
+        let unix = proxy_env(7890, false);
+        assert!(unix.starts_with("export http_proxy=http://127.0.0.1:7890 "));
+        assert!(unix.contains("HTTPS_PROXY=http://127.0.0.1:7890"));
+        assert!(unix.ends_with("no_proxy=localhost,127.0.0.1,::1"));
+        let ps = proxy_env(17890, true);
+        assert!(ps.starts_with("$env:HTTP_PROXY=\"http://127.0.0.1:17890\"; "));
+        assert!(ps.contains("$env:NO_PROXY=\"localhost,127.0.0.1,::1\""));
+    }
     use super::*;
 
     #[cfg(target_os = "macos")]

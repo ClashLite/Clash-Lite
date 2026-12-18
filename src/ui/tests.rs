@@ -1,0 +1,350 @@
+use super::*;
+#[component]
+fn Preview() -> impl IntoElement {
+    let i = Inputs::new();
+    let visible = signal(true);
+    let page = signal(Page::Files);
+    let rev = signal(0);
+    let collapsed = signal(false);
+    dynamic(move || shell(visible, page, rev, collapsed, i))
+}
+
+#[component]
+fn LoadingPreview() -> impl IntoElement {
+    let busy = signal(false);
+    view()
+        .child(dynamic(move || {
+            task_action("测试延迟", true, busy.get(), false, move || {
+                busy.set(true)
+            })
+        }))
+        .child(action("完成", true, move || busy.set(false)))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_embedded_title_bar_attributes() {
+    let attrs = main_window_attributes();
+    assert_eq!(attrs.close_on_press, Some(false));
+    let bar = attrs.title_bar.expect("macOS title bar options");
+    assert_eq!(bar.style, TitleBarStyle::Hidden);
+    assert_eq!(bar.height, Some(px(MAC_TITLE_BAR_HEIGHT)));
+    assert_eq!(
+        bar.controls_offset,
+        Some(nsh_core::Point::new(
+            px(MAC_TRAFFIC_LIGHTS_X),
+            px(MAC_TRAFFIC_LIGHTS_Y),
+        ))
+    );
+}
+
+#[component]
+fn ProxyStatusPreview() -> impl IntoElement {
+    view()
+        .gap_2()
+        .child(system_proxy_status(
+            Some(&crate::network::SystemProxy {
+                active: true,
+                managed_by_us: false,
+                owner: crate::network::ProxyOwner::External,
+                endpoints: vec!["127.0.0.1:7893".into()],
+                automatic: false,
+                incomplete: false,
+            }),
+            false,
+        ))
+        .child(system_proxy_status(
+            Some(&crate::network::SystemProxy {
+                active: true,
+                managed_by_us: false,
+                owner: crate::network::ProxyOwner::Unknown,
+                endpoints: vec!["127.0.0.1:7894".into()],
+                automatic: false,
+                incomplete: false,
+            }),
+            true,
+        ))
+}
+
+#[test]
+fn external_proxy_status_is_visible() {
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProxyStatusPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().system_proxy.external_app).unwrap();
+    app.wait_for(&t().system_proxy.current("127.0.0.1:7893"))
+        .unwrap();
+    app.wait_for(t().system_proxy.owner_unknown).unwrap();
+    app.wait_for(
+        &t().system_proxy
+            .owner_unknown_detail(t().system_proxy.current("127.0.0.1:7894")),
+    )
+    .unwrap();
+}
+
+#[test]
+fn loading_button_blocks_reentry_and_recovers() {
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LoadingPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("测试延迟").unwrap();
+    app.press("测试延迟").unwrap();
+    app.wait_for("id:task-spinner").unwrap();
+    assert!(app.press("id:task-spinner").is_err());
+    app.press("完成").unwrap();
+    app.wait_for_gone("id:task-spinner", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press("测试延迟").unwrap();
+}
+
+#[test]
+fn edit_local_and_navigate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo.yaml");
+    std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
+    session::install(dir.path().to_owned(), true, true);
+    let mut state = session::status();
+    state.phase = Phase::Running;
+    state.yaml = "demo.yaml".into();
+    state.library.cards.push(crate::subscriptions::Card {
+        id: 1,
+        name: "demo".into(),
+        origin: "demo.yaml".into(),
+        local: Some(path.clone()),
+        active: true,
+        updated: 0,
+        remote: false,
+        nodes: None,
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+    });
+    session::note_status(state);
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        app.wait_for("id:sidebar-title-bar").unwrap();
+        app.wait_for("id:content-title-bar").unwrap();
+        app.wait_for("Clash Lite").unwrap();
+        app.press(t().nav.collapse).unwrap();
+        app.wait_for(t().nav.expand).unwrap();
+        assert!(!app.shows("Clash Lite"));
+        app.press(t().nav.expand).unwrap();
+        app.wait_for("Clash Lite").unwrap();
+    }
+    let tr = t();
+    app.wait_for(tr.files.edit_file).unwrap();
+    let saved = session::status();
+    session::note_status(crate::service::Status {
+        phase: Phase::Idle,
+        available: true,
+        ..Default::default()
+    });
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.home.hint_empty).unwrap();
+    app.press(tr.common.import_subscription).unwrap();
+    app.wait_for(tr.files.local_file).unwrap();
+    session::note_status(saved);
+    session::note_flows((
+        0,
+        Ok((0..5000)
+            .map(|n| crate::connections::Flow {
+                id: n.to_string(),
+                host: format!("row-{n}.test"),
+                down: n,
+                ..Default::default()
+            })
+            .collect()),
+    ));
+    app.press(tr.pages.home).unwrap();
+    app.press(tr.pages.files).unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
+    app.press(tr.files.edit_file).unwrap();
+    app.wait_for(tr.files.editor.save).unwrap();
+    app.press(tr.common.cancel).unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    app.press(tr.files.edit_file).unwrap();
+    app.wait_for(tr.subscription.io).unwrap();
+    std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
+    app.press(tr.files.edit_file).unwrap();
+    app.wait_for(tr.files.editor.save).unwrap();
+    app.press(tr.common.cancel).unwrap();
+    let p = &tr.pages;
+    for (page, expected) in [
+        (p.home, tr.dashboard.traffic),
+        (p.proxy, tr.groups.test_delay),
+        (p.links, tr.links.pause),
+        (p.rules, tr.rules.title),
+        (p.logs, tr.logs.clear),
+        (p.test, tr.probes.sites),
+        (p.settings, tr.settings.network.title),
+        (p.files, tr.files.edit_file),
+    ] {
+        if page == p.home || page == p.settings {
+            app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+                .unwrap();
+        } else if page == p.proxy {
+            app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
+                .unwrap();
+        }
+        app.press(page).unwrap();
+        app.wait_for(expected).unwrap();
+        if page == p.settings {
+            assert!(!app.shows(tr.settings.system.login));
+            app.press(tr.settings.system.title).unwrap();
+            app.wait_for(tr.settings.system.login).unwrap();
+            app.wait_for(tr.settings.system.fail_closed).unwrap();
+        }
+        if page == p.home {
+            assert!(!app.shows("重启"));
+            app.press(tr.shell.edit_cards).unwrap();
+            app.wait_for(tr.dashboard.customize).unwrap();
+            app.wait_for(tr.dashboard.save).unwrap();
+            app.press(tr.common.cancel).unwrap();
+            app.wait_for_gone(tr.dashboard.customize, std::time::Duration::from_secs(2))
+                .unwrap();
+            app.wait_for(tr.mode.title).unwrap();
+        }
+        if page == p.links {
+            app.wait_for("row-0.test").unwrap();
+            // macOS can retain row zero as a measurement row in the test tree.
+            // At this viewport the compact rows are 54 points tall.
+            assert!(!app.shows("row-62.test"));
+            app.scroll("text:row-0.test", px(3200.)).unwrap();
+            app.wait_for("row-62.test").unwrap();
+            app.wait_for_gone("text:row-3.test", std::time::Duration::from_secs(5))
+                .unwrap();
+            app.press(tr.links.download).unwrap();
+            app.wait_for("row-4999.test").unwrap();
+            app.press(tr.links.pause).unwrap();
+            app.wait_for(tr.links.resume).unwrap();
+            session::note_flows((0, Ok(Vec::new())));
+            assert_eq!(session::flows().0.len(), 5000);
+            app.press(tr.links.resume).unwrap();
+            app.wait_for(tr.links.pause).unwrap();
+        }
+        if page == p.proxy {
+            app.press(tr.groups.test_delay).unwrap();
+        }
+        if page == p.logs {
+            app.press("ERROR").unwrap();
+            app.wait_for(tr.common.no_records).unwrap();
+            app.press(tr.common.all).unwrap();
+        }
+        if page == p.rules {
+            assert!(!app.shows("指定网站节点"));
+            let profile = dir.path().join("targets.yaml");
+            std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
+            session::note_groups(crate::proxy::read_profile(&profile, true));
+            app.press("id:add-route").unwrap();
+            let r = &tr.rules;
+            let combobox = format!("role:combobox[{}]", r.target);
+            app.wait_for(r.editor_title).unwrap();
+            app.wait_for("id:modal-backdrop").unwrap();
+            assert!(!app.shows("GitHub"));
+            app.press(&combobox).unwrap();
+            app.press("role:option[测试组]").unwrap();
+            app.wait_for("测试组").unwrap();
+            app.press(tr.common.close).unwrap();
+            app.press(r.retarget).unwrap();
+            app.wait_for(r.retarget_title).unwrap();
+            app.wait_for("id:modal-backdrop").unwrap();
+            app.press(&combobox).unwrap();
+            app.press(&format!("role:option[{}]", r.direct)).unwrap();
+            app.wait_for(r.retarget_title).unwrap();
+            app.press_at("id:modal-backdrop", nsh_core::Point::new(px(5.), px(5.)))
+                .unwrap();
+            app.wait_for_gone(r.retarget_title, std::time::Duration::from_secs(2))
+                .unwrap();
+        }
+        if page == p.test {
+            app.wait_for("x.com").unwrap();
+            assert!(!app.shows("Wikipedia"));
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    assert!(rx.try_iter().any(
+        |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g==crate::proxy::GLOBAL)
+    ));
+    let ed = &tr.files.editor;
+    app.press(tr.files.edit_file).unwrap();
+    app.wait_for(ed.save).unwrap();
+    app.wait_for("text:2").unwrap();
+    app.press(ed.fold_all).unwrap();
+    app.wait_for_gone("text:2", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press(ed.unfold_all).unwrap();
+    app.wait_for("text:2").unwrap();
+    app.type_text("id:document-text", "new-").unwrap();
+    app.press(ed.fold_all).unwrap();
+    app.press(ed.save).unwrap();
+    let Some(Operation::SaveLocal { id, original, text }) =
+        rx.try_iter().find_map(|msg| match msg {
+            Message::Subscription(op) => Some(op),
+            _ => None,
+        })
+    else {
+        panic!("missing save request")
+    };
+    assert_eq!(id, 1);
+    use crate::updater::{Action, State};
+    let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
+      "version":"9.0.0","size":1024,"notes":"测试版本","installer":true,"tag":"v9.0.0","sha256":""
+    }))
+    .unwrap();
+    let mut state = session::status();
+    state.update_prompt = true;
+    state.update = Box::new(State::Downloading {
+        package: pkg.clone(),
+        received: 512,
+        retries: 0,
+        speed: None,
+        port: None,
+    });
+    drop(app);
+    let preview = || {
+        nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+        })
+        .unwrap()
+    };
+    session::note_status(state.clone());
+    let mut app = preview();
+    app.wait_for(tr.update.background).unwrap();
+    app.press(tr.update.background).unwrap();
+    assert!(
+        rx.try_iter()
+            .any(|m| matches!(m, Message::Update(Action::Dismiss)))
+    );
+    state.update_prompt = false;
+    state.update_confirm = true;
+    state.update = Box::new(State::Ready(pkg));
+    session::note_status(state);
+    drop(app);
+    let mut app = preview();
+    app.wait_for(tr.common.confirm).unwrap();
+    assert!(!app.shows(tr.update.background));
+    app.press(tr.common.cancel).unwrap();
+    assert!(
+        rx.try_iter()
+            .any(|m| matches!(m, Message::Update(Action::Dismiss)))
+    );
+    assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
+    assert_eq!(
+        original,
+        crate::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
+    );
+}

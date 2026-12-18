@@ -15,6 +15,12 @@ pub struct Flow {
     pub path: String,
     pub chain: String,
     pub rule: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub inbound: String,
+    #[serde(default)]
+    pub start: String,
     pub down: u64,
     pub up: u64,
     #[serde(skip)]
@@ -69,6 +75,20 @@ fn parse(v: &Value) -> Flow {
     } else {
         field("process")
     };
+    let source = match (field("sourceIP"), field("sourcePort")) {
+        ("", _) => String::new(),
+        (ip, "") => ip.to_owned(),
+        (ip, port) if ip.contains(':') => format!("[{ip}]:{port}"),
+        (ip, port) => format!("{ip}:{port}"),
+    };
+    // RFC 3339 in the core's local time; the seconds are precise enough to tell connections apart.
+    let start: String = v["start"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(19)
+        .map(|c| if c == 'T' { ' ' } else { c })
+        .collect();
     let rule = v["rule"].as_str().unwrap_or_default();
     let payload = v["rulePayload"].as_str().unwrap_or_default();
     Flow {
@@ -96,6 +116,9 @@ fn parse(v: &Value) -> Flow {
         } else {
             format!("{rule}({payload})")
         },
+        source,
+        inbound: field("type").into(),
+        start,
         down: v["download"].as_u64().unwrap_or_default(),
         up: v["upload"].as_u64().unwrap_or_default(),
         ..Default::default()
@@ -105,8 +128,11 @@ fn parse(v: &Value) -> Flow {
 #[test]
 fn format_flow() {
     let f = parse(
-        &serde_json::json!({"metadata":{"destinationIP":"::1","destinationPort":443,"processPath":r"C:\Example\app.exe"},"chains":["Node","Group","PROXY"],"rule":"ProcessName","rulePayload":"app.exe"}),
+        &serde_json::json!({"metadata":{"destinationIP":"::1","destinationPort":443,"processPath":r"C:\Example\app.exe","sourceIP":"127.0.0.1","sourcePort":"50123","type":"HTTP"},"chains":["Node","Group","PROXY"],"rule":"ProcessName","rulePayload":"app.exe","start":"2026-12-18T21:10:05.123+08:00"}),
     );
+    assert_eq!(f.source, "127.0.0.1:50123");
+    assert_eq!(f.inbound, "HTTP");
+    assert_eq!(f.start, "2026-12-18 21:10:05");
     assert_eq!(f.host, "[::1]:443");
     assert_eq!(f.process, "app.exe");
     assert_eq!(f.rule, "ProcessName(app.exe)");

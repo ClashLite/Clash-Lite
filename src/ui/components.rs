@@ -173,6 +173,24 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
         .h(px(18.))
 }
 
+const EMOJI_FONT: &str = "Clash Lite Emoji";
+
+/// Registers the bundled emoji font once. Text naming it before then is laid out again when it lands.
+pub(super) fn register_emoji_font() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        drop(register_font(
+            include_bytes!("../../assets/emoji/ClashLiteEmoji.ttf").to_vec(),
+        ));
+    });
+}
+
+/// Emoji get their own text run in the bundled font: Windows' emoji font has no flags,
+/// and DirectWrite uses only the first family of a list, so emoji can't share a run with words.
+pub(super) fn emoji(value: &'static str, size: f32) -> impl IntoElement {
+    text(value).font_family(EMOJI_FONT).text_size(px(size))
+}
+
 pub(super) fn divider() -> impl IntoElement {
     view().h(px(1.)).w_full().bg(rgb(edge()))
 }
