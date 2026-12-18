@@ -1,0 +1,307 @@
+//! Follows the core's `/logs` stream on a worker thread.
+use crate::proxy::Controller;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpStream,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Off,
+    Error,
+    #[default]
+    Warning,
+    Info,
+    Debug,
+}
+
+impl Level {
+    pub const ALL: [Level; 5] = [
+        Level::Off,
+        Level::Error,
+        Level::Warning,
+        Level::Info,
+        Level::Debug,
+    ];
+    fn query(self) -> Option<&'static str> {
+        match self {
+            Level::Off => None,
+            Level::Error => Some("error"),
+            Level::Warning => Some("warning"),
+            Level::Info => Some("info"),
+            Level::Debug => Some("debug"),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::Off => "关闭",
+            Level::Error => "错误",
+            Level::Warning => "警告",
+            Level::Info => "信息",
+            Level::Debug => "调试",
+        }
+    }
+    /// The badge used by the log page, shared with application events.
+    pub fn badge(self) -> &'static str {
+        match self {
+            Level::Error => "ERROR",
+            Level::Warning => "WARN",
+            Level::Info => "INFO",
+            Level::Debug | Level::Off => "DEBUG",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub time: u64,
+    pub level: Level,
+    pub text: String,
+}
+
+const MAX_LINE: usize = 4096;
+const FLUSH: Duration = Duration::from_millis(250);
+
+fn parse(line: &str) -> Option<Entry> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let level = match v["type"].as_str()? {
+        "error" => Level::Error,
+        "warning" => Level::Warning,
+        "info" => Level::Info,
+        "debug" => Level::Debug,
+        _ => return None,
+    };
+    let mut text: String = v["payload"].as_str()?.chars().take(MAX_LINE).collect();
+    text.retain(|c| !c.is_control() || c == '\t');
+    Some(Entry {
+        time: crate::subscriptions::now(),
+        level,
+        text,
+    })
+}
+
+/// A running subscription. Dropping it stops the worker.
+pub struct Follow {
+    stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    pub level: Level,
+    pub secret: String,
+}
+
+impl Follow {
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn follow(
+    api: &Controller,
+    level: Level,
+    sink: Arc<dyn Fn(Vec<Entry>) + Send + Sync>,
+) -> Option<Follow> {
+    let query = level.query()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let alive = Arc::new(AtomicBool::new(true));
+    let handle = Follow {
+        stop: stop.clone(),
+        alive: alive.clone(),
+        level,
+        secret: api.secret.clone(),
+    };
+    let api = api.clone();
+    std::thread::spawn(move || {
+        let _ = run(&api, query, &stop, &*sink);
+        alive.store(false, Ordering::Relaxed);
+    });
+    Some(handle)
+}
+
+fn run(
+    api: &Controller,
+    query: &str,
+    stop: &AtomicBool,
+    sink: &(dyn Fn(Vec<Entry>) + Send + Sync),
+) -> std::io::Result<()> {
+    let mut socket = TcpStream::connect_timeout(&api.address, Duration::from_millis(400))?;
+    socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    write!(
+        socket,
+        "GET /logs?level={query} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\n\r\n",
+        api.address, api.secret
+    )?;
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    if !line.starts_with("HTTP/1.") || !line.contains(" 200 ") {
+        return Err(std::io::Error::other("rejected"));
+    }
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    // Short reads let the worker notice a stop request between log lines.
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut batch = Vec::new();
+    let mut flushed = Instant::now();
+    let mut raw = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) if raw.ends_with(b"\n") => {
+                if let Some(entry) = std::str::from_utf8(&raw).ok().and_then(parse) {
+                    batch.push(entry);
+                }
+                raw.clear();
+            }
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        if raw.len() > MAX_LINE * 4 {
+            raw.clear();
+        }
+        if !batch.is_empty() && flushed.elapsed() >= FLUSH {
+            sink(std::mem::take(&mut batch));
+            flushed = Instant::now();
+        }
+    }
+    if !batch.is_empty() && !stop.load(Ordering::Relaxed) {
+        sink(batch);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_core_lines_and_strips_control_characters() {
+        let e = parse(r#"{"type":"info","payload":"[TCP] a --> b\u001b[0m match"}"#).unwrap();
+        assert_eq!(e.level, Level::Info);
+        assert_eq!(e.text, "[TCP] a --> b[0m match");
+        assert!(parse(r#"{"type":"trace","payload":"x"}"#).is_none());
+        assert!(parse("not json").is_none());
+        assert!(Level::Off.query().is_none());
+        assert_eq!(
+            serde_json::from_str::<Level>(r#""warning""#).unwrap(),
+            Level::Warning
+        );
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_core_reports_matched_connections() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let files = crate::core::Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let raw = format!("mixed-port: {port}\nmode: rule\nrules: ['MATCH,DIRECT']\n");
+        let core = crate::core::Core::start_raw(&files, dir.path(), None, &raw).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let _follow = follow(
+            &core.controller,
+            Level::Info,
+            Arc::new(move |v| {
+                let _ = tx.lock().unwrap().send(v);
+            }),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let dst = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", core.http_port.unwrap())).unwrap();
+        write!(
+            client,
+            "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\n\r\n",
+            dst.local_addr().unwrap()
+        )
+        .unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        assert!(client.read(&mut [0; 256]).unwrap() > 0);
+        let target = dst.local_addr().unwrap().to_string();
+        let start = Instant::now();
+        loop {
+            let batch = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if batch
+                .iter()
+                .any(|e| e.level == Level::Info && e.text.contains(&target))
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn follows_a_mock_stream_until_dropped() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Controller {
+            address: server.local_addr().unwrap(),
+            secret: "test".into(),
+        };
+        let peer = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(request.starts_with("GET /logs?level=info "));
+            socket
+                .write_all(
+                    b"HTTP/1.0 200 OK\r\n\r\n{\"type\":\"info\",\"payload\":\"one\"}\n\n{\"type\":\"error\",\"payload\":\"two\"}\n",
+                )
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let f = follow(
+            &api,
+            Level::Info,
+            Arc::new(move |v| tx.lock().unwrap().send(v).unwrap()),
+        )
+        .unwrap();
+        let got = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            got.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        assert_eq!(got[1].level, Level::Error);
+        drop(f);
+        peer.join().unwrap();
+    }
+}

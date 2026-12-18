@@ -21,6 +21,7 @@ struct State {
     route_targets: Vec<(String, &'static str)>,
     error: Option<String>,
     events: std::collections::VecDeque<(u64, &'static str, String)>,
+    core_logs: std::collections::VecDeque<crate::logs::Entry>,
     quiet: u8,
     last: Option<std::time::Instant>,
     flows: Vec<Arc<Flow>>,
@@ -45,6 +46,7 @@ fn state() -> &'static Mutex<State> {
             route_targets: vec![],
             error: None,
             events: Default::default(),
+            core_logs: Default::default(),
             quiet: 0,
             last: None,
             flows: Vec::new(),
@@ -267,8 +269,29 @@ pub(crate) fn events() -> Vec<(u64, &'static str, String)> {
     state().lock().unwrap().events.iter().cloned().collect()
 }
 pub(crate) fn clear() {
-    state().lock().unwrap().events.clear();
+    let mut state = state().lock().unwrap();
+    state.events.clear();
+    state.core_logs.clear();
+    drop(state);
     poke();
+}
+const CORE_LOG_LIMIT: usize = 1000;
+pub(crate) fn note_core_logs(entries: Vec<crate::logs::Entry>) {
+    let mut state = state().lock().unwrap();
+    for entry in entries {
+        if state.core_logs.len() == CORE_LOG_LIMIT {
+            state.core_logs.pop_back();
+        }
+        state.core_logs.push_front(entry);
+    }
+    let shown = state.page == crate::preferences::Page::Logs && VISIBLE.load(Ordering::Relaxed);
+    drop(state);
+    if shown {
+        poke();
+    }
+}
+pub(crate) fn core_logs() -> Vec<crate::logs::Entry> {
+    state().lock().unwrap().core_logs.iter().cloned().collect()
 }
 pub(crate) fn route_targets() -> Vec<(String, &'static str)> {
     state().lock().unwrap().route_targets.clone()

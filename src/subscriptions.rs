@@ -796,6 +796,7 @@ mod tests {
             move |s| tx.send(s).unwrap(),
             |_| {},
             |_| {},
+            |_| {},
             move || done.send(()).unwrap(),
         );
         let recv = || rx.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -855,6 +856,7 @@ mod tests {
             root.into(),
             exe,
             move |s| tx.send(s).unwrap(),
+            |_| {},
             |_| {},
             |_| {},
             move || done.send(()).unwrap(),

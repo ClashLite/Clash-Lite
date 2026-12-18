@@ -195,12 +195,13 @@ pub fn start(
     publish: impl Fn(Status) + Send + 'static,
     groups: impl Fn(crate::proxy::Reply) + Send + 'static,
     flows: impl Fn(crate::connections::Response) + Send + 'static,
+    logs: impl Fn(Vec<crate::logs::Entry>) + Send + Sync + 'static,
     finished: impl FnOnce() + Send + 'static,
 ) -> Sender<Message> {
     let exe = std::env::current_exe()
         .expect("application path")
         .with_file_name(format!("concord{}", std::env::consts::EXE_SUFFIX));
-    serve(dir, exe, publish, groups, flows, finished)
+    serve(dir, exe, publish, groups, flows, logs, finished)
 }
 pub(crate) fn serve(
     dir: PathBuf,
@@ -208,9 +209,12 @@ pub(crate) fn serve(
     publish: impl Fn(Status) + Send + 'static,
     groups: impl Fn(crate::proxy::Reply) + Send + 'static,
     flows: impl Fn(crate::connections::Response) + Send + 'static,
+    logs: impl Fn(Vec<crate::logs::Entry>) + Send + Sync + 'static,
     finished: impl FnOnce() + Send + 'static,
 ) -> Sender<Message> {
     let (tx, rx) = mpsc::channel();
+    let logs: std::sync::Arc<dyn Fn(Vec<crate::logs::Entry>) + Send + Sync> =
+        std::sync::Arc::new(logs);
     std::thread::spawn(move || {
         let mut session = Session::new(&dir);
         let recovery_error = session.recover_startup().err().map(String::from);
@@ -251,7 +255,24 @@ pub(crate) fn serve(
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
         let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
+        let mut log_follow: Option<crate::logs::Follow> = None;
+        let mut log_retry = std::time::Instant::now();
         loop {
+            let level = files.prefs.core_log;
+            let desired = core.as_ref().filter(|_| level != crate::logs::Level::Off);
+            let restart = match (desired, &log_follow) {
+                (None, None) => false,
+                (Some(c), Some(f)) if f.secret == c.controller.secret && f.level == level => {
+                    // A stream the core closed is retried, but not in a tight loop.
+                    !f.alive() && log_retry.elapsed() >= Duration::from_secs(5)
+                }
+                _ => true,
+            };
+            if restart {
+                log_retry = std::time::Instant::now();
+                log_follow =
+                    desired.and_then(|c| crate::logs::follow(&c.controller, level, logs.clone()));
+            }
             #[cfg(windows)]
             if proxy_watch.due(session.mode.system() && core.is_some())
                 && let Some(port) = core.as_ref().and_then(|c| c.http_port)
@@ -897,6 +918,7 @@ pub(crate) fn serve(
             proxy_checked = std::time::Instant::now();
             publish(&view, pending.is_some(), &updater)
         }
+        drop(log_follow);
         let _ = session.release(core.as_ref());
         drop(core);
         drop(updater);
@@ -946,6 +968,7 @@ mod tests {
                 dir.path().into(),
                 dir.path().join("missing.exe"),
                 move |s| tx.send(s).unwrap(),
+                |_| {},
                 |_| {},
                 |_| {},
                 move || done.send(()).unwrap(),
@@ -1006,6 +1029,7 @@ mod tests {
                 std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
                 move |s| tx.send(s).unwrap(),
                 move |g| gt.send(g).unwrap(),
+                |_| {},
                 |_| {},
                 move || done.send(()).unwrap(),
             );
@@ -1111,6 +1135,7 @@ mod tests {
             move |s| tx.send(s).unwrap(),
             |_| {},
             |_| {},
+            |_| {},
             move || done.send(()).unwrap(),
         );
         let status = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1163,6 +1188,7 @@ mod tests {
             let service = start(
                 dir.path().into(),
                 move |s| tx.send(s).unwrap(),
+                |_| {},
                 |_| {},
                 |_| {},
                 || {},
@@ -1236,6 +1262,7 @@ mod tests {
             },
             |_| {},
             |_| {},
+            |_| {},
             move || done.send(()).unwrap(),
         );
         let recv = || rx.recv_timeout(Duration::from_secs(25)).unwrap();
@@ -1297,6 +1324,7 @@ mod tests {
             move |s| {
                 let _ = tx.send(s);
             },
+            |_| {},
             |_| {},
             |_| {},
             move || done.send(()).unwrap(),

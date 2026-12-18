@@ -33,6 +33,7 @@ pub struct Preferences {
     pub startup_tun: bool,
     pub startup_running: bool,
     pub auto_update_check: bool,
+    pub core_log: crate::logs::Level,
 }
 
 impl Default for Preferences {
@@ -52,6 +53,7 @@ impl Default for Preferences {
             startup_tun: false,
             startup_running: true,
             auto_update_check: true,
+            core_log: crate::logs::Level::default(),
         }
     }
 }
@@ -69,6 +71,7 @@ pub enum Change {
     Vault(Option<[u8; 16]>),
     StartupProxy(bool),
     AutoUpdateCheck(bool),
+    CoreLog(crate::logs::Level),
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -87,6 +90,7 @@ impl Preferences {
             }
             Change::StartupProxy(v) => self.startup_proxy = v,
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
+            Change::CoreLog(v) => self.core_log = v,
         }
     }
 }

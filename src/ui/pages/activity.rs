@@ -822,32 +822,98 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
     }))
 }
+const LOG_PAGE: usize = 200;
 pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     let f = i.logs;
-    let levels = ["全部", "INFO", "WARN", "ERROR"];
-    let tab = f.tab.get();
-    let mut rows = view()
-        .gap_3()
-        .child(
+    let core = i.log_core.get();
+    let levels: &[&str] = if core {
+        &["全部", "DEBUG", "INFO", "WARN", "ERROR"]
+    } else {
+        &["全部", "INFO", "WARN", "ERROR"]
+    };
+    let tab = f.tab.get().min(levels.len() - 1);
+    let q = f.query.get().trim().to_lowercase();
+    let source = segmented_bar(
+        [("应用事件", false), ("内核日志", true)]
+            .into_iter()
+            .map(|(label, value)| {
+                segment_button(label, core == value, true, move || {
+                    i.log_core.set(value);
+                    f.tab.set(0);
+                    f.page.set(0);
+                })
+                .into_element()
+            })
+            .collect(),
+    );
+    let mut rows = view().gap_3().child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(source)
+            .child(f.tabs(levels))
+            .child(f.search("搜索日志"))
+            .child(view().flex_1())
+            .child(compact("清空", true, session::clear)),
+    );
+    let entries: Vec<(&'static str, String)> = if core {
+        let s = session::status();
+        let chosen = s.prefs.core_log;
+        let picker = segmented_bar(
+            crate::logs::Level::ALL
+                .into_iter()
+                .map(|level| {
+                    segment_button(level.label(), level == chosen, true, move || {
+                        session::send(Message::Set(crate::preferences::Change::CoreLog(level)))
+                    })
+                    .into_element()
+                })
+                .collect(),
+        );
+        rows = rows.child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .flex_wrap()
-                .child(f.tabs(&levels))
-                .child(view().flex_1())
-                .child(compact("清空", true, session::clear)),
-        )
-        .child(subtle("本次面板会话 · 应用日志"));
-    let mut found = false;
-    for (_, level, msg) in session::events()
+                .child(subtle("记录级别"))
+                .child(picker)
+                .child(subtle(if s.phase != "running" {
+                    "服务启动后开始记录，最多保留 1000 条。"
+                } else if chosen == crate::logs::Level::Off {
+                    "已关闭内核日志。"
+                } else {
+                    "实时读取内核日志，最多保留 1000 条，不写入磁盘。"
+                })),
+        );
+        session::core_logs()
+            .into_iter()
+            .map(|e| (e.level.badge(), e.text))
+            .collect()
+    } else {
+        rows = rows.child(subtle("本次面板会话 · 应用日志"));
+        session::events()
+            .into_iter()
+            .map(|(_, level, msg)| (level, msg))
+            .collect()
+    };
+    let matching: Vec<_> = entries
         .into_iter()
-        .filter(|(_, level, _)| tab == 0 || levels[tab] == *level)
-    {
+        .filter(|(level, msg)| {
+            (tab == 0 || levels[tab] == *level) && (q.is_empty() || msg.to_lowercase().contains(&q))
+        })
+        .collect();
+    let total = matching.len();
+    let limit = LOG_PAGE * (f.page.get() + 1);
+    let mut found = false;
+    for (level, msg) in matching.into_iter().take(limit) {
         found = true;
         let level_color = match level {
             "ERROR" => danger_color(),
             "WARN" => warn_color(),
+            "DEBUG" => muted(),
             _ => accent(),
         };
         rows = rows.child(divider()).child(
@@ -860,7 +926,21 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .child(text(msg).flex_1()),
         );
     }
-    card(rows.when(!found, |v| v.child(subtle("暂无匹配记录"))))
+    card(
+        rows.when(!found, |v| v.child(subtle("暂无匹配记录")))
+            .when(total > limit, |v| {
+                v.child(
+                    view()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(subtle(format!("显示 {limit} / {total} 条")))
+                        .child(compact("显示更多", true, move || {
+                            f.page.set(f.page.get_untracked() + 1)
+                        })),
+                )
+            }),
+    )
 }
 #[test]
 fn flow_filters_and_sort_values() {

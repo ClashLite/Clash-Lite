@@ -3,6 +3,7 @@ mod bandwidth;
 mod commands;
 mod connections;
 mod core;
+mod logs;
 mod network;
 mod platform;
 mod preferences;
@@ -55,6 +56,7 @@ fn main() {
         session::note_status,
         session::note_groups,
         session::note_flows,
+        session::note_core_logs,
         session::note_quit,
     );
     if watched {
