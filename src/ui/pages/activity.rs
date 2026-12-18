@@ -139,7 +139,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .items_end()
                 .h(px(20.))
                 .on_press(move || {
-                    i.sort.set((k, order != k || !desc));
+                    i.sort.set(next_sort((order, desc), k));
                     table_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
                 })
                 .child(
@@ -950,6 +950,25 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 )
             }),
     )
+}
+/// A header cycles through descending, ascending and the core's own order.
+fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {
+    if order != key {
+        (key, true)
+    } else if desc {
+        (key, false)
+    } else {
+        (0, true)
+    }
+}
+#[test]
+fn sort_header_returns_to_original_order() {
+    let first = next_sort((0, true), 2);
+    assert_eq!(first, (2, true));
+    let second = next_sort(first, 2);
+    assert_eq!(second, (2, false));
+    assert_eq!(next_sort(second, 2), (0, true));
+    assert_eq!(next_sort(second, 3), (3, true));
 }
 #[test]
 fn flow_filters_and_sort_values() {

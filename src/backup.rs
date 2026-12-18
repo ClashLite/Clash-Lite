@@ -27,12 +27,8 @@ impl Bundle {
     /// Link protection keys and run state belong to this machine and are never exported.
     pub fn new(files: &Files, links: bool) -> (Self, usize) {
         let (profiles, skipped) = files.profiles.export(links);
-        let mut prefs = files.prefs;
+        let mut prefs = files.prefs.chosen();
         prefs.vault = None;
-        #[cfg(unix)]
-        {
-            prefs.previous_vault = None;
-        }
         let bundle = Self {
             format: FORMAT.into(),
             version: VERSION,
@@ -53,6 +49,11 @@ impl Bundle {
         }
         prefs.startup_running = current.startup_running;
         prefs.startup_tun = current.startup_tun;
+        prefs.startup_proxy = current.startup_proxy;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            prefs.tun_authorized = current.tun_authorized;
+        }
         prefs.apply(crate::preferences::Change::AllowLan(prefs.allow_lan));
         prefs.apply(crate::preferences::Change::Probe(
             prefs.probe_target,
@@ -110,10 +111,12 @@ mod tests {
         files.prefs.vault = Some([7; 16]);
         files.prefs.mixed_port = std::num::NonZeroU16::new(7999);
         files.prefs.startup_running = false;
+        files.prefs.startup_tun = true;
         let (bundle, skipped) = Bundle::new(&files, true);
         assert_eq!(skipped, 0);
         let text = serde_json::to_string(&bundle).unwrap();
         assert!(!text.contains("vault"));
+        assert!(!bundle.prefs.startup_tun && !bundle.prefs.startup_running);
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("backup.json");
@@ -121,10 +124,12 @@ mod tests {
         let loaded = read(&path).unwrap();
         let current = Preferences {
             vault: Some([9; 16]),
+            startup_proxy: true,
             ..Default::default()
         };
         let (prefs, dns) = loaded.settings(current);
         assert_eq!(prefs.vault, Some([9; 16]));
+        assert!(prefs.startup_proxy);
         assert_eq!(prefs.mixed_port, std::num::NonZeroU16::new(7999));
         assert!(prefs.startup_running);
         assert_eq!(dns, files.dns);

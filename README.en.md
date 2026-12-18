@@ -55,7 +55,7 @@ Quit the previous build from the tray before upgrading. Closing the window hides
 
 1. Install, or extract a portable archive into a new folder and launch it.
 2. Under 订阅 (Subscriptions), import a URL or a local Clash YAML file. The file must be UTF-8 and at most 8 MiB.
-3. With a usable profile, the core starts on its own. On Windows, Clash Lite tries to enable the system proxy. Turn that off under Settings → local proxy. Enable TUN manually. Run as administrator on Windows, or approve the separate authorization prompt on macOS or Linux (pkexec).
+3. With a usable profile, the core starts on its own. On Windows, Clash Lite tries to enable the system proxy. Turn that off under Settings → system. Enable TUN manually. Run as administrator on Windows, or approve the separate authorization prompt on macOS or Linux (pkexec).
 
 Right-click the tray to change outbound mode, profile, or network takeover, or to quit. Settings can check for updates; a download continues after the panel closes.
 
@@ -63,13 +63,13 @@ Sidebar:
 
 | Page | What it does |
 | --- | --- |
-| Home | Core status, listen address, takeover switches, and the last 60 traffic samples |
+| Home | Core status, listen address, takeover switches, and about the last minute of traffic |
 | Proxies | Rule, global, or direct mode. Expand groups, search, test latency, and select a node |
 | Subscriptions | A local file or an HTTP(S) URL. A profile is replaced only after it validates. Each one can refresh on its own interval |
 | Connections | Live flows with process, target, matched rule, and rate. Details are fetched only while this page is visible |
-| Rules | Send a process name direct or through a proxy group. Overrides stay with that profile across refreshes |
-| Logs / Tests | App events, website connectivity and node download tests |
-| Settings | Theme, default page, mixed port, system proxy on launch, and updates |
+| Rules | Send a process name or website domain direct or through a proxy group. Overrides stay with that profile across refreshes |
+| Logs / Tests | App events and core logs, website connectivity, streaming and WebRTC checks, and node download tests |
+| Settings | Theme, language, default page, mixed port, launch at login, kill switch, DNS, subscription link protection, and updates |
 
 Local profiles can be edited in the built-in editor. The file is checked before it is saved. Ports, recovery, and edge cases are in the [guide](docs/GUIDE.md).
 
