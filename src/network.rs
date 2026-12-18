@@ -5,6 +5,8 @@ use std::path::Path;
 mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::listens;
 #[cfg(windows)]
 mod windows;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -169,15 +171,17 @@ impl<'a> Session<'a> {
     }
     /// Read the proxy currently in effect without changing our takeover mode.
     /// The port is only treated as ours when it belongs to the running core.
-    pub fn system_proxy(&self, port: Option<u16>) -> Option<SystemProxy> {
+    pub fn system_proxy(&self, core: Option<&Core>) -> Option<SystemProxy> {
         #[cfg(target_os = "macos")]
         {
-            let own_port = if self.mode.system() { port } else { None };
-            macos::system(own_port)
+            let listener = core
+                .filter(|_| self.mode.system())
+                .and_then(Core::proxy_listener);
+            macos::system(listener)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = port;
+            let _ = core;
             None
         }
     }

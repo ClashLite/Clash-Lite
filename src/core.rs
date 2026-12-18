@@ -361,6 +361,11 @@ pub fn inspect(
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
 }
 impl Core {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn proxy_listener(&self) -> Option<(u32, u16)> {
+        Some((self.process.child.id(), self.http_port?))
+    }
+
     pub fn start(files: &Files, dir: &Path) -> Result<Self> {
         Self::start_with_mode(files, dir, None)
     }
@@ -987,6 +992,12 @@ rules:
             .port();
         fs::write(&files.yaml,format!("mixed-port: {port}\nmode: rule\nproxy-groups: [{{name: Route, type: select, proxies: [DIRECT]}}]\nrules: ['MATCH,Route']\n")).unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let listener = core.proxy_listener().unwrap();
+            assert!(crate::network::listens(listener));
+            assert!(!crate::network::listens((std::process::id(), listener.1)));
+        }
         let dst = TcpListener::bind((LOCAL, 0)).unwrap();
         let mut client = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
         write!(

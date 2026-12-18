@@ -275,6 +275,8 @@ fn shell(
     };
     let status_color = if status.error.is_some() || status.network_error.is_some() {
         danger_color()
+    } else if commands::takeover_warning(&status).is_some() {
+        warn_color()
     } else if running && (status.network.system() || status.network.tun()) {
         mint()
     } else {
@@ -425,6 +427,7 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
 fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == "running";
+    let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
     let columns = width >= 964;
     let phase = match s.phase.as_str() {
@@ -536,7 +539,7 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
         let enabled = commands::can_toggle(&s, active);
         let detail = if key == "system" && cfg!(target_os = "macos") {
             if active {
-                "接管已启用"
+                warning.unwrap_or("接管已生效")
             } else {
                 "未启用接管"
             }
@@ -628,8 +631,10 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             text(if s.recovery {
                 "恢复未完成，已暂停网络接管。下次启动时会再次检查。"
             } else if cfg!(target_os = "macos") {
-                if s.network.system() {
-                    "系统代理接管已启用，停止或退出时恢复原有设置。"
+                if warning.is_some() {
+                    "无法确认 Clash Lite 正在接管网页代理。可关闭接管开关，保留其他程序的设置。"
+                } else if s.network.system() {
+                    "Clash Lite 正在接管网页代理，停止或退出时尝试恢复原有设置。"
                 } else {
                     "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。"
                 }
@@ -698,7 +703,7 @@ fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement 
     } else {
         (
             warn_color(),
-            "系统代理由其他程序管理",
+            "系统代理已开启，未确认由 Clash Lite 管理",
             system_proxy_detail(proxy),
         )
     };
@@ -735,14 +740,7 @@ fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement 
                         .text_size(px(12.))
                         .text_color(rgb(muted()))
                         .number_of_lines(2),
-                )
-                .when(external, |v| {
-                    v.child(
-                        text("Clash Lite 尚未接管系统流量。")
-                            .text_size(px(12.))
-                            .text_color(rgb(ink())),
-                    )
-                }),
+                ),
         )
 }
 fn theme_button(
@@ -1044,9 +1042,9 @@ mod dashboard_test {
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProxyStatusPreview>())
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("系统代理由其他程序管理").unwrap();
+        app.wait_for("系统代理已开启，未确认由 Clash Lite 管理")
+            .unwrap();
         app.wait_for("当前系统代理 127.0.0.1:7893").unwrap();
-        app.wait_for("Clash Lite 尚未接管系统流量。").unwrap();
     }
 
     #[test]

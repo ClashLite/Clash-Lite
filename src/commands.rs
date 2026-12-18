@@ -59,12 +59,26 @@ pub(crate) fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+// Keep the switch tied to the session so a lost takeover can still be released.
+pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
+    if !cfg!(target_os = "macos") || !s.network.system() {
+        return None;
+    }
+    match &s.system_proxy {
+        None => Some("接管状态未知"),
+        Some(proxy) if !proxy.managed_by_us => Some("接管未生效"),
+        Some(_) => None,
+    }
+}
+
 pub(crate) fn phase_label(s: &Status) -> String {
     match s.phase.as_str() {
         "starting" => "校验中".into(),
         "idle" if s.library.busy => "正在处理订阅".into(),
         "idle" if s.yaml.is_empty() => "尚未导入订阅".into(),
         "running" if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
+        "running" if let Some(warning) = takeover_warning(s) => format!("运行中 · {warning}"),
+        "running" if cfg!(target_os = "macos") && !s.network.system() => "运行中 · 本地服务".into(),
         "running" => match s.network {
             network::Mode::System => "运行中 · 系统代理".into(),
             network::Mode::Tun => "运行中 · TUN".into(),
@@ -79,6 +93,36 @@ pub(crate) fn phase_label(s: &Status) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lost_takeover_stays_releasable_without_claiming_ownership() {
+        let mut s = Status {
+            phase: "running".into(),
+            network: network::Mode::System,
+            ..Default::default()
+        };
+        assert_eq!(phase_label(&s), "运行中 · 接管状态未知");
+        for active in [true, false] {
+            s.system_proxy = Some(network::SystemProxy {
+                active,
+                ..Default::default()
+            });
+            assert_eq!(phase_label(&s), "运行中 · 接管未生效");
+            assert!(matches!(
+                command("system", &s),
+                Some(Message::Network(network::Mode::Local))
+            ));
+        }
+        s.system_proxy = Some(network::SystemProxy {
+            active: true,
+            managed_by_us: true,
+            ..Default::default()
+        });
+        assert_eq!(phase_label(&s), "运行中 · 系统代理");
+        s.network = network::Mode::Local;
+        assert_eq!(phase_label(&s), "运行中 · 本地服务");
+    }
 
     #[test]
     fn tray_commands_preserve_other_switch_and_names() {

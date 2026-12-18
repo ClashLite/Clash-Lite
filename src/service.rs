@@ -194,7 +194,7 @@ pub(crate) fn serve(
         let mut delay: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
         loop {
             if SYSTEM_PROXY_REFRESH.is_some_and(|interval| proxy_checked.elapsed() >= interval) {
-                let next = session.system_proxy(core.as_ref().and_then(|c| c.http_port));
+                let next = session.system_proxy(core.as_ref());
                 proxy_checked = std::time::Instant::now();
                 if view.system_proxy != next {
                     view.system_proxy = next;
@@ -732,7 +732,7 @@ pub(crate) fn serve(
             }
             view.network = session.mode;
             view.recovery = session.pending();
-            view.system_proxy = session.system_proxy(core.as_ref().and_then(|c| c.http_port));
+            view.system_proxy = session.system_proxy(core.as_ref());
             proxy_checked = std::time::Instant::now();
             publish(&view, pending.is_some(), &updater)
         }

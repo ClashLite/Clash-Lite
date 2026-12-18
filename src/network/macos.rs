@@ -129,7 +129,9 @@ fn summarize(value: &Value, own_port: Option<u16>, is_listening: bool) -> System
         }
     }
     let matching = own_port.is_some()
-        && proxy.active
+        && enabled(&value["HTTPEnable"])
+        && enabled(&value["HTTPSEnable"])
+        && !enabled(&value["SOCKSEnable"])
         && !proxy.automatic
         && !proxy.incomplete
         && !endpoints.is_empty()
@@ -149,6 +151,7 @@ mod native {
     use super::*;
     use crate::network::{Result, Settings};
     unsafe extern "C" {
+        fn lite_proxy_listens(pid: i32, port: u16) -> i32;
         fn lite_proxy_read() -> *mut std::ffi::c_char;
         fn lite_proxy_effective() -> *mut std::ffi::c_char;
         fn lite_proxy_free(data: *mut std::ffi::c_char);
@@ -190,11 +193,18 @@ mod native {
         parsed
     }
 
-    pub(in crate::network) fn system(port: Option<u16>) -> Option<SystemProxy> {
+    pub(crate) fn listens((pid, port): (u32, u16)) -> bool {
+        // SAFETY: scalar arguments only. The native helper owns and frees its FD list.
+        unsafe { lite_proxy_listens(pid as i32, port) == 1 }
+    }
+
+    pub(in crate::network) fn system(listener: Option<(u32, u16)>) -> Option<SystemProxy> {
         let value = effective()?;
-        // The caller only passes a port while its core is running and bound
-        // to it; never probe the proxy endpoint with a synthetic connection.
-        Some(summarize(&value, port, port.is_some()))
+        Some(summarize(
+            &value,
+            listener.map(|(_, port)| port),
+            listener.is_some_and(listens),
+        ))
     }
 
     pub(in crate::network) fn write(old: &Settings, new: &Settings) -> Result<()> {
@@ -208,6 +218,8 @@ mod native {
         }
     }
 }
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use native::listens;
 #[cfg(target_os = "macos")]
 pub(super) use native::{read, system, write};
 
@@ -286,6 +298,12 @@ mod tests {
             "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7894
         });
         assert!(summarize(&ours, Some(7894), true).managed_by_us);
+        for key in ["HTTPEnable", "HTTPSEnable"] {
+            let mut partial = ours.clone();
+            partial[key] = json!(0);
+            assert!(!summarize(&partial, Some(7894), true).managed_by_us);
+        }
+        assert!(!summarize(&external, Some(7893), true).managed_by_us);
         assert!(!summarize(&ours, Some(7894), false).managed_by_us);
         assert!(!summarize(&ours, None, true).managed_by_us);
         assert_eq!(
@@ -309,8 +327,20 @@ mod tests {
             "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7894
         });
         let status = summarize(&socks, Some(7894), true);
-        assert!(status.managed_by_us);
+        assert!(!status.managed_by_us);
         assert_eq!(status.endpoints, ["127.0.0.1:7894"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listener_must_belong_to_the_expected_process() {
+        let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let pid = std::process::id();
+        assert!(native::listens((pid, port)));
+        assert!(!native::listens((0, port)));
+        drop(socket);
+        assert!(!native::listens((pid, port)));
     }
 
     #[cfg(target_os = "macos")]
