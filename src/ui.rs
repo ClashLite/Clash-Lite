@@ -14,6 +14,7 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
+mod regions;
 mod shell;
 mod site_icons;
 mod tray;

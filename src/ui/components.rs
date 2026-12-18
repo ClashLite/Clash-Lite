@@ -209,8 +209,10 @@ pub(super) fn register_emoji_font() {
 
 /// Emoji get their own text run in the bundled font: Windows' emoji font has no flags,
 /// and DirectWrite uses only the first family of a list, so emoji can't share a run with words.
-pub(super) fn emoji(value: &'static str, size: f32) -> impl IntoElement {
-    text(value).font_family(EMOJI_FONT).text_size(px(size))
+pub(super) fn emoji(value: impl Into<String>, size: f32) -> impl IntoElement {
+    text(value.into())
+        .font_family(EMOJI_FONT)
+        .text_size(px(size))
 }
 
 pub(super) fn divider() -> impl IntoElement {

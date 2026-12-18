@@ -1,5 +1,6 @@
 use super::*;
 use crate::proxy::{GLOBAL, Group, ProxyMode, Request, Snapshot};
+use crate::ui::regions::{node_flag, without_flag};
 
 fn columns(width: f32) -> usize {
     ((width - 26. + 8.) / 180.).floor().max(1.) as usize
@@ -225,10 +226,27 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     let open =
                         !q.is_empty() || ((idx < 2 || g.name == GLOBAL) ^ flips.contains(&g.name));
                     let name = g.name.clone();
-                    let desc = if g.now.is_empty() {
-                        g.kind.clone()
-                    } else {
-                        format!("{}  ·  {}", g.kind, g.now)
+                    let now_flag =
+                        node_flag(&g.now, data.nodes.get(&g.now).map(|v| v.kind.as_str()));
+                    let caption = |value: String| {
+                        text(value)
+                            .text_color(rgb(muted()))
+                            .text_size(px(TEXT_CAPTION))
+                            .number_of_lines(1)
+                    };
+                    let desc = match (&now_flag, g.now.is_empty()) {
+                        (_, true) => view().flex_1().child(caption(g.kind.clone())),
+                        (Some(flag), _) => view()
+                            .flex_1()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(caption(format!("{}  ·", g.kind)))
+                            .child(emoji(flag.clone(), TEXT_CAPTION))
+                            .child(caption(without_flag(&g.now).to_owned()).flex_1()),
+                        (None, _) => view()
+                            .flex_1()
+                            .child(caption(format!("{}  ·  {}", g.kind, g.now))),
                     };
                     let mut head = view().flex_row().gap_2().items_center().child(
                         button()
@@ -257,13 +275,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             .when(mine.contains(&g.name), |v| {
                                 v.child(status_badge(t().rules.custom.into(), accent(), false))
                             })
-                            .child(
-                                text(desc.clone())
-                                    .flex_1()
-                                    .text_color(rgb(muted()))
-                                    .text_size(px(TEXT_CAPTION))
-                                    .number_of_lines(1),
-                            ),
+                            .child(desc),
                     );
                     let can = running && !g.members.is_empty() && g.kind != gt.all_kind;
                     if can {
@@ -432,13 +444,20 @@ fn node(
     let group = g.name.clone();
     let id = n.to_string();
     let enabled = running && g.selectable();
-    let mut top = view().flex_row().items_center().gap_1().child(
-        text(n.to_string())
-            .text_size(px(TEXT_SMALL))
-            .font_weight(FontWeight::BOLD)
-            .number_of_lines(1)
-            .flex_1(),
-    );
+    let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() { without_flag(n) } else { n };
+    let mut top = view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_ITEM)))
+        .child(
+            text(shown.to_string())
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::BOLD)
+                .number_of_lines(1)
+                .flex_1(),
+        );
     if selected {
         top = top.child(
             view()

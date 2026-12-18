@@ -2,7 +2,7 @@
 
 The app draws every emoji with this font so flags look the same on Windows,
 where the system emoji font has no flags. Only the emoji listed in
-assets/emoji/emoji.txt are kept, which keeps the font a few kilobytes.
+assets/emoji/emoji.txt are kept: every flag and a globe come to about 180 KB.
 
 Twemoji Mozilla is a COLRv0 font: the only color format NSH draws on Windows.
 
