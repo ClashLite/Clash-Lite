@@ -136,7 +136,7 @@ impl Process {
         watch
             .args([
                 "-c",
-                "trap 'kill -KILL -- -\"$1\" 2>/dev/null; exit 0' TERM; while :; do sleep 3600 & wait $!; done",
+                "trap 'kill -s KILL -- -\"$1\" 2>/dev/null; exit 0' TERM; while :; do sleep 3600 & wait $!; done",
                 "watchdog",
             ])
             .arg(process._group.pgid.to_string())
