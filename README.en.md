@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview-en.jpg" width="840" alt="Dark home page: rule mode running, live traffic with download and upload rates and an area chart">
+  <img src="docs/preview-en.jpg" width="840" alt="Dark home page: status, outbound mode and system proxy and TUN switches in one card; live traffic with a 60-second area chart and today and this-month totals">
 </p>
 
 ## Highlights
@@ -30,14 +30,15 @@
 | --- | --- |
 | **Close the window, stay online** | The window and tray share one process, and closing the window only frees the interface. The tray and the Concord core keep forwarding. If the core exits unexpectedly, it restarts and restores the system proxy or TUN. |
 | **Import almost anything** | Subscription URLs, local Clash YAML, ss / vmess / vless / trojan / hysteria2 / tuic share links and Base64 node lists. A profile is replaced only after it validates, and each subscription can update on its own schedule. |
-| **Nodes at a glance** | Region flags read from node names, one-click latency tests, sorting by delay or name. Create your own proxy groups without editing the subscription. |
+| **Nodes at a glance** | Region flags read from node names, filters by region, sorting by latency and hiding timed-out nodes, plus one-click latency tests. Create your own proxy groups without editing the subscription. |
 | **Routing your way** | Send apps or websites direct, through the proxy or to a group. Custom rules and remote rule sets are checked by the core before they apply. |
 | **Every way in** | System proxy, TUN and a kill switch, plus a one-click terminal proxy command on the home page. |
-| **Know your traffic** | Live rates and chart on the home page, with session, today and this-month totals. Daily history is kept for 90 days on this device only. |
+| **Know your traffic** | Live rates and a 60-second chart on the home page, with today and this-month totals. Daily history is kept for 90 days on this device only. |
+| **See where you exit** | The home page shows the current exit node and exit IP details (country and region, provider, time zone), with the IP partly hidden by default. It is looked up through the local proxy from ipinfo.io and can be turned off in Edit cards. |
 | **Easy troubleshooting** | One-click diagnosis with a redacted report to copy, site connectivity, streaming and WebRTC checks, node download tests and log export. |
 
 <p align="center">
-  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxies page: node cards with region flags, type and latency; group headers show the current node">
+  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxies page: outbound mode and test settings on top, sort by latency, hide timed out and region filters, node cards with flags, protocol tags and latency">
 </p>
 
 ## Download
