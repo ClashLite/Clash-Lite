@@ -12,7 +12,6 @@ on:
         options:
           - all
           - windows
-          - macos
           - linux
       publish:
         description: Publish or update GitHub Release (requires platforms=all)
@@ -311,7 +310,7 @@ jobs:
 
           $table
 
-          所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。Windows 支持 TUN，macOS 和 Linux 的 TUN 为实验性功能。
+          所有版本均内置 Concord 和地理规则数据。Windows 和 Linux（GNOME、KDE）支持系统代理。Windows 支持 TUN，Linux 的 TUN 为实验性功能。本版暂不提供 macOS 安装包。
 
           ## 本版更新
           EOF
@@ -321,7 +320,6 @@ jobs:
           ## 安装与升级
 
           - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
-          - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
           - **Linux**　DEB 用于 Debian 系，RPM 用于 Fedora、RHEL 和 openSUSE。AppImage 与 TAR.GZ 不绑定发行版，解压 TAR.GZ 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。x64 与 ARM64 的文件名不同，请按本机架构选择。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
