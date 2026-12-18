@@ -27,6 +27,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(3 * 3600);
 const RETRY_AFTER: Duration = Duration::from_secs(600);
 const BETA_API: &str = "https://api.github.com/repos/ClashLite/Clash-Lite/releases?per_page=8";
 const LATEST_PAGE: &str = "https://github.com/ClashLite/Clash-Lite/releases/latest";
+// Published with the website. GitHub stays the fallback whenever it is missing or has no match.
+const MANIFEST: &str = "https://clashlite.github.io/ClashLite-web/update.json";
 const IO: &str = "io";
 const NETWORK: &str = "network";
 const BAD_FILE: &str = "bad-file";
@@ -88,23 +90,20 @@ pub struct Package {
     pub installer: bool,
     tag: String,
     sha256: String,
+    #[serde(default)]
     format: Format,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Format {
+    #[default]
     Zip,
     Exe,
     Dmg,
     Deb,
     Rpm,
     AppImage,
-}
-impl Default for Format {
-    fn default() -> Self {
-        Self::Zip
-    }
 }
 impl Format {
     fn of(name: &str) -> Self {
@@ -279,6 +278,85 @@ fn package_from(release: Release, version: String) -> Result<State> {
     }))
 }
 
+#[derive(Deserialize)]
+struct ManifestEntry {
+    platform: String,
+    version: String,
+    url: String,
+    sha256: String,
+    size: u64,
+    #[serde(default)]
+    version_channel: Vec<String>,
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+/// Reads the website manifest. `None` means it says nothing about this machine, so ask GitHub.
+/// An entry counts only if its URL is the exact release file this build would download.
+fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> Option<State> {
+    let entries: Vec<ManifestEntry> = serde_json::from_slice(body).ok()?;
+    let current = Version::parse(current).ok()?;
+    let channel = if beta { "beta" } else { "stable" };
+    let mut known = false;
+    let mut best: Option<(Version, bool, ManifestEntry)> = None;
+    for entry in entries {
+        if entry.platform != std::env::consts::OS
+            || !entry.version_channel.iter().any(|c| c == channel)
+        {
+            continue;
+        }
+        let Ok(version) = Version::parse(entry.version.trim_start_matches('v')) else {
+            continue;
+        };
+        if !beta && !version.pre.is_empty() {
+            continue;
+        }
+        let normalized = version.to_string();
+        let url = |installer| {
+            filename(&normalized, installer).ok().map(|name| {
+                format!(
+                    "{}/releases/download/v{normalized}/{name}",
+                    repository.trim_end_matches('/')
+                )
+            })
+        };
+        let native = url(true).is_some_and(|u| u == entry.url);
+        if !native && url(false).is_none_or(|u| u != entry.url) {
+            continue;
+        }
+        if entry.sha256.len() != 64
+            || !entry.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            || !(4..=MAX_PACKAGE).contains(&entry.size)
+        {
+            continue;
+        }
+        known = true;
+        if version <= current {
+            continue;
+        }
+        let better = best
+            .as_ref()
+            .is_none_or(|(v, n, _)| version > *v || (version == *v && native && !n));
+        if better {
+            best = Some((version, native, entry));
+        }
+    }
+    let Some((version, _, entry)) = best else {
+        return known.then_some(State::Current);
+    };
+    let name = entry.url.rsplit('/').next().unwrap_or_default();
+    let format = Format::of(name);
+    Some(State::Available(Package {
+        tag: format!("v{version}"),
+        version: version.to_string(),
+        notes: changelog(entry.notes.as_deref().unwrap_or_default()),
+        installer: format.launches(),
+        size: entry.size,
+        sha256: entry.sha256.to_ascii_lowercase(),
+        format,
+    }))
+}
+
 /// Beta uses the newest pre-release that is newer than the running build.
 /// Otherwise it uses the newest stable release, same as the stable channel.
 fn select_list(body: &[u8], current: &str, beta: bool) -> Result<State> {
@@ -335,6 +413,7 @@ impl Meter {
 struct Worker {
     port: Option<u16>,
     beta: bool,
+    manifest: String,
     repository: String,
     events: mpsc::Sender<State>,
     cancel: Arc<AtomicU8>,
@@ -681,7 +760,28 @@ impl Worker {
         Ok(Some(select(&bytes, env!("CARGO_PKG_VERSION"))?))
     }
 
+    /// Any failure here, including a 404 before Pages is enabled, falls through to GitHub.
+    fn read_manifest(&self, dir: &Path) -> Option<State> {
+        if self.manifest.is_empty() {
+            return None;
+        }
+        let tmp = tempfile::NamedTempFile::new_in(dir).ok()?;
+        if self.fetch(&self.manifest, tmp.path(), None, 0, false) != Ok(200) {
+            return None;
+        }
+        let body = fs::read(tmp.path()).ok()?;
+        select_manifest(
+            &body,
+            env!("CARGO_PKG_VERSION"),
+            self.beta,
+            &self.repository,
+        )
+    }
+
     fn check(&self, dir: &Path, api: &str) -> Result<State> {
+        if let Some(state) = self.read_manifest(dir) {
+            return self.resume(dir, state);
+        }
         let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
         let mut response = self.fetch(api, tmp.path(), None, 0, false);
         // Retry transient transport and server failures once on the same route.
@@ -710,19 +810,23 @@ impl Worker {
                     }
                     other => other?,
                 };
-                if let State::Available(p) = &state {
-                    if verified(&p.path(dir)?, p) {
-                        return Ok(State::Ready(p.clone()));
-                    }
-                    // Only an earlier explicit download creates this exact identity.
-                    if p.partial(dir).is_file() {
-                        return self.download(dir, p);
-                    }
-                }
-                Ok(state)
+                self.resume(dir, state)
             }
             _ => Err(NETWORK),
         }
+    }
+
+    fn resume(&self, dir: &Path, state: State) -> Result<State> {
+        if let State::Available(p) = &state {
+            if verified(&p.path(dir)?, p) {
+                return Ok(State::Ready(p.clone()));
+            }
+            // Only an earlier explicit download creates this exact identity.
+            if p.partial(dir).is_file() {
+                return self.download(dir, p);
+            }
+        }
+        Ok(state)
     }
 
     fn download(&self, dir: &Path, p: &Package) -> Result<State> {
@@ -1170,6 +1274,7 @@ impl Manager {
         let worker = Worker {
             port: self.port,
             beta,
+            manifest: MANIFEST.into(),
             repository: env!("CARGO_PKG_REPOSITORY").into(),
             events,
             cancel: cancel.clone(),

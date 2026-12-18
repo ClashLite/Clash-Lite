@@ -27,8 +27,20 @@ fn mock(
     mpsc::Receiver<State>,
     thread::JoinHandle<Vec<String>>,
 ) {
+    mock_with(|_| responses)
+}
+
+/// Builds the responses after the port is known, for bodies that link back to the server.
+fn mock_with(
+    responses: impl FnOnce(&str) -> Vec<(String, Vec<u8>)>,
+) -> (
+    Worker,
+    mpsc::Receiver<State>,
+    thread::JoinHandle<Vec<String>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let repository = format!("http://{}", listener.local_addr().unwrap());
+    let responses = responses(&repository);
     listener.set_nonblocking(true).unwrap();
     let (events, rx) = mpsc::channel();
     let server = thread::spawn(move || {
@@ -69,6 +81,7 @@ fn mock(
         Worker {
             port: None,
             beta: false,
+            manifest: String::new(),
             repository,
             events,
             cancel: Arc::default(),
@@ -195,6 +208,110 @@ fn preview_channel_prefers_a_newer_prerelease() {
         select_list(&body, "3.0.0", true),
         Ok(State::Current)
     ));
+}
+
+fn manifest_entry(version: &str, installer: bool, channels: &[&str]) -> serde_json::Value {
+    let name = filename(version, installer).unwrap();
+    serde_json::json!({
+        "platform": std::env::consts::OS,
+        "version": version,
+        "url": format!("{}/releases/download/v{version}/{name}", env!("CARGO_PKG_REPOSITORY")),
+        "sha256": "ab".repeat(32),
+        "size": 4096,
+        "abis": ["*"],
+        "channels": ["*"],
+        "version_channel": channels,
+        "notes": "**Faster**: quicker checks"
+    })
+}
+
+fn pick(entries: Vec<serde_json::Value>, current: &str, beta: bool) -> Option<State> {
+    let body = serde_json::to_vec(&entries).unwrap();
+    select_manifest(&body, current, beta, env!("CARGO_PKG_REPOSITORY"))
+}
+
+#[test]
+fn manifest_picks_the_newest_release_on_this_channel() {
+    let stable = manifest_entry("2.0.0", false, &["stable", "beta"]);
+    let preview = manifest_entry("2.1.0-beta.1", false, &["beta"]);
+    let Some(State::Available(pkg)) = pick(vec![stable.clone(), preview.clone()], "1.0.0", false)
+    else {
+        panic!("stable")
+    };
+    assert_eq!(
+        (pkg.version.as_str(), pkg.tag.as_str()),
+        ("2.0.0", "v2.0.0")
+    );
+    assert_eq!(pkg.size, 4096);
+    assert_eq!(pkg.notes, "Faster：quicker checks");
+    let Some(State::Available(pkg)) = pick(vec![stable.clone(), preview], "1.0.0", true) else {
+        panic!("preview")
+    };
+    assert_eq!(pkg.version, "2.1.0-beta.1");
+    assert!(matches!(
+        pick(vec![stable], "2.0.0", false),
+        Some(State::Current)
+    ));
+}
+
+#[test]
+fn manifest_rejects_foreign_files_and_bad_digests() {
+    let mut foreign = manifest_entry("2.0.0", false, &["stable"]);
+    foreign["url"] = "https://example.com/ClashLite.zip".into();
+    let mut short = manifest_entry("2.0.0", false, &["stable"]);
+    short["sha256"] = "ab".into();
+    let mut huge = manifest_entry("2.0.0", false, &["stable"]);
+    huge["size"] = (MAX_PACKAGE + 1).into();
+    let mut other = manifest_entry("2.0.0", false, &["stable"]);
+    other["platform"] = "plan9".into();
+    // Nothing usable for this machine, so the caller asks GitHub instead.
+    assert!(pick(vec![foreign, short, huge, other], "1.0.0", false).is_none());
+    assert!(pick(vec![], "1.0.0", false).is_none());
+    assert!(select_manifest(b"not json", "1.0.0", false, "x").is_none());
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[test]
+fn manifest_prefers_the_native_package() {
+    let zip = manifest_entry("2.0.0", false, &["stable"]);
+    let native = manifest_entry("2.0.0", true, &["stable"]);
+    let Some(State::Available(pkg)) = pick(vec![zip, native], "1.0.0", false) else {
+        panic!()
+    };
+    assert!(pkg.installer);
+}
+
+#[test]
+fn missing_manifest_falls_back_to_github() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, json, _) = fixture();
+    let (mut worker, _, server) = mock(vec![("404 Not Found".into(), vec![]), full(json)]);
+    worker.manifest = format!("{}/update.json", worker.repository);
+    let api = format!("{}/releases/latest", worker.repository);
+    assert!(matches!(
+        worker.check(dir.path(), &api),
+        Ok(State::Available(_))
+    ));
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("get /update.json"));
+    assert!(requests[1].starts_with("get /releases/latest"));
+}
+
+#[test]
+fn manifest_hit_skips_the_github_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, _, server) = mock_with(|repo| {
+        let mut entry = manifest_entry("9.10.0", false, &["stable"]);
+        let name = filename("9.10.0", false).unwrap();
+        entry["url"] = format!("{repo}/releases/download/v9.10.0/{name}").into();
+        vec![full(serde_json::to_vec(&[entry]).unwrap())]
+    });
+    worker.manifest = format!("{}/update.json", worker.repository);
+    let Ok(State::Available(pkg)) = worker.check(dir.path(), "unused") else {
+        panic!()
+    };
+    assert_eq!(pkg.version, "9.10.0");
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 #[test]
@@ -382,6 +499,7 @@ fn live_update_via_proxy() {
     let worker = Worker {
         port: Some(port),
         beta: false,
+        manifest: String::new(),
         repository: env!("CARGO_PKG_REPOSITORY").into(),
         events,
         cancel: Arc::default(),

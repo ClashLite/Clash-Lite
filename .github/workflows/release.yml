@@ -55,7 +55,7 @@ jobs:
       - name: Install icon tooling for packaging tests
         run: python -m pip install Pillow
       - name: Run packaging unit tests
-        run: python3 -m unittest scripts/test_packaging.py -v
+        run: python3 -m unittest scripts/test_packaging.py scripts/test_update_manifest.py -v
       - name: Compute release plan & verify metadata
         id: plan
         env:
