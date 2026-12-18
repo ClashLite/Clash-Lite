@@ -71,6 +71,25 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     };
     let id = profile.id;
     let ready = !s.library.busy;
+    let shown = i.rules_view.get();
+    let tabs = view().flex_row().child(segmented_bar(
+        [
+            t().rules.title,
+            t().custom.rules_title,
+            t().custom.sets_title,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(k, label)| {
+            segment_button(label, k == shown, true, move || i.rules_view.set(k)).into_element()
+        })
+        .collect(),
+    ));
+    match shown {
+        1 => return out.child(tabs).child(custom::rules_card(i, ready)),
+        2 => return out.child(tabs).child(custom::sets_card(i, ready)),
+        _ => {}
+    }
     let site = i.site.get();
     let routes = profile.routes.clone();
     let r = &t().rules;
@@ -500,12 +519,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 )
             })
     }));
-    let list = view()
-        .gap_4()
-        .child(list)
-        .child(custom::rules_card(i, ready));
     if !wide {
-        return list;
+        return view().gap_4().child(tabs).child(list);
     }
     // Wide windows edit beside the list instead of covering it with a dialog.
     let side = if i.route_open.get() {
@@ -533,10 +548,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })),
         )
     };
-    view()
-        .flex_row()
-        .items_start()
-        .gap_4()
-        .child(list.flex_1())
-        .child(view().w(px(340.)).child(side))
+    view().gap_4().child(tabs).child(
+        view()
+            .flex_row()
+            .items_start()
+            .gap_4()
+            .child(list.flex_1())
+            .child(view().w(px(340.)).child(side)),
+    )
 }

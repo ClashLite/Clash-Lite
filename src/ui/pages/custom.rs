@@ -149,7 +149,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
         .items_center()
         .flex_wrap()
         .gap_2()
-        .child(choice(c.kind, plain(&KINDS), str::to_owned).w(px(160.)))
+        .child(choice(c.kind, plain(&KINDS), str::to_owned).w(px(196.)))
         .child(
             view()
                 .min_w(px(180.))
@@ -186,6 +186,30 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
             l.rules.push(rule);
             l.save();
         }));
+    card(
+        view()
+            .gap_3()
+            .child(title(ct.rules_title))
+            .child(subtle(ct.rules_hint))
+            .child(rule_form)
+            .when(lists.rules.is_empty(), |v| {
+                v.child(subtle(t().common.no_records))
+            })
+            .child(rows)
+            .when(!c.error.get().is_empty(), |v| {
+                v.child(warning(c.error.get()))
+            })
+            .child(library::feedback()),
+    )
+    .into_element()
+}
+
+pub(in crate::ui) fn sets_card(i: Inputs, ready: bool) -> impl IntoElement {
+    let c = i.custom;
+    let ct = &t().custom;
+    let Some(lists) = Lists::active() else {
+        return view().into_element();
+    };
     let mut sets = view().gap_1();
     for (k, set) in lists.rule_sets.iter().enumerate() {
         sets = sets.child(divider()).child(
@@ -236,7 +260,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
         )
         .child(choice(c.behavior, plain(&BEHAVIORS), str::to_owned).w(px(120.)))
         .child(choice(c.format, plain(&FORMATS), str::to_owned).w(px(96.)))
-        .child(action(ct.add, ready, move || {
+        .child(primary_action(ct.add, ready, move || {
             let set = RuleSet {
                 name: c.set_name.get_untracked().trim().to_owned(),
                 url: c.set_url.get_untracked().trim().to_owned(),
@@ -259,17 +283,12 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
     card(
         view()
             .gap_3()
-            .child(title(ct.rules_title))
-            .child(subtle(ct.rules_hint))
-            .child(rule_form)
-            .when(lists.rules.is_empty(), |v| {
-                v.child(subtle(t().common.no_records))
-            })
-            .child(rows)
-            .child(divider())
             .child(title(ct.sets_title))
             .child(subtle(ct.sets_hint))
             .child(set_form)
+            .when(lists.rule_sets.is_empty(), |v| {
+                v.child(subtle(t().common.no_records))
+            })
             .child(sets)
             .when(!c.error.get().is_empty(), |v| {
                 v.child(warning(c.error.get()))

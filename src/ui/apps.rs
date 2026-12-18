@@ -88,6 +88,20 @@ fn add_processes(map: &mut BTreeMap<String, Application>, rows: Vec<(u32, u32, S
         }
     }
 }
+/// `comm` on Linux is a bare name that may itself contain `/` (`kworker/0:1`), so it is
+/// kept whole. Kernel threads hang off kthreadd (pid 2) and can never match a rule.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn linux_rows(ps: &str) -> Vec<(u32, u32, String)> {
+    ps.lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim().split_once(char::is_whitespace)?;
+            let (ppid, name) = rest.trim().split_once(char::is_whitespace)?;
+            let (pid, ppid): (u32, u32) = (pid.parse().ok()?, ppid.parse().ok()?);
+            let name = name.trim();
+            (pid != 2 && ppid != 2 && !name.is_empty()).then(|| (pid, ppid, name.to_owned()))
+        })
+        .collect()
+}
 pub(super) fn discover() -> Vec<Application> {
     let mut map = BTreeMap::new();
     #[cfg(windows)]
@@ -99,22 +113,7 @@ pub(super) fn discover() -> Vec<Application> {
         .args(["-A", "-o", "pid=,ppid=,comm="])
         .output()
     {
-        let rows = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| {
-                let (pid, rest) = line.trim().split_once(char::is_whitespace)?;
-                let (ppid, path) = rest.trim().split_once(char::is_whitespace)?;
-                Some((
-                    pid.parse().ok()?,
-                    ppid.parse().ok()?,
-                    std::path::Path::new(path.trim())
-                        .file_name()?
-                        .to_string_lossy()
-                        .into_owned(),
-                ))
-            })
-            .collect();
-        add_processes(&mut map, rows);
+        add_processes(&mut map, linux_rows(&String::from_utf8_lossy(&out.stdout)));
     }
     let mut items: Vec<_> = map.into_values().collect();
     items.sort_by_key(|v| !v.running);
@@ -388,6 +387,17 @@ mod tests {
         assert_eq!(item.label, "Sample App");
         assert_eq!(item.shortcut, app.to_string_lossy());
         assert!(!item.running);
+    }
+
+    #[test]
+    fn linux_rows_skip_kernel_threads_and_keep_slashes() {
+        let rows = linux_rows(
+            "    1     0 systemd\n    2     0 kthreadd\n   90     2 kworker/0:1\n  812     2 irq/132-nvidia\n 4000     1 gvfsd/helper\n",
+        );
+        assert_eq!(
+            rows,
+            vec![(1, 0, "systemd".into()), (4000, 1, "gvfsd/helper".into())]
+        );
     }
 
     #[cfg(windows)]
