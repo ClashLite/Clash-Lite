@@ -44,8 +44,11 @@ Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开�
 | 平台 | 安装包 | 便携版 |
 | --- | --- | --- |
 | Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-windows-x64.zip) |
+| Windows 11 ARM64 | 下一版起提供 EXE | 下一版起提供 ZIP |
 | macOS 13+ Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-macos-arm64.zip) |
+| macOS 13+ Intel | 下一版起提供 DMG 和 PKG | 下一版起提供 ZIP |
 | Linux x64 · GTK ≥ 4.14 · glibc ≥ 2.38 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.tar.gz) |
+| Linux ARM64 · GTK ≥ 4.14 · glibc ≥ 2.38 | 下一版起提供 DEB 和 RPM | 下一版起提供 ZIP 和 TAR.GZ |
 
 安装包内含 Concord 和地理规则数据。ZIP 请完整解压后再运行。Windows 安装包未签名，macOS 应用未经 Apple 公证。GitHub 自动附带的 Source code 资产是源码包。
 

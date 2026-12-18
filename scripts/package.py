@@ -14,15 +14,24 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-SYSTEM = platform.system().lower()
-ARCH = {"amd64": "amd64-v1", "x86_64": "amd64-v1", "aarch64": "arm64",
-        "arm64": "arm64"}[platform.machine().lower()]
-CROSS_ARM = SYSTEM == "darwin" and ARCH == "amd64-v1" and os.environ.get("CLASHLITE_MAC_ARM64") == "1"
-if CROSS_ARM:
-    ARCH = "arm64"
+_HOST_SYSTEM = platform.system().lower()
+_HOST_ARCH = {"amd64": "amd64-v1", "x86_64": "amd64-v1", "aarch64": "arm64",
+              "arm64": "arm64"}[platform.machine().lower()]
+_HOST_TRIPLE = {"windows": "pc-windows-msvc", "darwin": "apple-darwin",
+                "linux": "unknown-linux-gnu"}[_HOST_SYSTEM]
+_HOST_CPU = {"amd64-v1": "x86_64", "arm64": "aarch64"}[_HOST_ARCH]
+HOST_TARGET = f"{_HOST_CPU}-{_HOST_TRIPLE}"
+# CLASHLITE_TARGET names a Rust triple from scripts/release_matrix.py. The
+# Intel macOS fallback still uses CLASHLITE_MAC_ARM64.
+REQUESTED = os.environ.get("CLASHLITE_TARGET", "")
+if (not REQUESTED and _HOST_SYSTEM == "darwin" and _HOST_ARCH == "amd64-v1"
+        and os.environ.get("CLASHLITE_MAC_ARM64") == "1"):
+    REQUESTED = "aarch64-apple-darwin"
+RUST_TARGET = REQUESTED or HOST_TARGET
+CPU, TRIPLE = RUST_TARGET.split("-", 1)
+ARCH = "arm64" if CPU == "aarch64" else "amd64-v1"
+SYSTEM = {"apple": "darwin", "pc": "windows", "unknown": "linux"}[TRIPLE.split("-", 1)[0]]
 EXE = ".exe" if SYSTEM == "windows" else ""
-TRIPLE = {"windows": "pc-windows-msvc", "darwin": "apple-darwin", "linux": "unknown-linux-gnu"}[SYSTEM]
-CPU = {"amd64-v1": "x86_64", "arm64": "aarch64"}[ARCH]
 VERSION, *ASSETS = (ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()
 ASSET = f"concord-{VERSION.replace('+', '.')}-{CPU}-{TRIPLE}{EXE}"
 BINARY_SHA = dict(line.split() for line in ASSETS)[ASSET]
@@ -270,9 +279,9 @@ def package(output_dir=None, skip_build=False):
     out_dir.mkdir(parents=True, exist_ok=True)
     args = ["cargo", "build", "--locked", "--release"]
     folder = TARGET / "release"
-    if CROSS_ARM:
-        args.extend(["--target", "aarch64-apple-darwin"])
-        folder = TARGET / "aarch64-apple-darwin" / "release"
+    if REQUESTED:
+        args.extend(["--target", RUST_TARGET])
+        folder = TARGET / RUST_TARGET / "release"
     if not skip_build:
         subprocess.run(args, cwd=ROOT, check=True)
     core = prepare(folder)

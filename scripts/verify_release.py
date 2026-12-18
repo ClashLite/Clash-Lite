@@ -7,17 +7,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
-EXPECTED_SUFFIXES = (
-    "windows-x64-setup.exe",
-    "windows-x64.zip",
-    "macos-arm64.dmg",
-    "macos-arm64.pkg",
-    "macos-arm64.zip",
-    "linux-x64.deb",
-    "linux-x64.rpm",
-    "linux-x64.tar.gz",
-    "linux-x64.zip",
-)
+from release_matrix import expected_suffixes
+
+EXPECTED_SUFFIXES = tuple(expected_suffixes())
 
 MAGIC_BY_EXT = {
     ".exe": b"MZ",

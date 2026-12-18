@@ -1,0 +1,140 @@
+"""Every release target and the packages it produces.
+
+The release workflow, the artifact checker and the GitHub release notes all
+read this list, so a new architecture cannot ship in one place and be missed
+in another.
+"""
+
+FORMATS = {
+    "windows": ("exe", "zip"),
+    "macos": ("dmg", "pkg", "zip"),
+    "linux": ("deb", "rpm", "tar.gz", "zip"),
+}
+
+# Concord publishes one binary per target. The Rust triple selects both the
+# client build and the pinned core.
+TARGETS = (
+    {
+        "name": "windows-x64",
+        "platform": "windows",
+        "arch": "x64",
+        "runner": "windows-latest",
+        "rust": "x86_64-pc-windows-msvc",
+        "title": "Windows 10 / 11 · Intel 或 AMD 64 位",
+    },
+    {
+        "name": "windows-arm64",
+        "platform": "windows",
+        "arch": "arm64",
+        "runner": "windows-11-arm",
+        "rust": "aarch64-pc-windows-msvc",
+        "title": "Windows 11 · ARM64",
+    },
+    {
+        "name": "macos-arm64",
+        "platform": "macos",
+        "arch": "arm64",
+        "runner": "macos-15",
+        "rust": "aarch64-apple-darwin",
+        "title": "macOS 13+ · Apple 芯片",
+    },
+    {
+        "name": "macos-x64",
+        "platform": "macos",
+        "arch": "x64",
+        "runner": "macos-15-intel",
+        "rust": "x86_64-apple-darwin",
+        "title": "macOS 13+ · Intel",
+    },
+    {
+        "name": "linux-x64",
+        "platform": "linux",
+        "arch": "x64",
+        "runner": "ubuntu-24.04",
+        "rust": "x86_64-unknown-linux-gnu",
+        "title": "Linux · x64",
+    },
+    {
+        "name": "linux-arm64",
+        "platform": "linux",
+        "arch": "arm64",
+        "runner": "ubuntu-24.04-arm",
+        "rust": "aarch64-unknown-linux-gnu",
+        "title": "Linux · ARM64",
+    },
+)
+
+INSTALLERS = {
+    "exe": "下载安装程序 EXE",
+    "dmg": "下载磁盘映像 DMG",
+    "pkg": "下载安装器 PKG",
+    "deb": "下载 DEB",
+    "rpm": "下载 RPM",
+}
+PORTABLE = {
+    "zip": "下载 ZIP",
+    "tar.gz": "下载 TAR.GZ",
+}
+
+
+def suffix(target, fmt):
+    base = f"{target['platform']}-{target['arch']}"
+    if fmt == "exe":
+        return f"{base}-setup.exe"
+    return f"{base}.{fmt}"
+
+
+def expected_suffixes():
+    return [suffix(target, fmt) for target in TARGETS for fmt in FORMATS[target["platform"]]]
+
+
+def filenames(version):
+    return [f"ClashLite-{version}-{item}" for item in expected_suffixes()]
+
+
+def for_platform(platform):
+    if platform in ("", "all"):
+        return list(TARGETS)
+    return [target for target in TARGETS if target["platform"] == platform]
+
+
+def matrix(platform="all"):
+    selected = for_platform(platform)
+    if not selected:
+        raise ValueError(f"Unknown platform {platform!r}")
+    return {
+        "include": [
+            {
+                "platform": target["platform"],
+                "name": target["name"],
+                "runner": target["runner"],
+                "rust": target["rust"],
+            }
+            for target in selected
+        ]
+    }
+
+
+def _links(base, target, labels):
+    parts = []
+    for fmt in FORMATS[target["platform"]]:
+        label = labels.get(fmt)
+        if label:
+            parts.append(f"[{label}]({base}-{suffix(target, fmt)})")
+    return " · ".join(parts)
+
+
+def download_table(base):
+    rows = [
+        "| 平台 | 安装包 | 便携版 |",
+        "| --- | --- | --- |",
+    ]
+    for target in TARGETS:
+        rows.append(
+            "| {title} | {install} | {portable} |".format(
+                title=target["title"],
+                install=_links(base, target, INSTALLERS),
+                portable=_links(base, target, PORTABLE),
+            )
+        )
+    return "\n".join(rows)

@@ -97,12 +97,9 @@ jobs:
               if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
                   raise SystemExit(f"Missing or empty release notes: {notes}")
 
-          all_targets = [
-              {"platform": "windows", "name": "windows-x64", "runner": "windows-latest"},
-              {"platform": "macos", "name": "macos-arm64", "runner": "macos-15"},
-              {"platform": "linux", "name": "linux-x64", "runner": "ubuntu-24.04"},
-          ]
-          selected = all_targets if platforms == "all" else [t for t in all_targets if t["platform"] == platforms]
+          import release_matrix
+
+          selected = release_matrix.matrix(platforms)["include"]
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"tag={tag}\n")
@@ -151,24 +148,29 @@ jobs:
           shared-key: release-${{ matrix.name }}
       - name: Build & verify portable ZIP
         shell: bash
+        env:
+          CLASHLITE_TARGET: ${{ matrix.rust }}
         run: |
+          rustup target add "$CLASHLITE_TARGET"
           python scripts/package.py
           python scripts/package.py --verify target/ClashLite-*.zip
       - name: Run updater tests
         run: 'cargo test --release --locked updater::'
       - name: Test slow proxy groups and loopback connections
         shell: bash
+        env:
+          CLASHLITE_TARGET: ${{ matrix.rust }}
         run: |
           case "$RUNNER_OS" in
-            Windows) export CLASHLITE_TEST_EXE="$(cygpath -w "$PWD/target/release/concord.exe")" ;;
-            Linux|macOS) export CLASHLITE_TEST_EXE="$PWD/target/release/concord" ;;
+            Windows) export CLASHLITE_TEST_EXE="$(cygpath -w "$PWD/target/$CLASHLITE_TARGET/release/concord.exe")" ;;
+            Linux|macOS) export CLASHLITE_TEST_EXE="$PWD/target/$CLASHLITE_TARGET/release/concord" ;;
           esac
           cargo test --release --locked -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
       - name: Test bundled macOS core with isolated subscriptions and loopback connections
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          ditto -xk target/ClashLite-*-macos-arm64.zip "$RUNNER_TEMP/lite-test"
+          ditto -xk "target/ClashLite-*-${{ matrix.name }}.zip" "$RUNNER_TEMP/lite-test"
           export CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-test/Clash Lite.app/Contents/MacOS/concord"
           export NO_PROXY=127.0.0.1,localhost
           cargo test --release --locked -- network::macos::tests network::tests::mac_service_backup_recovery
@@ -181,6 +183,8 @@ jobs:
             choco install innosetup --yes --no-progress
           }
       - name: Build native installers
+        env:
+          CLASHLITE_TARGET: ${{ matrix.rust }}
         run: python scripts/installer.py
       - name: Summarize built packages
         shell: bash
@@ -272,29 +276,31 @@ jobs:
           IS_DRAFT: ${{ needs.validate.outputs.is_draft }}
         run: |
           base="https://github.com/$GH_REPO/releases/download/$TAG/ClashLite-$VERSION"
-          files=()
-          for suffix in \
-            windows-x64-setup.exe \
-            windows-x64.zip \
-            macos-arm64.dmg \
-            macos-arm64.pkg \
-            macos-arm64.zip \
-            linux-x64.deb \
-            linux-x64.rpm \
-            linux-x64.tar.gz \
-            linux-x64.zip; do
-            files+=("artifacts/ClashLite-$VERSION-$suffix")
-          done
+          export BASE="$base"
+          mapfile -t files < <(python3 - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, "scripts")
+          import release_matrix
+          version = os.environ["VERSION"]
+          for name in release_matrix.filenames(version):
+              print(f"artifacts/{name}")
+          PY
+          )
+          table=$(python3 - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, "scripts")
+          import release_matrix
+          print(release_matrix.download_table(os.environ["BASE"]))
+          PY
+          )
           cat > notes.md <<EOF
           ## 下载 Clash Lite $TAG
 
-          | 平台 | 安装包 | 便携版 |
-          | --- | --- | --- |
-          | 🪟 Windows 10 / 11 · Intel 或 AMD 64 位 | [下载安装程序 EXE]($base-windows-x64-setup.exe) | [下载 ZIP]($base-windows-x64.zip) |
-          | 🍎 macOS 13+ · Apple 芯片 | [下载磁盘映像 DMG]($base-macos-arm64.dmg) · [下载安装器 PKG]($base-macos-arm64.pkg) | [下载 ZIP]($base-macos-arm64.zip) |
-          | 🐧 Linux · x64 | [下载 DEB]($base-linux-x64.deb) · [下载 RPM]($base-linux-x64.rpm) | [下载 TAR.GZ]($base-linux-x64.tar.gz) · [下载 ZIP]($base-linux-x64.zip) |
+          $table
 
-          所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理，TUN 仅支持 Windows。
+          所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。Windows 支持 TUN，macOS 和 Linux 的 TUN 为实验性功能。
 
           ## 本版更新
           EOF
@@ -305,7 +311,7 @@ jobs:
 
           - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
           - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
-          - **Linux**　Debian / Ubuntu 运行 \`sudo apt install ./ClashLite-$VERSION-linux-x64.deb\`；Fedora / RHEL / openSUSE 运行 \`sudo dnf install ./ClashLite-$VERSION-linux-x64.rpm\`；其他发行版可解压 \`TAR.GZ\` 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。Ubuntu 22.04 默认环境无法启动内核，建议使用 Ubuntu 24.04。
+          - **Linux**　Debian / Ubuntu 安装对应架构的 DEB，Fedora / RHEL / openSUSE 安装对应架构的 RPM。其他发行版解压 TAR.GZ 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。Ubuntu 22.04 默认环境无法启动内核，建议使用 Ubuntu 24.04。x64 与 ARM64 的文件名不同，请按本机架构选择。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
           [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)

@@ -14,6 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import installer
 import package
+import release_matrix
 import verify_release
 
 
@@ -217,6 +218,26 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("创建桌面快捷方式", iss)
 
 
+class ReleaseMatrixTests(unittest.TestCase):
+    def test_every_concord_binary_has_one_release_target(self):
+        assets = [
+            line.split()[0]
+            for line in (package.ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()[1:]
+        ]
+        built = []
+        for target in release_matrix.TARGETS:
+            exe = ".exe" if target["platform"] == "windows" else ""
+            version = (package.ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()[0]
+            built.append(f"concord-{version.replace('+', '.')}-{target['rust']}{exe}")
+        self.assertEqual(sorted(built), sorted(assets))
+        self.assertEqual(len(release_matrix.expected_suffixes()), 18)
+        table = release_matrix.download_table("https://example/ClashLite-1.0.0")
+        self.assertEqual(sum(target["title"] in table for target in release_matrix.TARGETS), 6)
+        self.assertIn("windows-arm64-setup.exe", table)
+        self.assertIn("macos-x64.dmg", table)
+        self.assertIn("linux-arm64.deb", table)
+
+
 class ReleaseVerificationTests(unittest.TestCase):
     def _populate_release_dir(self, directory, version):
         for suffix in verify_release.EXPECTED_SUFFIXES:
@@ -238,15 +259,23 @@ class ReleaseVerificationTests(unittest.TestCase):
                 path.write_bytes(b"DMG-DATA" * 64)
 
     def test_verify_release_and_checksums(self):
-        version = verify_release.cargo_version()
+        version = "9.9.9"
         tag = f"v{version}"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            self._populate_release_dir(tmp_path, version)
-            sums = tmp_path / "SHA256SUMS.txt"
+            root = tmp_path / "repo"
+            notes = root / "docs/releases"
+            notes.mkdir(parents=True)
+            (root / "Cargo.toml").write_text(f'version = "{version}"\n', encoding="utf-8")
+            (notes / f"{tag}.md").write_text("notes\n", encoding="utf-8")
+            artifacts = tmp_path / "artifacts"
+            artifacts.mkdir()
+            self._populate_release_dir(artifacts, version)
+            sums = artifacts / "SHA256SUMS.txt"
             files = verify_release.verify_release(
-                tmp_path,
+                artifacts,
                 tag,
+                root=root,
                 check_version=True,
                 check_release_notes=True,
                 write_sums=sums,
