@@ -1,1 +1,1 @@
-**自定义规则与远程规则集**：分流页新增「自定义规则」，支持 DOMAIN、DOMAIN-SUFFIX、DOMAIN-KEYWORD、IP-CIDR、GEOSITE、GEOIP、PROCESS-NAME、RULE-SET，可指向直连、拒绝或任意分组；可添加远程规则集（http/https，domain/ipcidr/classical，yaml/text/mrs）。规则排在订阅规则之前，保存前由内核校验，不通过不生效。适用于 Windows 和 Linux。
+**自定义规则与远程规则集**：规则页新增「自定义规则」和「远程规则集」标签页，自定义规则支持 DOMAIN、DOMAIN-SUFFIX、DOMAIN-KEYWORD、IP-CIDR、GEOSITE、GEOIP、PROCESS-NAME、RULE-SET，可指向直连、拒绝或任意分组；可添加远程规则集（http/https，domain/ipcidr/classical，yaml/text/mrs）。规则排在订阅规则之前，保存前由内核校验，不通过不生效。适用于 Windows 和 Linux。
