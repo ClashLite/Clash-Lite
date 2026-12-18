@@ -517,6 +517,7 @@
     "cancel_download": "取消下载",
     "dmg_hint": "打开 DMG 后 Clash Lite 将退出。请将新版拖入「应用程序」，选择「替换」，再重新打开。订阅和设置会保留。",
     "open_dmg": "打开 DMG 并退出",
+    "launch": "启动新版并退出",
     "install_hint": "安装时将退出 Clash Lite，代理会暂时中断。",
     "install": "安装新版",
     "open_folder": "打开下载目录",

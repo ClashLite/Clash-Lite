@@ -517,6 +517,7 @@
     "cancel_download": "Cancel download",
     "dmg_hint": "Clash Lite quits after opening the DMG. Drag the new version into Applications, choose Replace, then open it again. Subscriptions and settings are kept.",
     "open_dmg": "Open DMG and quit",
+    "launch": "Start the new version and quit",
     "install_hint": "Clash Lite quits during installation, and the proxy is briefly interrupted.",
     "install": "Install update",
     "open_folder": "Open download folder",

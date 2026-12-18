@@ -198,6 +198,27 @@ fn preview_channel_prefers_a_newer_prerelease() {
 }
 
 #[test]
+fn switching_channel_cancels_the_current_job() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = Manager::new(dir.path(), false);
+    let cancel = Arc::new(AtomicU8::new(0));
+    let (tx, rx) = mpsc::channel();
+    manager.job = Some(Job {
+        rx,
+        cancel: cancel.clone(),
+        handle: thread::spawn(|| {}),
+    });
+    assert!(!manager.set_beta(false));
+    assert!(manager.set_beta(true));
+    assert!(manager.beta);
+    assert!(manager.pending_check);
+    assert_eq!(cancel.load(Ordering::Relaxed), super::DISCARD);
+    drop(tx);
+    drop(manager);
+}
+
+#[test]
 fn release_notes_skip_download_and_install_sections() {
     let (_, json, _) = fixture();
     let mut info: serde_json::Value = serde_json::from_slice(&json).unwrap();

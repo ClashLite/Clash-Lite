@@ -983,6 +983,7 @@ pub struct Manager {
     pub confirm: bool,
     pub port: Option<u16>,
     pub beta: bool,
+    pending_check: bool,
     dir: PathBuf,
     next: Option<Instant>,
     job: Option<Job>,
@@ -995,6 +996,7 @@ impl Manager {
             confirm: false,
             port: None,
             beta: false,
+            pending_check: false,
             dir: dir.join("updates"),
             next: enabled.then(|| Instant::now() + Duration::from_secs(15)),
             job: None,
@@ -1016,11 +1018,19 @@ impl Manager {
         } else if self.next.is_none() {
             self.next = Some(Instant::now());
         }
-        if let Some(job) = &self.job {
-            let mut changed = false;
+        let mut changed = false;
+        if self.job.is_some() {
             loop {
-                match job.rx.try_recv() {
+                let message = {
+                    let Some(job) = &self.job else { break };
+                    job.rx.try_recv()
+                };
+                match message {
                     Ok(state) => {
+                        // A channel switch already asked for a new check. Drop this job's result.
+                        if self.pending_check {
+                            continue;
+                        }
                         if matches!(self.state, State::Checking)
                             && matches!(
                                 state,
@@ -1041,10 +1051,12 @@ impl Manager {
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        if matches!(
-                            self.state,
-                            State::Checking | State::Downloading { .. } | State::Verifying(_)
-                        ) {
+                        if !self.pending_check
+                            && matches!(
+                                self.state,
+                                State::Checking | State::Downloading { .. } | State::Verifying(_)
+                            )
+                        {
                             self.state = State::Failed(t().updater.task_ended.into());
                             changed = true;
                         }
@@ -1053,13 +1065,32 @@ impl Manager {
                     }
                 }
             }
-            return changed;
         }
-        if self.next.is_some_and(|t| t <= Instant::now()) {
+        if self.job.is_none() && self.pending_check {
+            self.pending_check = false;
             self.command(Action::Check);
             return true;
         }
-        false
+        if self.job.is_none() && self.next.is_some_and(|t| t <= Instant::now()) {
+            self.command(Action::Check);
+            return true;
+        }
+        changed
+    }
+
+    /// Switching channels drops the in-flight check or download and looks up the new channel.
+    pub fn set_beta(&mut self, beta: bool) -> bool {
+        if self.beta == beta {
+            return false;
+        }
+        self.beta = beta;
+        if self.job.is_some() {
+            self.command(Action::Cancel);
+            self.pending_check = true;
+            return true;
+        }
+        self.command(Action::Check);
+        true
     }
 
     // Only a package selected by the backend can be installed. Never accept an IPC path.

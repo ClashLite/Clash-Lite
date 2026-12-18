@@ -520,13 +520,14 @@ pub(crate) fn serve(
                 publish(&view, pending.is_some(), &updater);
             }
             updater.port = core.as_ref().and_then(|c| c.http_port);
-            updater.beta = files.prefs.update_channel == crate::preferences::UpdateChannel::Beta;
+            let switched = updater
+                .set_beta(files.prefs.update_channel == crate::preferences::UpdateChannel::Beta);
             if notice_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
                 notice_at = None;
                 view.notice = None;
                 publish(&view, pending.is_some(), &updater);
             }
-            if updater.tick(files.prefs.auto_update_check) {
+            if switched || updater.tick(files.prefs.auto_update_check) {
                 publish(&view, pending.is_some(), &updater);
             }
             if let Some((epoch, rx)) = &tasks.fetching {

@@ -754,7 +754,7 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                         u.linux_hint
                     }))
                     .child(primary_action(
-                        if appimage { u.open_dmg } else { u.install },
+                        if appimage { u.launch } else { u.install },
                         true,
                         || session::send(Message::Update(Update::Install)),
                     ));
