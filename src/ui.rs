@@ -13,6 +13,8 @@ mod pages;
 mod site_icons;
 use components::*;
 use nsh_base::button;
+#[cfg(target_os = "macos")]
+use nsh_base::title_bar;
 pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
     nsh_base::registry_of([parts::core as parts::Part, parts::select, parts::editor])
@@ -52,8 +54,21 @@ struct Inputs {
 }
 
 use nsh_core::desktop::{QuitMode, WindowAttributes};
+#[cfg(target_os = "macos")]
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
+
+#[cfg(target_os = "macos")]
+const MAC_TITLE_BAR_HEIGHT: f32 = 52.;
+#[cfg(target_os = "macos")]
+const MAC_TRAFFIC_LIGHTS_X: f32 = 16.;
+#[cfg(target_os = "macos")]
+const MAC_TRAFFIC_LIGHTS_Y: f32 = 18.;
+#[cfg(target_os = "macos")]
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 84.;
+#[cfg(not(target_os = "macos"))]
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.;
 
 const PAGES: [(Page, &str); 8] = [
     (Page::Home, "首页"),
@@ -163,11 +178,7 @@ pub fn App() -> impl IntoElement {
         .title("Clash Lite")
         .open(move || shown.get())
         .restore_bounds(true)
-        .attributes({
-            let mut attrs = WindowAttributes::default();
-            attrs.close_on_press = Some(false);
-            attrs
-        })
+        .attributes(main_window_attributes())
         .on_close_press(move |_| shown.set(false))
         .content(move || {
             panel.set(Some(desktop::current_window()));
@@ -182,6 +193,23 @@ pub fn App() -> impl IntoElement {
 
 // A click can immediately replace its own button. Keep work that updates
 // app state alive until the application is disposed, across page rebuilds.
+fn main_window_attributes() -> WindowAttributes {
+    let mut attrs = WindowAttributes::default();
+    attrs.close_on_press = Some(false);
+    #[cfg(target_os = "macos")]
+    {
+        let mut bar = TitleBarOptions::default();
+        bar.style = TitleBarStyle::Hidden;
+        bar.height = Some(px(MAC_TITLE_BAR_HEIGHT));
+        bar.controls_offset = Some(nsh_core::Point::new(
+            px(MAC_TRAFFIC_LIGHTS_X),
+            px(MAC_TRAFFIC_LIGHTS_Y),
+        ));
+        attrs.title_bar = Some(bar);
+    }
+    attrs
+}
+
 fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
     owner.run(|| {
         spawn(task);
@@ -285,6 +313,90 @@ fn shell(
     } else {
         muted()
     };
+    let page_header = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(text(title).font_weight(FontWeight::BOLD).text_size(px(22.)))
+        .when(current == Page::Settings, |v| {
+            v.child(
+                view()
+                    .w(px(220.))
+                    .flex_row()
+                    .child(field(inputs.settings_query, "搜索设置")),
+            )
+        })
+        .when(current != Page::Settings, |v| {
+            let label = commands::phase_label(&status);
+            let badge_text = label.strip_prefix("运行中 · ").unwrap_or(&label);
+            v.child(status_badge(badge_text.to_owned(), status_color, true))
+        });
+    let body_frame = view()
+        .flex_1()
+        .rounded(px(16.))
+        .overflow_hidden()
+        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            let width = frame.size.width.0 as usize;
+            if width > 0 && width != inputs.layout.get_untracked() {
+                inputs.layout.set(width);
+            }
+        })
+        .child(if current == Page::Links {
+            content
+        } else {
+            scroll()
+                .flex_1()
+                .child(
+                    view()
+                        .gap_4()
+                        .pb_3()
+                        .when(status.save_failed, |v| {
+                            v.child(
+                                view()
+                                    .px_4()
+                                    .py_3()
+                                    .rounded(px(12.))
+                                    .bg(rgba((danger_color() << 8) | 24))
+                                    .border_1()
+                                    .border_color(rgb(danger_color()))
+                                    .child(
+                                        text("保存失败，请检查目录权限")
+                                            .text_color(rgb(danger_color())),
+                                    ),
+                            )
+                        })
+                        .child(content),
+                )
+                .into_element()
+        });
+    #[cfg(target_os = "macos")]
+    let pane = view()
+        .flex_1()
+        .bg(rgb(backdrop()))
+        .border_l_1()
+        .border_color(rgb(edge()))
+        .rounded_tl(px(22.))
+        .rounded_bl(px(22.))
+        .child(
+            title_bar()
+                .test_id("content-title-bar")
+                .h(px(MAC_TITLE_BAR_HEIGHT))
+                .child(page_header.flex_1().px_6()),
+        )
+        .child(view().flex_1().px_6().pb_6().pt_2().child(body_frame));
+    #[cfg(not(target_os = "macos"))]
+    let pane = view()
+        .flex_1()
+        .bg(rgb(backdrop()))
+        .border_l_1()
+        .border_color(rgb(edge()))
+        .rounded_tl(px(22.))
+        .rounded_bl(px(22.))
+        .p_6()
+        .gap_5()
+        .child(page_header)
+        .child(body_frame);
     view()
         .flex_1()
         .flex_row()
@@ -292,102 +404,11 @@ fn shell(
         .text_color(rgb(ink()))
         .text_size(px(14.))
         .child(sidebar(page, collapsed))
-        .child(
-            view()
-                .flex_1()
-                .bg(rgb(backdrop()))
-                .border_l_1()
-                .border_color(rgb(edge()))
-                .rounded_tl(px(22.))
-                .rounded_bl(px(22.))
-                .p_6()
-                .gap_5()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(text(title).font_weight(FontWeight::BOLD).text_size(px(22.)))
-                        .when(current == Page::Settings, |v| {
-                            v.child(
-                                view()
-                                    .w(px(220.))
-                                    .flex_row()
-                                    .child(field(inputs.settings_query, "搜索设置")),
-                            )
-                        })
-                        .when(current != Page::Settings, |v| {
-                            let label = commands::phase_label(&status);
-                            let badge_text = label.strip_prefix("运行中 · ").unwrap_or(&label);
-                            v.child(status_badge(badge_text.to_owned(), status_color, true))
-                        }),
-                )
-                .child(
-                    view()
-                        .flex_1()
-                        .rounded(px(16.))
-                        .overflow_hidden()
-                        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                            let width = frame.size.width.0 as usize;
-                            if width > 0 && width != inputs.layout.get_untracked() {
-                                inputs.layout.set(width);
-                            }
-                        })
-                        .child(if current == Page::Links {
-                            content
-                        } else {
-                            scroll()
-                                .flex_1()
-                                .child(
-                                    view()
-                                        .gap_4()
-                                        .pb_3()
-                                        .when(status.save_failed, |v| {
-                                            v.child(
-                                                view()
-                                                    .px_4()
-                                                    .py_3()
-                                                    .rounded(px(12.))
-                                                    .bg(rgba((danger_color() << 8) | 24))
-                                                    .border_1()
-                                                    .border_color(rgb(danger_color()))
-                                                    .child(
-                                                        text("保存失败，请检查目录权限")
-                                                            .text_color(rgb(danger_color())),
-                                                    ),
-                                            )
-                                        })
-                                        .child(content),
-                                )
-                                .into_element()
-                        }),
-                ),
-        )
+        .child(pane)
         .when(status.update_prompt, |v| v.child(pages::update_dialog()))
 }
 fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
     let small = collapsed.get();
-    let header = view()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .h(px(48.))
-        .when(!small, |v| {
-            v.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                    .w(px(30.))
-                    .h(px(30.)),
-            )
-            .child(
-                text("Clash Lite")
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::BOLD)
-                    .flex_1(),
-            )
-        })
-        .child(sidebar_toggle(collapsed));
     let nav = move |id, label: &'static str| {
         nav_button(id, label, page.get() == id, small, move || {
             navigate(page, id)
@@ -403,16 +424,97 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
         }
         items = items.child(nav(id, label));
     }
-    view()
-        .w(px(if small { 72. } else { 200. }))
-        .px_3()
-        .py_4()
-        .gap_4()
-        .bg(rgb(rail()))
-        .child(header)
-        .child(scroll().flex_1().child(items))
-        .child(divider())
-        .child(nav(Page::Settings, "设置"))
+    #[cfg(target_os = "macos")]
+    {
+        let brand_row = if small {
+            view()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .h(px(40.))
+                .child(sidebar_toggle(collapsed))
+        } else {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(40.))
+                .px_1()
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                        .w(px(30.))
+                        .h(px(30.)),
+                )
+                .child(
+                    text("Clash Lite")
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::BOLD)
+                        .flex_1(),
+                )
+        };
+        let top_bar = title_bar()
+            .test_id("sidebar-title-bar")
+            .h(px(MAC_TITLE_BAR_HEIGHT))
+            .when(!small, |bar| {
+                bar.child(
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .pr_3()
+                        .child(sidebar_toggle(collapsed)),
+                )
+            });
+        view()
+            .w(px(if small { SIDEBAR_COLLAPSED_WIDTH } else { 200. }))
+            .bg(rgb(rail()))
+            .child(top_bar)
+            .child(
+                view()
+                    .flex_1()
+                    .px_3()
+                    .pb_4()
+                    .gap_4()
+                    .child(brand_row)
+                    .child(scroll().flex_1().child(items))
+                    .child(divider())
+                    .child(nav(Page::Settings, "设置")),
+            )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let header = view()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .h(px(48.))
+            .when(!small, |v| {
+                v.child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                        .w(px(30.))
+                        .h(px(30.)),
+                )
+                .child(
+                    text("Clash Lite")
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::BOLD)
+                        .flex_1(),
+                )
+            })
+            .child(sidebar_toggle(collapsed));
+        view()
+            .w(px(if small { SIDEBAR_COLLAPSED_WIDTH } else { 200. }))
+            .px_3()
+            .py_4()
+            .gap_4()
+            .bg(rgb(rail()))
+            .child(header)
+            .child(scroll().flex_1().child(items))
+            .child(divider())
+            .child(nav(Page::Settings, "设置"))
+    }
 }
 fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
     match page.get() {
@@ -943,6 +1045,22 @@ mod dashboard_test {
             .child(action("完成", true, move || busy.set(false)))
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_embedded_title_bar_attributes() {
+        let attrs = main_window_attributes();
+        assert_eq!(attrs.close_on_press, Some(false));
+        let bar = attrs.title_bar.expect("macOS title bar options");
+        assert_eq!(bar.style, TitleBarStyle::Hidden);
+        assert_eq!(bar.height, Some(px(MAC_TITLE_BAR_HEIGHT)));
+        assert_eq!(
+            bar.controls_offset,
+            Some(nsh_core::Point::new(
+                px(MAC_TRAFFIC_LIGHTS_X),
+                px(MAC_TRAFFIC_LIGHTS_Y),
+            ))
+        );
+    }
     #[test]
     fn loading_button_blocks_reentry_and_recovers() {
         let config = nsh_engine::EngineConfig {
@@ -989,6 +1107,17 @@ mod dashboard_test {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
             .unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            app.wait_for("id:sidebar-title-bar").unwrap();
+            app.wait_for("id:content-title-bar").unwrap();
+            app.wait_for("Clash Lite").unwrap();
+            app.press("收起导航").unwrap();
+            app.wait_for("展开导航").unwrap();
+            assert!(!app.shows("Clash Lite"));
+            app.press("展开导航").unwrap();
+            app.wait_for("Clash Lite").unwrap();
+        }
         app.wait_for("编辑文件").unwrap();
         let saved = session::status();
         session::note_status(crate::service::Status {
