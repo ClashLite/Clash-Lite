@@ -1289,7 +1289,7 @@ pub(crate) fn serve(
                     }
                     if restart {
                         core_epoch = core_epoch.wrapping_add(1);
-                        view.phase = "starting".into();
+                        view.phase = Phase::Starting;
                         publish(&view, pending.is_some(), &updater);
                         job = None;
                         delay = None;

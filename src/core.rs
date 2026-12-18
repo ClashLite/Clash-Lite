@@ -545,7 +545,7 @@ impl Core {
         drop(guard);
         #[cfg(target_os = "macos")]
         let mut process = if let Some(grant) = &files.tun_grant {
-            fs::copy(config.path(), home.path().join("config.yaml")).map_err(|_| IO)?;
+            fs::copy(config.path(), home.path().join("config.yaml")).map_err(|_| io())?;
             crate::platform::macos_tun::launch(&grant.exe, home.path(), addr, &key)?
         } else {
             Process::spawn(&mut cmd)?
