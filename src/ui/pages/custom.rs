@@ -132,7 +132,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                 .child(
                     text(format!("{},{}  →  {}", rule.kind, rule.value, rule.target))
                         .flex_1()
-                        .number_of_lines(1),
+                        .number_of_lines(2),
                 )
                 .child(compact(t().common.remove, ready, move || {
                     if let Some(mut l) = Lists::active() {

@@ -408,11 +408,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let mut diagnostics = view()
         .gap_3()
         .child(section_header(p.privacy_title, Some(p.scope.into()), None))
-        .child(action(p.webrtc, true, move || {
+        .child(view().flex_row().child(action(p.webrtc, true, move || {
             if !open_diagnostics() {
                 i.notify(t().probes.webrtc_failed);
             }
-        }));
+        })));
     for (index, (name, host)) in [
         ("Netflix", "www.netflix.com"),
         ("Disney+", "www.disneyplus.com"),

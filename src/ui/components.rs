@@ -14,8 +14,8 @@ pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 
 // Type scale. Pages pick a step instead of a raw size so titles and captions line up.
-pub(super) const TEXT_TAG: f32 = 11.;
-pub(super) const TEXT_CAPTION: f32 = 12.;
+pub(super) const TEXT_TAG: f32 = 12.;
+pub(super) const TEXT_CAPTION: f32 = 13.;
 pub(super) const TEXT_SMALL: f32 = 13.;
 pub(super) const TEXT_BODY: f32 = 14.;
 pub(super) const TEXT_ITEM: f32 = 15.;
@@ -49,7 +49,7 @@ pub(super) fn ink() -> u32 {
     tone(0xf3f5f9, 0x1a1d26)
 }
 pub(super) fn muted() -> u32 {
-    tone(0x969cad, 0x62697a)
+    tone(0xaab0c0, 0x535a6a)
 }
 pub(super) fn accent() -> u32 {
     tone(0x7aa6ff, 0x2f63d0)
@@ -286,26 +286,30 @@ pub(super) fn section_header(
     meta: Option<String>,
     trailing: Option<AnyElement>,
 ) -> impl IntoElement {
+    // A short note reads as a label beside the heading; a sentence gets its own wrapping line.
+    let (inline, below) = match meta {
+        Some(m) if m.chars().count() > 32 => (None, Some(m)),
+        m => (m, None),
+    };
+    let caption = |m: String| text(m).text_size(px(TEXT_CAPTION)).text_color(rgb(muted()));
     view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .flex_wrap()
+        .gap_1()
         .child(
-            text(heading.into())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(TEXT_TITLE)),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .flex_wrap()
+                .child(
+                    text(heading.into())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(TEXT_TITLE)),
+                )
+                .when_some(inline, |v, m| v.child(caption(m).number_of_lines(1)))
+                .child(view().flex_1())
+                .when_some(trailing, |v, right| v.child(right)),
         )
-        .when_some(meta, |v, m| {
-            v.child(
-                text(m)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted()))
-                    .number_of_lines(1),
-            )
-        })
-        .child(view().flex_1())
-        .when_some(trailing, |v, right| v.child(right))
+        .when_some(below, |v, m| v.child(caption(m)))
 }
 
 /// A caption and its control wrap as one unit, so narrow toolbars never strand a label.

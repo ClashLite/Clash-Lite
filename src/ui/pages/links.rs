@@ -146,13 +146,14 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .cursor_pointer()
                     .w(px(metric_width))
                     .items_end()
-                    .h(px(20.))
+                    .min_h(px(20.))
                     .on_press(move || {
                         i.sort.set(next_sort((order, desc), k));
                         table_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
                     })
                     .child(
                         text(format!("{name}{arrow}"))
+                            .number_of_lines(1)
                             .text_size(px(TEXT_CAPTION))
                             .text_color(rgb(if k == order { accent() } else { muted() })),
                     )

@@ -229,7 +229,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                     .child(view().flex_1())
                     .child(
                         view()
-                            .w(px(120.))
+                            .w(px(150.))
                             .flex_row()
                             .child(field(port, st.network.follow_profile)),
                     ),
@@ -341,7 +341,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                                 session::send(Message::Set(Change::Open(*id)));
                             }
                         })
-                        .w(px(126.)),
+                        .w(px(SETTING_CHOICE_WIDTH)),
                     ),
             )
             .child(language_row(s.prefs.language))
@@ -497,6 +497,8 @@ fn section_tab(
                 .text_color(rgb(if selected { accent() } else { ink() })),
         )
 }
+/// Wide enough for the longest page and language names in every locale.
+const SETTING_CHOICE_WIDTH: f32 = 168.;
 const SOURCE_URL: &str = "https://github.com/ClashLite/Clash-Lite";
 const RELEASES_URL: &str = "https://github.com/ClashLite/Clash-Lite/releases";
 const WEBSITE_URL: &str = "https://clashlite.github.io/ClashLite-web/";
@@ -605,7 +607,7 @@ fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
                         session::send(Message::Set(Change::Language(*lang)))
                     }
                 })
-                .w(px(126.)),
+                .w(px(SETTING_CHOICE_WIDTH)),
         )
 }
 /// Flags are emoji text, kept out of the translations so every locale shows the same set.

@@ -41,7 +41,7 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
         .child(
             text(format!("{}  {}", app.label, exe))
                 .flex_1()
-                .number_of_lines(1),
+                .number_of_lines(2),
         )
         .child(status_badge(
             if app.running {
@@ -273,7 +273,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .collect::<Vec<_>>(),
                 )
                 .value(Some(SharedString::from(labels[tab])))
-                .w(px(118.))
+                .w(px(150.))
                 .on_change(move |v: &Option<SharedString>| {
                     if let Some(k) = labels.iter().position(|l| Some(*l) == v.as_deref()) {
                         f.tab.set(k);
