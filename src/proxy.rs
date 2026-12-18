@@ -1080,6 +1080,10 @@ mod tests {
         assert_eq!(state["tun"]["enable"], false);
         assert_eq!(state["tun"]["auto-detect-interface"], true);
         // The real core is never asked to enable the driver in tests.
+        // Embedded macOS cores reject REST TUN patches and switch via RPC.
+        #[cfg(target_os = "macos")]
+        c.set_tun(false).unwrap();
+        #[cfg(not(target_os = "macos"))]
         c.controller.set_tun(false).unwrap();
         let data = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
         assert_eq!(
@@ -1139,6 +1143,10 @@ mod tests {
         assert_eq!(state["tun"]["enable"], false);
         assert_eq!(state["tun"]["auto-detect-interface"], true);
         // The real core is never asked to enable the driver in tests.
+        // Embedded macOS cores reject REST TUN patches and switch via RPC.
+        #[cfg(target_os = "macos")]
+        c.set_tun(false).unwrap();
+        #[cfg(not(target_os = "macos"))]
         c.controller.set_tun(false).unwrap();
         let data = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
         assert!(data.nodes["DIRECT"].delay.unwrap() > 0);

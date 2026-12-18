@@ -456,9 +456,23 @@ pub(crate) fn serve(
                     || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
             });
             if refresh.is_some_and(|interval| proxy_checked.elapsed() >= interval) {
+                #[cfg(target_os = "macos")]
+                let relinquished = session.mode.system()
+                    && core
+                        .as_ref()
+                        .and_then(|c| c.http_port)
+                        .is_some_and(|port| session.check_macos_proxy(port) == Ok(true));
+                #[cfg(not(target_os = "macos"))]
+                let relinquished = false;
                 let next = session.system_proxy(core.as_ref());
                 proxy_checked = std::time::Instant::now();
-                if view.system_proxy != next {
+                if relinquished {
+                    view.network = session.mode;
+                    view.recovery = session.pending();
+                    view.system_proxy = next;
+                    view.network_error = Some(t().service.macos_proxy_changed.into());
+                    publish(&view, pending.is_some(), &updater);
+                } else if view.system_proxy != next {
                     view.system_proxy = next;
                     publish(&view, pending.is_some(), &updater);
                 }
@@ -622,7 +636,10 @@ pub(crate) fn serve(
                     Ok(m) => m,
                     Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {
-                        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+                        #[cfg(all(
+                            any(windows, target_os = "linux", target_os = "macos"),
+                            not(test)
+                        ))]
                         if !files.prefs.fail_closed && session.guard_failed() {
                             let next = session.mode.with_system(false);
                             let error = session
@@ -1289,7 +1306,7 @@ pub(crate) fn serve(
                     }
                     if restart {
                         core_epoch = core_epoch.wrapping_add(1);
-                        view.phase = "starting".into();
+                        view.phase = Phase::Starting;
                         publish(&view, pending.is_some(), &updater);
                         job = None;
                         delay = None;

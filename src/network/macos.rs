@@ -333,7 +333,7 @@ digest=$(/usr/bin/shasum -a 256 "$dir/proxy")
             };
             match status.code() {
                 Some(0) => Ok(()),
-                Some(2) => Err(super::super::CHANGED),
+                Some(2) => Err(super::super::externally_changed()),
                 Some(3) => Err(crate::i18n::t().proxy_settings.macos_helper_denied),
                 Some(4) => Err(crate::i18n::t().proxy_settings.macos_policy),
                 _ => Err(crate::i18n::t().proxy_settings.macos_helper_apply),
@@ -434,14 +434,14 @@ digest=$(/usr/bin/shasum -a 256 "$dir/proxy")
             return Ok(());
         }
         let data =
-            serde_json::to_vec(&(&old.services, &new.services)).map_err(|_| super::super::IO)?;
+            serde_json::to_vec(&(&old.services, &new.services)).map_err(|_| super::super::io())?;
         if let Some(grant) = ProxyGrant::installed() {
             return grant.apply(&data);
         }
         // SAFETY: the synchronous call only reads the given slice during the call.
         match unsafe { lite_proxy_apply(data.as_ptr(), data.len()) } {
             0 => Ok(()),
-            2 => Err(super::super::CHANGED),
+            2 => Err(super::super::externally_changed()),
             3 => Err(proxy_auth()),
             4 => Err(crate::i18n::t().proxy_settings.macos_policy),
             _ => Err(crate::i18n::t().proxy_settings.macos_apply),

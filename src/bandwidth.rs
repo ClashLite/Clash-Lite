@@ -133,6 +133,67 @@ fn uplink() -> Result<String> {
     }
     Ok(name.trim().into())
 }
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_uplink(output: &str) -> Option<String> {
+    const VIRTUAL: &[&str] = &[
+        "utun", "lo", "gif", "stf", "anpi", "awdl", "llw", "bridge", "ap", "feth", "vmenet", "ppp",
+        "ipsec",
+    ];
+    let mut ipv4 = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Internet:" {
+            ipv4 = true;
+            continue;
+        }
+        if trimmed == "Internet6:" {
+            break;
+        }
+        if !ipv4 {
+            continue;
+        }
+        let mut cols = trimmed.split_whitespace();
+        let (Some(dest), Some(gateway), Some(flags), Some(netif)) =
+            (cols.next(), cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        if dest != "default"
+            || gateway == "0.0.0.0"
+            || gateway.starts_with("link#")
+            || !flags.contains('U')
+            || !flags.contains('G')
+            || flags.contains('R')
+            || flags.contains('B')
+            || netif == "ClashLite"
+            || VIRTUAL.iter().any(|prefix| netif.starts_with(prefix))
+            || !netif
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            continue;
+        }
+        return Some(netif.to_owned());
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn uplink() -> Result<String> {
+    let err = crate::i18n::t().bandwidth.tun_interface;
+    // While TUN is active, `scutil` PrimaryInterface and `route get default`
+    // can point at `utun*`; scan the IPv4 routing table to find the physical gateway.
+    let out = std::process::Command::new("/usr/sbin/netstat")
+        .args(["-rn", "-f", "inet"])
+        .output()
+        .map_err(|_| err)?;
+    if !out.status.success() {
+        return Err(err);
+    }
+    let table = String::from_utf8(out.stdout).map_err(|_| err)?;
+    parse_macos_uplink(&table).ok_or(err)
+}
 fn probe(
     files: Files,
     group: &Group,
@@ -146,7 +207,7 @@ fn probe(
     let members: std::collections::HashSet<_> = group.members.iter().map(String::as_str).collect();
     let mut nodes = Vec::new();
     let mut names = Vec::new();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let interface = _tun.then(uplink).transpose()?;
     for node in profile["proxies"]
         .as_array()
@@ -163,11 +224,11 @@ fn probe(
         {
             continue;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let copy = node.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let mut copy = node.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(n) = &interface
             && copy.get("interface-name").is_none()
         {
@@ -548,5 +609,27 @@ mod tests {
             .unwrap();
         let c = Core::start(&files, dir.path()).unwrap();
         assert!(download(c.http_port.unwrap(), &AtomicBool::default()).is_none());
+    }
+
+    #[test]
+    fn parses_macos_uplink_skipping_tun_and_virtual_interfaces() {
+        let table = "\
+Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            link#23            UCSg                utun7
+default            10.0.0.1           UGSc                bridge0
+default            172.20.10.1        UGScIg              en0
+127                127.0.0.1          UCS                 lo0
+
+Internet6:
+default            fe80::1            UGc                 en1
+";
+        assert_eq!(parse_macos_uplink(table).as_deref(), Some("en0"));
+        assert_eq!(
+            parse_macos_uplink("Internet:\ndefault link#23 UCSg utun7\n"),
+            None
+        );
     }
 }

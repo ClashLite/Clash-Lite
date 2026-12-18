@@ -36,7 +36,7 @@ fn main() {
     } else {
         "app.clashlite.desktop/core"
     });
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-guard")) {
         network::guard_main(&dir);
         return;

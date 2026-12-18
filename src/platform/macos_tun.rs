@@ -247,9 +247,11 @@ fn open_session(
         json!({"protocol":{"min":1,"max":1},"client":{"name":"Clash Lite","version":env!("CARGO_PKG_VERSION")}}),
         Duration::from_secs(5),
     )?;
-    if require_root && hello["platform"]["privileged"] != true {
+    let privileged = hello["platform"]["privileged"] == true;
+    if require_root && !privileged {
         return Err(auth());
     }
+    process.privileged = privileged;
     session.rpc(
         "core.init",
         json!({"home":home.to_str().ok_or(ipc())?}),
@@ -348,6 +350,18 @@ impl Process {
 pub(crate) fn launch(exe: &Path, home: &Path, api: SocketAddr, secret: &str) -> Result<Process> {
     crate::service::verify_core(exe)?;
     open_session(exe, home, api, secret, true)
+}
+
+// Use an unprivileged embedded session for ordinary macOS cores as well so the
+// kernel automatically closes the IPC socket on SIGKILL/crash and Concord exits
+// instead of lingering as an orphan (macOS lacks PR_SET_PDEATHSIG/Job Objects).
+pub(crate) fn launch_local(
+    exe: &Path,
+    home: &Path,
+    api: SocketAddr,
+    secret: &str,
+) -> Result<Process> {
+    open_session(exe, home, api, secret, false)
 }
 
 // Use a separate, fixed destination. Never set setuid on a file in the
@@ -612,6 +626,7 @@ mod tests {
             Some(auth())
         );
         let mut process = open_session(&exe, home.path(), address, &secret, false).unwrap();
+        assert!(!process.privileged());
         process.set_tun(false).unwrap();
         let controller = crate::proxy::Controller { address, secret };
         let started = Instant::now();

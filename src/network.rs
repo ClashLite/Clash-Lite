@@ -218,7 +218,7 @@ pub struct Session<'a> {
     dir: &'a Path,
     released: Option<Settings>,
     blocked: Option<socket2::Socket>,
-    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+    #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
     guard: Option<Guard>,
 }
 impl<'a> Session<'a> {
@@ -228,7 +228,7 @@ impl<'a> Session<'a> {
             dir,
             released: None,
             blocked: None,
-            #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+            #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
             guard: None,
         }
     }
@@ -268,6 +268,43 @@ impl<'a> Session<'a> {
     #[cfg(windows)]
     pub fn check_windows_proxy(&mut self, port: u16) -> Result<bool> {
         self.reconcile_windows(&None, port)
+    }
+
+    // SCPreferences can change independently while Clash Lite is running.
+    // Relinquish stale ownership only when no backed-up active service still
+    // points at our port and two consecutive reads agree (avoiding wake races).
+    #[cfg(target_os = "macos")]
+    fn reconcile_macos(&mut self, b: &impl Backend, port: u16) -> Result<bool> {
+        if !self.mode.system() {
+            return Ok(false);
+        }
+        let current = b.read()?;
+        if current
+            .services
+            .as_ref()
+            .is_some_and(std::collections::BTreeMap::is_empty)
+        {
+            return Ok(false);
+        }
+        let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
+            .map_err(|_| io())?;
+        if backup.port != port || current.owns_any(&backup) {
+            return Ok(false);
+        }
+        if b.read()? != current {
+            return Ok(false);
+        }
+        std::fs::remove_file(self.path()).map_err(|_| io())?;
+        self.mode = self.mode.with_system(false);
+        self.released = None;
+        #[cfg(not(test))]
+        drop(self.guard.take());
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn check_macos_proxy(&mut self, port: u16) -> Result<bool> {
+        self.reconcile_macos(&None, port)
     }
 
     /// Read the proxy currently in effect without changing our takeover mode.
@@ -384,7 +421,7 @@ impl<'a> Session<'a> {
         self.released = Some(backup.before);
         self.mode = self.mode.with_system(false);
         std::fs::remove_file(path).map_err(|_| io())?;
-        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+        #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
         drop(self.guard.take());
         if changed {
             return Err(externally_changed());
@@ -438,19 +475,33 @@ impl<'a> Session<'a> {
         file.persist_noclobber(self.path()).map_err(|_| io())?;
         #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         let guard = match Guard::start(self.dir) {
-            Ok(g) => g,
+            Ok(g) => Some(g),
             Err(_) => {
                 let _ = std::fs::remove_file(self.path());
                 return Err(crate::i18n::t().network.guard_failed);
             }
         };
+        // On macOS, only spawn the crash-recovery guard when the non-interactive
+        // privileged proxy helper is installed so a crash never triggers a prompt.
+        #[cfg(all(target_os = "macos", not(test)))]
+        let guard = if macos::helper_installed() {
+            match Guard::start(self.dir) {
+                Ok(g) => Some(g),
+                Err(_) => {
+                    let _ = std::fs::remove_file(self.path());
+                    return Err(crate::i18n::t().network.guard_failed);
+                }
+            }
+        } else {
+            None
+        };
         if b.read()? != backup.before {
             let _ = std::fs::remove_file(self.path());
             return Err(externally_changed());
         }
-        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+        #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
         {
-            self.guard = Some(guard);
+            self.guard = guard;
         }
         self.mode = self.mode.with_system(true);
         if let Err(error) = b.replace(&backup.before, &ours) {
@@ -459,7 +510,7 @@ impl<'a> Session<'a> {
             if b.read().as_ref() == Ok(&backup.before) {
                 self.mode = self.mode.with_system(false);
                 let _ = std::fs::remove_file(self.path());
-                #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+                #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
                 drop(self.guard.take());
                 return Err(error);
             }
@@ -629,13 +680,24 @@ impl<'a> Session<'a> {
             result => Ok(result.err()),
         }
     }
-    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+    #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
     pub fn guard_failed(&mut self) -> bool {
-        self.mode.system()
-            && self
-                .guard
+        if !self.mode.system() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // A guard is optional on macOS when the proxy helper is not installed.
+            self.guard
+                .as_mut()
+                .is_some_and(|g| !matches!(g.0.try_wait(), Ok(None)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.guard
                 .as_mut()
                 .is_none_or(|g| !matches!(g.0.try_wait(), Ok(None)))
+        }
     }
     /// A dead core has no TUN interface. Keep an owned system proxy configured
     /// until explicit release when the user opted out of automatic fallback.
@@ -650,7 +712,7 @@ impl<'a> Session<'a> {
     }
     pub fn stopped(&mut self) {
         self.blocked = None;
-        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+        #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
         drop(self.guard.take());
         self.mode = Mode::Local;
     }
@@ -658,10 +720,10 @@ impl<'a> Session<'a> {
 
 // The private pipe closes even on TerminateProcess. The helper has no window,
 // network listener or polling timer, and only exists during system proxy use.
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
 struct Guard(std::process::Child);
 
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
 impl Guard {
     fn start(dir: &Path) -> std::io::Result<Self> {
         use std::{
@@ -675,7 +737,7 @@ impl Guard {
         }
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut guard = Self(
             cmd.stdin(Stdio::piped())
@@ -698,14 +760,14 @@ impl Guard {
         Ok(guard)
     }
 }
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
 impl Drop for Guard {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn guard_main(dir: &Path) {
     use std::io::{Read, Write};
     let mut s = Session::new(dir);
@@ -742,6 +804,10 @@ pub fn guard_main(dir: &Path) {
                     std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, backup.port))
                 {
                     if std::fs::read(s.path()).as_ref().ok() == Some(&data) {
+                        #[cfg(target_os = "macos")]
+                        if !macos::helper_installed() {
+                            return;
+                        }
                         let _ = s.restore_snapshot(&None, backup);
                     }
                     return;
@@ -1353,5 +1419,66 @@ mod tests {
         assert!(s.switch(&b, Mode::Tun, None).is_err());
         assert_eq!(s.mode, Mode::Local);
         assert_eq!(*b.1.borrow(), [true, false]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reconcile_relinquishes_only_when_all_services_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::new(dir.path());
+        let before = Settings {
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+            services: Some(std::collections::BTreeMap::from([
+                ("wifi".into(), serde_json::json!({"active": true})),
+                ("wired".into(), serde_json::json!({"active": true})),
+            ])),
+        };
+        let b = Fake(RefCell::new(before.clone()), Default::default(), false);
+        s.switch(&b, Mode::System, Some(7891)).unwrap();
+        assert_eq!(s.reconcile_macos(&b, 7891), Ok(false));
+        assert!(s.mode.system());
+
+        // Transient empty snapshot (e.g. sleep/wake) must not drop ownership.
+        let taken = b.read().unwrap();
+        b.write(&Settings {
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+            services: Some(Default::default()),
+        })
+        .unwrap();
+        assert_eq!(s.reconcile_macos(&b, 7891), Ok(false));
+        assert!(s.mode.system());
+
+        // Partial change: one service still points at us -> keep ownership.
+        let mut partial = taken;
+        partial.services.as_mut().unwrap().insert(
+            "wifi".into(),
+            serde_json::json!({"active": true, "HTTPEnable": 0, "HTTPSEnable": 0}),
+        );
+        b.write(&partial).unwrap();
+        assert_eq!(s.reconcile_macos(&b, 7891), Ok(false));
+        assert!(s.mode.system());
+
+        // Both services moved away -> relinquish without overwriting external state.
+        let external = Settings {
+            flags: 3,
+            server: vec![],
+            bypass: vec![],
+            services: Some(std::collections::BTreeMap::from([
+                (
+                    "wifi".into(),
+                    serde_json::json!({"active": true, "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 9999}),
+                ),
+                ("wired".into(), serde_json::json!({"active": true})),
+            ])),
+        };
+        b.write(&external).unwrap();
+        assert_eq!(s.reconcile_macos(&b, 7891), Ok(true));
+        assert!(!s.mode.system());
+        assert!(!s.pending());
+        assert_eq!(b.read().unwrap(), external);
     }
 }
