@@ -81,7 +81,11 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .into_iter()
         .enumerate()
         .map(|(k, label)| {
-            segment_button(label, k == shown, true, move || i.rules_view.set(k)).into_element()
+            segment_button(label, k == shown, true, move || {
+                animate_next(false);
+                i.rules_view.set(k)
+            })
+            .into_element()
         })
         .collect(),
     ));

@@ -49,7 +49,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         .flex_row()
                         .gap_2()
                         .items_center()
-                        .child(status_dot(hero_color, 8.))
+                        .child(status_dot(hero_color, 8.).when(busy_dot(&s), |d| d.animate_pulse()))
                         .child(subtle(t().home.service))
                         .when(running && s.started_at != 0, |v| {
                             let t = crate::subscriptions::now().saturating_sub(s.started_at);

@@ -12,6 +12,11 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const ICON_BADGE_SIZE: f32 = 38.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
+/// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
+pub(super) const MOTION_FAST: f32 = 140.;
+/// Content that appears after a page, tab or section change.
+pub(super) const MOTION_ENTER: f32 = 180.;
+const PRESSED_SCALE: f32 = 0.98;
 
 // Type scale. Pages pick a step instead of a raw size so titles and captions line up.
 pub(super) const TEXT_TAG: f32 = 12.;
@@ -104,8 +109,25 @@ pub(super) fn warn_edge() -> u32 {
 pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     let hover = hover_fill();
     b.cursor_pointer()
+        .transition()
+        .duration(MOTION_FAST)
         .hover(move |s| s.bg(rgb(hover)))
-        .active(|s| s.opacity(PRESSED_OPACITY))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+/// The next commit fades in what it inserts and, with `moves`, eases frames to their new
+/// places. Skipped when the system asks for less motion; style transitions check that themselves.
+pub(super) fn animate_next(moves: bool) {
+    if reduce_motion() {
+        return;
+    }
+    use nsh_core::element::{LayoutAnimation, LayoutCurve, LayoutTransition};
+    let ease = LayoutTransition::new(LayoutCurve::EaseOut, MOTION_ENTER);
+    animate_layout(LayoutAnimation {
+        create: Some(ease),
+        update: moves.then_some(ease),
+        delete: None,
+    });
 }
 
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
@@ -195,7 +217,15 @@ pub(super) fn divider() -> impl IntoElement {
     view().h(px(1.)).w_full().bg(rgb(edge()))
 }
 
-pub(super) fn status_dot(color: u32, size: f32) -> impl IntoElement {
+/// The service is changing state, so its status dot breathes until it settles.
+pub(super) fn busy_dot(s: &crate::service::Status) -> bool {
+    s.phase == crate::ui::Phase::Starting
+        || s.library.busy
+        || s.proxy_authorizing
+        || s.tun_authorizing
+}
+
+pub(super) fn status_dot(color: u32, size: f32) -> View {
     view()
         .w(px(size))
         .h(px(size))
@@ -244,13 +274,18 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
         } else {
             tone(0x424758, 0xc9d0de)
         }))
-        .when(active, |v| v.justify_end())
+        .transition_colors()
+        .duration(MOTION_FAST)
         .child(
             view()
                 .h(px(16.))
                 .w(px(16.))
                 .rounded(px(PILL_RADIUS))
-                .bg(rgb(0xffffff)),
+                .bg(rgb(0xffffff))
+                .transition_transform()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .translate_x(px(if active { 16. } else { 0. })),
         )
 }
 
@@ -442,6 +477,8 @@ pub(super) fn action(
         .bg(rgb(control()))
         .text_color(rgb(ink()))
         .text_size(px(TEXT_SMALL))
+        .transition()
+        .duration(MOTION_FAST)
         .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
     if !enabled {
         return b.opacity(DISABLED_OPACITY);
@@ -469,7 +506,7 @@ pub(super) fn primary_action(
         .border_color(rgb(fill))
         .text_color(rgb(0xffffff))
         .hover(move |s| s.bg(rgb(hover)).border_color(rgb(hover)))
-        .active(|s| s.opacity(PRESSED_OPACITY))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
 pub(super) fn danger_action(
@@ -490,7 +527,7 @@ fn danger_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
         .border_color(rgb(danger_fill()))
         .text_color(rgb(0xffffff))
         .hover(|s| s.bg(rgb(danger_hover())).border_color(rgb(danger_hover())))
-        .active(|s| s.opacity(PRESSED_OPACITY))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
 pub(super) fn compact(
@@ -533,6 +570,8 @@ pub(super) fn segment_button(
         .justify_center()
         .rounded(px(CONTROL_RADIUS - 2.))
         .text_size(px(TEXT_SMALL))
+        .transition()
+        .duration(MOTION_FAST)
         .child(text(label.to_owned()).font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
@@ -566,7 +605,10 @@ pub(super) fn sidebar_toggle(collapsed: Signal<bool>) -> impl IntoElement {
     };
     interactive(button())
         .accessibility_label(hint)
-        .on_press(move || collapsed.set(!collapsed.get_untracked()))
+        .on_press(move || {
+            animate_next(true);
+            collapsed.set(!collapsed.get_untracked())
+        })
         .rounded(px(CONTROL_RADIUS))
         .p_2()
         .bg(rgb(rail()))
@@ -599,6 +641,8 @@ pub(super) fn nav_button(
         .h(px(40.))
         .rounded(px(CONTROL_RADIUS))
         .bg(rgb(base))
+        .transition()
+        .duration(MOTION_FAST)
         .text_color(rgb(if selected { ink() } else { muted() }))
         .when(!selected, |b| {
             b.hover(move |s| s.bg(rgb(hover)).text_color(rgb(ink())))
@@ -686,6 +730,8 @@ fn row_button(enabled: bool) -> nsh_base::ButtonElement {
         .px(px(10.))
         .rounded(px(CONTROL_RADIUS))
         .disabled(!enabled)
+        .transition()
+        .duration(MOTION_FAST)
         .when(enabled, |b| {
             b.cursor_pointer()
                 .hover(move |s| s.bg(rgb(hover)))
@@ -854,7 +900,11 @@ pub(super) fn modal_shell(
     panel_content: impl IntoElement,
 ) -> impl IntoElement {
     nsh_core::element::modal()
-        .animation(nsh_core::ModalAnimation::None)
+        .animation(if reduce_motion() {
+            nsh_core::ModalAnimation::None
+        } else {
+            nsh_core::ModalAnimation::Fade
+        })
         .on_close(on_close)
         .close_on_escape(escape_close)
         .child(

@@ -369,6 +369,7 @@ fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
 impl Inputs {
     fn notify(self, msg: &str) {
         let id = self.toast.get_untracked().0.wrapping_add(1);
+        animate_next(false);
         self.toast.set((id, msg.into()));
         self.owner.run(|| {
             set_timeout(std::time::Duration::from_millis(2300), move || {
@@ -476,6 +477,9 @@ impl Inputs {
     }
 }
 fn navigate(page: Signal<Page>, id: Page) {
+    if page.get_untracked() != id {
+        animate_next(false);
+    }
     page.set(id);
 }
 fn refresh(id: Page) {

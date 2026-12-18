@@ -241,6 +241,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             .cursor_pointer()
                             .hover(|v| v.bg(rgb(hover_fill())))
                             .on_press(move || {
+                                animate_next(true);
                                 toggle(i.flips, &name);
                                 f.query.set(String::new());
                             })
@@ -314,7 +315,10 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             tile = tile.child(compact(
                                 if expanded { gt.collapse } else { gt.expand },
                                 true,
-                                move || toggle(i.more, &name),
+                                move || {
+                                    animate_next(true);
+                                    toggle(i.more, &name)
+                                },
                             ));
                         }
                     }

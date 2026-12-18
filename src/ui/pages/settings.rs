@@ -442,6 +442,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         let selected = !searching && k == tab;
         nav = nav.child(section_tab(label, selected, move || {
             i.settings_query.set(String::new());
+            animate_next(false);
             i.settings_tab.set(k);
         }));
         if !wide || searching || selected {

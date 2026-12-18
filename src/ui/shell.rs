@@ -215,7 +215,7 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
         .rounded(px(CONTROL_RADIUS))
         .when(small, |b| b.justify_center())
         .when(!small, |b| b.px_3().py_2().bg(rgba((color << 8) | 24)))
-        .child(status_dot(color, 8.))
+        .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
         .when(!small, |b| {
             b.child(
                 text(label)
