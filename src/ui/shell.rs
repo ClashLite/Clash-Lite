@@ -114,7 +114,13 @@ pub(super) fn shell(
         .bg(rgb(rail()))
         .text_color(rgb(ink()))
         .text_size(px(TEXT_BODY))
-        .child(sidebar(page, collapsed))
+        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            let narrow = frame.size.width.0 < NARROW_WINDOW;
+            if frame.size.width.0 > 0. && narrow != inputs.narrow.get_untracked() {
+                inputs.narrow.set(narrow);
+            }
+        })
+        .child(sidebar(page, collapsed, inputs.narrow.get()))
         .child(pane)
         .when(
             current == Page::Home && !status.update_prompt && !status.update_confirm,
@@ -205,15 +211,15 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_2()
-        .h(px(36.))
+        .min_h(px(36.))
         .rounded(px(CONTROL_RADIUS))
         .when(small, |b| b.justify_center())
-        .when(!small, |b| b.px_3().bg(rgba((color << 8) | 24)))
+        .when(!small, |b| b.px_3().py_2().bg(rgba((color << 8) | 24)))
         .child(status_dot(color, 8.))
         .when(!small, |b| {
             b.child(
                 text(label)
-                    .number_of_lines(1)
+                    .number_of_lines(2)
                     .flex_1()
                     .text_size(px(TEXT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
@@ -221,8 +227,8 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
             )
         })
 }
-fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
-    let small = collapsed.get();
+fn sidebar(page: Signal<Page>, collapsed: Signal<bool>, narrow: bool) -> impl IntoElement {
+    let small = collapsed.get() || narrow;
     let nav = move |id, label: &'static str| {
         nav_button(id, label, page.get() == id, small, move || {
             navigate(page, id)
@@ -312,17 +318,25 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
             .when(!small, |v| {
                 v.child(
                     svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                        .w(px(30.))
-                        .h(px(30.)),
+                        .w(px(28.))
+                        .h(px(28.)),
                 )
                 .child(
                     text("Clash Lite")
-                        .text_size(px(TEXT_HEADING))
+                        .number_of_lines(1)
+                        .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::BOLD)
                         .flex_1(),
                 )
             })
-            .child(sidebar_toggle(collapsed));
+            .when(!narrow, |v| v.child(sidebar_toggle(collapsed)))
+            .when(narrow, |v| {
+                v.child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                        .w(px(28.))
+                        .h(px(28.)),
+                )
+            });
         view()
             .w(px(if small {
                 SIDEBAR_COLLAPSED_WIDTH

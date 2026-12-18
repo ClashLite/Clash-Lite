@@ -88,52 +88,63 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 }))
             })
         }))
-        .child(task_action(
-            gt.test_delay,
-            running && !s.testing(),
-            s.delay_group.as_deref() == Some(GLOBAL),
-            false,
-            || session::send(Message::Proxy(Request::Delay(GLOBAL.into()))),
-        ))
-        .child(compact(t().common.refresh, !s.yaml.is_empty(), || {
-            refresh(Page::Proxy)
-        }));
+        .child(button_group(vec![
+            task_action(
+                gt.test_delay,
+                running && !s.testing(),
+                s.delay_group.as_deref() == Some(GLOBAL),
+                false,
+                || session::send(Message::Proxy(Request::Delay(GLOBAL.into()))),
+            )
+            .into_element(),
+            compact(t().common.refresh, !s.yaml.is_empty(), || {
+                refresh(Page::Proxy)
+            })
+            .into_element(),
+        ]));
     let order = i.node_sort.get();
     let prefs = s.prefs;
     let options = view()
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap_2()
-        .child(subtle(gt.sort))
-        .child(options_bar(
-            [gt.sort_original, gt.sort_delay, gt.sort_name]
-                .into_iter()
-                .enumerate()
-                .map(|(k, label)| (label.to_owned(), k)),
-            order,
-            true,
-            move |k| i.node_sort.set(k),
+        .gap_x(px(12.))
+        .gap_y(px(8.))
+        .child(labeled(
+            gt.sort,
+            options_bar(
+                [gt.sort_original, gt.sort_delay, gt.sort_name]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, label)| (label.to_owned(), k)),
+                order,
+                true,
+                move |k| i.node_sort.set(k),
+            ),
         ))
-        .child(subtle(gt.probe_target))
-        .child(options_bar(
-            crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
-            prefs.probe_target,
-            !s.testing(),
-            move |t| {
-                let ms = session::status().prefs.probe_timeout_ms;
-                session::send(Message::Set(Change::Probe(t, ms)))
-            },
+        .child(labeled(
+            gt.probe_target,
+            options_bar(
+                crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
+                prefs.probe_target,
+                !s.testing(),
+                move |t| {
+                    let ms = session::status().prefs.probe_timeout_ms;
+                    session::send(Message::Set(Change::Probe(t, ms)))
+                },
+            ),
         ))
-        .child(subtle(gt.timeout))
-        .child(options_bar(
-            crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
-            prefs.probe_timeout_ms,
-            !s.testing(),
-            move |ms| {
-                let target = session::status().prefs.probe_target;
-                session::send(Message::Set(Change::Probe(target, ms)))
-            },
+        .child(labeled(
+            gt.timeout,
+            options_bar(
+                crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
+                prefs.probe_timeout_ms,
+                !s.testing(),
+                move |ms| {
+                    let target = session::status().prefs.probe_target;
+                    session::send(Message::Set(Change::Probe(target, ms)))
+                },
+            ),
         ));
     let mut out = view().gap_4().child(toolbar(
         view().gap_3().child(tools).child(divider()).child(options),

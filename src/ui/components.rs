@@ -308,6 +308,29 @@ pub(super) fn section_header(
         .when_some(trailing, |v, right| v.child(right))
 }
 
+/// A caption and its control wrap as one unit, so narrow toolbars never strand a label.
+pub(super) fn labeled(label: &str, control: impl IntoElement) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            text(label.to_owned())
+                .text_size(px(TEXT_SMALL))
+                .text_color(rgb(muted())),
+        )
+        .child(control)
+}
+
+/// Buttons that belong together stay on one line when the toolbar wraps.
+pub(super) fn button_group(children: Vec<AnyElement>) -> impl IntoElement {
+    let mut row = view().flex_row().items_center().gap_2();
+    for child in children {
+        row = row.child(child);
+    }
+    row
+}
+
 pub(super) fn metric_tile(
     label: impl Into<String>,
     value: impl Into<String>,
