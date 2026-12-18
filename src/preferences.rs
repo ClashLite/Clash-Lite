@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 
+/// Stable ignores pre-releases. Beta takes a newer pre-release when one exists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
@@ -35,6 +44,7 @@ pub struct Preferences {
     pub tun_authorized: bool,
     pub startup_running: bool,
     pub auto_update_check: bool,
+    pub update_channel: UpdateChannel,
     pub core_log: crate::logs::Level,
     pub probe_target: crate::proxy::ProbeTarget,
     pub probe_timeout_ms: u16,
@@ -83,6 +93,7 @@ impl Default for Preferences {
             tun_authorized: false,
             startup_running: true,
             auto_update_check: true,
+            update_channel: UpdateChannel::Stable,
             core_log: crate::logs::Level::default(),
             probe_target: crate::proxy::ProbeTarget::default(),
             probe_timeout_ms: 3500,
@@ -105,6 +116,7 @@ pub enum Change {
     Vault(Option<[u8; 16]>),
     StartupProxy(bool),
     AutoUpdateCheck(bool),
+    UpdateChannel(UpdateChannel),
     CoreLog(crate::logs::Level),
     Probe(crate::proxy::ProbeTarget, u16),
     AllowLan(bool),
@@ -127,6 +139,7 @@ impl Preferences {
             }
             Change::StartupProxy(v) => self.startup_proxy = v,
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
+            Change::UpdateChannel(v) => self.update_channel = v,
             Change::CoreLog(v) => self.core_log = v,
             // macOS confirms proxy ownership through a loopback-only listener.
             Change::AllowLan(v) => self.allow_lan = v && cfg!(not(target_os = "macos")),

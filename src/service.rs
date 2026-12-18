@@ -520,6 +520,7 @@ pub(crate) fn serve(
                 publish(&view, pending.is_some(), &updater);
             }
             updater.port = core.as_ref().and_then(|c| c.http_port);
+            updater.beta = files.prefs.update_channel == crate::preferences::UpdateChannel::Beta;
             if notice_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
                 notice_at = None;
                 view.notice = None;
@@ -728,12 +729,12 @@ pub(crate) fn serve(
                 }
             };
             // Keep the listener alive if the OS still points at this instance.
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             let before_shutdown = session.mode;
             let mut release_warning = None;
             let shutting_down = match &msg {
                 Message::Quit | Message::Run(Action::Stop) => true,
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => true,
                 _ => false,
             };
@@ -903,7 +904,7 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Quit => break,
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => {
                     if updater.install() {
                         break;

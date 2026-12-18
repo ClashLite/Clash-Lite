@@ -23,7 +23,10 @@ const EXIT: u8 = 2;
 const INTERRUPTED: &str = "interrupted";
 const RANGE: &str = "range";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
-const DAY: Duration = Duration::from_secs(86400);
+const CHECK_EVERY: Duration = Duration::from_secs(3 * 3600);
+const RETRY_AFTER: Duration = Duration::from_secs(600);
+const BETA_API: &str = "https://api.github.com/repos/ClashLite/Clash-Lite/releases?per_page=8";
+const LATEST_PAGE: &str = "https://github.com/ClashLite/Clash-Lite/releases/latest";
 const IO: &str = "io";
 const NETWORK: &str = "network";
 const BAD_FILE: &str = "bad-file";
@@ -48,7 +51,7 @@ pub enum Action {
     Download,
     Cancel,
     Open,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Install,
     Dismiss,
     Details,
@@ -85,9 +88,46 @@ pub struct Package {
     pub installer: bool,
     tag: String,
     sha256: String,
+    format: Format,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    Zip,
+    Exe,
+    Dmg,
+    Deb,
+    Rpm,
+    AppImage,
+}
+impl Default for Format {
+    fn default() -> Self {
+        Self::Zip
+    }
+}
+impl Format {
+    fn of(name: &str) -> Self {
+        if name.ends_with(".exe") {
+            Self::Exe
+        } else if name.ends_with(".dmg") {
+            Self::Dmg
+        } else if name.ends_with(".deb") {
+            Self::Deb
+        } else if name.ends_with(".rpm") {
+            Self::Rpm
+        } else if name.ends_with(".AppImage") {
+            Self::AppImage
+        } else {
+            Self::Zip
+        }
+    }
+    fn launches(self) -> bool {
+        self != Self::Zip
+    }
+}
+
+#[derive(Clone, Deserialize)]
 struct Release {
     tag_name: String,
     body: Option<String>,
@@ -95,7 +135,7 @@ struct Release {
     prerelease: bool,
     assets: Vec<Asset>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Asset {
     name: String,
     size: u64,
@@ -111,6 +151,17 @@ fn filename(version: &str, installer: bool) -> Result<String> {
     if installer {
         if cfg!(target_os = "macos") {
             return Ok(format!("ClashLite-{version}-macos-{arch}.dmg"));
+        }
+        if cfg!(target_os = "linux") {
+            // Match the package the machine can install. AppImage is the fallback.
+            let ext = if std::path::Path::new("/usr/bin/dpkg").is_file() {
+                "deb"
+            } else if std::path::Path::new("/usr/bin/rpm").is_file() {
+                "rpm"
+            } else {
+                "AppImage"
+            };
+            return Ok(format!("ClashLite-{version}-linux-{arch}.{ext}"));
         }
         if !cfg!(windows) {
             return Err(t().updater.archive_only);
@@ -181,7 +232,7 @@ fn changelog(body: &str) -> String {
 
 fn select(body: &[u8], current: &str) -> Result<State> {
     let release: Release = serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
-    let tag = release.tag_name;
+    let tag = release.tag_name.clone();
     let parse = |s: &str| {
         Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|_| t().updater.invalid_version)
     };
@@ -192,16 +243,22 @@ fn select(body: &[u8], current: &str) -> Result<State> {
     if !version.cmp_precedence(&parse(current)?).is_gt() {
         return Ok(State::Current);
     }
-    let version = version.to_string();
-    let setup = filename(&version, true).ok();
-    let installer = release
-        .assets
-        .iter()
-        .any(|a| Some(&a.name) == setup.as_ref());
-    let name = filename(&version, installer)?;
+    package_from(release, version.to_string())
+}
+
+fn package_from(release: Release, version: String) -> Result<State> {
+    let native = filename(&version, true).ok();
+    let zip = filename(&version, false).ok();
+    let installer = native
+        .as_ref()
+        .is_some_and(|name| release.assets.iter().any(|a| &a.name == name));
+    let name = if installer { native } else { zip }.ok_or(t().updater.arch)?;
     let Some(asset) = release.assets.into_iter().find(|a| a.name == name) else {
         return Ok(State::Missing(version));
     };
+    let tag = release.tag_name;
+    let notes = changelog(release.body.as_deref().unwrap_or_default());
+    let format = Format::of(&asset.name);
     let sha256 = asset
         .digest
         .as_deref()
@@ -213,12 +270,47 @@ fn select(body: &[u8], current: &str) -> Result<State> {
     }
     Ok(State::Available(Package {
         version,
-        installer,
+        installer: format.launches(),
         tag,
-        notes: changelog(release.body.as_deref().unwrap_or_default()),
+        notes,
         size: asset.size,
         sha256: sha256.to_ascii_lowercase(),
+        format,
     }))
+}
+
+/// Beta uses the newest pre-release that is newer than the running build.
+/// Otherwise it uses the newest stable release, same as the stable channel.
+fn select_list(body: &[u8], current: &str, beta: bool) -> Result<State> {
+    let releases: Vec<Release> =
+        serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
+    let current = Version::parse(current).map_err(|_| t().updater.invalid_version)?;
+    let version_of = |r: &Release| Version::parse(r.tag_name.trim_start_matches('v')).ok();
+    let newer = |r: &Release| version_of(r).is_some_and(|v| v > current);
+    let chosen = if beta {
+        releases
+            .iter()
+            .find(|r| !r.draft && r.prerelease && newer(r))
+            .or_else(|| {
+                releases
+                    .iter()
+                    .find(|r| !r.draft && !r.prerelease && newer(r))
+            })
+    } else {
+        releases.iter().find(|r| {
+            !r.draft && !r.prerelease && newer(r) && version_of(r).is_some_and(|v| v.pre.is_empty())
+        })
+    };
+    match chosen {
+        Some(release) => {
+            let version = version_of(release)
+                .ok_or(t().updater.invalid_version)?
+                .to_string();
+            package_from(release.clone(), version)
+        }
+        None if releases.iter().any(|r| !r.draft) => Ok(State::Current),
+        None => Ok(State::Empty),
+    }
 }
 
 struct Meter {
@@ -242,6 +334,7 @@ impl Meter {
 
 struct Worker {
     port: Option<u16>,
+    beta: bool,
     repository: String,
     events: mpsc::Sender<State>,
     cancel: Arc<AtomicU8>,
@@ -396,6 +489,198 @@ impl Worker {
             .ok_or(NETWORK)
     }
 
+    fn curl(&self) -> Result<std::process::Command> {
+        let mut cmd = crate::subscriptions::curl()?;
+        cmd.arg("-q");
+        if let Some(port) = self.port {
+            cmd.args([
+                "--proxy",
+                &format!("http://127.0.0.1:{port}"),
+                "--noproxy",
+                "localhost",
+            ]);
+        }
+        cmd.args([
+            "--silent",
+            "--globoff",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "25",
+            "--user-agent",
+            concat!("Clash-Lite/", env!("CARGO_PKG_VERSION")),
+        ]);
+        Ok(cmd)
+    }
+
+    fn effective_url(&self, url: &str) -> Result<String> {
+        let output = self
+            .curl()?
+            .args([
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{url_effective}",
+                url,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| NETWORK)?;
+        let text = String::from_utf8(output.stdout).map_err(|_| NETWORK)?;
+        if output.status.success() && text.contains("/tag/") {
+            Ok(text)
+        } else {
+            Err(NETWORK)
+        }
+    }
+
+    fn content_length(&self, url: &str) -> Result<u64> {
+        let output = self
+            .curl()?
+            .args(["--head", url])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| NETWORK)?;
+        if !output.status.success() {
+            return Err(NETWORK);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.lines()
+            .rev()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())
+                    .flatten()
+            })
+            .filter(|n| (4..=MAX_PACKAGE).contains(n))
+            .ok_or(NETWORK)
+    }
+
+    /// GitHub's API sometimes omits digests or answers 403. SHA256SUMS.txt is the same list the release publishes.
+    fn checksums(
+        &self,
+        dir: &Path,
+        tag: &str,
+    ) -> Option<std::collections::BTreeMap<String, String>> {
+        let url = format!(
+            "{}/releases/download/{tag}/SHA256SUMS.txt",
+            self.repository.trim_end_matches('/')
+        );
+        let tmp = tempfile::NamedTempFile::new_in(dir).ok()?;
+        if self.fetch(&url, tmp.path(), None, 0, false).ok()? != 200 {
+            return None;
+        }
+        let text = fs::read_to_string(tmp.path()).ok()?;
+        let map = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let hash = parts.next()?.trim_start_matches('\\');
+                let name = parts.next()?.trim_start_matches('*');
+                let name = name.rsplit(['/', '\\']).next()?;
+                (hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+                    .then(|| (name.to_owned(), hash.to_ascii_lowercase()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (!map.is_empty()).then_some(map)
+    }
+
+    fn with_checksums(&self, dir: &Path, body: &[u8]) -> Vec<u8> {
+        let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return body.to_vec();
+        };
+        let tag = value
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                value
+                    .as_array()?
+                    .iter()
+                    .find_map(|r| r.get("tag_name")?.as_str())
+            })
+            .unwrap_or_default()
+            .to_owned();
+        let Some(sums) = self.checksums(dir, &tag) else {
+            return body.to_vec();
+        };
+        let fill = |assets: &mut Vec<serde_json::Value>| {
+            for asset in assets {
+                let missing = asset
+                    .get("digest")
+                    .and_then(|d| d.as_str())
+                    .is_none_or(|d| !d.starts_with("sha256:"));
+                if !missing {
+                    continue;
+                }
+                let Some(name) = asset.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                if let Some(hash) = sums.get(name) {
+                    asset["digest"] = serde_json::Value::String(format!("sha256:{hash}"));
+                }
+            }
+        };
+        if let Some(assets) = value.get_mut("assets").and_then(|a| a.as_array_mut()) {
+            fill(assets);
+        } else if let Some(list) = value.as_array_mut() {
+            for release in list {
+                if let Some(assets) = release.get_mut("assets").and_then(|a| a.as_array_mut()) {
+                    fill(assets);
+                }
+            }
+        }
+        serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec())
+    }
+
+    fn fallback(&self, dir: &Path) -> Result<Option<State>> {
+        let page = match self.effective_url(LATEST_PAGE) {
+            Ok(page) => page,
+            Err(_) => return Ok(None),
+        };
+        let Some(tag) = page
+            .split("/tag/")
+            .nth(1)
+            .map(|s| s.trim_end_matches('/').to_owned())
+        else {
+            return Ok(None);
+        };
+        let Some(sums) = self.checksums(dir, &tag) else {
+            return Ok(None);
+        };
+        let version = tag.trim_start_matches('v');
+        let name = filename(version, true)
+            .ok()
+            .filter(|name| sums.contains_key(name))
+            .or_else(|| filename(version, false).ok())
+            .filter(|name| sums.contains_key(name));
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        let url = format!(
+            "{}/releases/download/{tag}/{name}",
+            self.repository.trim_end_matches('/')
+        );
+        let Ok(size) = self.content_length(&url) else {
+            return Ok(None);
+        };
+        let json = serde_json::json!({
+            "tag_name": tag,
+            "draft": false,
+            "prerelease": false,
+            "assets": [{
+                "name": name,
+                "size": size,
+                "digest": format!("sha256:{}", sums[&name])
+            }]
+        });
+        let bytes = serde_json::to_vec(&json).map_err(|_| IO)?;
+        Ok(Some(select(&bytes, env!("CARGO_PKG_VERSION"))?))
+    }
+
     fn check(&self, dir: &Path, api: &str) -> Result<State> {
         let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
         let mut response = self.fetch(api, tmp.path(), None, 0, false);
@@ -408,12 +693,23 @@ impl Worker {
         }
         match response? {
             404 => Ok(State::Empty),
+            403 | 429 if api == API => self.fallback(dir)?.ok_or(t().updater.rate_limited),
             403 | 429 => Err(t().updater.rate_limited),
             200 => {
-                let state = select(
-                    &fs::read(tmp.path()).map_err(|_| IO)?,
-                    env!("CARGO_PKG_VERSION"),
-                )?;
+                let raw = fs::read(tmp.path()).map_err(|_| IO)?;
+                let interpret = |body: &[u8]| {
+                    if self.beta {
+                        select_list(body, env!("CARGO_PKG_VERSION"), true)
+                    } else {
+                        select(body, env!("CARGO_PKG_VERSION"))
+                    }
+                };
+                let state = match interpret(&raw) {
+                    Err(e) if e == t().updater.missing_sha => {
+                        interpret(&self.with_checksums(dir, &raw))?
+                    }
+                    other => other?,
+                };
                 if let State::Available(p) = &state {
                     if verified(&p.path(dir)?, p) {
                         return Ok(State::Ready(p.clone()));
@@ -521,6 +817,9 @@ impl Worker {
 }
 
 impl Package {
+    pub fn appimage(&self) -> bool {
+        self.format == Format::AppImage
+    }
     fn partial(&self, dir: &Path) -> PathBuf {
         dir.join(format!(
             "v{}-{}-{}.part",
@@ -533,7 +832,6 @@ impl Package {
 }
 
 // hdiutil UDZO images end with a 512-byte UDIF trailer.
-#[cfg(any(target_os = "macos", test))]
 fn dmg_format(path: &Path) -> bool {
     use std::io::{Seek, SeekFrom};
     let mut signature = [0; 4];
@@ -552,18 +850,14 @@ fn verified(path: &Path, p: &Package) -> bool {
         && fs::File::open(path)
             .and_then(|mut f| f.read_exact(&mut magic))
             .is_ok()
-        && (if p.installer {
-            #[cfg(target_os = "macos")]
-            {
-                dmg_format(path)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                magic.starts_with(b"MZ")
-            }
-        } else {
-            magic == *b"PK\x03\x04"
-        })
+        && match p.format {
+            Format::Zip => magic == *b"PK\x03\x04",
+            Format::Exe => magic.starts_with(b"MZ"),
+            Format::Dmg => dmg_format(path),
+            Format::Deb => magic.starts_with(b"!<ar"),
+            Format::Rpm => magic == [0xed, 0xab, 0xee, 0xdb],
+            Format::AppImage => magic.starts_with(b"\x7fELF"),
+        }
         && crate::core::digest(path).is_ok_and(|hash| hash == p.sha256)
 }
 
@@ -577,6 +871,11 @@ fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
     {
         return Err(t().updater.dmg_changed);
     }
+    // A browser download keeps the quarantine flag. Clearing it lets the user open the image.
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .args(["-c"])
+        .arg(&path)
+        .status();
     if std::process::Command::new("/usr/bin/open")
         .arg(path)
         .status()
@@ -618,6 +917,61 @@ fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn launch_setup(dir: &Path, pkg: &Package) -> Result<()> {
+    let path = pkg.path(dir)?;
+    if !pkg.installer
+        || !path.is_absolute()
+        || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+        || !verified(&path, pkg)
+    {
+        return Err(t().updater.installer_changed);
+    }
+    use std::os::unix::process::CommandExt;
+    match pkg.format {
+        Format::Deb | Format::Rpm => {
+            if !std::path::Path::new("/usr/bin/pkexec").is_file() {
+                return Err(t().updater.no_pkexec);
+            }
+            let tool = if pkg.format == Format::Deb {
+                "dpkg"
+            } else {
+                "rpm"
+            };
+            let flag = if pkg.format == Format::Deb {
+                "-i"
+            } else {
+                "-U"
+            };
+            // A new process group keeps the installer alive after this process exits.
+            std::process::Command::new("/usr/bin/pkexec")
+                .args([tool, flag])
+                .arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map_err(|_| t().updater.installer_open)?;
+        }
+        Format::AppImage => {
+            let mut perm = fs::metadata(&path).map_err(|_| IO)?.permissions();
+            use std::os::unix::fs::PermissionsExt;
+            perm.set_mode(perm.mode() | 0o755);
+            fs::set_permissions(&path, perm).map_err(|_| IO)?;
+            std::process::Command::new(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map_err(|_| t().updater.installer_open)?;
+        }
+        _ => return Err(t().updater.archive_only),
+    }
+    Ok(())
+}
+
 struct Job {
     rx: mpsc::Receiver<State>,
     cancel: Arc<AtomicU8>,
@@ -628,6 +982,7 @@ pub struct Manager {
     pub prompt: bool,
     pub confirm: bool,
     pub port: Option<u16>,
+    pub beta: bool,
     dir: PathBuf,
     next: Option<Instant>,
     job: Option<Job>,
@@ -639,6 +994,7 @@ impl Manager {
             prompt: false,
             confirm: false,
             port: None,
+            beta: false,
             dir: dir.join("updates"),
             next: enabled.then(|| Instant::now() + Duration::from_secs(15)),
             job: None,
@@ -677,6 +1033,9 @@ impl Manager {
                         {
                             self.confirm = !self.prompt;
                         }
+                        if matches!(state, State::Failed(_)) && self.next.is_some() {
+                            self.next = Some(Instant::now() + RETRY_AFTER);
+                        }
                         self.state = state;
                         changed = true;
                     }
@@ -704,7 +1063,7 @@ impl Manager {
     }
 
     // Only a package selected by the backend can be installed. Never accept an IPC path.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn install(&mut self) -> bool {
         let State::Ready(pkg) = &self.state else {
             return false;
@@ -746,7 +1105,7 @@ impl Manager {
             Action::Check => {
                 self.confirm = false;
                 if self.next.is_some() {
-                    self.next = Some(Instant::now() + DAY);
+                    self.next = Some(Instant::now() + CHECK_EVERY);
                 }
                 self.prompt = false;
                 self.state = State::Checking;
@@ -776,8 +1135,10 @@ impl Manager {
         let dir = self.dir.clone();
         let (events, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicU8::new(0));
+        let beta = self.beta;
         let worker = Worker {
             port: self.port,
+            beta,
             repository: env!("CARGO_PKG_REPOSITORY").into(),
             events,
             cancel: cancel.clone(),
@@ -786,7 +1147,7 @@ impl Manager {
             let result = fs::create_dir_all(&dir)
                 .map_err(|_| IO)
                 .and_then(|_| match &package {
-                    None => worker.check(&dir, API),
+                    None => worker.check(&dir, if beta { BETA_API } else { API }),
                     Some(p) => worker.download(&dir, p),
                 });
             let state = result.unwrap_or_else(|e| State::Failed(describe(e)));

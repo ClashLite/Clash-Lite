@@ -148,7 +148,14 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         t().tray.profiles_folder,
         t().tray.app_folder,
     ]);
-    let updates = show(&[t().update.title, t().update.keywords, t().update.auto_check]);
+    let updates = show(&[
+        t().update.title,
+        t().update.keywords,
+        t().update.auto_check,
+        t().update.channel,
+        t().update.stable,
+        t().update.beta,
+    ]);
     let mut system = view().gap_1().child(title(st.system.title));
     for (key, label, active) in [
         ("tun", st.system.tun, s.network.tun()),
@@ -665,6 +672,8 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                 )))
             },
         ))
+        .child(update_channel(s.prefs.update_channel))
+        .child(subtle(u.channel_hint))
         .when(
             matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
             |v| v.child(subtle(update_label(&s.update))),
@@ -734,6 +743,21 @@ fn update_controls(dialog: bool) -> impl IntoElement {
                     true,
                     || session::send(Message::Update(Update::Install)),
                 ));
+            }
+            #[cfg(target_os = "linux")]
+            if _pkg.installer {
+                let appimage = _pkg.appimage();
+                update = update
+                    .child(subtle(if appimage {
+                        u.appimage_hint
+                    } else {
+                        u.linux_hint
+                    }))
+                    .child(primary_action(
+                        if appimage { u.open_dmg } else { u.install },
+                        true,
+                        || session::send(Message::Update(Update::Install)),
+                    ));
             }
             #[cfg(windows)]
             if _pkg.installer {
@@ -813,6 +837,41 @@ fn update_controls(dialog: bool) -> impl IntoElement {
             })),
     )
 }
+fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElement {
+    use crate::preferences::UpdateChannel;
+    let u = &t().update;
+    let label = move || {
+        match channel {
+            UpdateChannel::Beta => u.beta,
+            UpdateChannel::Stable => u.stable,
+        }
+        .to_owned()
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text(u.channel))
+        .child(view().flex_1())
+        .child(
+            dropdown(label)
+                .items(vec![
+                    nsh_base::SelectItem::new("stable", u.stable),
+                    nsh_base::SelectItem::new("beta", u.beta),
+                ])
+                .value(Some(SharedString::from(match channel {
+                    UpdateChannel::Beta => "beta",
+                    UpdateChannel::Stable => "stable",
+                })))
+                .on_change(|value: &Option<SharedString>| {
+                    let next = match value.as_deref() {
+                        Some("beta") => UpdateChannel::Beta,
+                        _ => UpdateChannel::Stable,
+                    };
+                    session::send(Message::Set(Change::UpdateChannel(next)));
+                }),
+        )
+}
 fn numbered_notes(notes: &str) -> String {
     notes
         .lines()
@@ -857,7 +916,7 @@ pub(super) fn update_dialog() -> impl IntoElement {
     if s.update_confirm
         && let State::Ready(pkg) = s.update.as_ref()
     {
-        let install = pkg.installer && cfg!(any(windows, target_os = "macos"));
+        let install = pkg.installer && cfg!(any(windows, target_os = "macos", target_os = "linux"));
         return modal_shell(
             370.,
             None,
@@ -873,6 +932,12 @@ pub(super) fn update_dialog() -> impl IntoElement {
                 .child(subtle(if install {
                     if cfg!(windows) {
                         u.windows_confirm
+                    } else if cfg!(target_os = "linux") {
+                        if pkg.appimage() {
+                            u.appimage_hint
+                        } else {
+                            u.linux_hint
+                        }
                     } else {
                         u.mac_confirm
                     }
@@ -885,7 +950,7 @@ pub(super) fn update_dialog() -> impl IntoElement {
                         .gap_2()
                         .child(action(t().common.cancel, true, close))
                         .child(primary_action(t().common.confirm, true, move || {
-                            #[cfg(any(windows, target_os = "macos"))]
+                            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                             if install {
                                 session::send(Message::Update(Action::Install));
                                 return;

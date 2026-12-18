@@ -68,6 +68,7 @@ fn mock(
     (
         Worker {
             port: None,
+            beta: false,
             repository,
             events,
             cancel: Arc::default(),
@@ -169,6 +170,31 @@ fn only_resume_matching_stable_package() {
         Ok(State::Available(_))
     ));
     server.join().unwrap();
+}
+
+#[test]
+fn preview_channel_prefers_a_newer_prerelease() {
+    let stable = serde_json::json!({
+        "tag_name": "v2.0.0", "draft": false, "prerelease": false,
+        "assets": [{"name": filename("2.0.0", false).unwrap(), "size": 64, "digest": format!("sha256:{}", "ab".repeat(32))}]
+    });
+    let preview = serde_json::json!({
+        "tag_name": "v2.1.0-beta.1", "draft": false, "prerelease": true,
+        "assets": [{"name": filename("2.1.0-beta.1", false).unwrap(), "size": 64, "digest": format!("sha256:{}", "cd".repeat(32))}]
+    });
+    let body = serde_json::to_vec(&serde_json::json!([preview, stable])).unwrap();
+    let State::Available(pkg) = select_list(&body, "2.0.0", true).unwrap() else {
+        panic!("preview")
+    };
+    assert_eq!(pkg.version, "2.1.0-beta.1");
+    let State::Available(pkg) = select_list(&body, "1.9.0", false).unwrap() else {
+        panic!("stable")
+    };
+    assert_eq!(pkg.version, "2.0.0");
+    assert!(matches!(
+        select_list(&body, "3.0.0", true),
+        Ok(State::Current)
+    ));
 }
 
 #[test]
@@ -334,6 +360,7 @@ fn live_update_via_proxy() {
     let (events, rx) = mpsc::channel();
     let worker = Worker {
         port: Some(port),
+        beta: false,
         repository: env!("CARGO_PKG_REPOSITORY").into(),
         events,
         cancel: Arc::default(),
