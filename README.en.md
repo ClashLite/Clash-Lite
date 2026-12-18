@@ -34,17 +34,17 @@ The window and tray share a process. Concord runs separately. The interface is d
 | --- | --- | --- |
 | The tray and Concord keep running, and established flows continue | Click the tray or launch the app again. The host hands the current state to a new panel | Subscriptions, preferences, and snapshots stay in the local data directory, in plaintext. Do not share that directory |
 
-Windows and macOS support system proxy controls. macOS may ask for permission and restores previous settings on stop or quit. TUN is available on Windows only.
+Windows, macOS and Linux (GNOME and KDE) support system proxy controls. macOS may ask for permission and restores previous settings on stop or quit. TUN is available on Windows only.
 
 ## Download
 
-**[v0.3.2 · Release notes](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.2)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/SHA256SUMS.txt)
+**[v0.3.3 · Release notes](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.3.3)** · [SHA-256](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/SHA256SUMS.txt)
 
 | Platform | Installer | Portable |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-windows-x64.zip) |
-| macOS 13+ Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-macos-arm64.zip) |
-| Linux x64 · GTK 4 · glibc ≥ 2.38 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.2/ClashLite-0.3.2-linux-x64.tar.gz) |
+| Windows 10 / 11 x64 | [EXE](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-windows-x64-setup.exe) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-windows-x64.zip) |
+| macOS 13+ Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-macos-arm64.zip) |
+| Linux x64 · GTK ≥ 4.14 · glibc ≥ 2.38 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.3/ClashLite-0.3.3-linux-x64.tar.gz) |
 
 Packages include Concord and GeoData. Extract ZIP archives in full before running them. The Windows installer is unsigned, and the macOS app is not notarized by Apple. The Source code asset GitHub attaches automatically is a source archive.
 

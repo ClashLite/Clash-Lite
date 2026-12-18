@@ -86,3 +86,7 @@
 - WSL 中使用两套网络命名空间和真实 Concord。GNOME GIO 在私有 keyfile 中解析代理地址，测试客户端按返回地址发送 HTTP 请求。TUN 单开时检查 DNS 劫持，双开时另查内网分域解析。TLS 使用临时证书，仅测试内核信任。没有访问公网 DNS 或修改宿主机设置。
 - Linux 在支持非特权用户命名空间、TUN、GIO GNOME 代理插件和 Python GI 的环境中，运行 `python3 scripts/package.py --prepare target/debug` 后执行 `python3 scripts/test_linux_egress.py target/debug/concord`。Ubuntu 22.04 本次仍使用上述独立加载器。CI 要求实际运行，普通用户命名空间受限时由托管运行器创建隔离环境。
 - macOS 钥匙串跨进程用例仅供临时 GitHub 托管环境执行，使用随机密钥和合成链接。工作流尚未远程运行，不能替代实际授权、拒绝及重新登录验证。
+
+### v0.3.3 发布前验证
+- [Desktop checks](https://github.com/ClashLite/Clash-Lite/actions/runs/50234415337) 三个平台通过。macOS 验证了钥匙串跨进程读回、标题栏、列表滚动、代理状态、恢复逻辑及真实内核连接。
+- Ubuntu 24.04 验证了 GNOME 和 KDE 代理恢复、Secret Service 跨进程读回、异常退出恢复，以及隔离命名空间中的 DoH、DoT、TUN 和 IPv6。客户端的 TUN 开关仍仅向 Windows 提供。
