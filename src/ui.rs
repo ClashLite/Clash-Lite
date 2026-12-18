@@ -11,6 +11,8 @@ mod dashboard;
 #[cfg(windows)]
 mod exe_icon;
 mod icons;
+#[cfg(target_os = "macos")]
+mod macos_icon;
 mod pages;
 mod site_icons;
 use components::*;
@@ -25,7 +27,7 @@ use pages::*;
 #[derive(Clone, Copy)]
 struct Inputs {
     owner: Owner,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     icon_rev: Signal<u64>,
     catalog: Signal<std::rc::Rc<Vec<apps::Application>>>,
     scanning: Signal<bool>,
@@ -150,7 +152,7 @@ pub fn App() -> impl IntoElement {
     spawn(async move {
         inputs.login.set(Some(desktop::launch_at_login().await));
     });
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     icons::init(inputs.icon_rev);
     effect(move || {
         let visible = open.get();
@@ -357,7 +359,7 @@ impl Inputs {
     fn new() -> Self {
         Self {
             owner: Owner::current(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             icon_rev: signal(0),
             catalog: signal(Default::default()),
             scanning: signal(false),

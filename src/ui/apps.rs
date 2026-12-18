@@ -33,6 +33,26 @@ fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, runnin
         "code.exe" => "Visual Studio Code",
         "cloudmusic.exe" => "网易云音乐",  // l10n: data
         "telegram.exe" => "电报 Telegram", // l10n: data
+        #[cfg(target_os = "macos")]
+        "wechat" | "weixin" => "微信 WeChat", // l10n: data
+        #[cfg(target_os = "macos")]
+        "wecom" | "wxwork" => "企业微信 WeCom", // l10n: data
+        #[cfg(target_os = "macos")]
+        "google chrome" => "谷歌浏览器 Google Chrome", // l10n: data
+        #[cfg(target_os = "macos")]
+        "microsoft edge" => "微软浏览器 Microsoft Edge", // l10n: data
+        #[cfg(target_os = "macos")]
+        "firefox" => "火狐 Firefox", // l10n: data
+        #[cfg(target_os = "macos")]
+        "feishu" => "飞书 Feishu", // l10n: data
+        #[cfg(target_os = "macos")]
+        "dingtalk" => "钉钉 DingTalk", // l10n: data
+        #[cfg(target_os = "macos")]
+        "neteasemusic" => "网易云音乐", // l10n: data
+        #[cfg(target_os = "macos")]
+        "telegram" => "电报 Telegram", // l10n: data
+        #[cfg(target_os = "macos")]
+        "safari" => "Safari 浏览器", // l10n: data
         _ => "",
     };
     let item = map.entry(key.clone()).or_insert_with(|| Application {
@@ -72,7 +92,9 @@ pub(super) fn discover() -> Vec<Application> {
     let mut map = BTreeMap::new();
     #[cfg(windows)]
     windows_apps::collect(&mut map);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos_apps::collect(&mut map);
+    #[cfg(all(unix, not(target_os = "macos")))]
     if let Ok(out) = std::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,comm="])
         .output()
@@ -97,6 +119,124 @@ pub(super) fn discover() -> Vec<Application> {
     let mut items: Vec<_> = map.into_values().collect();
     items.sort_by_key(|v| !v.running);
     items
+}
+
+#[cfg(target_os = "macos")]
+pub(super) mod macos_apps {
+    use super::*;
+    use std::{
+        ffi::{CStr, CString, c_char, c_void},
+        path::Path,
+    };
+
+    unsafe extern "C" {
+        fn lite_app_bundle_info(plist_path: *const c_char) -> *mut c_char;
+        fn lite_ui_free(ptr: *mut c_void);
+    }
+
+    pub(super) fn read_bundle_info(bundle: &Path) -> Option<(String, String)> {
+        let plist = bundle.join("Contents/Info.plist");
+        let c_path = CString::new(plist.to_str()?).ok()?;
+        // SAFETY: returns NULL or a malloc-owned NUL-terminated UTF-8 JSON string.
+        let ptr = unsafe { lite_app_bundle_info(c_path.as_ptr()) };
+        if ptr.is_null() {
+            return None;
+        }
+        let parsed = unsafe { CStr::from_ptr(ptr).to_str().ok() }
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        // SAFETY: matches malloc inside lite_app_bundle_info.
+        unsafe { lite_ui_free(ptr.cast()) };
+        let value = parsed?;
+        let exe = value["exe"].as_str()?.to_owned();
+        let name = value["name"].as_str().unwrap_or_default().to_owned();
+        Some((exe, name))
+    }
+
+    pub(super) fn bundles(map: &mut BTreeMap<String, Application>, dir: &Path, depth: usize) {
+        let Ok(entries) = dir.read_dir() else { return };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("app"))
+            {
+                let Some((exe, plist_name)) = read_bundle_info(&path) else {
+                    continue;
+                };
+                let stem = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let title = if plist_name.is_empty() {
+                    stem
+                } else {
+                    plist_name
+                };
+                let key = exe.to_lowercase();
+                add(map, exe, &title, false);
+                if let Some(app) = map.get_mut(&key)
+                    && app.shortcut.is_empty()
+                {
+                    app.shortcut = path.to_string_lossy().into_owned();
+                }
+            } else if depth > 0 {
+                bundles(map, &path, depth - 1);
+            }
+        }
+    }
+
+    pub(in crate::ui) fn processes() -> Vec<(u32, u32, String, String)> {
+        let Ok(out) = std::process::Command::new("/bin/ps")
+            .args(["-A", "-o", "pid=,ppid=,comm="])
+            .output()
+        else {
+            return vec![];
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (pid, rest) = line.trim().split_once(char::is_whitespace)?;
+                let (ppid, raw_path) = rest.trim().split_once(char::is_whitespace)?;
+                let full = raw_path.trim().to_owned();
+                let name = Path::new(&full).file_name()?.to_string_lossy().into_owned();
+                Some((pid.parse().ok()?, ppid.parse().ok()?, name, full))
+            })
+            .collect()
+    }
+
+    pub(super) fn collect(map: &mut BTreeMap<String, Application>) {
+        let rows = processes();
+        let basic = rows
+            .iter()
+            .map(|(pid, ppid, name, _)| (*pid, *ppid, name.clone()))
+            .collect();
+        add_processes(map, basic);
+        for (_, _, name, full) in rows {
+            if let Some(app) = map.get_mut(&name.to_lowercase())
+                && app.shortcut.is_empty()
+                && full.starts_with('/')
+            {
+                app.shortcut = full;
+            }
+        }
+        for base in [
+            Some(std::path::PathBuf::from("/Applications")),
+            Some(std::path::PathBuf::from("/System/Applications")),
+            dirs::home_dir().map(|h| h.join("Applications")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            bundles(map, &base, 1);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -224,6 +364,32 @@ mod tests {
         let item = &names["wechat.exe"];
         assert!(item.running && item.search.contains("微信") && item.search.contains("wechat"));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn scans_macos_app_bundles() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Sample.app");
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(&contents).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>SampleBin</string>
+<key>CFBundleDisplayName</key><string>Sample App</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let mut map = BTreeMap::new();
+        macos_apps::bundles(&mut map, dir.path(), 1);
+        let item = map.get("samplebin").expect("discovered bundle");
+        assert_eq!(item.exe, "SampleBin");
+        assert_eq!(item.label, "Sample App");
+        assert_eq!(item.shortcut, app.to_string_lossy());
+        assert!(!item.running);
+    }
+
     #[cfg(windows)]
     #[test]
     fn discovers_own_process() {

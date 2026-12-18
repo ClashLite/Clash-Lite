@@ -59,7 +59,7 @@ pub(super) fn tray_image(status: &Status) -> ImageSrc {
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod native {
     use super::*;
     use std::{
@@ -86,11 +86,17 @@ mod native {
                 }
                 let (tx, done) = async_channel::bounded(1);
                 std::thread::spawn(move || {
+                    #[cfg(windows)]
                     let snapshot = apps::windows_apps::processes();
+                    #[cfg(target_os = "macos")]
+                    let snapshot = apps::macos_apps::processes();
                     let result = batch
                         .into_iter()
                         .map(|key| {
+                            #[cfg(windows)]
                             let raw = exe_icon::resolve(&key, &snapshot);
+                            #[cfg(target_os = "macos")]
+                            let raw = macos_icon::resolve(&key, &snapshot);
                             (key, raw)
                         })
                         .collect::<Vec<_>>();
@@ -132,7 +138,7 @@ mod native {
         })
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use native::init;
 pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> impl IntoElement {
     let brand = site_icons::process_brand(name, path).and_then(site_icons::lookup);
@@ -140,14 +146,14 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
     let name = name.to_owned();
     let path = path.to_owned();
     dynamic(move || {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let native = if !name.is_empty() {
             let _ = i.icon_rev.get();
             native::get(&name, &path)
         } else {
             None
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let native = {
             let _ = (&i, &name, &path);
             None::<ImageSrc>
