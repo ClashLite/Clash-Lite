@@ -747,7 +747,11 @@
     "reachable": "网站可达",
     "redirected": "网站重定向",
     "forbidden": "访问被拒绝",
-    "restricted": "地区或法律限制"
+    "restricted": "地区或法律限制",
+    "tab_sites": "连通性",
+    "tab_speed": "测速",
+    "tab_diagnose": "诊断",
+    "tab_traffic": "流量统计"
   },
   "dashboard": {
     "customize": "自定义首页",
@@ -779,7 +783,8 @@
     "today_month": "今日 {today}  ·  本月 {month}",
     "history_title": "近 30 天流量",
     "history_total": "下载 {down}  ·  上传 {up}",
-    "history_hint": "仅保存在本机，保留 90 天"
+    "history_hint": "仅保存在本机，保留 90 天",
+    "history_empty": "暂无流量记录，代理运行时按天统计"
   },
   "groups": {
     "search": "搜索代理组或节点",
@@ -849,7 +854,9 @@
     "group_name": "分组名称",
     "test_url": "测速地址（留空用默认）",
     "interval": "间隔秒数",
-    "members": "成员（已选 {count} 个）"
+    "members": "成员（已选 {count} 个）",
+    "rules_empty": "还没有自定义规则",
+    "sets_empty": "还没有远程规则集"
   },
   "diagnose": {
     "title": "一键诊断",

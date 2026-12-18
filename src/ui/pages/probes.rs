@@ -333,7 +333,6 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         ))
         .when(!ready, |v| v.child(empty(page, p.not_ready)))
         .child(grid);
-    let out = view().gap_4().child(card(sites));
     let groups = session::groups().unwrap_or_default().groups;
     let choice = i.speed_group.get();
     let eligible: Vec<_> = groups
@@ -478,15 +477,31 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 true,
             )),
     );
-    let pair = view()
-        .gap_4()
-        .when(width >= 900, |v| v.flex_row().items_start())
-        .child(view().flex_1().child(card(diagnostics)))
-        .child(view().flex_1().child(local));
-    out.child(card(rows))
-        .child(pair)
-        .child(diagnosis(i))
-        .child(crate::ui::dashboard::history(&s))
+    let shown = i.test_view.get();
+    let tabs = view().flex_row().child(segmented_bar(
+        [p.tab_sites, p.tab_speed, p.tab_diagnose, p.tab_traffic]
+            .into_iter()
+            .enumerate()
+            .map(|(k, label)| {
+                segment_button(label, k == shown, true, move || i.test_view.set(k)).into_element()
+            })
+            .collect(),
+    ));
+    let body = match shown {
+        1 => card(rows).into_element(),
+        2 => view()
+            .gap_4()
+            .child(diagnosis(i))
+            .child(local)
+            .into_element(),
+        3 => crate::ui::dashboard::history(&s).into_element(),
+        _ => view()
+            .gap_4()
+            .child(card(sites))
+            .child(card(diagnostics))
+            .into_element(),
+    };
+    view().gap_4().child(tabs).child(body)
 }
 fn media_status(code: u16) -> &'static str {
     let p = &t().probes;

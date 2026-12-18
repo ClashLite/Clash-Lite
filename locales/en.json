@@ -747,7 +747,11 @@
     "reachable": "Site reachable",
     "redirected": "Site redirected",
     "forbidden": "Access denied",
-    "restricted": "Regional or legal restriction"
+    "restricted": "Regional or legal restriction",
+    "tab_sites": "Connectivity",
+    "tab_speed": "Speed",
+    "tab_diagnose": "Diagnosis",
+    "tab_traffic": "Traffic"
   },
   "dashboard": {
     "customize": "Customize home",
@@ -779,7 +783,8 @@
     "today_month": "Today {today}  ·  This month {month}",
     "history_title": "Last 30 days",
     "history_total": "Down {down}  ·  Up {up}",
-    "history_hint": "Stored on this device only, kept for 90 days"
+    "history_hint": "Stored on this device only, kept for 90 days",
+    "history_empty": "No traffic yet. Usage is counted per day while the proxy runs."
   },
   "groups": {
     "search": "Search proxy groups or nodes",
@@ -849,7 +854,9 @@
     "group_name": "Group name",
     "test_url": "Test URL (blank for default)",
     "interval": "Interval (s)",
-    "members": "Members ({count} selected)"
+    "members": "Members ({count} selected)",
+    "rules_empty": "No custom rules yet",
+    "sets_empty": "No remote rule sets yet"
   },
   "diagnose": {
     "title": "Diagnosis",

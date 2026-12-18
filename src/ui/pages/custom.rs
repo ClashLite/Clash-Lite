@@ -192,9 +192,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
             .child(title(ct.rules_title))
             .child(subtle(ct.rules_hint))
             .child(rule_form)
-            .when(lists.rules.is_empty(), |v| {
-                v.child(subtle(t().common.no_records))
-            })
+            .when(lists.rules.is_empty(), |v| v.child(subtle(ct.rules_empty)))
             .child(rows)
             .when(!c.error.get().is_empty(), |v| {
                 v.child(warning(c.error.get()))
@@ -287,7 +285,7 @@ pub(in crate::ui) fn sets_card(i: Inputs, ready: bool) -> impl IntoElement {
             .child(subtle(ct.sets_hint))
             .child(set_form)
             .when(lists.rule_sets.is_empty(), |v| {
-                v.child(subtle(t().common.no_records))
+                v.child(subtle(ct.sets_empty))
             })
             .child(sets)
             .when(!c.error.get().is_empty(), |v| {

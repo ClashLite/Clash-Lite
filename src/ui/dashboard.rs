@@ -134,9 +134,18 @@ pub(super) fn history(s: &Status) -> impl IntoElement + use<> {
                 None,
             ))
             .child(
-                svg(nsh_core::element::ImageSrc::svg_markup(&plot))
-                    .w_full()
-                    .h(px(96.)),
+                view()
+                    .h(px(96.))
+                    .items_center()
+                    .justify_center()
+                    .when(total != (0, 0), |v| {
+                        v.child(
+                            svg(nsh_core::element::ImageSrc::svg_markup(&plot))
+                                .w_full()
+                                .h(px(96.)),
+                        )
+                    })
+                    .when(total == (0, 0), |v| v.child(subtle(d.history_empty))),
             )
             .child(
                 view()
