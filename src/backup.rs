@@ -1,0 +1,154 @@
+use crate::{core::Files, preferences::Preferences, subscriptions::Exported};
+use serde::{Deserialize, Serialize};
+use std::{io::Read, path::Path};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const FORMAT: &str = "clash-lite-backup";
+const VERSION: u32 = 1;
+const MAX: u64 = 256 * 1024 * 1024;
+const PROFILES: usize = 200;
+
+#[derive(Serialize, Deserialize)]
+pub struct Bundle {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    created: u64,
+    #[serde(default)]
+    prefs: Preferences,
+    #[serde(default)]
+    dns: crate::dns::Settings,
+    #[serde(default)]
+    pub profiles: Vec<Exported>,
+}
+
+impl Bundle {
+    /// Link protection keys and run state belong to this machine and are never exported.
+    pub fn new(files: &Files, links: bool) -> (Self, usize) {
+        let (profiles, skipped) = files.profiles.export(links);
+        let mut prefs = files.prefs;
+        prefs.vault = None;
+        #[cfg(unix)]
+        {
+            prefs.previous_vault = None;
+        }
+        let bundle = Self {
+            format: FORMAT.into(),
+            version: VERSION,
+            created: crate::subscriptions::now(),
+            prefs,
+            dns: files.dns.clone(),
+            profiles,
+        };
+        (bundle, skipped)
+    }
+    /// Settings from the backup, keeping what only makes sense on this machine.
+    pub fn settings(&self, current: Preferences) -> (Preferences, crate::dns::Settings) {
+        let mut prefs = self.prefs;
+        prefs.vault = current.vault;
+        #[cfg(unix)]
+        {
+            prefs.previous_vault = current.previous_vault;
+        }
+        prefs.startup_running = current.startup_running;
+        prefs.startup_tun = current.startup_tun;
+        prefs.apply(crate::preferences::Change::AllowLan(prefs.allow_lan));
+        prefs.apply(crate::preferences::Change::Probe(
+            prefs.probe_target,
+            prefs.probe_timeout_ms,
+        ));
+        let dns = if self.dns.validate().is_ok() {
+            self.dns.clone()
+        } else {
+            Default::default()
+        };
+        (prefs, dns)
+    }
+}
+
+pub fn write(path: &Path, bundle: &Bundle) -> Result<()> {
+    const IO: &str = "无法写入备份文件，请检查保存位置的权限。";
+    let dir = path.parent().ok_or(IO)?;
+    // A new temporary file is private to the current user on Unix.
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
+    serde_json::to_writer(&mut tmp, bundle).map_err(|_| IO)?;
+    tmp.as_file().sync_all().map_err(|_| IO)?;
+    tmp.persist(path).map_err(|_| IO)?;
+    Ok(())
+}
+
+pub fn read(path: &Path) -> Result<Bundle> {
+    let invalid = "不是有效的 Clash Lite 备份文件。";
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
+        .map_err(|_| "无法读取备份文件。")?;
+    if data.len() as u64 > MAX {
+        return Err("备份文件过大。");
+    }
+    let bundle: Bundle = serde_json::from_slice(&data).map_err(|_| invalid)?;
+    if bundle.format != FORMAT {
+        return Err(invalid);
+    }
+    if bundle.version > VERSION {
+        return Err("备份来自更新版本的 Clash Lite，请先升级。");
+    }
+    if bundle.profiles.len() > PROFILES {
+        return Err("备份中的订阅数量超出上限。");
+    }
+    Ok(bundle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_leaves_out_machine_keys_and_respects_limits() {
+        let mut files = Files::default();
+        files.prefs.vault = Some([7; 16]);
+        files.prefs.mixed_port = std::num::NonZeroU16::new(7999);
+        files.prefs.startup_running = false;
+        let (bundle, skipped) = Bundle::new(&files, true);
+        assert_eq!(skipped, 0);
+        let text = serde_json::to_string(&bundle).unwrap();
+        assert!(!text.contains("vault"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        write(&path, &bundle).unwrap();
+        let loaded = read(&path).unwrap();
+        let current = Preferences {
+            vault: Some([9; 16]),
+            ..Default::default()
+        };
+        let (prefs, dns) = loaded.settings(current);
+        assert_eq!(prefs.vault, Some([9; 16]));
+        assert_eq!(prefs.mixed_port, std::num::NonZeroU16::new(7999));
+        assert!(prefs.startup_running);
+        assert_eq!(dns, files.dns);
+
+        std::fs::write(&path, br#"{"format":"other","version":1}"#).unwrap();
+        assert!(read(&path).is_err());
+        std::fs::write(&path, br#"{"format":"clash-lite-backup","version":9}"#).unwrap();
+        assert_eq!(
+            read(&path).err(),
+            Some("备份来自更新版本的 Clash Lite，请先升级。")
+        );
+        std::fs::write(&path, b"<html>").unwrap();
+        assert!(read(&path).is_err());
+    }
+
+    #[test]
+    fn restored_settings_are_sanitized() {
+        let mut bundle = Bundle::new(&Files::default(), false).0;
+        bundle.prefs.probe_timeout_ms = 60000;
+        bundle.prefs.allow_lan = true;
+        bundle.dns.custom = true;
+        bundle.dns.nameserver = vec!["not a server".into()];
+        let (prefs, dns) = bundle.settings(Preferences::default());
+        assert_eq!(prefs.probe_timeout_ms, 10000);
+        assert_eq!(prefs.allow_lan, cfg!(not(target_os = "macos")));
+        assert_eq!(dns, Default::default());
+    }
+}

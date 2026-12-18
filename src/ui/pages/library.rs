@@ -23,6 +23,7 @@ pub(in crate::ui) struct Editor {
     cursor: Signal<EditorPosition>,
     confirm: Signal<Option<u64>>,
     notice: Signal<String>,
+    links: Signal<bool>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
@@ -45,6 +46,7 @@ impl Editor {
             cursor: signal(EditorPosition::default()),
             confirm: signal(None),
             notice: signal(String::new()),
+            links: signal(false),
         }
     }
     pub(in crate::ui) fn complete(self, status: &crate::service::Status) {
@@ -309,16 +311,18 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                 .child(feedback()),
         );
     if s.library.cards.is_empty() {
-        return out.child(card(
-            view()
-                .gap_2()
-                .items_center()
-                .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
-                .child(title("添加第一份配置"))
-                .child(subtle(
-                    "导入 Clash 订阅链接或本地 YAML / JSON 文件后自动选中。",
-                )),
-        ));
+        return out
+            .child(card(
+                view()
+                    .gap_2()
+                    .items_center()
+                    .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
+                    .child(title("添加第一份配置"))
+                    .child(subtle(
+                        "导入 Clash 订阅链接或本地 YAML / JSON 文件后自动选中。",
+                    )),
+            ))
+            .child(backup(i, ready));
     }
     let columns = profile_columns(i.layout.get());
     let mut grid = view().gap_3();
@@ -563,6 +567,59 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
         .when(e.loading.get() || e.hash.get().is_some(), |v| {
             v.child(document(e, ready))
         })
+        .child(backup(i, ready))
+}
+fn backup(i: Inputs, ready: bool) -> impl IntoElement {
+    let links = i.files.links;
+    card(
+        view()
+            .gap_3()
+            .child(title("备份与恢复"))
+            .child(subtle(
+                "备份包含设置、DNS、分流和各订阅的配置内容，配置中的节点密码会一并保存，请妥善保管。链接保护密钥不会导出。恢复时追加到现有订阅，逐份校验，不覆盖已有内容。",
+            ))
+            .child(setting_switch(
+                "包含订阅链接",
+                links.get(),
+                ready,
+                move || links.set(!links.get_untracked()),
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action("导出备份", ready, move || {
+                        let links = links.get_untracked();
+                        run_task(i.owner, async move {
+                            if let Ok(Some(mut path)) = file_dialog()
+                                .title("导出 Clash Lite 备份")
+                                .file_name("clash-lite-backup.json")
+                                .filter(FileFilter::new("JSON", ["json"]))
+                                .save_file()
+                                .await
+                            {
+                                if path.extension().is_none() {
+                                    path.set_extension("json");
+                                }
+                                session::send(Message::Backup { path, links });
+                            }
+                        });
+                    }))
+                    .child(action("从备份恢复", ready, move || {
+                        run_task(i.owner, async move {
+                            if let Ok(Some(path)) = file_dialog()
+                                .title("选择 Clash Lite 备份")
+                                .filter(FileFilter::new("JSON", ["json"]))
+                                .open_file()
+                                .await
+                            {
+                                session::send(Message::Restore(path));
+                            }
+                        });
+                    })),
+            ),
+    )
 }
 fn profile_columns(width: usize) -> usize {
     ((width + 12) / 326).max(1)

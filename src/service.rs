@@ -138,6 +138,11 @@ pub enum Message {
     Set(Change),
     Dns(crate::dns::Settings),
     FlushDns,
+    Backup {
+        path: PathBuf,
+        links: bool,
+    },
+    Restore(PathBuf),
     Quit,
 }
 pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
@@ -247,6 +252,8 @@ pub(crate) fn serve(
         let mut proxy_watch = crate::network::ProxyWatch::default();
         let mut proxy_checked = std::time::Instant::now();
         let mut pending: Option<mpsc::Receiver<Result<Catalog, &'static str>>> = None;
+        // Settings and expected profile count from a restore waiting on `pending`.
+        let mut restoring: Option<(Preferences, crate::dns::Settings, usize)> = None;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
@@ -677,16 +684,71 @@ pub(crate) fn serve(
                         let _ = send.send(catalog.apply(op, &folder, &exe));
                     });
                 }
-                Message::Prepared(Err(e)) => view.library.result = Some(Err(e.into())),
+                Message::Backup { path, links } => {
+                    let (bundle, skipped) = crate::backup::Bundle::new(&files, links);
+                    let count = bundle.profiles.len();
+                    view.library.result = Some(
+                        crate::backup::write(&path, &bundle)
+                            .map_err(String::from)
+                            .map(|_| match skipped {
+                                0 => format!("已导出 {count} 份订阅和设置"),
+                                n => format!("已导出 {count} 份订阅和设置，{n} 份缓存缺失未导出"),
+                            }),
+                    );
+                }
+                Message::Restore(path) => {
+                    if pending.is_some() {
+                        continue;
+                    }
+                    let bundle = match crate::backup::read(&path) {
+                        Ok(bundle) => bundle,
+                        Err(e) => {
+                            view.library.result = Some(Err(e.into()));
+                            publish(&view, false, &updater);
+                            continue;
+                        }
+                    };
+                    let (prefs, dns) = bundle.settings(files.prefs);
+                    restoring = Some((prefs, dns, bundle.profiles.len()));
+                    let catalog = files.profiles.clone();
+                    let exe = files.exe.clone();
+                    let folder = dir.clone();
+                    let (send, receive) = mpsc::channel();
+                    pending = Some(receive);
+                    view.library.automatic = false;
+                    view.library.result = None;
+                    std::thread::spawn(move || {
+                        let _ = send.send(catalog.restore(bundle.profiles, &folder, &exe));
+                    });
+                }
+                Message::Prepared(Err(e)) => {
+                    restoring = None;
+                    view.library.result = Some(Err(e.into()))
+                }
                 Message::Dns(ref settings) if settings.validate().is_err() => {
                     view.error = settings.validate().err().map(String::from);
                 }
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
+                    let mut restored = None;
                     match msg {
                         Message::Prepared(Ok(mut profiles)) => {
                             profiles.merge_choices(&files.profiles);
+                            if let Some((prefs, dns, total)) = restoring.take() {
+                                let added = profiles.cards().len() - files.profiles.cards().len();
+                                if added == 0 && total > 0 {
+                                    profiles.cleanup(&files, &dir);
+                                    view.library.result = Some(Err(
+                                        "备份中的订阅都无法恢复：配置校验失败或链接已存在。".into(),
+                                    ));
+                                    publish(&view, false, &updater);
+                                    continue;
+                                }
+                                next.prefs = prefs;
+                                next.dns = dns;
+                                restored = Some((added, total - added));
+                            }
                             next.yaml = profiles.current();
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
@@ -824,16 +886,25 @@ pub(crate) fn serve(
                     if subscription {
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);
-                            Ok(if routing {
-                                if resume.is_some() {
-                                    "分流已保存，内核已重启"
-                                } else {
-                                    "分流已保存，下次启动时生效"
-                                }
+                            if let Some((added, skipped)) = restored {
+                                Ok(match skipped {
+                                    0 => format!("已恢复设置和 {added} 份订阅"),
+                                    n => format!(
+                                        "已恢复设置和 {added} 份订阅，{n} 份因校验失败或链接重复而跳过"
+                                    ),
+                                })
                             } else {
-                                "订阅已保存"
+                                Ok(if routing {
+                                    if resume.is_some() {
+                                        "分流已保存，内核已重启"
+                                    } else {
+                                        "分流已保存，下次启动时生效"
+                                    }
+                                } else {
+                                    "订阅已保存"
+                                }
+                                .into())
                             }
-                            .into())
                         } else {
                             candidate.cleanup(&files, &dir);
                             Err(view
@@ -1061,6 +1132,76 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_backup_and_restore() {
+        use std::num::NonZeroU16;
+        let finish = |rx: &mpsc::Receiver<Status>| loop {
+            let s = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            if let (false, Some(result)) = (s.library.busy, s.library.result.clone()) {
+                // Leave nothing queued, so the next call sees only newer results.
+                while rx.try_recv().is_ok() {}
+                return (s, result);
+            }
+        };
+        let start = |dir: &Path| {
+            let mut files = Files::default();
+            files.prefs.startup_proxy = false;
+            files.prefs.startup_running = false;
+            files.prefs.auto_update_check = false;
+            persist(&dir.join("files.json"), &files).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let svc = serve(
+                dir.into(),
+                std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+                move |s| tx.send(s).unwrap(),
+                |_| {},
+                |_| {},
+                |_| {},
+                || {},
+            );
+            (svc, rx)
+        };
+        let old = tempfile::tempdir().unwrap();
+        let yaml = old.path().join("mine.yaml");
+        std::fs::write(&yaml, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
+        let (svc, rx) = start(old.path());
+        svc.send(Message::Pick(yaml)).unwrap();
+        assert!(finish(&rx).1.is_ok());
+        svc.send(Message::Set(Change::MixedPort(NonZeroU16::new(7999))))
+            .unwrap();
+        while rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .prefs
+            .mixed_port
+            .is_none()
+        {}
+        let bundle = old.path().join("backup.json");
+        svc.send(Message::Backup {
+            path: bundle.clone(),
+            links: false,
+        })
+        .unwrap();
+        assert_eq!(finish(&rx).1, Ok("已导出 1 份订阅和设置".into()));
+        svc.send(Message::Quit).unwrap();
+
+        let new = tempfile::tempdir().unwrap();
+        let (svc, rx) = start(new.path());
+        svc.send(Message::Restore(new.path().join("missing.json")))
+            .unwrap();
+        assert!(finish(&rx).1.is_err());
+        svc.send(Message::Restore(bundle)).unwrap();
+        let (status, result) = finish(&rx);
+        assert_eq!(result, Ok("已恢复设置和 1 份订阅".into()));
+        assert_eq!(status.library.cards.len(), 1);
+        assert!(!status.prefs.startup_running);
+        assert_eq!(status.phase, "idle");
+        svc.send(Message::Quit).unwrap();
+        let (saved, _) = load_files(&new.path().join("files.json"));
+        assert_eq!(saved.prefs.mixed_port, NonZeroU16::new(7999));
+        assert!(saved.yaml.starts_with(new.path().join("profiles")));
+    }
     #[test]
     #[ignore = "requires packaged Concord"]
     fn live_session_restore() {

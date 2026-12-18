@@ -199,6 +199,22 @@ struct Profile {
     #[serde(default)]
     usage: Option<Usage>,
 }
+/// One profile in a backup. `link` is present only when the user asked for it.
+#[derive(Serialize, Deserialize)]
+pub struct Exported {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub interval: Option<u32>,
+    #[serde(default)]
+    pub routes: Routes,
+    #[serde(default)]
+    pub choices: crate::proxy::Choices,
+    #[serde(default)]
+    pub active: bool,
+    pub config: String,
+}
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Card {
     #[serde(default)]
@@ -735,6 +751,107 @@ impl Catalog {
         }
         Ok(self)
     }
+    /// Profiles whose snapshot cannot be read are left out and counted.
+    pub fn export(&self, links: bool) -> (Vec<Exported>, usize) {
+        let mut out = Vec::new();
+        let mut skipped = 0;
+        for p in &self.items {
+            let Ok(config) = read_snapshot(&p.path) else {
+                skipped += 1;
+                continue;
+            };
+            out.push(Exported {
+                name: p.name.clone(),
+                link: links.then(|| self.link(p.id)).flatten(),
+                interval: p.interval,
+                routes: p.routes.clone(),
+                choices: p.choices.clone(),
+                active: self.active == Some(p.id),
+                config,
+            });
+        }
+        (out, skipped)
+    }
+    /// Adds backed-up profiles next to the existing ones. Every file written here
+    /// is created by the app inside `dir`; nothing in the backup names a path.
+    /// Profiles that fail validation or repeat an existing link are skipped.
+    pub fn restore(mut self, saved: Vec<Exported>, dir: &Path, exe: &Path) -> Result<Self> {
+        fs::create_dir_all(dir).map_err(|_| IO)?;
+        crate::service::verify_core(exe)?;
+        let mut accepted = Vec::new();
+        for mut e in saved {
+            e.name = e.name.trim().to_owned();
+            if e.name.is_empty()
+                || e.name.chars().count() > 64
+                || e.name.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let link = match e.link.take().map(|l| Source::Remote(l).normalize()) {
+                Some(Ok(source)) => Some(source),
+                Some(Err(_)) => continue,
+                None => None,
+            };
+            if link
+                .as_ref()
+                .is_some_and(|s| self.items.iter().any(|p| &p.source == s))
+                || e.config.len() as u64 > MAX
+                || looks_like_html(&e.config)
+            {
+                continue;
+            }
+            e.routes.retain_matching(&e.config);
+            let Ok(nodes) = crate::core::inspect(exe, dir, &e.config, &e.routes) else {
+                continue;
+            };
+            e.interval = e
+                .interval
+                .filter(|m| link.is_some() && (1..=10080).contains(m));
+            accepted.push((e, link, nodes));
+        }
+        let keep = |folder: &Path, prefix: &str, text: &str| -> Result<PathBuf> {
+            fs::create_dir_all(folder).map_err(|_| IO)?;
+            let mut tmp = tempfile::Builder::new()
+                .prefix(prefix)
+                .suffix(".yaml")
+                .tempfile_in(folder)
+                .map_err(|_| IO)?;
+            tmp.write_all(text.as_bytes()).map_err(|_| IO)?;
+            tmp.as_file().sync_all().map_err(|_| IO)?;
+            Ok(tmp.keep().map_err(|_| IO)?.1)
+        };
+        let mut first = None;
+        for (e, link, nodes) in accepted {
+            let source = match link {
+                Some(source) => source,
+                None => Source::Local(keep(&dir.join("restored"), "restored-", &e.config)?),
+            };
+            let id = self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+            let path = keep(&dir.join("profiles"), "profile-", &e.config)?;
+            if e.active {
+                first = Some(id);
+            } else {
+                first.get_or_insert(id);
+            }
+            self.items.push(Profile {
+                choices: e.choices,
+                interval: e.interval,
+                attempted: 0,
+                routes: e.routes,
+                id,
+                name: e.name,
+                source,
+                path,
+                updated: now(),
+                nodes: Some(nodes),
+                usage: None,
+            });
+        }
+        if self.active.is_none() {
+            self.active = first;
+        }
+        Ok(self)
+    }
     // Only discard superseded managed snapshots, never the user's original file.
     pub fn cleanup(&self, kept: &Files, dir: &Path) {
         for p in &self.items {
@@ -1048,6 +1165,77 @@ mod tests {
                 .unwrap()
                 .contains("MATCH,DIRECT")
         );
+    }
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_backup_round_trip() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let yaml = "mode: rule\nproxies: [{name: a, type: socks5, server: 127.0.0.1, port: 9}]\nrules: ['MATCH,DIRECT']\n";
+        let profile = |id, name: &str, source, path: PathBuf| Profile {
+            choices: Default::default(),
+            interval: Some(30),
+            attempted: 0,
+            routes: Routes::default(),
+            id,
+            name: name.into(),
+            source,
+            path,
+            updated: 1,
+            nodes: Some(1),
+            usage: None,
+        };
+        let cached = root.join("cached.yaml");
+        fs::write(&cached, yaml).unwrap();
+        let link = "https://example.invalid/sub?private_token".to_owned();
+        let original = Catalog {
+            items: vec![
+                profile(1, "remote", Source::Remote(link.clone()), cached.clone()),
+                profile(2, "local", Source::Local(cached.clone()), cached.clone()),
+                profile(
+                    3,
+                    "gone",
+                    Source::Local(cached.clone()),
+                    root.join("missing"),
+                ),
+            ],
+            active: Some(2),
+        };
+        let (plain, skipped) = original.export(false);
+        assert_eq!((plain.len(), skipped), (2, 1));
+        assert!(plain.iter().all(|e| e.link.is_none()));
+        let (mut linked, _) = original.export(true);
+        assert_eq!(linked[0].link.as_deref(), Some(link.as_str()));
+        linked.push(Exported {
+            name: "broken".into(),
+            link: None,
+            interval: None,
+            routes: Routes::default(),
+            choices: Default::default(),
+            active: false,
+            config: "proxies: 1".into(),
+        });
+
+        let data = root.join("data");
+        let fresh = Catalog::default().restore(plain, &data, &exe).unwrap();
+        assert_eq!(fresh.items.len(), 2);
+        assert_eq!(fresh.active, Some(2));
+        for p in &fresh.items {
+            let Source::Local(file) = &p.source else {
+                panic!("a backup without links restores local files")
+            };
+            assert!(file.starts_with(data.join("restored")));
+            assert!(p.path.starts_with(data.join("profiles")));
+            assert_eq!(p.interval, None);
+            assert_eq!(fs::read_to_string(&p.path).unwrap(), yaml);
+        }
+
+        let merged = original.clone().restore(linked, &data, &exe).unwrap();
+        // The remote link already exists and the broken config fails validation.
+        assert_eq!(merged.items.len(), 4);
+        assert_eq!(merged.items[3].name, "local");
+        assert_eq!(merged.active, Some(2));
     }
     #[test]
     #[ignore = "requires packaged Concord"]

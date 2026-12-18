@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod backup;
 mod bandwidth;
 mod commands;
 mod connections;
