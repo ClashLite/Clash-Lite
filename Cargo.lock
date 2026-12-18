@@ -326,6 +326,7 @@ dependencies = [
  "async-channel",
  "dirs",
  "getrandom 0.4.4",
+ "gtk4",
  "hmac",
  "image",
  "libc",

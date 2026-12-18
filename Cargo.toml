@@ -29,6 +29,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
+gtk4 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"

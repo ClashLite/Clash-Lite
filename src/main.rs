@@ -76,6 +76,8 @@ fn main() {
     }
     session::bind_commands(tx);
     nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
+    #[cfg(target_os = "linux")]
+    platform::hint_ui_text();
     let _ = nsh_platform::run_app(
         nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
         nsh_platform::AppOptions {

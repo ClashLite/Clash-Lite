@@ -215,6 +215,41 @@ pub fn primary(
     Ok(true)
 }
 
+/// Hints UI text to whole pixels unless the desktop chose its own rendering.
+///
+/// NSH reads GTK's font settings once, when the window's engine starts, and keeps
+/// unhinted metrics on GTK's automatic setting. CJK horizontals then land on half
+/// pixels and fade out (全 reads as 仝). Settings set here belong to this process
+/// only; a desktop that already set `gtk-font-rendering=manual` keeps its choice.
+#[cfg(target_os = "linux")]
+pub fn hint_ui_text() {
+    use gtk4::glib::prelude::ObjectExt;
+    if gtk4::init().is_err() {
+        return;
+    }
+    let Some(settings) = gtk4::Settings::default() else {
+        return;
+    };
+    let Some(spec) = settings.find_property("gtk-font-rendering") else {
+        return;
+    };
+    let manual = gtk4::glib::EnumValue::from_value(&settings.property_value("gtk-font-rendering"))
+        .is_some_and(|(_, v)| v.nick() == "manual");
+    let Some(value) = gtk4::glib::EnumClass::with_type(spec.value_type())
+        .and_then(|class| class.to_value_by_nick("manual"))
+    else {
+        return;
+    };
+    if manual {
+        return;
+    }
+    settings.set_property_from_value("gtk-font-rendering", &value);
+    settings.set_property("gtk-xft-antialias", 1);
+    settings.set_property("gtk-xft-hinting", 1);
+    settings.set_property("gtk-xft-hintstyle", "hintslight");
+    settings.set_property("gtk-hint-font-metrics", true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
