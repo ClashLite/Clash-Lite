@@ -130,22 +130,13 @@ def prepare(folder):
 
 
 def build_mac_icns(src_png, dest_icns):
-    """Generate a macOS HIG-compliant .icns icon (824x824 safe area on 1024x1024 canvas)."""
+    """Rasterize the full-bleed icon into an .icns. The system squircle is the only mask.
+
+    icons/icon.png already fills the square and keeps the mark inside the center,
+    so a second transparent margin would leave a gap inside the Dock icon.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        padded = tmp_path / "padded_1024.png"
-        # Scale artwork to 824x824 and center on a 1024x1024 transparent canvas
-        # to match macOS Big Sur+ Dock icon safe margins.
-        subprocess.run(
-            ["sips", "-z", "824", "824", str(src_png), "--out", str(padded)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["sips", "--padToHeightWidth", "1024", "1024", str(padded), "--out", str(padded)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
         iconset = tmp_path / "AppIcon.iconset"
         iconset.mkdir()
         sizes = [
@@ -162,7 +153,7 @@ def build_mac_icns(src_png, dest_icns):
         ]
         for filename, px in sizes:
             subprocess.run(
-                ["sips", "-z", str(px), str(px), str(padded), "--out", str(iconset / filename)],
+                ["sips", "-z", str(px), str(px), str(src_png), "--out", str(iconset / filename)],
                 check=True,
                 stdout=subprocess.DEVNULL,
             )

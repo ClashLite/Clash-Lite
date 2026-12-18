@@ -25,8 +25,9 @@ impl TrayColor {
             .expect("bundled tray icon")
             .into_rgba8()
             .into_raw();
-        // Tint only active modes so the original mark remains unchanged.
-        // Use a dark sail on yellow for contrast at small tray sizes.
+        // tray.png is the sail mark on a transparent square. The app icon's
+        // plate is omitted so a 16px status icon stays a glyph. Tint only
+        // active modes; system mode uses a dark sail on yellow.
         let (base, sail): ([u8; 3], [u8; 3]) = match self {
             Self::Neutral => return pixels,
             Self::System => ([255, 205, 14], [26, 31, 44]),
