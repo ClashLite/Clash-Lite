@@ -217,6 +217,8 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     }
                 } else if !cfg!(windows) && s.network.tun() {
                     n.tun
+                } else if crate::network::experimental() {
+                    n.experimental
                 } else if !cfg!(windows) && crate::network::supported() {
                     n.desktop
                 } else if !cfg!(windows) {

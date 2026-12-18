@@ -348,3 +348,9 @@ fn edit_local_and_navigate() {
         crate::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
     );
 }
+#[test]
+fn history_bars_skip_empty_days_and_scale_to_peak() {
+    let plot = history_plot(&[(1, 0, 0), (2, 100, 50), (3, 0, 25)], 1, 2, 3);
+    assert_eq!(plot.matches("<rect").count(), 3);
+    assert!(plot.contains(r#"y="5.0" width="70.0" height="90.0""#));
+}

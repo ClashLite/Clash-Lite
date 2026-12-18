@@ -197,12 +197,35 @@ impl Backend for Option<&Core> {
 }
 pub fn supported() -> bool {
     #[cfg(target_os = "linux")]
-    return std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {
-        s.split(':')
-            .any(|d| d.eq_ignore_ascii_case("gnome") || d.eq_ignore_ascii_case("KDE"))
-    });
+    return native_desktop() || experimental();
     #[cfg(not(target_os = "linux"))]
     cfg!(any(windows, target_os = "macos"))
+}
+#[cfg(target_os = "linux")]
+fn native_desktop() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {
+        s.split(':')
+            .any(|d| d.eq_ignore_ascii_case("gnome") || d.eq_ignore_ascii_case("KDE"))
+    })
+}
+/// Other Linux desktops (Hyprland, Sway, …) that still have the GNOME proxy schema. Writing it only
+/// reaches apps that read those settings, such as Firefox and GTK apps, so it is experimental.
+pub fn experimental() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        !native_desktop()
+            && *FOUND.get_or_init(|| {
+                std::process::Command::new("gsettings")
+                    .args(["get", "org.gnome.system.proxy", "mode"])
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 /// TUN does not depend on a desktop proxy API, so it has its own platform gate.
 pub fn tun_supported() -> bool {

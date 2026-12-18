@@ -217,7 +217,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let rules = session::rules();
     let tab = f.tab.get();
     let labels = [t().common.all, r.from_profile, r.unset, r.custom];
-    let count = routes.apps.len() + routes.sites.len() + routes.overrides.len();
+    let count =
+        routes.apps.len() + routes.sites.len() + routes.overrides.len() + routes.custom.len();
     let header = view()
         .flex_row()
         .items_center()
@@ -499,6 +500,10 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 )
             })
     }));
+    let list = view()
+        .gap_4()
+        .child(list)
+        .child(custom::rules_card(i, ready));
     if !wide {
         return list;
     }

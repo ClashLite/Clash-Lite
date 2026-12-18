@@ -51,6 +51,8 @@ pub struct Preferences {
     pub allow_lan: bool,
     pub language: crate::i18n::Language,
     pub global_shortcuts: bool,
+    /// Restart a core that exits on its own.
+    pub auto_restart: bool,
 }
 
 impl Preferences {
@@ -101,6 +103,7 @@ impl Default for Preferences {
             allow_lan: false,
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
+            auto_restart: true,
         }
     }
 }
@@ -124,6 +127,7 @@ pub enum Change {
     AllowLan(bool),
     Language(crate::i18n::Language),
     GlobalShortcuts(bool),
+    AutoRestart(bool),
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -148,6 +152,7 @@ impl Preferences {
             Change::AllowLan(v) => self.allow_lan = v && cfg!(not(target_os = "macos")),
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
+            Change::AutoRestart(v) => self.auto_restart = v,
             Change::Probe(target, ms) => {
                 self.probe_target = target;
                 // Backups may carry any value; the picker only offers the presets.

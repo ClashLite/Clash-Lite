@@ -103,6 +103,8 @@ pub(in crate::ui) struct Checks {
     busy: Signal<[bool; 6]>,
     all: Signal<bool>,
     generation: Signal<u64>,
+    diagnosis: Signal<Option<Vec<crate::diagnose::Check>>>,
+    diagnosing: Signal<bool>,
 }
 impl Checks {
     pub(in crate::ui) fn new() -> Self {
@@ -113,6 +115,8 @@ impl Checks {
             busy: signal([false; 6]),
             all: signal(false),
             generation: signal(0),
+            diagnosis: signal(None),
+            diagnosing: signal(false),
         }
     }
     pub(in crate::ui) fn reset(self) {
@@ -160,6 +164,42 @@ impl Checks {
             Some(Ok(m)) if m.code >= 400 => (format!("HTTP {}", m.code), danger_color()),
             Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
         })
+    }
+    fn diagnose(self) {
+        if self.diagnosing.get_untracked() {
+            return;
+        }
+        self.diagnosing.set(true);
+        let s = session::status();
+        let since = crate::subscriptions::now().saturating_sub(600);
+        let input = crate::diagnose::Input {
+            running: s.phase == Phase::Running,
+            version: s.version.clone(),
+            port: s.http_port,
+            mode: s.network,
+            system_proxy: s.system_proxy.clone(),
+            app_error: s.error.is_some() || s.network_error.is_some(),
+            core_errors: session::core_logs()
+                .iter()
+                .filter(|e| e.level == crate::logs::Level::Error && e.time >= since)
+                .count(),
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let checks = crate::diagnose::run(
+                &input,
+                crate::diagnose::listening,
+                crate::diagnose::resolve,
+                |host, port| probe(host, port).map(|m| (m.code, m.ms)),
+            );
+            let _ = tx.send_blocking(checks);
+        });
+        run_task(self.owner, async move {
+            if let Ok(checks) = rx.recv().await {
+                self.diagnosis.set(Some(checks));
+            }
+            self.diagnosing.set(false);
+        });
     }
     pub(in crate::ui) fn run(self, index: usize) {
         let Some(port) = session::status().http_port else {
@@ -443,7 +483,10 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .when(width >= 900, |v| v.flex_row().items_start())
         .child(view().flex_1().child(card(diagnostics)))
         .child(view().flex_1().child(local));
-    out.child(card(rows)).child(pair)
+    out.child(card(rows))
+        .child(pair)
+        .child(diagnosis(i))
+        .child(crate::ui::dashboard::history(&s))
 }
 fn media_status(code: u16) -> &'static str {
     let p = &t().probes;
@@ -502,4 +545,67 @@ fn http_latency() {
     let m = Measurement::parse("200 0.328").unwrap();
     assert_eq!(m.ms, 328);
     assert!(Measurement::parse("000 1").is_err());
+}
+
+fn diagnosis(i: Inputs) -> impl IntoElement {
+    use crate::diagnose::Level;
+    let c = i.checks;
+    let d = &t().diagnose;
+    let busy = c.diagnosing.get();
+    let result = c.diagnosis.get();
+    let mut body = view().gap_3().child(section_header(
+        d.title,
+        Some(d.hint.into()),
+        Some(
+            view()
+                .flex_row()
+                .gap_2()
+                .when_some(result.clone(), |v, checks| {
+                    v.child(compact(d.copy, true, move || {
+                        let text = crate::diagnose::report(
+                            &checks,
+                            env!("CARGO_PKG_VERSION"),
+                            crate::subscriptions::now(),
+                        );
+                        run_task(i.owner, async move {
+                            let result = nsh_core::element::set_clipboard_text(text).await;
+                            i.notify(
+                                if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                                    t().files.copy_failed
+                                } else {
+                                    t().diagnose.copied
+                                },
+                            );
+                        });
+                    }))
+                })
+                .child(primary_action(
+                    if busy { d.running } else { d.run },
+                    !busy,
+                    move || c.diagnose(),
+                ))
+                .into_element(),
+        ),
+    ));
+    for check in result.unwrap_or_default() {
+        let (label, color) = match check.level {
+            Level::Pass => (d.pass, mint()),
+            Level::Warn => (d.warn, warn_color()),
+            Level::Fail => (d.fail, danger_color()),
+        };
+        body = body.child(divider()).child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(status_badge(label.into(), color, true))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(text(check.name).font_weight(FontWeight::SEMIBOLD))
+                        .child(subtle(check.detail)),
+                ),
+        );
+    }
+    card(body)
 }

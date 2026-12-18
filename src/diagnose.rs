@@ -1,0 +1,198 @@
+//! One-click checks of the local proxy path. The copied report carries states and counts only:
+//! never subscription links, keys, node names or addresses, nor raw error text that may hold them.
+use crate::i18n::t;
+use crate::network::{Mode, ProxyOwner, SystemProxy};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub name: &'static str,
+    pub level: Level,
+    pub detail: String,
+}
+
+/// A snapshot of service state; probes are passed in so tests need no network.
+pub struct Input {
+    pub running: bool,
+    pub version: String,
+    pub port: Option<u16>,
+    pub mode: Mode,
+    pub system_proxy: Option<SystemProxy>,
+    pub app_error: bool,
+    /// Core log entries at error level from the last ten minutes.
+    pub core_errors: usize,
+}
+
+pub fn run(
+    input: &Input,
+    listening: impl Fn(u16) -> bool,
+    resolve: impl Fn(&str) -> Option<std::net::IpAddr>,
+    fetch: impl Fn(&str, u16) -> Result<(u16, u64), String>,
+) -> Vec<Check> {
+    let d = &t().diagnose;
+    let check = |name, level, detail: String| Check {
+        name,
+        level,
+        detail,
+    };
+    let mut out = vec![if input.running {
+        check(d.core, Level::Pass, d.core_running(&input.version))
+    } else {
+        check(d.core, Level::Fail, d.core_stopped.into())
+    }];
+    let port = input.port.filter(|_| input.running);
+    out.push(match port {
+        Some(p) if listening(p) => check(d.port, Level::Pass, d.port_open(p)),
+        Some(p) => check(d.port, Level::Fail, d.port_closed(p)),
+        None => check(d.port, Level::Fail, d.skipped.into()),
+    });
+    let ours = input
+        .system_proxy
+        .as_ref()
+        .is_some_and(|s| s.active && s.owner == ProxyOwner::Ours);
+    let other = input
+        .system_proxy
+        .as_ref()
+        .is_some_and(|s| s.active && s.owner == ProxyOwner::External);
+    out.push(match (input.mode.system(), input.mode.tun()) {
+        (_, true) if !input.mode.system() => check(d.takeover, Level::Pass, d.tun_on.into()),
+        (true, tun) if ours => check(
+            d.takeover,
+            Level::Pass,
+            if tun { d.both_on } else { d.proxy_on }.into(),
+        ),
+        (true, _) => check(d.takeover, Level::Warn, d.proxy_mismatch.into()),
+        (false, _) if other => check(d.takeover, Level::Warn, d.proxy_other.into()),
+        _ => check(d.takeover, Level::Warn, d.takeover_off.into()),
+    });
+    out.push(match resolve("www.gstatic.com") {
+        Some(ip) if fake_ip(ip) => check(d.dns, Level::Pass, d.dns_fake.into()),
+        Some(_) => check(d.dns, Level::Pass, d.dns_ok.into()),
+        None => check(d.dns, Level::Fail, d.dns_failed.into()),
+    });
+    out.push(match port {
+        Some(p) => match fetch("www.gstatic.com", p) {
+            Ok((code, ms)) if (200..400).contains(&code) => {
+                check(d.reach, Level::Pass, d.reach_ok(code, ms))
+            }
+            Ok((code, _)) => check(d.reach, Level::Warn, d.reach_http(code)),
+            Err(_) => check(d.reach, Level::Fail, d.reach_failed.into()),
+        },
+        None => check(d.reach, Level::Fail, d.skipped.into()),
+    });
+    out.push(match (input.app_error, input.core_errors) {
+        (false, 0) => check(d.errors, Level::Pass, d.errors_none.into()),
+        (app, n) => check(
+            d.errors,
+            Level::Warn,
+            d.errors_found(if app { d.yes } else { d.no }, n),
+        ),
+    });
+    out
+}
+
+/// Fake-IP answers mean the core's DNS is in the path, as with TUN.
+fn fake_ip(ip: std::net::IpAddr) -> bool {
+    matches!(ip, std::net::IpAddr::V4(v4) if v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
+}
+
+pub fn report(checks: &[Check], app: &str, now: u64) -> String {
+    let d = &t().diagnose;
+    let (y, m, day) = crate::logs::civil((now / 86400) as i64);
+    let mut out = format!(
+        "{}\nClash Lite {app} · {} {} · {y}-{m:02}-{day:02} UTC\n",
+        d.report_title,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    for c in checks {
+        let level = match c.level {
+            Level::Pass => d.pass,
+            Level::Warn => d.warn,
+            Level::Fail => d.fail,
+        };
+        out.push_str(&format!("[{level}] {}: {}\n", c.name, c.detail));
+    }
+    out
+}
+
+/// Probes used by the app; kept here so the interface only starts a thread.
+pub fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &(std::net::Ipv4Addr::LOCALHOST, port).into(),
+        std::time::Duration::from_secs(2),
+    )
+    .is_ok()
+}
+
+pub fn resolve(host: &str) -> Option<std::net::IpAddr> {
+    use std::net::ToSocketAddrs;
+    (host, 443).to_socket_addrs().ok()?.next().map(|a| a.ip())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input() -> Input {
+        Input {
+            running: true,
+            version: "v1.2.3".into(),
+            port: Some(7890),
+            mode: Mode::System,
+            system_proxy: Some(SystemProxy {
+                active: true,
+                owner: ProxyOwner::Ours,
+                endpoints: vec!["127.0.0.1:7890".into()],
+                ..Default::default()
+            }),
+            app_error: false,
+            core_errors: 0,
+        }
+    }
+
+    #[test]
+    fn healthy_path_passes_and_report_hides_details() {
+        let checks = run(
+            &input(),
+            |_| true,
+            |_| Some("198.18.0.5".parse().unwrap()),
+            |_, _| Ok((204, 120)),
+        );
+        assert!(checks.iter().all(|c| c.level == Level::Pass), "{checks:?}");
+        let text = report(&checks, "0.4.2", 1709164805);
+        assert!(text.contains("2024-02-29 UTC"));
+        assert!(!text.contains("198.18"));
+        assert_eq!(text.lines().count(), 2 + checks.len());
+    }
+
+    #[test]
+    fn stopped_core_and_foreign_proxy_are_flagged() {
+        let mut i = input();
+        i.running = false;
+        i.mode = Mode::Local;
+        i.system_proxy.as_mut().unwrap().owner = ProxyOwner::External;
+        i.app_error = true;
+        i.core_errors = 3;
+        let checks = run(&i, |_| true, |_| None, |_, _| Ok((204, 1)));
+        let levels: Vec<_> = checks.iter().map(|c| c.level).collect();
+        assert_eq!(
+            levels,
+            [
+                Level::Fail,
+                Level::Fail,
+                Level::Warn,
+                Level::Fail,
+                Level::Fail,
+                Level::Warn
+            ]
+        );
+        assert_eq!(checks[2].detail, t().diagnose.proxy_other);
+    }
+}

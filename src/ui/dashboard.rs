@@ -104,9 +104,49 @@ fn traffic(s: &Status) -> AnyElement {
                         ))
                         .child(subtle(d.up_peak(rate(peak.1)))),
                 )
-            }),
+            })
+            .child(subtle(d.today_month(
+                bytes(s.traffic.today.0 + s.traffic.today.1),
+                bytes(s.traffic.month.0 + s.traffic.month.1),
+            ))),
     )
     .into_element()
+}
+
+/// The last 30 days of traffic recorded on this device.
+pub(super) fn history(s: &Status) -> impl IntoElement + use<> {
+    let d = &t().dashboard;
+    let days = &s.traffic.days;
+    let total = days
+        .iter()
+        .fold((0u64, 0u64), |a, (_, down, up)| (a.0 + down, a.1 + up));
+    let label = |day: i64| {
+        let (_, m, d) = crate::logs::civil(day);
+        format!("{m}/{d}")
+    };
+    let plot = history_plot(days, edge(), accent(), upload_tint());
+    card(
+        view()
+            .gap_3()
+            .child(section_header(
+                d.history_title,
+                Some(d.history_total(bytes(total.0), bytes(total.1))),
+                None,
+            ))
+            .child(
+                svg(nsh_core::element::ImageSrc::svg_markup(&plot))
+                    .w_full()
+                    .h(px(96.)),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .justify_between()
+                    .child(subtle(days.first().map_or(String::new(), |d| label(d.0))))
+                    .child(subtle(d.history_hint))
+                    .child(subtle(days.last().map_or(String::new(), |d| label(d.0)))),
+            ),
+    )
 }
 
 fn heading(page: Signal<Page>, id: Page, label: &'static str) -> impl IntoElement {

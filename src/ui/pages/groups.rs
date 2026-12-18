@@ -309,6 +309,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             })),
     )
     .when_some(sources, |v, c| v.child(c))
+    .child(custom::groups_card(i))
 }
 
 fn providers_card() -> AnyElement {

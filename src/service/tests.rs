@@ -723,3 +723,68 @@ fn packaged_core_matches_pin() {
     assert!(status.available);
     assert_eq!(status.version, env!("CONCORD_VERSION"));
 }
+
+#[test]
+#[cfg(unix)]
+#[ignore = "requires packaged Concord; kills only the core started in its own temporary folder"]
+fn live_crashed_core_restarts() {
+    use std::net::{TcpListener, TcpStream};
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let files = Files {
+        yaml: dir.path().join("sample.yaml"),
+        prefs: Preferences {
+            startup_proxy: false,
+            auto_update_check: false,
+            mixed_port: std::num::NonZeroU16::new(port),
+            fallback: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    std::fs::write(&files.yaml, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
+    persist(&dir.path().join("files.json"), &files).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    let svc = serve(
+        dir.path().into(),
+        std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+        move |s| {
+            let _ = tx.send(s);
+        },
+        |_| {},
+        |_| {},
+        |_| {},
+        move || done.send(()).unwrap(),
+    );
+    let recv = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(recv().phase, Phase::Idle);
+    drop(listener);
+    svc.send(Message::Run(Action::Start)).unwrap();
+    let mut status = recv();
+    while status.phase != Phase::Running {
+        status = recv();
+    }
+    let killed = std::process::Command::new("pkill")
+        .args(["-KILL", "-f"])
+        .arg(dir.path())
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let (mut noticed, mut restarted) = (false, false);
+    while std::time::Instant::now() < until {
+        let s = recv();
+        noticed |= s.phase == Phase::Idle && s.error.is_some();
+        if noticed && s.phase == Phase::Running {
+            assert_eq!(s.http_port, Some(port));
+            restarted = true;
+            break;
+        }
+    }
+    assert!(noticed && restarted);
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    svc.send(Message::Quit).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+}

@@ -18,6 +18,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         st.system.vault,
         st.system.login,
         st.system.fail_closed,
+        st.system.auto_restart,
         st.system.secure_dns,
         st.system.startup_proxy,
     ]);
@@ -169,6 +170,17 @@ fn settings_content(i: Inputs) -> impl IntoElement {
             },
         ))
         .child(subtle(st.system.fail_closed_hint))
+        .child(setting_switch(
+            st.system.auto_restart,
+            s.prefs.auto_restart,
+            true,
+            || {
+                session::send(Message::Set(Change::AutoRestart(
+                    !session::status().prefs.auto_restart,
+                )))
+            },
+        ))
+        .child(subtle(st.system.auto_restart_hint))
         .child(setting_switch(
             st.system.secure_dns,
             s.prefs.secure_dns,
@@ -386,7 +398,13 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         (
             st.dns.title,
             dns,
-            Box::new(move || card(dns_card(i, &dns_status)).into_element()),
+            Box::new(move || {
+                view()
+                    .gap_4()
+                    .child(card(dns_card(i, &dns_status)))
+                    .child(card(geo_card(i, &dns_status)))
+                    .into_element()
+            }),
         ),
         (
             st.folders.title,
@@ -755,4 +773,73 @@ fn every_language_flag_is_in_the_bundled_font() {
         assert_ne!(flag, globe, "{tag} needs a flag");
         assert!(kept.contains(&flag), "{tag}: {flag} is not in emoji.txt");
     }
+}
+
+fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
+    use crate::service::GeoRequest;
+    let g = &t().geo;
+    let state = s.geo.clone();
+    let meta = &state.meta;
+    let status = if meta.updated == 0 {
+        g.bundled.to_owned()
+    } else {
+        let (y, m, d) = crate::logs::civil((meta.updated / 86400) as i64);
+        g.updated(format!("{y}-{m:02}-{d:02}"))
+    };
+    let (site, mmdb) = (meta.site_url.clone(), meta.mmdb_url.clone());
+    let custom: Vec<String> = [&site, &mmdb]
+        .into_iter()
+        .filter(|u| !u.is_empty())
+        .cloned()
+        .collect();
+    // Blank fields keep the saved sources, so a later update needn't retype them.
+    let source = |typed: String, saved: &str| {
+        let typed = typed.trim().to_owned();
+        if typed.is_empty() {
+            saved.to_owned()
+        } else {
+            typed
+        }
+    };
+    view()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(title(g.title))
+                .child(view().flex_1())
+                .child(status_badge(status, muted(), false)),
+        )
+        .child(subtle(g.hint))
+        .child(view().flex_row().child(field(i.geo_site, g.site_url)))
+        .child(view().flex_row().child(field(i.geo_mmdb, g.mmdb_url)))
+        .when(!custom.is_empty(), |v| {
+            v.child(subtle(custom.join("  ·  ")))
+        })
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(primary_action(
+                    if state.busy { g.updating } else { g.update },
+                    !state.busy,
+                    move || {
+                        session::send(Message::Geo(GeoRequest::Update {
+                            site: source(i.geo_site.get_untracked(), &site),
+                            mmdb: source(i.geo_mmdb.get_untracked(), &mmdb),
+                        }))
+                    },
+                ))
+                .child(action(g.reset, !state.busy && meta.updated != 0, || {
+                    session::send(Message::Geo(GeoRequest::Reset))
+                })),
+        )
+        .when_some(state.result, |v, r| {
+            v.child(match r {
+                Ok(text) => subtle(text).into_element(),
+                Err(e) => warning(e).into_element(),
+            })
+        })
 }

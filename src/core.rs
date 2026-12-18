@@ -349,27 +349,42 @@ pub struct Core {
     #[cfg(target_os = "linux")]
     privileged: bool,
 }
-// Stage only verified bundled databases. A cancelled first download may have
-// left a truncated database in this app's private working directory.
-fn stage_geo(exe: &Path, dir: &Path) -> Result<()> {
-    for entry in include_str!("../scripts/geodata.lock").lines() {
-        let mut fields = entry.split_whitespace();
-        let name = fields.next().unwrap();
-        let expected = fields.next().unwrap();
-        let dest = dir.join(name);
-        if digest(&dest).is_ok_and(|sha| sha == expected) {
-            continue;
+/// Starts the core once on candidate databases in `dir`. Downloads point at a closed loopback
+/// port, so a bad file fails here instead of being replaced behind the user's back. `-t` alone
+/// doesn't load geodata.
+pub(crate) fn check_geo(exe: &Path, dir: &Path) -> Result<()> {
+    let invalid = crate::i18n::t().geo.invalid;
+    let port = free()?.local_addr().map_err(|_| no_port())?.port();
+    let closed = "http://127.0.0.1:1/";
+    let config = serde_json::json!({
+        "mode": "rule",
+        "mixed-port": port,
+        "bind-address": "127.0.0.1",
+        "allow-lan": false,
+        "log-level": "error",
+        "geo-auto-update": false,
+        "geox-url": {"geosite": closed, "mmdb": closed, "geoip": closed, "asn": closed},
+        "rules": ["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,DIRECT"],
+    });
+    fs::write(
+        dir.join("config.yaml"),
+        serde_yaml::to_string(&config).map_err(|_| io())?,
+    )
+    .map_err(|_| io())?;
+    let mut cmd = command(exe, dir);
+    cmd.args(["run", "-d"]).arg(dir).stderr(Stdio::null());
+    let mut process = Process::spawn(&mut cmd)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        if process.child.try_wait().map_err(|_| invalid)?.is_some() {
+            return Err(invalid);
         }
-        let mut src = fs::File::open(exe.with_file_name(name))
-            .map_err(|_| crate::i18n::t().core.geodata_missing)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| io())?;
-        std::io::copy(&mut src, &mut tmp).map_err(|_| io())?;
-        if digest(tmp.path()).map_err(|_| io())? != expected {
-            return Err(crate::i18n::t().core.geodata_corrupt);
+        if TcpStream::connect((LOCAL, port)).is_ok() {
+            return Ok(());
         }
-        tmp.persist(dest).map_err(|_| io())?;
+        sleep(Duration::from_millis(100));
     }
-    Ok(())
+    Err(invalid)
 }
 
 pub fn digest(path: &Path) -> std::io::Result<String> {
@@ -438,7 +453,7 @@ pub fn inspect(
 ) -> Result<usize> {
     let mut v = sanitized(raw, 1, "validation")?;
     crate::routing::overlay(&mut v, routes)?;
-    stage_geo(exe, dir)?;
+    crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
 }
@@ -522,7 +537,7 @@ impl Core {
         if let Some(routes) = files.profiles.routes() {
             crate::routing::overlay(&mut v, routes)?;
         }
-        stage_geo(&files.exe, dir)?;
+        crate::geo::stage(&files.exe, dir)?;
         // Concord run copies the profile to config.yaml. Isolate its mutable files.
         let home = tempfile::Builder::new()
             .prefix("run-")

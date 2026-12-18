@@ -89,7 +89,12 @@
     "unsupported_rule": "暂不支持修改此类规则。",
     "invalid_site": "网站域名无效。",
     "sniffer_failed": "无法生成域名识别配置。",
-    "invalid_rules": "订阅规则格式无效。"
+    "invalid_rules": "订阅规则格式无效。",
+    "invalid_custom": "自定义规则的内容不符合所选类型。",
+    "group_name": "分组名称为空、重复或与订阅中的节点和分组同名。",
+    "group_members": "分组类型无效，或成员为空、不存在、包含分组自身。",
+    "group_url": "测速地址必须是 http 或 https 链接。",
+    "invalid_rule_set": "规则集名称为空或重复、链接无效，或格式与类型不匹配（mrs 不支持 classical）。"
   },
   "common": {
     "busy": "{label}中",
@@ -280,7 +285,10 @@
     "duplicate": "此来源已导入，请在原卡片上更新。",
     "file_changed": "原文件已被其他程序修改，请重新打开。",
     "unlock_failed": "无法解锁订阅链接，请检查系统密钥服务。",
-    "encrypt_failed": "订阅链接加密失败。"
+    "encrypt_failed": "订阅链接加密失败。",
+    "links_select": "节点选择",
+    "links_auto": "自动选择",
+    "links_name": "节点链接"
   },
   "service": {
     "core_missing": "内置内核缺失，请重新解压完整软件包。",
@@ -332,7 +340,8 @@
     "tun_auth_interrupted": "TUN 授权中断。",
     "proxy_auth_interrupted": "系统代理授权中断，已保留原设置。",
     "backup_pending": "系统代理备份尚未处理，已暂停网络接管。",
-    "need_port": "请先在设置中指定混合端口。"
+    "need_port": "请先在设置中指定混合端口。",
+    "core_restarting": "{error}\n内核意外退出，{seconds} 秒后自动重启。"
   },
   "pages": {
     "home": "首页",
@@ -389,7 +398,8 @@
       "neither": "系统代理与 TUN 均已关闭，可手动使用上方代理地址。",
       "mac_unknown": "无法核实系统代理归属，已保留当前设置。可稍后刷新或关闭接管开关。",
       "mac_external": "当前系统代理未由 Clash Lite 接管。关闭接管开关会保留其他程序的设置。",
-      "mac_tun": "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。"
+      "mac_tun": "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。",
+      "experimental": "系统代理（实验性）：写入 GNOME 代理设置，只影响读取该设置的程序（如 Firefox、GTK 应用），退出后恢复。终端请使用「复制终端代理」。首次开启 TUN 需通过系统授权。"
     },
     "waiting_auth": "等待授权",
     "copy_env": "复制终端代理",
@@ -457,7 +467,9 @@
       "secure_dns": "加密 DNS",
       "secure_dns_hint": "使用 Cloudflare DoH / DoT，保留订阅域名策略。修改会重启服务。",
       "startup_proxy": "启动时恢复系统代理",
-      "startup_proxy_hint": "在首页或托盘切换系统代理时，此项会同步为当时的状态。"
+      "startup_proxy_hint": "在首页或托盘切换系统代理时，此项会同步为当时的状态。",
+      "auto_restart": "内核崩溃后自动重启",
+      "auto_restart_hint": "内核意外退出时，5 分钟内最多自动重启 3 次，并恢复原来的系统代理或 TUN。"
     },
     "network": {
       "title": "本地代理",
@@ -646,7 +658,7 @@
     "expired": "已于 {date} 到期",
     "expires": "{date} 到期",
     "applying": "正在校验并应用配置…",
-    "paste_link": "粘贴订阅链接",
+    "paste_link": "粘贴订阅链接或节点分享链接",
     "import": "导入",
     "link_required": "请先输入订阅链接。",
     "local_file": "本地文件",
@@ -763,7 +775,11 @@
     "auto": "自动分配",
     "tap_test": "点击测试",
     "port": "端口",
-    "session_total": "本次 ↓ {down}  ↑ {up}"
+    "session_total": "本次 ↓ {down}  ↑ {up}",
+    "today_month": "今日 {today}  ·  本月 {month}",
+    "history_title": "近 30 天流量",
+    "history_total": "下载 {down}  ·  上传 {up}",
+    "history_hint": "仅保存在本机，保留 90 天"
   },
   "groups": {
     "search": "搜索代理组或节点",
@@ -815,5 +831,80 @@
     "auth": "TUN 授权未完成，请在系统弹出的授权窗口中输入密码后重试。",
     "verify": "TUN 内核安装后校验失败，请重新授权。",
     "no_setcap": "未找到 setcap，无法授权 TUN。请安装 libcap 工具后重试。"
+  },
+  "custom": {
+    "reject": "拒绝",
+    "add": "添加",
+    "value": "匹配内容，例如 example.com",
+    "set_name": "名称",
+    "set_url": "规则集链接（http/https）",
+    "rules_title": "自定义规则",
+    "rules_hint": "排在订阅规则之前生效。保存时先交给内核校验，不通过则不生效。",
+    "sets_title": "远程规则集",
+    "sets_hint": "添加后可在自定义规则里选择 RULE-SET 并填写规则集名称。规则集通过内核下载，每天更新。",
+    "groups_title": "自定义分组",
+    "groups_hint": "分组保存在本机并在生成配置时加入，不修改订阅文件，更新订阅后仍保留。",
+    "new_group": "新建分组",
+    "edit_group": "编辑分组",
+    "group_name": "分组名称",
+    "test_url": "测速地址（留空用默认）",
+    "interval": "间隔秒数",
+    "members": "成员（已选 {count} 个）"
+  },
+  "diagnose": {
+    "title": "一键诊断",
+    "hint": "检查内核、本地端口、系统代理与 TUN、DNS、联网和近期错误。报告不含订阅链接、密钥和节点地址。",
+    "run": "开始诊断",
+    "running": "诊断中…",
+    "copy": "复制诊断报告",
+    "copied": "诊断报告已复制",
+    "report_title": "Clash Lite 诊断报告",
+    "pass": "通过",
+    "warn": "注意",
+    "fail": "失败",
+    "yes": "有",
+    "no": "无",
+    "core": "内核",
+    "core_running": "运行中，{version}",
+    "core_stopped": "未运行",
+    "port": "本地端口",
+    "port_open": "{port} 正在监听",
+    "port_closed": "{port} 无法连接",
+    "skipped": "内核未运行，已跳过",
+    "takeover": "系统代理与 TUN",
+    "tun_on": "TUN 已开启",
+    "both_on": "系统代理和 TUN 均已开启并指向本软件",
+    "proxy_on": "系统代理已开启并指向本软件",
+    "proxy_mismatch": "已开启系统代理，但系统设置没有指向本软件",
+    "proxy_other": "系统代理被其他程序占用",
+    "takeover_off": "未接管系统流量，只有手动设置代理的程序会走代理",
+    "dns": "DNS 解析",
+    "dns_ok": "本机 DNS 解析正常",
+    "dns_fake": "解析结果来自内核 Fake-IP，DNS 已由内核接管",
+    "dns_failed": "本机无法解析测试域名",
+    "reach": "通过代理联网",
+    "reach_ok": "HTTP {code}，{ms} 毫秒",
+    "reach_http": "服务器返回 HTTP {code}",
+    "reach_failed": "无法通过本地代理访问测试地址",
+    "errors": "近期错误",
+    "errors_none": "没有错误提示",
+    "errors_found": "界面错误提示：{app}；近 10 分钟内核错误 {count} 条"
+  },
+  "geo": {
+    "invalid": "新的 Geo 数据无法被内核加载，已保留原来的数据。",
+    "io": "无法写入 Geo 数据文件。",
+    "source": "数据源必须是 https 链接。",
+    "download": "下载 Geo 数据失败，请检查网络或数据源。",
+    "updated_ok": "Geo 数据已更新，正在运行的内核会自动重启生效。",
+    "reset_ok": "已恢复随包 Geo 数据。",
+    "title": "Geo 数据",
+    "hint": "GeoSite 与 GeoIP 数据库用于 GEOSITE、GEOIP 规则。更新时通过正在运行的代理下载，先由内核试加载，失败会自动回退；随包数据始终作为备用。",
+    "bundled": "使用随包数据",
+    "updated": "已于 {date} 更新",
+    "update": "立即更新",
+    "updating": "更新中…",
+    "reset": "恢复随包数据",
+    "site_url": "GeoSite 数据源（留空使用 MetaCubeX meta-rules-dat）",
+    "mmdb_url": "GeoIP 数据源（留空使用 MetaCubeX meta-rules-dat）"
   }
 }

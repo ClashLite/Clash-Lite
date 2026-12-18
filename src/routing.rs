@@ -9,6 +9,12 @@ pub struct Routes {
     pub overrides: Vec<(Rule, String)>,
     #[serde(default, rename = ":sites", skip_serializing_if = "BTreeMap::is_empty")]
     pub sites: BTreeMap<String, String>,
+    #[serde(default, rename = ":custom", skip_serializing_if = "Vec::is_empty")]
+    pub custom: Vec<Custom>,
+    #[serde(default, rename = ":rule-sets", skip_serializing_if = "Vec::is_empty")]
+    pub rule_sets: Vec<RuleSet>,
+    #[serde(default, rename = ":groups", skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
     #[serde(flatten)]
     pub apps: BTreeMap<String, String>,
 }
@@ -55,7 +61,7 @@ pub fn validate_process(name: &str) -> Result<()> {
 }
 
 fn check_target(v: &Value, target: &str) -> Result<()> {
-    if target != "DIRECT"
+    if !matches!(target, "DIRECT" | "REJECT")
         && (!valid_field(target)
             || !["proxy-groups", "proxies"].iter().any(|key| {
                 v[*key]
@@ -109,9 +115,16 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
         };
         lines[rule.index - 1] = replacement.into();
     }
-    if routes.apps.is_empty() && routes.sites.is_empty() {
+    if routes.apps.is_empty()
+        && routes.sites.is_empty()
+        && routes.custom.is_empty()
+        && routes.rule_sets.is_empty()
+        && routes.groups.is_empty()
+    {
         return Ok(());
     }
+    add_groups(v, &routes.groups)?;
+    add_rule_sets(v, &routes.rule_sets)?;
     let mut rules = Vec::new();
     for (process, target) in &routes.apps {
         validate_process(process)?;
@@ -144,6 +157,10 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
         check_target(v, target)?;
         rules.push(Value::String(format!("DOMAIN-SUFFIX,{host},{target}")));
     }
+    for rule in &routes.custom {
+        check_target(v, &rule.target)?;
+        rules.push(rule.line(v)?.into());
+    }
     if !routes.sites.is_empty() {
         v["sniffer"] = serde_yaml::to_value(serde_json::json!({
             "enable":true, "parse-pure-ip":true, "override-destination":false,
@@ -157,6 +174,193 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
     v["rules"] = Value::Sequence(rules);
     if !routes.apps.is_empty() {
         v["find-process-mode"] = "always".into();
+    }
+    Ok(())
+}
+
+/// Rule types a user can add on top of the profile.
+pub const KINDS: [&str; 8] = [
+    "DOMAIN-SUFFIX",
+    "DOMAIN",
+    "DOMAIN-KEYWORD",
+    "IP-CIDR",
+    "GEOSITE",
+    "GEOIP",
+    "PROCESS-NAME",
+    "RULE-SET",
+];
+pub const GROUP_KINDS: [&str; 4] = ["select", "url-test", "fallback", "load-balance"];
+pub const BEHAVIORS: [&str; 3] = ["domain", "ipcidr", "classical"];
+pub const FORMATS: [&str; 3] = ["yaml", "text", "mrs"];
+pub const TEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Custom {
+    pub kind: String,
+    pub value: String,
+    pub target: String,
+}
+impl Custom {
+    fn line(&self, v: &Value) -> Result<String> {
+        let value = self.value.trim();
+        let ok = valid_field(value)
+            && match self.kind.as_str() {
+                "DOMAIN" | "DOMAIN-SUFFIX" => domain(value).is_some_and(|d| d == value),
+                "DOMAIN-KEYWORD" => !value.contains(char::is_whitespace),
+                "IP-CIDR" => value.split_once('/').is_some_and(|(ip, bits)| {
+                    let max = match ip.parse::<std::net::IpAddr>() {
+                        Ok(std::net::IpAddr::V4(_)) => 32,
+                        Ok(std::net::IpAddr::V6(_)) => 128,
+                        Err(_) => return false,
+                    };
+                    bits.parse::<u8>().is_ok_and(|b| b <= max)
+                }),
+                "GEOSITE" | "GEOIP" => value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '!' | '@')),
+                "PROCESS-NAME" => validate_process(value).is_ok(),
+                "RULE-SET" => v["rule-providers"].get(value).is_some(),
+                _ => false,
+            };
+        if !ok {
+            return Err(t().routing.invalid_custom);
+        }
+        let suffix = if self.kind == "IP-CIDR" || self.kind == "GEOIP" {
+            ",no-resolve"
+        } else {
+            ""
+        };
+        Ok(format!("{},{value},{}{suffix}", self.kind, self.target))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RuleSet {
+    pub name: String,
+    pub url: String,
+    pub behavior: String,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub kind: String,
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub interval: u32,
+}
+
+fn named(v: &Value, key: &str, name: &str) -> bool {
+    v[key]
+        .as_sequence()
+        .is_some_and(|items| items.iter().any(|g| g["name"].as_str() == Some(name)))
+}
+
+/// Custom groups are added to the profile's own; a name the profile already uses is refused.
+fn add_groups(v: &mut Value, groups: &[Group]) -> Result<()> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for g in groups {
+        if !valid_field(&g.name)
+            || matches!(g.name.as_str(), "DIRECT" | "REJECT" | "GLOBAL")
+            || named(v, "proxies", &g.name)
+            || named(v, "proxy-groups", &g.name)
+            || !seen.insert(g.name.as_str())
+        {
+            return Err(t().routing.group_name);
+        }
+        if !GROUP_KINDS.contains(&g.kind.as_str()) || g.members.is_empty() {
+            return Err(t().routing.group_members);
+        }
+    }
+    let mut added = Vec::new();
+    for g in groups {
+        let mut group = serde_yaml::Mapping::new();
+        group.insert("name".into(), g.name.clone().into());
+        group.insert("type".into(), g.kind.clone().into());
+        group.insert(
+            "proxies".into(),
+            g.members
+                .iter()
+                .cloned()
+                .map(Value::from)
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        if g.kind != "select" {
+            let url = if g.url.trim().is_empty() {
+                TEST_URL
+            } else {
+                g.url.trim()
+            };
+            url::Url::parse(url)
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+                .ok_or(t().routing.group_url)?;
+            group.insert("url".into(), url.into());
+            group.insert("interval".into(), g.interval.clamp(30, 86400).into());
+        }
+        added.push(Value::Mapping(group));
+    }
+    match v["proxy-groups"].as_sequence_mut() {
+        Some(list) => list.extend(added),
+        None => v["proxy-groups"] = Value::Sequence(added),
+    }
+    for g in groups {
+        for member in &g.members {
+            if member == &g.name {
+                return Err(t().routing.group_members);
+            }
+            check_target(v, member).map_err(|_| t().routing.group_members)?;
+        }
+    }
+    Ok(())
+}
+
+fn add_rule_sets(v: &mut Value, sets: &[RuleSet]) -> Result<()> {
+    if sets.is_empty() {
+        return Ok(());
+    }
+    if v["rule-providers"].is_null() {
+        v["rule-providers"] = Value::Mapping(Default::default());
+    }
+    let providers = v["rule-providers"]
+        .as_mapping_mut()
+        .ok_or(t().routing.invalid_rule_set)?;
+    for (index, set) in sets.iter().enumerate() {
+        let url_ok = url::Url::parse(set.url.trim())
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host());
+        if !valid_field(&set.name)
+            || providers.contains_key(set.name.as_str())
+            || !url_ok
+            || !BEHAVIORS.contains(&set.behavior.as_str())
+            || !FORMATS.contains(&set.format.as_str())
+            || (set.format == "mrs" && set.behavior == "classical")
+        {
+            return Err(t().routing.invalid_rule_set);
+        }
+        let ext = if set.format == "text" {
+            "txt"
+        } else {
+            &set.format
+        };
+        let entry = serde_json::json!({
+            "type": "http",
+            "url": set.url.trim(),
+            "behavior": set.behavior,
+            "format": set.format,
+            "interval": 86400,
+            "path": format!("./providers/custom-rule-{index}.{ext}"),
+        });
+        providers.insert(
+            set.name.clone().into(),
+            serde_yaml::to_value(entry).map_err(|_| t().routing.invalid_rule_set)?,
+        );
     }
     Ok(())
 }
@@ -325,6 +529,110 @@ mod tests {
             [1, 2, 3, 1, 2]
         );
         assert!(rules[3].process().is_none());
+    }
+    #[test]
+    fn custom_groups_rule_sets_and_rules() {
+        let mut v: Value = serde_yaml::from_str(
+            "proxies: [{name: A}, {name: B}]\nproxy-groups: [{name: P, type: select, proxies: [A]}]\nrules: ['MATCH,P']",
+        )
+        .unwrap();
+        let routes = Routes {
+            groups: vec![Group {
+                name: "Fast".into(),
+                kind: "url-test".into(),
+                members: vec!["A".into(), "B".into(), "P".into()],
+                url: String::new(),
+                interval: 0,
+            }],
+            rule_sets: vec![RuleSet {
+                name: "ads".into(),
+                url: "https://example.org/ads.mrs".into(),
+                behavior: "domain".into(),
+                format: "mrs".into(),
+            }],
+            custom: vec![
+                Custom {
+                    kind: "RULE-SET".into(),
+                    value: "ads".into(),
+                    target: "REJECT".into(),
+                },
+                Custom {
+                    kind: "IP-CIDR".into(),
+                    value: "10.0.0.0/8".into(),
+                    target: "Fast".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        overlay(&mut v, &routes).unwrap();
+        assert_eq!(v["proxy-groups"][1]["name"], "Fast");
+        assert_eq!(v["proxy-groups"][1]["url"], TEST_URL);
+        assert_eq!(v["proxy-groups"][1]["interval"], 30);
+        assert_eq!(
+            v["rule-providers"]["ads"]["path"],
+            "./providers/custom-rule-0.mrs"
+        );
+        assert_eq!(v["rules"][0], "RULE-SET,ads,REJECT");
+        assert_eq!(v["rules"][1], "IP-CIDR,10.0.0.0/8,Fast,no-resolve");
+        assert_eq!(v["rules"][2], "MATCH,P");
+
+        let fresh =
+            || -> Value { serde_yaml::from_str("proxies: [{name: A}]\nrules: []").unwrap() };
+        let mut bad = routes.clone();
+        bad.groups[0].name = "A".into();
+        assert!(overlay(&mut fresh(), &bad).is_err());
+        let mut bad = routes.clone();
+        bad.groups[0].members = vec!["Missing".into()];
+        assert!(overlay(&mut fresh(), &bad).is_err());
+        let mut bad = routes.clone();
+        bad.custom[1].value = "10.0.0.0/33".into();
+        assert!(overlay(&mut fresh(), &bad).is_err());
+        let mut bad = routes.clone();
+        bad.rule_sets[0].behavior = "classical".into();
+        assert!(overlay(&mut fresh(), &bad).is_err());
+        let mut bad = routes;
+        bad.custom[0].value = "absent".into();
+        assert!(overlay(&mut fresh(), &bad).is_err());
+    }
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_core_accepts_custom_overlay() {
+        let raw = "proxies: [{name: A, type: socks5, server: 127.0.0.1, port: 9}]\nproxy-groups: [{name: P, type: select, proxies: [A]}]\nrules: ['MATCH,P']";
+        let routes = Routes {
+            groups: vec![Group {
+                name: "Pick".into(),
+                kind: "fallback".into(),
+                members: vec!["P".into(), "DIRECT".into()],
+                url: String::new(),
+                interval: 300,
+            }],
+            rule_sets: vec![RuleSet {
+                name: "lan".into(),
+                url: "https://example.org/lan.txt".into(),
+                behavior: "ipcidr".into(),
+                format: "text".into(),
+            }],
+            custom: [
+                "DOMAIN-SUFFIX,example.com",
+                "GEOIP,private",
+                "RULE-SET,lan",
+                "GEOSITE,cn",
+            ]
+            .iter()
+            .map(|line| {
+                let (kind, value) = line.split_once(',').unwrap();
+                Custom {
+                    kind: kind.into(),
+                    value: value.into(),
+                    target: "Pick".into(),
+                }
+            })
+            .collect(),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        assert_eq!(crate::core::inspect(&exe, dir.path(), raw, &routes), Ok(1));
     }
     #[test]
     fn exact_process_rules_precede_subscription() {

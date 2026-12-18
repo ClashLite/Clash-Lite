@@ -71,6 +71,10 @@ pub struct Status {
     /// Bytes down and up since this core started, summed from its once-a-second rates.
     #[serde(skip)]
     pub totals: (u64, u64),
+    #[serde(skip)]
+    pub traffic: std::sync::Arc<crate::traffic::Summary>,
+    #[serde(skip)]
+    pub geo: GeoState,
 }
 impl Status {
     pub fn testing(&self) -> bool {
@@ -148,5 +152,21 @@ pub enum Message {
         links: bool,
     },
     Restore(PathBuf),
+    Geo(GeoRequest),
     Quit,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub enum GeoRequest {
+    /// Downloads from the given sources; empty strings mean the defaults.
+    Update {
+        site: String,
+        mmdb: String,
+    },
+    Reset,
+}
+#[derive(Clone, Default, PartialEq)]
+pub struct GeoState {
+    pub meta: crate::geo::Meta,
+    pub busy: bool,
+    pub result: Option<Result<&'static str, &'static str>>,
 }

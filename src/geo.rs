@@ -1,0 +1,246 @@
+//! GeoSite and GeoIP databases. Updated copies live in `geo/` with their hashes recorded after the
+//! core accepted them; anything missing or altered falls back to the hash-pinned bundled files.
+use crate::i18n::t;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+pub const SITE: &str = "GeoSite.dat";
+pub const MMDB: &str = "Country.mmdb";
+pub const DEFAULT_SITE: &str =
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat";
+pub const DEFAULT_MMDB: &str =
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb";
+const MAX: &str = "200M";
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    /// Seconds since 1970 of the installed update; 0 means the bundled data is used.
+    #[serde(default)]
+    pub updated: u64,
+    #[serde(default)]
+    pub hashes: BTreeMap<String, String>,
+    /// Custom sources; empty means the defaults.
+    #[serde(default)]
+    pub site_url: String,
+    #[serde(default)]
+    pub mmdb_url: String,
+}
+
+fn folder(dir: &Path) -> PathBuf {
+    dir.join("geo")
+}
+
+impl Meta {
+    pub fn load(dir: &Path) -> Self {
+        fs::read(folder(dir).join("geo.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+    fn save(&self, dir: &Path) -> Result<()> {
+        let io = || t().geo.io;
+        let mut tmp = tempfile::NamedTempFile::new_in(folder(dir)).map_err(|_| io())?;
+        serde_json::to_writer(&mut tmp, self).map_err(|_| io())?;
+        tmp.persist(folder(dir).join("geo.json"))
+            .map_err(|_| io())?;
+        Ok(())
+    }
+    /// The updated copy of `name` when it is still exactly what was installed.
+    fn verified(&self, dir: &Path, name: &str) -> Option<(PathBuf, String)> {
+        let expected = self.hashes.get(name)?;
+        let path = folder(dir).join(name);
+        crate::core::digest(&path)
+            .is_ok_and(|sha| &sha == expected)
+            .then(|| (path, expected.clone()))
+    }
+}
+
+/// Puts the databases the core will load into its working directory.
+pub fn stage(exe: &Path, dir: &Path) -> Result<()> {
+    let meta = Meta::load(dir);
+    for entry in include_str!("../scripts/geodata.lock").lines() {
+        let mut fields = entry.split_whitespace();
+        let name = fields.next().unwrap();
+        let bundled = fields.next().unwrap();
+        let (src, expected) = meta
+            .verified(dir, name)
+            .unwrap_or_else(|| (exe.with_file_name(name), bundled.to_owned()));
+        let dest = dir.join(name);
+        if crate::core::digest(&dest).is_ok_and(|sha| sha == expected) {
+            continue;
+        }
+        let mut file = fs::File::open(&src).map_err(|_| crate::i18n::t().core.geodata_missing)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| t().geo.io)?;
+        std::io::copy(&mut file, &mut tmp).map_err(|_| t().geo.io)?;
+        if crate::core::digest(tmp.path()).map_err(|_| t().geo.io)? != expected {
+            return Err(crate::i18n::t().core.geodata_corrupt);
+        }
+        tmp.persist(dest).map_err(|_| t().geo.io)?;
+    }
+    Ok(())
+}
+
+pub fn valid_source(url: &str) -> bool {
+    url.is_empty() || url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())
+}
+
+/// Downloads both databases, through the local proxy when one runs, then installs them.
+pub fn update(exe: &Path, dir: &Path, site: &str, mmdb: &str, proxy: Option<u16>) -> Result<u64> {
+    if !valid_source(site) || !valid_source(mmdb) {
+        return Err(t().geo.source);
+    }
+    fs::create_dir_all(dir).map_err(|_| t().geo.io)?;
+    let work = tempfile::tempdir_in(dir).map_err(|_| t().geo.io)?;
+    for (name, url, default) in [(SITE, site, DEFAULT_SITE), (MMDB, mmdb, DEFAULT_MMDB)] {
+        download(
+            if url.is_empty() { default } else { url },
+            &work.path().join(name),
+            proxy,
+        )?;
+    }
+    install(exe, dir, work.path(), site, mmdb)
+}
+
+fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
+    let mut cmd = crate::subscriptions::curl().map_err(|_| t().geo.download)?;
+    cmd.args([
+        "-q",
+        "--globoff",
+        "--fail",
+        "--silent",
+        "--location",
+        "--max-redirs",
+        "5",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "600",
+        "--max-filesize",
+        MAX,
+        "--output",
+    ])
+    .arg(dest);
+    if let Some(port) = proxy {
+        cmd.args([
+            "--noproxy",
+            "",
+            "--proxy",
+            &format!("http://127.0.0.1:{port}"),
+        ]);
+    }
+    cmd.arg("--").arg(url);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let ok = cmd.status().is_ok_and(|s| s.success());
+    if !ok || fs::metadata(dest).map_or(0, |m| m.len()) == 0 {
+        return Err(t().geo.download);
+    }
+    Ok(())
+}
+
+/// Lets the core load the new pair in `work`, then moves them into place. On failure the
+/// previously used files stay untouched.
+fn install(exe: &Path, dir: &Path, work: &Path, site: &str, mmdb: &str) -> Result<u64> {
+    crate::core::check_geo(exe, work)?;
+    let mut meta = Meta::load(dir);
+    fs::create_dir_all(folder(dir)).map_err(|_| t().geo.io)?;
+    for name in [SITE, MMDB] {
+        let sha = crate::core::digest(&work.join(name)).map_err(|_| t().geo.io)?;
+        fs::copy(work.join(name), folder(dir).join(format!("{name}.new")))
+            .map_err(|_| t().geo.io)?;
+        fs::rename(
+            folder(dir).join(format!("{name}.new")),
+            folder(dir).join(name),
+        )
+        .map_err(|_| t().geo.io)?;
+        meta.hashes.insert(name.into(), sha);
+    }
+    meta.updated = crate::subscriptions::now();
+    meta.site_url = site.into();
+    meta.mmdb_url = mmdb.into();
+    meta.save(dir)?;
+    Ok(meta.updated)
+}
+
+/// Returns to the bundled databases, keeping the chosen sources.
+pub fn reset(dir: &Path) -> Result<()> {
+    let mut meta = Meta::load(dir);
+    for name in [SITE, MMDB] {
+        let _ = fs::remove_file(folder(dir).join(name));
+    }
+    meta.hashes.clear();
+    meta.updated = 0;
+    fs::create_dir_all(folder(dir)).map_err(|_| t().geo.io)?;
+    meta.save(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_must_be_https() {
+        assert!(valid_source(""));
+        assert!(valid_source(DEFAULT_SITE));
+        assert!(!valid_source("http://example.org/geosite.dat"));
+        assert!(!valid_source("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn altered_updates_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(folder(dir.path())).unwrap();
+        fs::write(folder(dir.path()).join(SITE), b"data").unwrap();
+        let mut meta = Meta::default();
+        meta.hashes.insert(
+            SITE.into(),
+            crate::core::digest(&folder(dir.path()).join(SITE)).unwrap(),
+        );
+        meta.save(dir.path()).unwrap();
+        let meta = Meta::load(dir.path());
+        assert!(meta.verified(dir.path(), SITE).is_some());
+        fs::write(folder(dir.path()).join(SITE), b"changed").unwrap();
+        assert!(meta.verified(dir.path(), SITE).is_none());
+        reset(dir.path()).unwrap();
+        assert!(Meta::load(dir.path()).hashes.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord with bundled geodata"]
+    fn live_install_accepts_bundled_and_rolls_back_corrupt() {
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for name in [SITE, MMDB] {
+            fs::copy(exe.with_file_name(name), work.path().join(name)).unwrap();
+        }
+        assert!(install(&exe, dir.path(), work.path(), "", "").is_ok());
+        let meta = Meta::load(dir.path());
+        assert!(meta.updated > 0 && meta.hashes.len() == 2);
+        stage(&exe, dir.path()).unwrap();
+        // A truncated database is refused and the installed pair stays in use.
+        let bad = tempfile::tempdir().unwrap();
+        fs::copy(exe.with_file_name(SITE), bad.path().join(SITE)).unwrap();
+        fs::write(bad.path().join(MMDB), b"not a database").unwrap();
+        assert!(install(&exe, dir.path(), bad.path(), "", "").is_err());
+        assert_eq!(Meta::load(dir.path()), meta);
+        // A tampered update falls back to the bundled copy.
+        fs::write(folder(dir.path()).join(MMDB), b"tampered").unwrap();
+        stage(&exe, dir.path()).unwrap();
+        assert_eq!(
+            crate::core::digest(&dir.path().join(MMDB)).unwrap(),
+            crate::core::digest(&exe.with_file_name(MMDB)).unwrap()
+        );
+    }
+}

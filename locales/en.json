@@ -89,7 +89,12 @@
     "unsupported_rule": "This kind of rule cannot be changed yet.",
     "invalid_site": "Invalid website domain.",
     "sniffer_failed": "Unable to build the domain detection configuration.",
-    "invalid_rules": "The subscription rules are not in a valid format."
+    "invalid_rules": "The subscription rules are not in a valid format.",
+    "invalid_custom": "The custom rule value doesn't match the chosen type.",
+    "group_name": "The group name is empty, duplicated or already used by a node or group in the profile.",
+    "group_members": "The group type is invalid, or its members are empty, missing or include the group itself.",
+    "group_url": "The test URL must be an http or https link.",
+    "invalid_rule_set": "The rule set name is empty or duplicated, the link is invalid, or the format doesn't fit the behavior (mrs doesn't support classical)."
   },
   "common": {
     "busy": "{label}…",
@@ -280,7 +285,10 @@
     "duplicate": "This source is already imported. Update it from its existing card.",
     "file_changed": "Another program modified the original file. Open it again.",
     "unlock_failed": "Unable to unlock subscription links. Check the system keyring service.",
-    "encrypt_failed": "Failed to encrypt the subscription link."
+    "encrypt_failed": "Failed to encrypt the subscription link.",
+    "links_select": "Proxy",
+    "links_auto": "Auto",
+    "links_name": "Share links"
   },
   "service": {
     "core_missing": "The bundled core is missing. Extract the complete package again.",
@@ -332,7 +340,8 @@
     "tun_auth_interrupted": "TUN authorization was interrupted.",
     "proxy_auth_interrupted": "System proxy authorization was interrupted. The original settings were kept.",
     "backup_pending": "The system proxy backup has not been handled yet. Network takeover is paused.",
-    "need_port": "Set a mixed port in Settings first."
+    "need_port": "Set a mixed port in Settings first.",
+    "core_restarting": "{error}\nThe core stopped unexpectedly and restarts in {seconds} s."
   },
   "pages": {
     "home": "Home",
@@ -389,7 +398,8 @@
       "neither": "System proxy and TUN are both off. You can use the proxy address above manually.",
       "mac_unknown": "Unable to verify who owns the system proxy. The current settings were kept. Refresh later or turn takeover off.",
       "mac_external": "The current system proxy is not controlled by Clash Lite. Turning takeover off keeps other apps' settings.",
-      "mac_tun": "TUN is on and controls routing and DNS. It will be restored at the next launch."
+      "mac_tun": "TUN is on and controls routing and DNS. It will be restored at the next launch.",
+      "experimental": "System proxy (experimental): writes the GNOME proxy settings, which only reach apps that read them (such as Firefox and GTK apps), and restores them on quit. For terminals, use Copy terminal proxy. Turning on TUN for the first time needs system authorization."
     },
     "waiting_auth": "Waiting for authorization",
     "copy_env": "Copy terminal proxy",
@@ -457,7 +467,9 @@
       "secure_dns": "Encrypted DNS",
       "secure_dns_hint": "Uses Cloudflare DoH / DoT and keeps the subscription's domain policies. Changing it restarts the service.",
       "startup_proxy": "Restore system proxy at startup",
-      "startup_proxy_hint": "Turning the system proxy on or off from Home or the tray updates this setting to match."
+      "startup_proxy_hint": "Turning the system proxy on or off from Home or the tray updates this setting to match.",
+      "auto_restart": "Restart the core after a crash",
+      "auto_restart_hint": "When the core exits unexpectedly, restart it up to 3 times in 5 minutes and restore the previous system proxy or TUN."
     },
     "network": {
       "title": "Local proxy",
@@ -646,7 +658,7 @@
     "expired": "Expired on {date}",
     "expires": "Expires {date}",
     "applying": "Verifying and applying the configuration…",
-    "paste_link": "Paste a subscription link",
+    "paste_link": "Paste a subscription link or share links",
     "import": "Import",
     "link_required": "Enter a subscription link first.",
     "local_file": "Local file",
@@ -763,7 +775,11 @@
     "auto": "Automatic",
     "tap_test": "Click to test",
     "port": "Port",
-    "session_total": "This session ↓ {down}  ↑ {up}"
+    "session_total": "This session ↓ {down}  ↑ {up}",
+    "today_month": "Today {today}  ·  This month {month}",
+    "history_title": "Last 30 days",
+    "history_total": "Down {down}  ·  Up {up}",
+    "history_hint": "Stored on this device only, kept for 90 days"
   },
   "groups": {
     "search": "Search proxy groups or nodes",
@@ -815,5 +831,80 @@
     "auth": "TUN authorization was not completed. Enter your password in the system authorization window and try again.",
     "verify": "The TUN core failed verification after installation. Authorize again.",
     "no_setcap": "setcap was not found, so TUN cannot be authorized. Install the libcap tools and try again."
+  },
+  "custom": {
+    "reject": "Reject",
+    "add": "Add",
+    "value": "Value, e.g. example.com",
+    "set_name": "Name",
+    "set_url": "Rule set link (http/https)",
+    "rules_title": "Custom rules",
+    "rules_hint": "These apply before the profile's rules. The core checks them on save; if the check fails they don't take effect.",
+    "sets_title": "Remote rule sets",
+    "sets_hint": "Once added, choose RULE-SET in a custom rule and enter the set's name. The core downloads rule sets and refreshes them daily.",
+    "groups_title": "Custom groups",
+    "groups_hint": "Groups are stored on this device and added when the configuration is generated. The profile file isn't changed, so they survive updates.",
+    "new_group": "New group",
+    "edit_group": "Edit group",
+    "group_name": "Group name",
+    "test_url": "Test URL (blank for default)",
+    "interval": "Interval (s)",
+    "members": "Members ({count} selected)"
+  },
+  "diagnose": {
+    "title": "Diagnosis",
+    "hint": "Checks the core, local port, system proxy and TUN, DNS, connectivity and recent errors. The report leaves out subscription links, keys and node addresses.",
+    "run": "Run diagnosis",
+    "running": "Diagnosing…",
+    "copy": "Copy report",
+    "copied": "Report copied",
+    "report_title": "Clash Lite diagnosis",
+    "pass": "PASS",
+    "warn": "WARN",
+    "fail": "FAIL",
+    "yes": "yes",
+    "no": "no",
+    "core": "Core",
+    "core_running": "Running, {version}",
+    "core_stopped": "Not running",
+    "port": "Local port",
+    "port_open": "{port} is listening",
+    "port_closed": "{port} refuses connections",
+    "skipped": "Skipped because the core isn't running",
+    "takeover": "System proxy and TUN",
+    "tun_on": "TUN is on",
+    "both_on": "System proxy and TUN are on and point here",
+    "proxy_on": "System proxy is on and points here",
+    "proxy_mismatch": "System proxy is on, but the system settings don't point here",
+    "proxy_other": "Another program owns the system proxy",
+    "takeover_off": "System traffic isn't taken over; only apps set to use the proxy go through it",
+    "dns": "DNS",
+    "dns_ok": "Local DNS resolves normally",
+    "dns_fake": "Answers come from the core's Fake-IP, so the core handles DNS",
+    "dns_failed": "The test domain doesn't resolve locally",
+    "reach": "Connectivity through proxy",
+    "reach_ok": "HTTP {code} in {ms} ms",
+    "reach_http": "The server returned HTTP {code}",
+    "reach_failed": "The test address isn't reachable through the local proxy",
+    "errors": "Recent errors",
+    "errors_none": "No errors shown",
+    "errors_found": "Interface error shown: {app}; core errors in the last 10 minutes: {count}"
+  },
+  "geo": {
+    "invalid": "The core couldn't load the new Geo data, so the previous data was kept.",
+    "io": "Couldn't write the Geo data files.",
+    "source": "Sources must be https links.",
+    "download": "Downloading Geo data failed. Check the network or the sources.",
+    "updated_ok": "Geo data updated. A running core restarts automatically to use it.",
+    "reset_ok": "Restored the bundled Geo data.",
+    "title": "Geo data",
+    "hint": "The GeoSite and GeoIP databases back GEOSITE and GEOIP rules. Updates download through the running proxy and are test-loaded by the core first; on failure they roll back. The bundled data always stays as a fallback.",
+    "bundled": "Using bundled data",
+    "updated": "Updated on {date}",
+    "update": "Update now",
+    "updating": "Updating…",
+    "reset": "Restore bundled data",
+    "site_url": "GeoSite source (blank for MetaCubeX meta-rules-dat)",
+    "mmdb_url": "GeoIP source (blank for MetaCubeX meta-rules-dat)"
   }
 }

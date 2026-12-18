@@ -11,9 +11,10 @@ use std::{
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
+mod revive;
 mod status;
 mod store;
-pub use status::{Action, Message, Phase, Status};
+pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -229,8 +230,20 @@ pub(crate) fn serve(
         // Settings and expected profile count from a restore waiting on `pending`.
         let mut restoring: Option<(Preferences, crate::dns::Settings, usize)> = None;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
+        let mut history = crate::traffic::History::load(&dir);
+        let traffic = std::cell::RefCell::new(std::sync::Arc::new(
+            history.summary(crate::traffic::today()),
+        ));
+        let geo = std::cell::RefCell::new(GeoState {
+            meta: crate::geo::Meta::load(&dir),
+            ..Default::default()
+        });
+        let mut geo_task: Option<mpsc::Receiver<Result<u64, &'static str>>> = None;
+        let mut geo_restart = false;
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
+            status.traffic = traffic.borrow().clone();
+            status.geo = geo.borrow().clone();
             status.library.busy = busy;
             status.update_prompt = updater.prompt;
             status.update_confirm = updater.confirm;
@@ -248,6 +261,7 @@ pub(crate) fn serve(
         let mut notice_at: Option<std::time::Instant> = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
+        let mut revive = revive::Revive::default();
         loop {
             let level = files.prefs.core_log;
             let desired = core.as_ref().filter(|_| level != crate::logs::Level::Off);
@@ -352,6 +366,25 @@ pub(crate) fn serve(
                     }
                 }
             }
+            if let Some(rx) = &geo_task {
+                let done = match rx.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err(t().service.task_interrupted))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                };
+                if let Some(result) = done {
+                    geo_task = None;
+                    geo_restart = result.is_ok() && core.is_some();
+                    *geo.borrow_mut() = GeoState {
+                        meta: crate::geo::Meta::load(&dir),
+                        busy: false,
+                        result: Some(result.map(|_| t().geo.updated_ok)),
+                    };
+                    publish(&view, pending.is_some(), &updater);
+                }
+            }
             if let Some(Some(reply)) = take_current(&mut tasks.providers, tasks.epoch) {
                 groups(reply);
             }
@@ -444,9 +477,16 @@ pub(crate) fn serve(
             let granted = approved.is_some();
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let granted = false;
+            let revived =
+                core.is_none() && pending.is_none() && revive.take_due(std::time::Instant::now());
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
+            } else if revived {
+                Message::Run(Action::Startup)
+            } else if geo_restart && core.is_some() && pending.is_none() {
+                geo_restart = false;
+                Message::Run(Action::Restart)
             } else if let Some(id) = scheduled {
                 automatic = true;
                 Message::Subscription(Operation::Update(id))
@@ -494,6 +534,10 @@ pub(crate) fn serve(
                                 view.samples.push_back((rate.down, rate.up));
                                 view.totals.0 = view.totals.0.saturating_add(rate.down);
                                 view.totals.1 = view.totals.1.saturating_add(rate.up);
+                                let today = crate::traffic::today();
+                                history.add(today, rate.down, rate.up);
+                                history.save(false);
+                                *traffic.borrow_mut() = std::sync::Arc::new(history.summary(today));
                                 view.rate = Some(rate);
                                 publish(&view, pending.is_some(), &updater)
                             }
@@ -510,7 +554,17 @@ pub(crate) fn serve(
                                 };
                                 view = Status::idle(&files);
                                 view.network = session.mode;
-                                view.error = Some(e.into());
+                                view.error = Some(
+                                    match revive
+                                        .crashed(std::time::Instant::now())
+                                        .filter(|_| files.prefs.auto_restart)
+                                    {
+                                        Some(delay) => {
+                                            t().service.core_restarting(e, delay.as_secs())
+                                        }
+                                        None => e.into(),
+                                    },
+                                );
                                 view.network_error = issue.map(String::from);
                                 view.recovery = session.pending();
                                 publish(&view, pending.is_some(), &updater)
@@ -526,6 +580,8 @@ pub(crate) fn serve(
                 .into_iter()
                 .chain(files.profiles.refresh_wait(crate::subscriptions::now()))
                 .chain(refresh.map(|interval| interval.saturating_sub(proxy_checked.elapsed())))
+                .chain(revive.wait(std::time::Instant::now()))
+                .chain(geo_task.as_ref().map(|_| Duration::from_millis(200)))
                 .min()
             {
                 match rx.recv_timeout(wait) {
@@ -543,6 +599,12 @@ pub(crate) fn serve(
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             let before_shutdown = session.mode;
             let mut release_warning = None;
+            if matches!(
+                msg,
+                Message::Quit | Message::Run(Action::Stop | Action::Start | Action::Restart)
+            ) {
+                revive.cancel();
+            }
             let shutting_down = match &msg {
                 Message::Quit | Message::Run(Action::Stop) => true,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -550,6 +612,7 @@ pub(crate) fn serve(
                 _ => false,
             };
             if shutting_down {
+                history.save(true);
                 match session.prepare_shutdown(core.as_ref()) {
                     Ok(warning) => release_warning = warning,
                     Err(e) => {
@@ -727,6 +790,37 @@ pub(crate) fn serve(
                     }
                 }
                 Message::Update(action) => updater.command(action),
+                Message::Geo(request) => {
+                    if geo_task.is_some() {
+                        continue;
+                    }
+                    match request {
+                        GeoRequest::Update { site, mmdb } => {
+                            let (tx, rx) = mpsc::channel();
+                            let (exe, folder) = (files.exe.clone(), dir.clone());
+                            let port = core.as_ref().and_then(|c| c.http_port);
+                            std::thread::spawn(move || {
+                                let _ =
+                                    tx.send(crate::geo::update(&exe, &folder, &site, &mmdb, port));
+                            });
+                            geo_task = Some(rx);
+                            let mut g = geo.borrow_mut();
+                            g.busy = true;
+                            g.result = None;
+                        }
+                        GeoRequest::Reset => {
+                            let result = crate::geo::reset(&dir);
+                            geo_restart = result.is_ok() && core.is_some();
+                            *geo.borrow_mut() = GeoState {
+                                meta: crate::geo::Meta::load(&dir),
+                                busy: false,
+                                result: Some(result.map(|()| t().geo.reset_ok)),
+                            };
+                        }
+                    }
+                    publish(&view, pending.is_some(), &updater);
+                    continue;
+                }
                 Message::Pick(_) | Message::Subscription(_) => {
                     if pending.is_some() {
                         continue;

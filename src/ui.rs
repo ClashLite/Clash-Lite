@@ -46,6 +46,7 @@ struct Inputs {
     link_rate: Signal<Option<crate::core::Rate>>,
     links: Filter,
     rules: Filter,
+    custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
     node_sort: Signal<usize>,
@@ -53,6 +54,8 @@ struct Inputs {
     dns_fallback: Signal<String>,
     dns_policy: Signal<String>,
     dns_error: Signal<String>,
+    geo_site: Signal<String>,
+    geo_mmdb: Signal<String>,
     flips: Signal<std::collections::HashSet<String>>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
@@ -406,6 +409,7 @@ impl Inputs {
             link_rate: signal(session::rate()),
             links: Filter::new(),
             rules: Filter::new(),
+            custom: CustomForm::new(),
             logs: Filter::new(),
             log_core: signal(false),
             node_sort: signal(0),
@@ -413,6 +417,8 @@ impl Inputs {
             dns_fallback: signal(String::new()),
             dns_policy: signal(String::new()),
             dns_error: signal(String::new()),
+            geo_site: signal(String::new()),
+            geo_mmdb: signal(String::new()),
             flips: signal(Default::default()),
             more: signal(Default::default()),
             columns: signal(4),
@@ -531,6 +537,34 @@ fn traffic_plot(
         }
         if !points.is_empty() {
             plot.push_str(&format!(r##"<polyline points="{points}" fill="none" stroke="#{color:06x}" stroke-width="2"/>"##));
+        }
+    }
+    plot.push_str("</svg>");
+    plot
+}
+/// Daily bars, download left and upload right within each day, scaled to the busiest day.
+fn history_plot(days: &[(i64, u64, u64)], grid: u32, download: u32, upload: u32) -> String {
+    let mut plot = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 96" preserveAspectRatio="none"><path stroke="#{grid:06x}" fill="none" d="M0 95.5H600"/>"##
+    );
+    let peak = days
+        .iter()
+        .map(|(_, d, u)| (*d).max(*u))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+    let slot = 600. / days.len().max(1) as f64;
+    for (k, (_, down, up)) in days.iter().enumerate() {
+        for (value, color, offset) in [(*down, download, 0.15), (*up, upload, 0.5)] {
+            let h = 90. * value as f64 / peak;
+            if h > 0. {
+                plot.push_str(&format!(
+                    r##"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{h:.1}" fill="#{color:06x}"/>"##,
+                    slot * (k as f64 + offset),
+                    95. - h,
+                    slot * 0.35
+                ));
+            }
         }
     }
     plot.push_str("</svg>");

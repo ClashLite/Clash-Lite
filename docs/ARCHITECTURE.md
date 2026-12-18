@@ -9,11 +9,12 @@
 | 组件 | 入口 | 生命周期与职责 |
 | --- | --- | --- |
 | 桌面界面 | [main.rs](../src/main.rs)、[ui.rs](../src/ui.rs)、[ui/](../src/ui/) | NSH 窗口和托盘。关窗隐藏，退出才结束进程 |
-| 服务线程 | [service.rs](../src/service.rs) | 串行执行启停和配置变更，协调异步工作，发布状态 |
+| 服务线程 | [service.rs](../src/service.rs)、[revive.rs](../src/service/revive.rs) | 串行执行启停和配置变更，协调异步工作，发布状态。内核意外退出时按退避自动重启 |
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
-| 内核管理 | [core.rs](../src/core.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程 |
+| 内核管理 | [core.rs](../src/core.rs)、[geo.rs](../src/geo.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程。Geo 数据优先用内核试加载过的更新，否则回退随包数据 |
 | 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复。macOS TUN 的授权和嵌入式会话见 [macos_tun.rs](../src/platform/macos_tun.rs)，Linux TUN 的 pkexec 授权和能力校验见 [linux_tun.rs](../src/platform/linux_tun.rs) |
-| 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照和每个订阅的规则覆盖 |
+| 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[links.rs](../src/subscriptions/links.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照，把节点分享链接转换成配置，并在生成配置时叠加每个订阅的规则覆盖、自定义规则、规则集和分组 |
+| 本机记录与诊断 | [traffic.rs](../src/traffic.rs)、[diagnose.rs](../src/diagnose.rs) | 按本机时区保存 90 天流量；一键诊断只输出状态和计数，不含链接、密钥和节点地址 |
 | 界面语言 | [i18n.rs](../src/i18n.rs)、[build/i18n.rs](../build/i18n.rs)、[locales/](../locales/) | 构建时把语言文件生成带类型的文案表，运行时按设置或系统语言选择 |
 
 应用流量由 Concord 直接转发。Windows 通过 Job Object 约束内核生命周期。运行中的转发子进程会尝试使用 HighQoS，保留显式调度策略。申请失败仍可正常启动。校验进程、托盘和面板不申请此策略。

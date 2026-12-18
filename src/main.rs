@@ -4,7 +4,9 @@ mod bandwidth;
 mod commands;
 mod connections;
 mod core;
+mod diagnose;
 mod dns;
+mod geo;
 mod i18n;
 mod logs;
 mod network;
@@ -15,6 +17,7 @@ mod routing;
 mod service;
 mod session;
 mod subscriptions;
+mod traffic;
 mod ui;
 mod updater;
 

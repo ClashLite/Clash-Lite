@@ -11,6 +11,7 @@ use std::{
 };
 use url::Url;
 
+pub(crate) mod links;
 #[cfg(windows)]
 mod protected;
 #[cfg(unix)]
@@ -148,6 +149,15 @@ pub enum Source {
 #[derive(Serialize, Deserialize)]
 pub enum Operation {
     Import(Source),
+    /// Share links pasted into the import field.
+    Paste(String),
+    /// Replaces the user's own rules, rule sets and proxy groups for a profile.
+    Custom {
+        id: u64,
+        rules: Vec<crate::routing::Custom>,
+        rule_sets: Vec<crate::routing::RuleSet>,
+        groups: Vec<crate::routing::Group>,
+    },
     Retarget {
         id: u64,
         rule: crate::routing::Rule,
@@ -302,8 +312,23 @@ impl Source {
         if looks_like_html(&fetched.body) {
             return Err(t().subscription.html);
         }
-        Ok(fetched)
+        Ok(match links::convert(&fetched.body) {
+            Some(body) => Fetched { body, ..fetched },
+            None => fetched,
+        })
     }
+}
+/// Writes a profile the app owns, such as a restored backup or converted share links.
+fn keep(folder: &Path, prefix: &str, text: &str) -> Result<PathBuf> {
+    fs::create_dir_all(folder).map_err(|_| io())?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(".yaml")
+        .tempfile_in(folder)
+        .map_err(|_| io())?;
+    tmp.write_all(text.as_bytes()).map_err(|_| io())?;
+    tmp.as_file().sync_all().map_err(|_| io())?;
+    Ok(tmp.keep().map_err(|_| io())?.1)
 }
 pub fn file_hash(text: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -593,6 +618,27 @@ impl Catalog {
                 crate::core::inspect(exe, dir, &raw, &p.routes)?;
                 return Ok(self);
             }
+            Custom {
+                id,
+                rules,
+                rule_sets,
+                groups,
+            } => {
+                if Some(id) != self.active {
+                    return Err(t().subscription.changed);
+                }
+                let i = self.index(id)?;
+                let p = &mut self.items[i];
+                let mut routes = p.routes.clone();
+                routes.custom = rules;
+                routes.rule_sets = rule_sets;
+                routes.groups = groups;
+                let raw = read_snapshot(&p.path)?;
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &routes)?;
+                p.routes = routes;
+                return Ok(self);
+            }
             Route {
                 id,
                 process,
@@ -632,6 +678,15 @@ impl Catalog {
                 return Ok(self);
             }
             Import(s) => (None, s.normalize()?, None),
+            Paste(text) => {
+                let yaml = links::convert(&text).ok_or(t().subscription.invalid_link)?;
+                let path = keep(&dir.join("pasted"), "links-", &yaml)?;
+                (
+                    None,
+                    Source::Local(path).normalize()?,
+                    Some(t().subscription.links_name.to_owned()),
+                )
+            }
             Update(id) => {
                 let p = &self.items[self.index(id)?];
                 (
@@ -817,17 +872,6 @@ impl Catalog {
                 .filter(|m| link.is_some() && (1..=10080).contains(m));
             accepted.push((e, link, nodes));
         }
-        let keep = |folder: &Path, prefix: &str, text: &str| -> Result<PathBuf> {
-            fs::create_dir_all(folder).map_err(|_| io())?;
-            let mut tmp = tempfile::Builder::new()
-                .prefix(prefix)
-                .suffix(".yaml")
-                .tempfile_in(folder)
-                .map_err(|_| io())?;
-            tmp.write_all(text.as_bytes()).map_err(|_| io())?;
-            tmp.as_file().sync_all().map_err(|_| io())?;
-            Ok(tmp.keep().map_err(|_| io())?.1)
-        };
         let mut first = None;
         for (e, link, nodes) in accepted {
             let source = match link {

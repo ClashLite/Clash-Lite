@@ -1,4 +1,5 @@
 use super::*;
+mod custom;
 mod home;
 mod library;
 mod links;
@@ -7,6 +8,7 @@ mod probes;
 mod rules;
 mod settings;
 mod update;
+pub(super) use custom::CustomForm;
 pub(super) use home::home;
 #[cfg(test)]
 pub(super) use home::system_proxy_status;

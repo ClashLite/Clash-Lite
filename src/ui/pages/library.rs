@@ -279,7 +279,16 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             }
                             e.notice.set(String::new());
                             url.set(String::new());
-                            submit(Operation::Import(Source::Remote(value)));
+                            let http = ["http://", "https://"].iter().any(|s| {
+                                value
+                                    .get(..s.len())
+                                    .is_some_and(|p| p.eq_ignore_ascii_case(s))
+                            });
+                            submit(if http {
+                                Operation::Import(Source::Remote(value))
+                            } else {
+                                Operation::Paste(value)
+                            });
                         }))
                         .child(action(f.local_file, ready, move || pick(i.owner, None))),
                 )
