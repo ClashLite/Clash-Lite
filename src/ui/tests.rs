@@ -227,7 +227,7 @@ fn edit_local_and_navigate() {
             app.wait_for("row-62.test").unwrap();
             app.wait_for_gone("text:row-3.test", std::time::Duration::from_secs(5))
                 .unwrap();
-            app.press(tr.links.download).unwrap();
+            app.press(tr.links.down).unwrap();
             app.wait_for("row-4999.test").unwrap();
             app.press(tr.links.pause).unwrap();
             app.wait_for(tr.links.resume).unwrap();

@@ -22,7 +22,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let wide = width >= 1010;
     let process_width = if width < 670 { 100. } else { 138. };
     let metric_width = if wide { 88. } else { 82. };
-    let total_label = signal(String::new());
+    let counts = signal((0usize, 0usize));
     let closing_all = signal(false);
     let upload_color = upload_tint();
     let tools = view()
@@ -30,9 +30,6 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .items_center()
         .gap_2()
         .flex_wrap()
-        .child(dynamic(move || {
-            status_badge(total_label.get(), accent(), false)
-        }))
         .child(f.search(t().links.search))
         .child(dynamic(move || {
             let current = paused.get();
@@ -74,27 +71,43 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     closing_all.set(true)
                 }))
             }
-        }))
-        .when(width >= 620, |v| {
-            v.child(dynamic(move || {
-                let rate = i.link_rate.get();
-                let speed = |v: Option<u64>| v.map_or("—".into(), |n| format!("{}/s", bytes(n)));
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .text_size(px(TEXT_SMALL))
-                    .child(status_badge(
-                        format!("↓ {}", speed(rate.as_ref().map(|r| r.down))),
-                        accent(),
-                        false,
-                    ))
-                    .child(status_badge(
-                        format!("↑ {}", speed(rate.as_ref().map(|r| r.up))),
-                        upload_color,
-                        false,
-                    ))
-            }))
-        });
+        }));
+    let summary = dynamic(move || {
+        let l = &t().links;
+        let (shown, total) = counts.get();
+        let filtered = !f.query.get().trim().is_empty();
+        let rate = i.link_rate.get();
+        let speed = |v: Option<u64>| v.map_or("—".into(), |n| format!("{}/s", bytes(n)));
+        let value = |s: String, color: u32| {
+            text(s)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .into_element()
+        };
+        crate::ui::dashboard::inset(
+            view()
+                .flex_row()
+                .child(crate::ui::dashboard::figure(
+                    if filtered { l.matched } else { l.active },
+                    value(
+                        if filtered {
+                            format!("{shown} / {total}")
+                        } else {
+                            total.to_string()
+                        },
+                        ink(),
+                    ),
+                ))
+                .child(crate::ui::dashboard::figure(
+                    l.down_speed,
+                    value(speed(rate.as_ref().map(|r| r.down)), accent()),
+                ))
+                .child(crate::ui::dashboard::figure(
+                    l.up_speed,
+                    value(speed(rate.as_ref().map(|r| r.up)), upload_color),
+                )),
+        )
+    });
     let table_ref = element_ref();
     let details = i.flow_detail.get().map(|flow| {
         let close = move || i.flow_detail.set(None);
@@ -104,7 +117,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .flex_1()
         .gap_4()
         .when_some(details, |v, popup| v.child(popup))
-        .child(toolbar(tools))
+        .child(toolbar(view().gap_3().child(tools).child(summary)))
         .child(dynamic(move || {
             let q = f.query.get().trim().to_lowercase();
             let (order, desc) = i.sort.get();
@@ -127,11 +140,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         flows.reverse();
                     }
                 }
-                total_label.set(if q.is_empty() {
-                    t().links.total(total)
-                } else {
-                    t().links.matching(flows.len(), total)
-                });
+                counts.set((flows.len(), total));
                 data.set((flows, error, total));
             });
             let header = |k: usize, name: &'static str| {
@@ -146,6 +155,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .cursor_pointer()
                     .w(px(metric_width))
                     .items_end()
+                    .justify_center()
                     .min_h(px(20.))
                     .on_press(move || {
                         i.sort.set(next_sort((order, desc), k));
@@ -165,7 +175,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .gap_2()
                 .px_3()
                 .bg(rgb(surface_alt()))
-                .h(px(if wide { 36. } else { 44. }))
+                .h(px(36.))
                 .child(view().w(px(process_width)).child(subtle(l.process)))
                 .child(view().flex_1().child(subtle(l.host)))
                 .child(
@@ -180,16 +190,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .child(header(2, l.upload));
             }
             head = head
-                .child(
-                    view()
-                        .child(header(3, l.down_speed))
-                        .when(!wide, |v| v.child(header(1, l.download))),
-                )
-                .child(
-                    view()
-                        .child(header(4, l.up_speed))
-                        .when(!wide, |v| v.child(header(2, l.upload))),
-                )
+                .child(header(3, if wide { l.down_speed } else { l.down }))
+                .child(header(4, if wide { l.up_speed } else { l.up }))
                 .child(view().w(px(24.)));
             let table = view()
                 .flex_1()
@@ -217,8 +219,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             .inset_0()
                             .items_center()
                             .justify_center()
-                            .p_4()
-                            .child(subtle(reason.to_string()));
+                            .child(blank_state(Page::Links, reason.to_string()));
                     }
                     message
                 })

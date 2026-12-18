@@ -327,6 +327,11 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             .child(view().pt_4().child(backup(i, ready)));
     }
     let columns = profile_columns(i.layout.get());
+    let open_document = e.loading.get() || e.hash.get().is_some();
+    // Backup takes the free cell beside the last cards, unless the editor opens between them.
+    let mut backup_card = (!open_document && !s.library.cards.len().is_multiple_of(columns))
+        .then(|| backup(i, ready).into_element());
+    let side_backup = backup_card.is_some();
     let mut grid = view().gap_3();
     for chunk in s.library.cards.chunks(columns) {
         // Rows share a height so actions line up, except while a card in the row is expanded for editing.
@@ -551,15 +556,19 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             line = line.child(view().flex_1().child(body));
         }
         for _ in chunk.len()..columns {
-            line = line.child(view().flex_1());
+            line = line.child(
+                view()
+                    .flex_1()
+                    .when_some(backup_card.take(), |v, b| v.child(b)),
+            );
         }
         grid = grid.child(line);
     }
     out.child(grid)
-        .when(e.loading.get() || e.hash.get().is_some(), |v| {
-            v.child(document(e, ready))
+        .when(open_document, |v| v.child(document(e, ready)))
+        .when(!side_backup, |v| {
+            v.child(view().pt_4().child(backup(i, ready)))
         })
-        .child(view().pt_4().child(backup(i, ready)))
 }
 fn profile_columns(width: usize) -> usize {
     ((width + 12) / 326).max(1)

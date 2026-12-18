@@ -153,7 +153,7 @@ const CHART_SECONDS: usize = 60;
 const TWO_COLUMNS: usize = 640;
 
 /// A lighter panel inside a card that holds one block of data.
-fn inset(content: impl IntoElement) -> View {
+pub(super) fn inset(content: impl IntoElement) -> View {
     view()
         .p_3()
         .rounded(px(SUBCARD_RADIUS))
@@ -162,7 +162,7 @@ fn inset(content: impl IntoElement) -> View {
 }
 
 /// One column of a figure strip: a caption above its value.
-fn figure(label: &str, value: AnyElement) -> impl IntoElement {
+pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
     view()
         .flex_1()
         .min_w(px(0.))

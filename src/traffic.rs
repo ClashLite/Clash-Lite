@@ -96,6 +96,13 @@ pub fn today() -> i64 {
     (now + utc_offset(now)).div_euclid(86400)
 }
 
+/// `HH:MM:SS` of a Unix time, in local time.
+pub fn clock(time: u64) -> String {
+    let t = time as i64;
+    let s = (t + utc_offset(t)).rem_euclid(86400);
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
 #[cfg(unix)]
 fn utc_offset(now: i64) -> i64 {
     let t = now as libc::time_t;

@@ -7,7 +7,11 @@ pub(super) fn backup(i: Inputs, ready: bool) -> impl IntoElement {
         view()
             .gap_3()
             .child(title(b.title))
-            .child(subtle(b.hint))
+            .child(
+                text(b.hint)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(rgb(muted())),
+            )
             .child(setting_switch(b.links, links.get(), ready, move || {
                 links.set(!links.get_untracked())
             }))

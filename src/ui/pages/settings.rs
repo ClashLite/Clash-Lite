@@ -434,7 +434,8 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     let searching = !query.is_empty();
     let tab = i.settings_tab.get().min(sections.len() - 1);
     let mut nav = view().w(px(168.)).gap_1();
-    let mut body = view().gap_4().when(wide, |v| v.flex_1());
+    // Rows stop growing past a comfortable reading width, so a label and its control stay close.
+    let mut body = view().gap_4().max_w(px(760.)).when(wide, |v| v.flex_1());
     for (k, (label, shown, build)) in sections.into_iter().enumerate() {
         if !shown {
             continue;

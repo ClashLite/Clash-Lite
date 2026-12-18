@@ -233,9 +233,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let ready = s.http_port.is_some() && s.phase == Phase::Running;
     let p = &t().probes;
     let width = i.layout.get();
-    let columns = if width >= 900 {
+    let columns = if width >= 720 {
         3
-    } else if width >= 560 {
+    } else if width >= 460 {
         2
     } else {
         1
@@ -254,8 +254,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         tiles.push(
             view()
                 .flex_1()
-                .p_4()
-                .gap_3()
+                .min_w(px(0.))
+                .p_3()
+                .gap_2()
                 .rounded(px(SUBCARD_RADIUS))
                 .bg(rgb(surface_alt()))
                 .border_1()
@@ -265,7 +266,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(icons::mark(i, "", "", host, 32.))
+                        .child(icons::mark(i, "", "", host, 28.))
                         .child(
                             view().flex_1().child(title(*name)).child(
                                 text(*host)
@@ -410,7 +411,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     .enumerate()
     {
         let result = &checks.streams.get()[index];
-        diagnostics = diagnostics.child(
+        diagnostics = diagnostics.child(divider()).child(
             view()
                 .flex_row()
                 .items_center()

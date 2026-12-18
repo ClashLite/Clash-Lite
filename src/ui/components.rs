@@ -259,6 +259,19 @@ pub(super) fn status_badge(label: String, color: u32, with_dot: bool) -> impl In
         )
 }
 
+/// A small label for a kind or a value, quieter than a status badge.
+pub(super) fn tag(label: impl Into<String>, color: u32) -> impl IntoElement {
+    text(label.into())
+        .number_of_lines(1)
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(CHIP_RADIUS))
+        .bg(rgba((color << 8) | 0x24))
+        .text_color(rgb(color))
+        .text_size(px(TEXT_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+}
+
 pub(super) fn icon_badge(id: Page, color: u32, size: f32) -> impl IntoElement {
     view()
         .w(px(size))
@@ -621,7 +634,10 @@ pub(super) fn nav_button(
             }))
             .when(selected, |v| {
                 v.child(
+                    // Pulled into the gap and padding so the mark costs the label no width.
                     view()
+                        .ml(px(-9.))
+                        .mr(px(-6.))
                         .w(px(3.))
                         .h(px(16.))
                         .rounded(px(2.))

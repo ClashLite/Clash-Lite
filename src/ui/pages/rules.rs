@@ -35,7 +35,7 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
     view()
         .flex_row()
         .gap_2()
-        .py_1()
+        .py(px(6.))
         .items_center()
         .child(icons::mark(i, &exe, &app.shortcut, "", 20.))
         .child(
@@ -341,7 +341,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         });
     let list = out.child(dynamic(move || {
         let q = f.query.get().trim().to_lowercase();
-        let mut list = view().gap_2();
+        let mut list = view();
         let catalog = i.catalog.get();
         let known: std::collections::HashSet<_> = rules
             .iter()
@@ -407,40 +407,81 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .collect();
         let total = rows.len() + apps.len();
         let limit = (f.page.get() + 1) * 20;
-        for (label, rule, custom) in rows.iter().take(limit) {
-            let (is_site, key) = custom
-                .as_ref()
-                .map(|(site, k)| (*site, k.as_str()))
-                .unwrap_or_else(|| {
-                    let key = rule
-                        .map(|r| r.line.split(',').nth(1).unwrap_or_default().trim())
-                        .unwrap_or_default();
-                    (!key.to_ascii_lowercase().ends_with(".exe"), key)
-                });
+        for (_, rule, custom) in rows.iter().take(limit) {
+            let key = custom.as_ref().map_or_else(
+                || {
+                    rule.map(|r| r.line.split(',').nth(1).unwrap_or_default().trim())
+                        .unwrap_or_default()
+                },
+                |(_, k)| k.as_str(),
+            );
             let exe = key.rsplit(['/', '\\']).next().unwrap_or(key);
             let path = if key != exe {
                 key
             } else {
                 paths.get(&exe.to_lowercase()).copied().unwrap_or_default()
             };
+            let arrow = || text("→").text_color(rgb(muted())).text_size(px(TEXT_SMALL));
+            let name_text = |v: &str| {
+                text(v.to_owned())
+                    .number_of_lines(1)
+                    .flex_shrink(1.)
+                    .text_size(px(TEXT_SMALL))
+            };
+            let mut content = view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.))
+                .items_center()
+                .gap_2();
+            if let Some((website, name)) = custom {
+                let dest = if *website {
+                    &routes.sites[name]
+                } else {
+                    &routes.apps[name]
+                };
+                content = content
+                    .child(tag(
+                        if *website { r.kind_site } else { r.kind_app },
+                        muted(),
+                    ))
+                    .when(!website, |v| v.child(icons::mark(i, exe, path, "", 18.)))
+                    .child(name_text(name))
+                    .child(arrow())
+                    .child(tag(dest.clone(), accent()));
+            } else if let Some(rule) = rule {
+                let parts: Vec<&str> = rule.line.split(',').map(str::trim).collect();
+                let kind = parts.first().copied().unwrap_or_default();
+                let catch_all = matches!(kind.to_ascii_uppercase().as_str(), "MATCH" | "FINAL");
+                let value = if catch_all {
+                    ""
+                } else {
+                    parts.get(1).copied().unwrap_or_default()
+                };
+                let changed = routes.target(rule);
+                let dest = changed.map_or_else(|| rule_target(rule), str::to_owned);
+                content = content
+                    .child(
+                        text(rule.index.to_string())
+                            .w(px(24.))
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(rgb(muted())),
+                    )
+                    .child(tag(kind, muted()))
+                    .when(rule.process().is_some(), |v| {
+                        v.child(icons::mark(i, exe, path, "", 18.))
+                    })
+                    .when(!value.is_empty(), |v| v.child(name_text(value)))
+                    .child(arrow())
+                    .child(tag(dest, accent()))
+                    .when(changed.is_some(), |v| v.child(tag(r.custom, warn_color())));
+            }
             let mut row = view()
                 .flex_row()
                 .gap_2()
-                .py_1()
+                .py(px(6.))
                 .items_center()
-                .child(text("✓").text_color(rgb(accent())).text_size(px(TEXT_BODY)))
-                .child(icons::mark(
-                    i,
-                    if is_site { "" } else { exe },
-                    if is_site { "" } else { path },
-                    "",
-                    20.,
-                ))
-                .child(
-                    view()
-                        .flex_1()
-                        .child(text(label.clone()).number_of_lines(2)),
-                );
+                .child(content);
             if let Some((website, name)) = custom.clone() {
                 let dest = if website {
                     routes.sites[&name].clone()

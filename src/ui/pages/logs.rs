@@ -33,11 +33,10 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .child(source)
             .child(f.tabs(levels))
             .child(f.search(t().logs.search))
-            .child(view().flex_1())
             .child(compact(t().logs.export, true, move || export(i, core)))
             .child(compact(t().logs.clear, true, session::clear)),
     );
-    let entries: Vec<(&'static str, String)> = if core {
+    let entries: Vec<(u64, &'static str, String)> = if core {
         let s = session::status();
         let chosen = s.prefs.core_log;
         let picker = segmented_bar(
@@ -69,26 +68,23 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         );
         session::core_logs()
             .into_iter()
-            .map(|e| (e.level.badge(), e.text))
+            .map(|e| (e.time, e.level.badge(), e.text))
             .collect()
     } else {
         controls = controls.child(subtle(t().logs.session));
         session::events()
-            .into_iter()
-            .map(|(_, level, msg)| (level, msg))
-            .collect()
     };
     let matching: Vec<_> = entries
         .into_iter()
-        .filter(|(level, msg)| {
+        .filter(|(_, level, msg)| {
             (tab == 0 || levels[tab] == *level) && (q.is_empty() || msg.to_lowercase().contains(&q))
         })
         .collect();
     let total = matching.len();
     let limit = LOG_PAGE * (f.page.get() + 1);
-    let mut rows = view().p_5().gap_3();
+    let mut rows = view().px_4().py_2();
     let mut found = false;
-    for (level, msg) in matching.into_iter().take(limit) {
+    for (time, level, msg) in matching.into_iter().take(limit) {
         if found {
             rows = rows.child(divider());
         }
@@ -104,13 +100,28 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .py_1()
-                .child(status_badge(level.to_owned(), level_color, false))
-                .child(text(msg).flex_1()),
+                .py(px(7.))
+                .child(
+                    text(crate::traffic::clock(time))
+                        .w(px(64.))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(rgb(muted())),
+                )
+                .child(
+                    view().w(px(52.)).child(
+                        text(level)
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(level_color)),
+                    ),
+                )
+                .child(text(msg).flex_1().text_size(px(TEXT_SMALL))),
         );
     }
     let list = rows
-        .when(!found, |v| v.child(subtle(t().common.no_records)))
+        .when(!found, |v| {
+            v.child(blank_state(Page::Logs, t().common.no_records))
+        })
         .when(total > limit, |v| {
             v.child(
                 view()

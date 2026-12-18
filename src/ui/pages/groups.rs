@@ -612,22 +612,15 @@ fn node(
                 ),
         );
     }
-    let tag = |label: String| {
-        text(label)
-            .number_of_lines(1)
-            .px(px(5.))
-            .rounded(px(CHIP_RADIUS))
-            .bg(rgba((muted() << 8) | 0x24))
-            .text_color(rgb(muted()))
-            .text_size(px(TEXT_CAPTION))
-    };
     let bottom = view()
         .flex_row()
         .gap_1()
         .items_center()
         .overflow_hidden()
-        .child(tag(kind.to_owned()))
-        .when(meta.is_some_and(|v| v.udp), |v| v.child(tag("UDP".into())));
+        .child(tag(kind, muted()))
+        .when(meta.is_some_and(|v| v.udp), |v| {
+            v.child(tag("UDP", muted()))
+        });
     let probe = n.to_owned();
     let test = button()
         .flex_row()

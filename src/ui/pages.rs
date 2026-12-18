@@ -92,6 +92,23 @@ fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
             )),
     )
 }
+/// A centered icon and message for a list or table with nothing in it.
+fn blank_state(icon: Page, msg: impl Into<String>) -> View {
+    view()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .py(px(40.))
+        .px_4()
+        .child(icon_badge(icon, muted(), ICON_BADGE_SIZE))
+        .child(
+            text(msg.into())
+                .text_center()
+                .max_w(px(360.))
+                .text_size(px(TEXT_SMALL))
+                .text_color(rgb(muted())),
+        )
+}
 pub(super) fn latency(ms: u64) -> u32 {
     match ms {
         1..=99 => mint(),
