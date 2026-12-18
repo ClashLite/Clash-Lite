@@ -191,8 +191,6 @@ pub fn App() -> impl IntoElement {
         })
 }
 
-// A click can immediately replace its own button. Keep work that updates
-// app state alive until the application is disposed, across page rebuilds.
 fn main_window_attributes() -> WindowAttributes {
     let mut attrs = WindowAttributes::default();
     attrs.close_on_press = Some(false);
@@ -210,6 +208,8 @@ fn main_window_attributes() -> WindowAttributes {
     attrs
 }
 
+// A click can immediately replace its own button. Keep work that updates
+// app state alive until the application is disposed, across page rebuilds.
 fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
     owner.run(|| {
         spawn(task);
@@ -308,6 +308,8 @@ fn shell(
     };
     let status_color = if status.error.is_some() || status.network_error.is_some() {
         danger_color()
+    } else if commands::takeover_warning(&status).is_some() {
+        warn_color()
     } else if running && (status.network.system() || status.network.tun()) {
         mint()
     } else {
@@ -532,6 +534,7 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
 fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == "running";
+    let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
     let columns = width >= 964;
     let phase = match s.phase.as_str() {
@@ -641,11 +644,28 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             continue;
         }
         let enabled = commands::can_toggle(&s, active);
-        switches = switches.child(switch(label, active, enabled, move || {
-            if let Some(msg) = commands::command(key, &session::status()) {
-                session::send(msg);
+        let detail = if key == "system" && cfg!(target_os = "macos") {
+            if active {
+                warning.unwrap_or("接管已生效")
+            } else {
+                "未启用接管"
             }
-        }));
+        } else if active {
+            "已开启"
+        } else {
+            "已关闭"
+        };
+        switches = switches.child(switch_with_detail(
+            label,
+            detail,
+            active,
+            enabled,
+            move || {
+                if let Some(msg) = commands::command(key, &session::status()) {
+                    session::send(msg);
+                }
+            },
+        ));
     }
     let rates = s.rate.as_ref();
     let format_rate = |value: Option<u64>| match value {
@@ -711,12 +731,17 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             )
         })
         .child(switches)
+        .when_some(s.system_proxy.clone(), |v, proxy| {
+            v.child(system_proxy_status(&proxy))
+        })
         .child(
             text(if s.recovery {
                 "恢复未完成，已暂停网络接管。下次启动时会再次检查。"
             } else if cfg!(target_os = "macos") {
-                if s.network.system() {
-                    "已接管 Wi-Fi 和以太网的网页代理，停止或退出时自动恢复。"
+                if warning.is_some() {
+                    "无法确认 Clash Lite 正在接管网页代理。可关闭接管开关，保留其他程序的设置。"
+                } else if s.network.system() {
+                    "Clash Lite 正在接管网页代理，停止或退出时尝试恢复原有设置。"
                 } else {
                     "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。"
                 }
@@ -750,6 +775,80 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
     } else {
         left.child(traffic)
     }
+}
+fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
+    let mut parts = Vec::new();
+    if !proxy.endpoints.is_empty() {
+        parts.push(format!("当前系统代理 {}", proxy.endpoints.join("、")));
+    }
+    if proxy.automatic {
+        parts.push("PAC 或自动代理发现已启用".into());
+    }
+    if proxy.incomplete {
+        parts.push("代理地址或端口配置不完整".into());
+    }
+    if parts.is_empty() {
+        "未提供代理地址".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement {
+    let external = proxy.active && !proxy.managed_by_us;
+    let (color, label, detail) = if !proxy.active {
+        (
+            muted(),
+            "系统代理未开启",
+            "macOS 当前没有生效的系统代理。".to_string(),
+        )
+    } else if proxy.managed_by_us {
+        (
+            accent(),
+            "系统代理由 Clash Lite 管理",
+            system_proxy_detail(proxy),
+        )
+    } else {
+        (
+            warn_color(),
+            "系统代理已开启，未确认由 Clash Lite 管理",
+            system_proxy_detail(proxy),
+        )
+    };
+    view()
+        .p_3()
+        .rounded(px(12.))
+        .bg(rgb(if external {
+            tone(0x342f25, 0xfff7e5)
+        } else {
+            control()
+        }))
+        .border_1()
+        .border_color(rgb(if external {
+            tone(0x6a5a2d, 0xf0d79c)
+        } else {
+            edge()
+        }))
+        .flex_row()
+        .gap_2()
+        .items_start()
+        .child(status_dot(color, 8.))
+        .child(
+            view()
+                .flex_1()
+                .gap(px(2.))
+                .child(
+                    text(label)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .text_color(rgb(if external { warn_color() } else { ink() })),
+                )
+                .child(
+                    text(detail)
+                        .text_size(px(12.))
+                        .text_color(rgb(muted()))
+                        .number_of_lines(2),
+                ),
+        )
 }
 fn theme_button(
     label: &'static str,
@@ -896,6 +995,8 @@ fn menu(
         MenuItem::separator(),
         MenuItem::new(if needs_profile {
             "系统代理（请先导入订阅）"
+        } else if cfg!(target_os = "macos") {
+            "系统代理接管"
         } else {
             "系统代理"
         })
@@ -1061,6 +1162,30 @@ mod dashboard_test {
             ))
         );
     }
+
+    #[component]
+    fn ProxyStatusPreview() -> impl IntoElement {
+        view().child(system_proxy_status(&crate::network::SystemProxy {
+            active: true,
+            managed_by_us: false,
+            endpoints: vec!["127.0.0.1:7893".into()],
+            automatic: false,
+            incomplete: false,
+        }))
+    }
+
+    #[test]
+    fn external_proxy_status_is_visible() {
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProxyStatusPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("系统代理已开启，未确认由 Clash Lite 管理")
+            .unwrap();
+        app.wait_for("当前系统代理 127.0.0.1:7893").unwrap();
+    }
+
     #[test]
     fn loading_button_blocks_reentry_and_recovers() {
         let config = nsh_engine::EngineConfig {

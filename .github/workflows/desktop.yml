@@ -26,3 +26,9 @@ jobs:
           sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang
       - run: rustup show active-toolchain
       - run: cargo check --all-targets --locked
+      - name: Test macOS title bar, proxy detection and recovery
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -- ui::dashboard_test:: commands::tests:: network::macos::tests:: network::tests::mac_service_backup_recovery
+          python3 scripts/package.py --prepare "$RUNNER_TEMP/lite-core"
+          CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --locked -- --ignored --exact core::tests::live_connections

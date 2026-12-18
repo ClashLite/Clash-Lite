@@ -62,10 +62,26 @@ pub(crate) fn open_url(url: &str) {
 // Native menus size themselves to their longest entry. Match the width
 // of “系统代理” without shortening the more detailed dashboard text.
 pub(crate) fn tray_label(s: &Status) -> String {
-    if s.phase == "running" && s.network_error.is_none() && s.network == network::Mode::Local {
+    if !cfg!(target_os = "macos")
+        && s.phase == "running"
+        && s.network_error.is_none()
+        && s.network == network::Mode::Local
+    {
         return "运行中 · 本地代理".into();
     }
     phase_label(s)
+}
+
+// Keep the switch tied to the session so a lost takeover can still be released.
+pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
+    if !cfg!(target_os = "macos") || !s.network.system() {
+        return None;
+    }
+    match &s.system_proxy {
+        None => Some("接管状态未知"),
+        Some(proxy) if !proxy.managed_by_us => Some("接管未生效"),
+        Some(_) => None,
+    }
 }
 
 pub(crate) fn phase_label(s: &Status) -> String {
@@ -74,6 +90,8 @@ pub(crate) fn phase_label(s: &Status) -> String {
         "idle" if s.library.busy => "正在处理订阅".into(),
         "idle" if s.yaml.is_empty() => "尚未导入订阅".into(),
         "running" if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
+        "running" if let Some(warning) = takeover_warning(s) => format!("运行中 · {warning}"),
+        "running" if cfg!(target_os = "macos") && !s.network.system() => "运行中 · 本地服务".into(),
         "running" => match s.network {
             network::Mode::System => "运行中 · 系统代理".into(),
             network::Mode::Tun => "运行中 · TUN".into(),
@@ -89,6 +107,36 @@ pub(crate) fn phase_label(s: &Status) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lost_takeover_stays_releasable_without_claiming_ownership() {
+        let mut s = Status {
+            phase: "running".into(),
+            network: network::Mode::System,
+            ..Default::default()
+        };
+        assert_eq!(phase_label(&s), "运行中 · 接管状态未知");
+        for active in [true, false] {
+            s.system_proxy = Some(network::SystemProxy {
+                active,
+                ..Default::default()
+            });
+            assert_eq!(phase_label(&s), "运行中 · 接管未生效");
+            assert!(matches!(
+                command("system", &s),
+                Some(Message::Network(network::Mode::Local))
+            ));
+        }
+        s.system_proxy = Some(network::SystemProxy {
+            active: true,
+            managed_by_us: true,
+            ..Default::default()
+        });
+        assert_eq!(phase_label(&s), "运行中 · 系统代理");
+        s.network = network::Mode::Local;
+        assert_eq!(phase_label(&s), "运行中 · 本地服务");
+    }
+
     #[test]
     fn local_and_system_tray_labels_use_equal_width_cjk_text() {
         let mut status = Status {
@@ -96,8 +144,17 @@ mod tests {
             ..Default::default()
         };
         let local = tray_label(&status);
-        assert_eq!(local, "运行中 · 本地代理");
-        assert!(phase_label(&status).contains("均未开启"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(local, "运行中 · 本地服务");
+            status.system_proxy = Some(network::SystemProxy {
+                active: true,
+                managed_by_us: true,
+                ..Default::default()
+            });
+        } else {
+            assert_eq!(local, "运行中 · 本地代理");
+            assert!(phase_label(&status).contains("均未开启"));
+        }
         status.network = network::Mode::System;
         assert_eq!(local.chars().count(), tray_label(&status).chars().count());
     }
