@@ -533,8 +533,7 @@ fn traffic_plot(
     upload: u32,
 ) -> String {
     let mut plot = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 96" preserveAspectRatio="none"><path stroke="#{:06x}" fill="none" d="M0 6H600M0 34H600M0 62H600M0 90H600"/>"##,
-        grid
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="4 6" fill="none" d="M0 60.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
     );
     let peak = samples
         .iter()
@@ -542,18 +541,50 @@ fn traffic_plot(
         .max()
         .unwrap_or(0)
         .max(1) as f64;
-    for (down, color) in [(true, download), (false, upload)] {
-        let mut points = String::new();
-        for (i, (d, u)) in samples.iter().rev().enumerate() {
-            let y = 90. - 84. * (if down { *d } else { *u }) as f64 / peak;
-            points.push_str(&format!("{},{y:.1} ", 600 - i * 10));
+    // Upload first so the download area, usually larger, stays on top.
+    for (down, color, fill) in [(false, upload, 0.10), (true, download, 0.18)] {
+        let mut points: Vec<(f64, f64)> = samples
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, (d, u))| {
+                let value = if down { *d } else { *u };
+                (600. - i as f64 * 10., 118. - 104. * value as f64 / peak)
+            })
+            .collect();
+        // Until the window fills, the chart rises from the baseline instead of a wall.
+        if let Some(&(x, _)) = points.last().filter(|p| p.0 > 0.) {
+            points.push((x - 10., 118.));
         }
-        if !points.is_empty() {
-            plot.push_str(&format!(r##"<polyline points="{points}" fill="none" stroke="#{color:06x}" stroke-width="2"/>"##));
-        }
+        let Some(line) = smooth(&points) else {
+            continue;
+        };
+        let (left, right) = (points[points.len() - 1].0, points[0].0);
+        plot.push_str(&format!(
+            r##"<path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="#{color:06x}" fill-opacity="{fill}"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"##
+        ));
     }
     plot.push_str("</svg>");
     plot
+}
+
+/// A path through `points` (newest first), curved through the midpoints so
+/// one-second steps read as a flow instead of spikes. It ends at the newest point.
+fn smooth(points: &[(f64, f64)]) -> Option<String> {
+    let mut rest = points.iter().rev();
+    let &(x, y) = rest.next()?;
+    let mut d = format!("M{x:.1} {y:.1}");
+    let mut last = (x, y);
+    for &(x, y) in rest {
+        let mid = ((last.0 + x) / 2., (last.1 + y) / 2.);
+        d.push_str(&format!(
+            "Q{:.1} {:.1} {:.1} {:.1}",
+            last.0, last.1, mid.0, mid.1
+        ));
+        last = (x, y);
+    }
+    d.push_str(&format!("L{:.1} {:.1}", last.0, last.1));
+    Some(d)
 }
 /// Daily bars, download left and upload right within each day, scaled to the busiest day.
 fn history_plot(days: &[(i64, u64, u64)], grid: u32, download: u32, upload: u32) -> String {

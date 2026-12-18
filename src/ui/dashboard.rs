@@ -60,57 +60,149 @@ fn traffic(s: &Status) -> AnyElement {
         .iter()
         .fold((0, 0), |(d, u), &(down, up)| (d.max(down), u.max(up)));
     let d = &t().dashboard;
-    let data = view()
+    let rates = view()
         .flex_row()
-        .gap_3()
-        .child(metric_tile(
+        .flex_wrap()
+        .gap_x(px(32.))
+        .gap_y(px(12.))
+        .child(live_rate(
+            "↓",
             d.download,
-            s.rate.map_or("—".into(), |r| rate(r.down)),
+            s.rate.map(|r| r.down),
+            peak.0,
             accent(),
         ))
-        .child(metric_tile(
+        .child(live_rate(
+            "↑",
             d.upload,
-            s.rate.map_or("—".into(), |r| rate(r.up)),
+            s.rate.map(|r| r.up),
+            peak.1,
             upload_tint(),
         ));
-    let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
+    let chart = if s.samples.is_empty() {
+        view()
+            .h(px(CHART_HEIGHT))
+            .rounded(px(SUBCARD_RADIUS))
+            .bg(rgb(surface_alt()))
+            .items_center()
+            .justify_center()
+            .child(subtle(d.waiting))
+            .into_element()
+    } else {
+        let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
+        svg(nsh_core::element::ImageSrc::svg_markup(&plot))
+            .w_full()
+            .h(px(CHART_HEIGHT))
+            .into_element()
+    };
+    let totals = view()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(px(24.))
+        .gap_y(px(12.))
+        .child(total(d.session, s.totals))
+        .child(total(d.today, s.traffic.today))
+        .child(total(d.month, s.traffic.month));
     card(
         view()
-            .gap_3()
+            .gap_4()
             .child(section_header(
                 d.traffic,
-                Some(if s.samples.is_empty() {
-                    d.waiting.into()
-                } else {
-                    d.samples(s.samples.len())
-                }),
+                (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
                 None,
             ))
-            .child(data)
-            .child(
-                svg(nsh_core::element::ImageSrc::svg_markup(&plot))
-                    .w_full()
-                    .h(px(84.)),
-            )
-            .when(!s.samples.is_empty(), |v| {
-                v.child(
-                    view()
-                        .flex_row()
-                        .justify_between()
-                        .flex_wrap()
-                        .child(subtle(d.down_peak(rate(peak.0))))
-                        .child(subtle(
-                            d.session_total(bytes(s.totals.0), bytes(s.totals.1)),
-                        ))
-                        .child(subtle(d.up_peak(rate(peak.1)))),
-                )
-            })
-            .child(subtle(d.today_month(
-                bytes(s.traffic.today.0 + s.traffic.today.1),
-                bytes(s.traffic.month.0 + s.traffic.month.1),
-            ))),
+            .child(rates)
+            .child(chart)
+            .child(divider())
+            .child(totals),
     )
     .into_element()
+}
+
+const CHART_HEIGHT: f32 = 112.;
+
+/// The current rate of one direction in large type, with the peak of the chart window.
+fn live_rate(
+    arrow: &str,
+    label: &str,
+    now: Option<u64>,
+    peak: u64,
+    color: u32,
+) -> impl IntoElement {
+    view()
+        .min_w(px(150.))
+        .gap_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    text(arrow.to_owned())
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(rgb(color)),
+                )
+                .child(
+                    text(label.to_owned())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(rgb(muted())),
+                ),
+        )
+        .child(
+            text(now.map_or("—".into(), rate))
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(TEXT_DISPLAY))
+                .text_color(rgb(ink()))
+                .number_of_lines(1),
+        )
+        .child(
+            text(t().dashboard.peak(rate(peak)))
+                .text_size(px(TEXT_TAG))
+                .text_color(rgb(muted()))
+                .number_of_lines(1),
+        )
+}
+
+/// Downloaded and uploaded bytes over one period.
+fn total(label: &str, (down, up): (u64, u64)) -> impl IntoElement {
+    let amount = |arrow: &str, value: u64, color: u32| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                text(arrow.to_owned())
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(TEXT_TAG))
+                    .text_color(rgb(color)),
+            )
+            .child(
+                text(bytes(value))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(rgb(ink()))
+                    .number_of_lines(1),
+            )
+    };
+    view()
+        .flex_1()
+        .min_w(px(150.))
+        .gap_1()
+        .child(
+            text(label.to_owned())
+                .text_size(px(TEXT_TAG))
+                .text_color(rgb(muted()))
+                .number_of_lines(1),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_3()
+                .child(amount("↓", down, accent()))
+                .child(amount("↑", up, upload_tint())),
+        )
 }
 
 /// The last 30 days of traffic recorded on this device.

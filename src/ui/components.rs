@@ -387,33 +387,6 @@ pub(super) fn dialog_footer(children: Vec<AnyElement>) -> impl IntoElement {
     row
 }
 
-pub(super) fn metric_tile(
-    label: impl Into<String>,
-    value: impl Into<String>,
-    color: u32,
-) -> impl IntoElement {
-    view()
-        .flex_1()
-        .p_3()
-        .rounded(px(SUBCARD_RADIUS))
-        .bg(rgb(surface_alt()))
-        .border_1()
-        .border_color(rgb(edge()))
-        .gap_1()
-        .child(
-            text(label.into())
-                .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(color)),
-        )
-        .child(
-            text(value.into())
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(TEXT_HEADING))
-                .text_color(rgb(ink())),
-        )
-}
-
 pub(super) fn task_action(
     label: &str,
     enabled: bool,
