@@ -326,7 +326,7 @@ impl Controller {
         snapshot(self.call("GET", "/proxies", None)?, mode)
     }
 }
-fn segment(name: &str) -> String {
+pub(crate) fn segment(name: &str) -> String {
     percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 

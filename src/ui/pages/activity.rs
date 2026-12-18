@@ -23,6 +23,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let process_width = if width < 670 { 100. } else { 138. };
     let metric_width = if wide { 88. } else { 82. };
     let total_label = signal(String::new());
+    let closing_all = signal(false);
     let upload_color = upload_tint();
     let tools = view()
         .flex_row()
@@ -51,6 +52,22 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     }
                 },
             )
+        }))
+        .child(dynamic(move || {
+            if closing_all.get() {
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(compact("取消", true, move || closing_all.set(false)))
+                    .child(danger_action("确认全部断开", running, move || {
+                        closing_all.set(false);
+                        session::send(Message::CloseConnections(None));
+                    }))
+            } else {
+                view().child(compact("全部断开", running, move || {
+                    closing_all.set(true)
+                }))
+            }
         }))
         .when(width >= 620, |v| {
             v.child(dynamic(move || {
@@ -155,7 +172,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 view()
                     .child(header(4, "上传速度"))
                     .when(!wide, |v| v.child(header(2, "上传量"))),
-            );
+            )
+            .child(view().w(px(24.)));
         let table = view()
             .flex_1()
             .border_1()
@@ -285,6 +303,23 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 )
                                 .when(!wide, |v| v.child(number(bytes(flow.up)))),
                         );
+                    let id = flow.id.clone();
+                    row = row.child(
+                        button()
+                            .cursor_pointer()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .hover(|v| v.bg(rgb(tone(0x3a2a30, 0xfde8ea))))
+                            .accessibility_label("断开此连接")
+                            .disabled(id.is_empty())
+                            .on_press(move || {
+                                session::send(Message::CloseConnections(Some(id.clone())))
+                            })
+                            .child(text("✕").text_size(px(12.)).text_color(rgb(muted()))),
+                    );
                     view().child(divider()).child(row)
                 })
             })

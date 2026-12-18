@@ -1229,5 +1229,11 @@ rules:
             assert!(flow.process.ends_with(".exe"));
             assert!(std::path::Path::new(&flow.path).is_file());
         }
+        crate::connections::close(&core.controller, Some(&flow.id)).unwrap();
+        sleep(Duration::from_millis(300));
+        let remaining = crate::connections::fetch(&core.controller).unwrap();
+        assert!(remaining.iter().all(|v| v.id != flow.id));
+        assert_eq!(client.read(&mut buf).unwrap_or(0), 0);
+        crate::connections::close(&core.controller, None).unwrap();
     }
 }

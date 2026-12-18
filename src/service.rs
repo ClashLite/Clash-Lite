@@ -122,6 +122,7 @@ pub enum Message {
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),
     Connections(u64),
+    CloseConnections(Option<String>),
     Subscription(Operation),
 
     #[serde(skip)]
@@ -160,8 +161,33 @@ fn persist(path: &Path, files: &Files) -> std::io::Result<()> {
         files
     };
     serde_json::to_writer(&mut tmp, files)?;
+    tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     Ok(())
+}
+
+// A file that cannot be read or parsed is moved aside, never overwritten by defaults.
+fn load_files(path: &Path) -> (Files, Option<String>) {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Files::default(), None),
+        Err(_) => return (Files::default(), Some(quarantine(path))),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(files) => (files, None),
+        Err(_) => (Files::default(), Some(quarantine(path))),
+    }
+}
+
+fn quarantine(path: &Path) -> String {
+    let aside = path.with_file_name(format!("files.broken-{}.json", crate::subscriptions::now()));
+    match std::fs::rename(path, &aside) {
+        Ok(()) => format!(
+            "设置文件无法读取，已另存为 {}，本次使用默认设置。",
+            aside.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        Err(_) => "设置文件无法读取，也无法另存，请检查数据目录权限。".into(),
+    }
 }
 
 pub fn start(
@@ -189,15 +215,15 @@ pub(crate) fn serve(
         let mut session = Session::new(&dir);
         let recovery_error = session.recover_startup().err().map(String::from);
         let path = dir.join("files.json");
-        let mut files: Files = std::fs::read(&path)
-            .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or_default();
+        let (mut files, load_error) = load_files(&path);
         #[cfg(unix)]
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
         files.profiles.migrate(&files.yaml);
         let mut view = Status::idle(&files);
+        if view.error.is_none() {
+            view.error = load_error;
+        }
         #[cfg(unix)]
         if locked {
             view.error =
@@ -452,6 +478,14 @@ pub(crate) fn serve(
                         std::thread::spawn(move || {
                             let _ = tx.send((token, crate::connections::fetch(&api)));
                         });
+                    }
+                    continue;
+                }
+                Message::CloseConnections(id) => {
+                    if let Some(c) = &core
+                        && let Err(e) = crate::connections::close(&c.controller, id.as_deref())
+                    {
+                        flows((0, Err(e)));
                     }
                     continue;
                 }
@@ -1009,6 +1043,31 @@ mod tests {
             svc.send(Message::Quit).unwrap();
             wait.recv_timeout(Duration::from_secs(10)).unwrap();
         }
+    }
+
+    #[test]
+    fn unreadable_settings_are_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("files.json");
+        let (files, error) = load_files(&path);
+        assert!(error.is_none());
+        assert_eq!(files.prefs, Preferences::default());
+
+        std::fs::write(&path, br#"{"yaml":"local.yaml","prefs":{"page":"Futu"#).unwrap();
+        let (files, error) = load_files(&path);
+        assert_eq!(files.prefs, Preferences::default());
+        assert!(error.unwrap().contains("files.broken-"));
+        assert!(!path.exists());
+        let kept: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].starts_with("files.broken-"));
+        assert_eq!(
+            std::fs::read(dir.path().join(&kept[0])).unwrap(),
+            br#"{"yaml":"local.yaml","prefs":{"page":"Futu"#
+        );
     }
 
     #[test]

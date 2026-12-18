@@ -429,6 +429,18 @@ pub(crate) fn quit_requested() -> bool {
     QUIT.load(Ordering::Relaxed)
 }
 
+/// Waits for the service thread to finish its teardown. Returns false on timeout.
+pub(crate) fn wait_quit(limit: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while !quit_requested() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
 pub(crate) fn take_show() -> bool {
     SHOW.swap(false, Ordering::Relaxed)
 }

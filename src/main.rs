@@ -83,4 +83,10 @@ fn main() {
             ..Default::default()
         },
     );
+    // The UI loop can end without the tray's Quit, for example when the display
+    // goes away. Let the service stop the core and restore the network first.
+    if !session::quit_requested() {
+        session::send(service::Message::Quit);
+        session::wait_quit(std::time::Duration::from_secs(30));
+    }
 }

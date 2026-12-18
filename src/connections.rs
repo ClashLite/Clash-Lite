@@ -34,6 +34,18 @@ pub fn fetch(api: &Controller) -> Result<Vec<Flow>, String> {
     }
 }
 
+/// Closes one connection by id, or every connection when `id` is `None`.
+pub fn close(api: &Controller, id: Option<&str>) -> Result<(), String> {
+    let path = match id {
+        Some("") => return Err("连接缺少编号，无法断开".into()),
+        Some(id) => format!("/connections/{}", crate::proxy::segment(id)),
+        None => "/connections".into(),
+    };
+    api.call("DELETE", &path, None)
+        .map(|_| ())
+        .map_err(|_| "无法断开连接，请刷新后重试".into())
+}
+
 fn parse(v: &Value) -> Flow {
     let m = &v["metadata"];
     let field = |key: &str| m[key].as_str().unwrap_or_default();
