@@ -446,7 +446,8 @@
       "fail_closed_hint": "服务异常时保留系统代理，仅影响遵循该设置的应用。主动退出仍恢复。",
       "secure_dns": "加密 DNS",
       "secure_dns_hint": "使用 Cloudflare DoH / DoT，保留订阅域名策略。修改会重启服务。",
-      "startup_proxy": "启动时开启系统代理"
+      "startup_proxy": "启动时恢复系统代理",
+      "startup_proxy_hint": "在首页或托盘切换系统代理时，此项会同步为当时的状态。"
     },
     "network": {
       "title": "本地代理",
@@ -632,7 +633,9 @@
       "export": "导出备份",
       "export_title": "导出 Clash Lite 备份",
       "restore": "从备份恢复",
-      "restore_title": "选择 Clash Lite 备份"
+      "restore_title": "选择 Clash Lite 备份",
+      "restore_confirm": "即将从「{name}」恢复：端口、DNS、局域网连接等设置会替换为备份中的值，其中的订阅追加到现有列表。服务运行中会重启。",
+      "restore_apply": "确认恢复"
     },
     "editor": {
       "title": "编辑配置",

@@ -8,10 +8,15 @@ pub(crate) fn can_start(s: &Status) -> bool {
     s.phase == Phase::Idle && s.available && !s.yaml.is_empty() && !s.library.busy
 }
 
-pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
+pub(crate) fn can_toggle(s: &Status, key: &str, active: bool) -> bool {
+    let platform = if key == "tun" {
+        crate::network::tun_supported()
+    } else {
+        crate::network::supported()
+    };
     !s.tun_authorizing
         && !s.proxy_authorizing
-        && crate::network::supported()
+        && platform
         && (active || (!s.recovery && (s.phase == Phase::Running || can_start(s))))
 }
 

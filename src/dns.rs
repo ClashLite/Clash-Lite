@@ -26,6 +26,20 @@ pub struct Settings {
     pub fake_ip: bool,
 }
 
+/// Fake-IP is only offered where it has been verified together with TUN. A value
+/// restored from another platform's backup must not take effect without a switch.
+pub(crate) const FAKE_IP_SUPPORTED: bool = cfg!(windows);
+
+impl Settings {
+    /// The part of the settings that reaches the core configuration.
+    pub fn effective(&self) -> Option<Self> {
+        self.custom.then(|| Self {
+            fake_ip: self.fake_ip && FAKE_IP_SUPPORTED,
+            ..self.clone()
+        })
+    }
+}
+
 fn valid_server(s: &str) -> bool {
     if s == "system" {
         return true;
@@ -176,7 +190,7 @@ impl Settings {
         if !policy.is_empty() {
             dns["nameserver-policy"] = Value::Mapping(policy);
         }
-        if self.fake_ip {
+        if self.fake_ip && FAKE_IP_SUPPORTED {
             dns["enhanced-mode"] = "fake-ip".into();
             dns["fake-ip-range"] = "198.18.0.1/16".into();
             dns["fake-ip-filter"] = Value::Sequence(FAKE_IP_FILTER.map(Into::into).into());
@@ -241,7 +255,7 @@ mod tests {
         assert_eq!(dns["default-nameserver"][0], "system");
         assert_eq!(dns["nameserver-policy"]["+.corp.test"][0], "192.0.2.5");
         assert_eq!(dns["nameserver-policy"]["+.keep.test"][0], "192.0.2.9");
-        assert_eq!(dns["enhanced-mode"], "fake-ip");
+        assert_eq!(dns["enhanced-mode"] == "fake-ip", FAKE_IP_SUPPORTED);
         assert!(dns.get("listen").is_none());
         let mut untouched: Value = serde_yaml::from_str("mode: rule").unwrap();
         Settings::default().apply(&mut untouched);

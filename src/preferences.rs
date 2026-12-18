@@ -46,6 +46,22 @@ impl Preferences {
     pub fn probe(&self) -> crate::proxy::Probe {
         crate::proxy::Probe::new(self.probe_target, self.probe_timeout_ms)
     }
+    /// Drops the state the service records on its own after start, stop and takeover
+    /// switches, so only choices the user made remain comparable.
+    pub fn chosen(mut self) -> Self {
+        self.startup_proxy = false;
+        self.startup_tun = false;
+        self.startup_running = false;
+        #[cfg(unix)]
+        {
+            self.previous_vault = None;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.tun_authorized = false;
+        }
+        self
+    }
 }
 
 impl Default for Preferences {

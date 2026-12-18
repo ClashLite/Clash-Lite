@@ -204,6 +204,10 @@ pub fn supported() -> bool {
     #[cfg(not(target_os = "linux"))]
     cfg!(any(windows, target_os = "macos"))
 }
+/// TUN does not depend on a desktop proxy API, so it has its own platform gate.
+pub fn tun_supported() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
 fn io() -> &'static str {
     crate::i18n::t().network.backup_io
 }
@@ -481,7 +485,7 @@ impl<'a> Session<'a> {
         if (start_proxy || start_tun) && self.pending() {
             return Err(crate::i18n::t().network.pending_backup);
         }
-        if start_tun && (!cfg!(any(windows, target_os = "macos")) || !b.elevated()) {
+        if start_tun && (!tun_supported() || !b.elevated()) {
             if cfg!(target_os = "macos") {
                 return Err(crate::i18n::t().network.tun_authorize);
             }
@@ -938,7 +942,7 @@ mod tests {
     #[test]
     fn saved_modes_restore_then_release() {
         for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {
-            if mode.tun() && !cfg!(any(windows, target_os = "macos")) {
+            if mode.tun() && !tun_supported() {
                 continue;
             }
             let dir = tempfile::tempdir().unwrap();

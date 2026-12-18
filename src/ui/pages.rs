@@ -154,13 +154,13 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         ("tun", st.system.tun, s.network.tun()),
         ("system", t().common.system_proxy, s.network.system()),
     ] {
-        if !cfg!(any(windows, target_os = "macos")) && key == "tun" {
+        if key == "tun" && !crate::network::tun_supported() {
             continue;
         }
         system = system.child(setting_switch(
             label,
             active,
-            commands::can_toggle(&s, active),
+            commands::can_toggle(&s, key, active),
             move || {
                 if let Some(msg) = commands::command(key, &session::status()) {
                     session::send(msg);
@@ -188,8 +188,9 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                         let _ = tx.send_blocking(crate::subscriptions::vault::create(previous));
                     });
                     run_task(i.owner, async move {
+                        let created = rx.recv().await;
                         i.vault_busy.set(false);
-                        match rx.recv().await {
+                        match created {
                             Ok(Ok(id)) => session::send(Message::Set(Change::Vault(Some(id)))),
                             _ => i.notify(t().settings.system.vault_unavailable),
                         }
@@ -225,7 +226,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         .child(setting_switch(
             st.system.secure_dns,
             s.prefs.secure_dns,
-            !s.library.busy && !s.dns.custom,
+            !s.library.busy && s.phase != Phase::Starting && !s.dns.custom,
             || {
                 session::send(Message::Set(Change::SecureDns(
                     !session::status().prefs.secure_dns,
@@ -242,12 +243,14 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                     !session::status().prefs.startup_proxy,
                 )))
             },
-        ));
+        ))
+        .child(subtle(st.system.startup_proxy_hint));
     let saved = s
         .prefs
         .mixed_port
         .map(|p| p.to_string())
         .unwrap_or_default();
+    let settled = s.phase != Phase::Starting;
     let network = card(
         view()
             .gap_3()
@@ -283,7 +286,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                             }))
                             .child(primary_action(
                                 t().settings.network.save_port,
-                                true,
+                                settled,
                                 move || {
                                     let raw = port.get_untracked();
                                     let raw = raw.trim();
@@ -323,7 +326,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
             .child(setting_switch(
                 st.network.allow_lan,
                 s.prefs.allow_lan,
-                cfg!(not(target_os = "macos")) && !s.library.busy,
+                cfg!(not(target_os = "macos")) && !s.library.busy && s.phase != Phase::Starting,
                 || {
                     session::send(Message::Set(Change::AllowLan(
                         !session::status().prefs.allow_lan,
@@ -410,14 +413,24 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         .when(basic, |v| v.child(appearance))
         .when(paths, |v| v.child(card(folders)))
         .when(updates, |v| v.child(card(update_controls(false))));
-    view()
+    // The header badge is replaced by search here, so restart and rollback failures need their own line.
+    let failure = s.error.clone().or_else(|| s.network_error.clone());
+    let columns = view()
         .gap_4()
         .when(wide, |v| v.flex_row().items_start())
         .when(sys || net || dns, |v| v.child(left))
         .when(basic || paths || updates, |v| v.child(right))
         .when(!(sys || net || dns || basic || paths || updates), |v| {
             v.child(card(subtle(st.no_match)))
+        });
+    view()
+        .gap_4()
+        .when_some(failure, |v, e| {
+            v.child(card(
+                text(e).text_size(px(13.)).text_color(rgb(danger_color())),
+            ))
         })
+        .child(columns)
 }
 fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
     use crate::i18n::{Language, languages, t};
@@ -508,7 +521,7 @@ fn labeled_field(
 fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     let saved = s.dns.clone();
     let running = s.phase == Phase::Running;
-    let ready = !s.library.busy;
+    let ready = !s.library.busy && s.phase != Phase::Starting;
     let d = &t().settings.dns;
     let mut body =
         view()
@@ -553,7 +566,7 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
             i.dns_policy,
             "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
         ));
-    if cfg!(windows) {
+    if crate::dns::FAKE_IP_SUPPORTED {
         let fake = saved.fake_ip;
         let base = saved.clone();
         body = body

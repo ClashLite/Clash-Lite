@@ -183,6 +183,8 @@ pub fn App() -> impl IntoElement {
         let mut previous: Option<(crate::preferences::Preferences, bool, bool)> = None;
         let mut last_check = (String::new(), None);
         let mut last_dns = crate::dns::Settings::default();
+        let mut last_port = None;
+        let mut last_dark = None;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -220,6 +222,10 @@ pub fn App() -> impl IntoElement {
             if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
                 started = true;
                 page_task.set(status.prefs.page);
+            }
+            // A restored backup changes these outside the controls that normally edit them.
+            if started && last_port != Some(status.prefs.mixed_port) {
+                last_port = Some(status.prefs.mixed_port);
                 inputs.port.set(
                     status
                         .prefs
@@ -227,6 +233,10 @@ pub fn App() -> impl IntoElement {
                         .map(|v| v.to_string())
                         .unwrap_or_default(),
                 );
+                inputs.port_error.set(false);
+            }
+            if started && last_dark != Some(status.prefs.dark) {
+                last_dark = Some(status.prefs.dark);
                 set_color_scheme(appearance(status.prefs.dark));
             }
             if started && status.prefs.language != language.get_untracked() {
@@ -239,7 +249,7 @@ pub fn App() -> impl IntoElement {
             if let Some((prefs, failed, busy)) = previous {
                 if status.save_failed && !failed {
                     inputs.notify(t().shell.settings_save_failed);
-                } else if prefs != status.prefs && !status.save_failed {
+                } else if prefs.chosen() != status.prefs.chosen() && !status.save_failed {
                     inputs.notify(t().shell.settings_saved);
                 } else if busy
                     && !status.library.busy
@@ -828,10 +838,10 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         ("system", t().common.system_proxy, s.network.system()),
         ("tun", t().common.tun_mode, s.network.tun()),
     ] {
-        if !cfg!(any(windows, target_os = "macos")) && key == "tun" {
+        if key == "tun" && !crate::network::tun_supported() {
             continue;
         }
-        let enabled = commands::can_toggle(&s, active);
+        let enabled = commands::can_toggle(&s, key, active);
         let detail =
             if (key == "tun" && s.tun_authorizing) || (key == "system" && s.proxy_authorizing) {
                 t().home.waiting_auth
@@ -1168,7 +1178,9 @@ fn menu(
             t().common.system_proxy
         })
         .checked(status.network.system())
-        .disabled(!crate::network::supported())
+        .disabled(
+            !needs_profile && !commands::can_toggle(&status, "system", status.network.system()),
+        )
         .on_select(move || toggle("system")),
         MenuItem::new(if needs_profile {
             t().tray.tun_needs_profile
@@ -1176,7 +1188,7 @@ fn menu(
             t().common.tun_mode
         })
         .checked(status.network.tun())
-        .disabled(status.tun_authorizing || !cfg!(any(windows, target_os = "macos")))
+        .disabled(!needs_profile && !commands::can_toggle(&status, "tun", status.network.tun()))
         .on_select(move || toggle("tun")),
         MenuItem::separator(),
         MenuItem::new(t().tray.lite)

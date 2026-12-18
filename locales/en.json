@@ -446,7 +446,8 @@
       "fail_closed_hint": "Keeps the system proxy when the service fails. Only affects apps that follow this setting. Quitting still restores it.",
       "secure_dns": "Encrypted DNS",
       "secure_dns_hint": "Uses Cloudflare DoH / DoT and keeps the subscription's domain policies. Changing it restarts the service.",
-      "startup_proxy": "Turn on system proxy at startup"
+      "startup_proxy": "Restore system proxy at startup",
+      "startup_proxy_hint": "Turning the system proxy on or off from Home or the tray updates this setting to match."
     },
     "network": {
       "title": "Local proxy",
@@ -632,7 +633,9 @@
       "export": "Export backup",
       "export_title": "Export Clash Lite backup",
       "restore": "Restore from backup",
-      "restore_title": "Choose a Clash Lite backup"
+      "restore_title": "Choose a Clash Lite backup",
+      "restore_confirm": "Restoring from \"{name}\" replaces settings such as the port, DNS and LAN access with the values in the backup, and adds its subscriptions to the current list. A running service restarts.",
+      "restore_apply": "Restore"
     },
     "editor": {
       "title": "Edit configuration",

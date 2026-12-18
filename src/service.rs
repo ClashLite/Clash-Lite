@@ -176,7 +176,8 @@ fn routing_changed(old: &Files, next: &Files) -> bool {
 
 /// Names the change when it needs a running core to restart, for error messages.
 fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'static str> {
-    let dns = old.prefs.secure_dns != next.prefs.secure_dns || old.dns != next.dns;
+    let dns = old.prefs.secure_dns != next.prefs.secure_dns
+        || old.dns.effective() != next.dns.effective();
     let lan = old.prefs.allow_lan != next.prefs.allow_lan;
     let port = old.prefs.mixed_port != next.prefs.mixed_port;
     let yaml = old.yaml != next.yaml;
@@ -311,24 +312,34 @@ fn switch_macos_network(
     result
 }
 
-fn take_completed_delay(
-    slot: &mut Option<(u64, mpsc::Receiver<Result<(), String>>)>,
+/// Takes a finished background result. Work started against an earlier core is
+/// dropped, and `Some(None)` means the worker exited without replying.
+fn take_current<T>(
+    slot: &mut Option<(u64, mpsc::Receiver<T>)>,
     current_epoch: u64,
-) -> Option<Result<(), String>> {
+) -> Option<Option<T>> {
     let (epoch, rx) = slot.as_ref()?;
     if *epoch != current_epoch {
         *slot = None;
         return None;
     }
     let completed = match rx.try_recv() {
-        Ok(result) => Some(result),
-        Err(mpsc::TryRecvError::Disconnected) => Some(Err(t().service.delay_interrupted.into())),
+        Ok(result) => Some(Some(result)),
+        Err(mpsc::TryRecvError::Disconnected) => Some(None),
         Err(mpsc::TryRecvError::Empty) => None,
     };
     if completed.is_some() {
         *slot = None;
     }
     completed
+}
+
+fn take_completed_delay(
+    slot: &mut Option<(u64, mpsc::Receiver<Result<(), String>>)>,
+    current_epoch: u64,
+) -> Option<Result<(), String>> {
+    take_current(slot, current_epoch)
+        .map(|r| r.unwrap_or_else(|| Err(t().service.delay_interrupted.into())))
 }
 
 pub fn start(
@@ -410,7 +421,7 @@ pub(crate) fn serve(
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
         let mut delay: Option<(u64, mpsc::Receiver<Result<(), String>>)> = None;
-        let mut provider_job: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
+        let mut provider_job: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)> = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
         loop {
@@ -496,15 +507,8 @@ pub(crate) fn serve(
                     }
                 }
             }
-            if let Some(rx) = &provider_job {
-                match rx.try_recv() {
-                    Ok(reply) => {
-                        provider_job = None;
-                        groups(reply);
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => provider_job = None,
-                    Err(mpsc::TryRecvError::Empty) => {}
-                }
+            if let Some(Some(reply)) = take_current(&mut provider_job, core_epoch) {
+                groups(reply);
             }
             if let Some(result) = take_completed_delay(&mut delay, core_epoch) {
                 view.delay_group = None;
@@ -746,7 +750,7 @@ pub(crate) fn serve(
                         continue;
                     };
                     let flushed = c.controller.call("POST", "/cache/dns/flush", None).is_ok()
-                        && (!files.dns.fake_ip
+                        && (!files.dns.effective().is_some_and(|d| d.fake_ip)
                             || c.controller
                                 .call("POST", "/cache/fakeip/flush", None)
                                 .is_ok());
@@ -816,7 +820,7 @@ pub(crate) fn serve(
                         let controller = c.controller.clone();
                         let (kind, name) = (*kind, name.clone());
                         let (tx, rx) = mpsc::channel();
-                        provider_job = Some(rx);
+                        provider_job = Some((core_epoch, rx));
                         std::thread::spawn(move || {
                             let _ = tx.send(controller.update_provider(kind, &name));
                         });
@@ -1189,20 +1193,16 @@ pub(crate) fn serve(
                             }
                             if matches!(action, Action::Startup) || manual_resume {
                                 view.network_error = startup_error;
-                                if crate::network::supported()
-                                    && (files.prefs.startup_proxy
-                                        || (cfg!(any(windows, target_os = "macos"))
-                                            && files.prefs.startup_tun))
+                                let proxy =
+                                    crate::network::supported() && files.prefs.startup_proxy;
+                                let tun =
+                                    crate::network::tun_supported() && files.prefs.startup_tun;
+                                if (proxy || tun)
                                     && !session.pending()
                                     && view.network_error.is_none()
                                 {
                                     view.network_error = session
-                                        .startup(
-                                            &c,
-                                            Mode::Local
-                                                .with_system(files.prefs.startup_proxy)
-                                                .with_tun(files.prefs.startup_tun),
-                                        )
+                                        .startup(&c, Mode::Local.with_system(proxy).with_tun(tun))
                                         .err()
                                         .map(String::from);
                                 }
@@ -1671,10 +1671,20 @@ mod tests {
             restart_reason(&old, &secure, false),
             Some(t().service.restart.dns)
         );
-        let dns = changed(&|f| f.dns.fake_ip = true);
+        let unused = changed(&|f| f.dns.nameserver = vec!["223.5.5.5".into()]);
+        assert_eq!(restart_reason(&old, &unused, false), None);
+        let dns = changed(&|f| f.dns.custom = true);
         assert_eq!(
             restart_reason(&old, &dns, false),
             Some(t().service.restart.dns)
+        );
+        let fake = changed(&|f| {
+            f.dns.custom = true;
+            f.dns.fake_ip = true;
+        });
+        assert_eq!(
+            restart_reason(&dns, &fake, false).is_some(),
+            crate::dns::FAKE_IP_SUPPORTED
         );
         let yaml = changed(&|f| f.yaml = "/profiles/next.yaml".into());
         assert_eq!(

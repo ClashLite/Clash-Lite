@@ -24,6 +24,7 @@ pub(in crate::ui) struct Editor {
     confirm: Signal<Option<u64>>,
     notice: Signal<String>,
     links: Signal<bool>,
+    restore: Signal<Option<std::path::PathBuf>>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
@@ -47,6 +48,7 @@ impl Editor {
             confirm: signal(None),
             notice: signal(String::new()),
             links: signal(false),
+            restore: signal(None),
         }
     }
     pub(in crate::ui) fn complete(self, status: &crate::service::Status) {
@@ -556,6 +558,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
 }
 fn backup(i: Inputs, ready: bool) -> impl IntoElement {
     let links = i.files.links;
+    let restore = i.files.restore;
     let b = &t().files.backup;
     card(
         view()
@@ -595,11 +598,33 @@ fn backup(i: Inputs, ready: bool) -> impl IntoElement {
                                 .open_file()
                                 .await
                             {
-                                session::send(Message::Restore(path));
+                                restore.set(Some(path));
                             }
                         });
                     })),
-            ),
+            )
+            .when_some(restore.get(), |v, path| {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                v.child(
+                    text(b.restore_confirm(name))
+                        .text_size(px(12.))
+                        .text_color(rgb(warn_color())),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action(t().common.cancel, true, move || restore.set(None)))
+                        .child(danger_action(b.restore_apply, ready, move || {
+                            restore.set(None);
+                            session::send(Message::Restore(path.clone()));
+                        })),
+                )
+            }),
     )
 }
 fn profile_columns(width: usize) -> usize {
