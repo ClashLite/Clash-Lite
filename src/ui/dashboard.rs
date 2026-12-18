@@ -21,10 +21,8 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
     option!(d.traffic, traffic);
     option!(d.subscription, subscription);
     option!(d.groups, groups);
-    option!(d.sites, sites);
     option!(d.protection, protection);
     option!(d.ip, ip);
-    option!(d.actions, actions);
     modal_shell(
         420.,
         None,
@@ -392,66 +390,6 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
     card(body).flex_1().into_element()
 }
 
-/// A square button with an icon above its label, for the site and shortcut cards.
-fn tile(enabled: bool) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    button()
-        .disabled(!enabled)
-        .flex_1()
-        .min_w(px(88.))
-        .items_center()
-        .gap_1()
-        .py_3()
-        .px_2()
-        .rounded(px(SUBCARD_RADIUS))
-        .bg(rgb(surface_alt()))
-        .transition()
-        .duration(MOTION_FAST)
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .hover(move |v| v.bg(rgb(hover)))
-                .active(|v| v.opacity(PRESSED_OPACITY))
-        })
-}
-
-fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
-    let mut tiles = view().flex_row().flex_wrap().gap_2();
-    for index in [0, 3, 2, 4] {
-        let (name, host) = SITES[index];
-        let (label, color) = i.checks.summary(index);
-        let label = if ready && label == t().probes.untested {
-            t().dashboard.tap_test.into()
-        } else {
-            label
-        };
-        tiles = tiles.child(
-            tile(ready)
-                .on_press(move || i.checks.run(index))
-                .child(icons::mark(i, "", "", host, 28.))
-                .child(
-                    text(name)
-                        .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(TEXT_SMALL)),
-                )
-                .child(
-                    text(label)
-                        .number_of_lines(1)
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(color)),
-                ),
-        );
-    }
-    card(
-        view()
-            .gap_3()
-            .child(heading(page, Page::Test, t().dashboard.sites))
-            .child(tiles),
-    )
-    .flex_1()
-    .into_element()
-}
-
 /// The exit address of the running proxy. It is looked up again whenever the port,
 /// the mode or the node traffic leaves from changes, and on request.
 #[derive(Clone, Copy)]
@@ -605,50 +543,10 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
         .into_element()
 }
 
-fn actions(page: Signal<Page>, i: Inputs) -> AnyElement {
-    let n = &t().pages;
-    let p = &t().probes;
-    let mut row = view().flex_row().flex_wrap().gap_2();
-    for (id, label, tab) in [
-        (Page::Rules, n.rules, None),
-        (Page::Links, n.links, None),
-        (Page::Logs, n.logs, None),
-        (Page::Test, p.tab_diagnose, Some(2)),
-    ] {
-        row = row.child(
-            tile(true)
-                .on_press(move || {
-                    if let Some(tab) = tab {
-                        i.test_view.set(tab);
-                    }
-                    navigate(page, id)
-                })
-                .child(view().text_color(rgb(accent())).child(glyph(id)))
-                .child(
-                    text(label)
-                        .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(TEXT_SMALL)),
-                ),
-        );
-    }
-    card(
-        view()
-            .gap_3()
-            .child(title(t().dashboard.actions))
-            .child(row),
-    )
-    .flex_1()
-    .into_element()
-}
-
 pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
     let prefs = s.prefs.dashboard;
     let running = s.phase == Phase::Running;
     let mut items = Vec::new();
-    if prefs.sites {
-        items.push(sites(page, i, running && s.http_port.is_some()));
-    }
     if prefs.ip {
         items.push(ip(i, s));
     }
@@ -678,9 +576,6 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
             .flex_1()
             .into_element(),
         );
-    }
-    if prefs.actions {
-        items.push(actions(page, i));
     }
     let mut grid = view()
         .gap_3()

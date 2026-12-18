@@ -15,7 +15,9 @@ pub(super) use home::system_proxy_status;
 pub(super) use library::{Editor, age, files, usage_line};
 pub(super) use links::links;
 pub(super) use logs::logs;
-pub(super) use probes::{Checks, SITES, tests};
+#[cfg(test)]
+pub(super) use probes::SITES;
+pub(super) use probes::{Checks, tests};
 pub(super) use rules::rules;
 pub(super) use settings::settings;
 use update::update_controls;

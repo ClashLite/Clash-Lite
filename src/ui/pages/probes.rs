@@ -154,17 +154,6 @@ impl Checks {
             }
         });
     }
-    pub(in crate::ui) fn summary(self, index: usize) -> (String, u32) {
-        if self.busy.get()[index] {
-            return (t().probes.testing.into(), accent());
-        }
-        self.result.with(|items| match &items[index] {
-            None => (t().probes.untested.into(), muted()),
-            Some(Err(_)) => (t().common.failed.into(), danger_color()),
-            Some(Ok(m)) if m.code >= 400 => (format!("HTTP {}", m.code), danger_color()),
-            Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
-        })
-    }
     fn diagnose(self) {
         if self.diagnosing.get_untracked() {
             return;

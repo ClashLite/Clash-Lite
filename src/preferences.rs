@@ -171,10 +171,8 @@ pub struct Dashboard {
     pub traffic: bool,
     pub subscription: bool,
     pub groups: bool,
-    pub sites: bool,
     pub protection: bool,
     pub ip: bool,
-    pub actions: bool,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -182,10 +180,8 @@ impl Default for Dashboard {
             traffic: true,
             subscription: true,
             groups: true,
-            sites: true,
             protection: true,
             ip: true,
-            actions: true,
         }
     }
 }
@@ -196,7 +192,7 @@ fn dashboard_defaults_and_roundtrip() {
     let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
     assert_eq!(prefs.dashboard, Dashboard::default());
     let layout = Dashboard {
-        sites: false,
+        ip: false,
         traffic: false,
         ..Default::default()
     };
