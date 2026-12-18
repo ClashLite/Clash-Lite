@@ -269,7 +269,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                                     .number_of_lines(1)
                                     .max_w(px(240.))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_size(px(TEXT_ITEM)),
+                                    .text_size(px(TEXT_BODY)),
                             )
                             .child(status_badge(members.len().to_string(), muted(), false))
                             .when(mine.contains(&g.name), |v| {
@@ -450,7 +450,7 @@ fn node(
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_ITEM)))
+        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_BODY)))
         .child(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
@@ -470,14 +470,14 @@ fn node(
                 .child(
                     text(if g.fixed { "◆" } else { "✓" })
                         .text_color(rgb(tone(0x13294b, 0xffffff)))
-                        .text_size(px(TEXT_TAG)),
+                        .text_size(px(TEXT_CAPTION)),
                 ),
         );
     }
     let bottom = view().flex_row().gap_1().items_center().child(
         text(label)
             .text_color(rgb(muted()))
-            .text_size(px(TEXT_TAG))
+            .text_size(px(TEXT_CAPTION))
             .flex_1()
             .number_of_lines(1),
     );
@@ -510,7 +510,7 @@ fn node(
                 Some(0) => t().probes.timeout.into(),
                 Some(t) => format!("{t} ms"),
             })
-            .text_size(px(TEXT_TAG))
+            .text_size(px(TEXT_CAPTION))
             .text_color(rgb(color)),
         );
     view()

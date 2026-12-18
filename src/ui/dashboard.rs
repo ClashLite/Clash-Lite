@@ -152,14 +152,14 @@ fn live_rate(
         )
         .child(
             text(now.map_or("—".into(), rate))
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(TEXT_DISPLAY))
                 .text_color(rgb(ink()))
                 .number_of_lines(1),
         )
         .child(
             text(t().dashboard.peak(rate(peak)))
-                .text_size(px(TEXT_TAG))
+                .text_size(px(TEXT_CAPTION))
                 .text_color(rgb(muted()))
                 .number_of_lines(1),
         )
@@ -175,7 +175,7 @@ fn total(label: &str, (down, up): (u64, u64)) -> impl IntoElement {
             .child(
                 text(arrow.to_owned())
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(TEXT_TAG))
+                    .text_size(px(TEXT_CAPTION))
                     .text_color(rgb(color)),
             )
             .child(
@@ -192,7 +192,7 @@ fn total(label: &str, (down, up): (u64, u64)) -> impl IntoElement {
         .gap_1()
         .child(
             text(label.to_owned())
-                .text_size(px(TEXT_TAG))
+                .text_size(px(TEXT_CAPTION))
                 .text_color(rgb(muted()))
                 .number_of_lines(1),
         )
@@ -278,7 +278,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
         .child(
             text(name)
                 .number_of_lines(1)
-                .text_size(px(TEXT_HEADING))
+                .text_size(px(TEXT_TITLE))
                 .font_weight(FontWeight::SEMIBOLD),
         );
     if let Some(c) = current {

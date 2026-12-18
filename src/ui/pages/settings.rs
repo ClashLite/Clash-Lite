@@ -540,7 +540,7 @@ fn about_card(core_version: &str) -> impl IntoElement {
                             .gap(px(2.))
                             .child(
                                 text("Clash Lite")
-                                    .text_size(px(TEXT_HEADING))
+                                    .text_size(px(TEXT_TITLE))
                                     .font_weight(FontWeight::BOLD),
                             )
                             .child(subtle(a.tagline)),

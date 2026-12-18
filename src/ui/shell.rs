@@ -22,23 +22,31 @@ pub(super) fn shell(
         _ if status.yaml.is_empty() => Some(t().dashboard.not_imported.to_owned()),
         _ => Some(status.yaml.clone()),
     };
+    // The subtitle sits beside the title so every page starts its content at the same height.
     let page_header = view()
         .flex_row()
         .items_center()
         .gap_3()
+        .min_h(px(BTN_H))
+        .child(
+            text(title)
+                .number_of_lines(1)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(TEXT_PAGE)),
+        )
         .child(
             view()
                 .flex_1()
-                .gap(px(2.))
-                .child(
-                    text(title)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(TEXT_PAGE)),
-                )
+                .flex_row()
+                .min_w(px(0.))
                 .when_some(subtitle, |v, s| {
                     v.child(
                         text(s)
                             .number_of_lines(1)
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(CHIP_RADIUS))
+                            .bg(rgb(control()))
                             .text_size(px(TEXT_CAPTION))
                             .text_color(rgb(muted())),
                     )
@@ -102,10 +110,10 @@ pub(super) fn shell(
         .border_color(rgb(edge()))
         .rounded_tl(px(22.))
         .rounded_bl(px(22.))
-        .px_6()
-        .pt_5()
-        .pb_6()
-        .gap_4()
+        .px_5()
+        .pt_4()
+        .pb_5()
+        .gap_3()
         .child(page_header)
         .child(body_frame);
     view()
@@ -175,13 +183,13 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
     };
     // Connection and log lists scroll their own rows so the toolbar above them stays put.
     if matches!(current, Page::Links | Page::Logs) {
-        return banner(view().flex_1().gap_4())
+        return banner(view().flex_1().gap_3())
             .child(content)
             .into_element();
     }
     scroll()
         .flex_1()
-        .child(banner(view().gap_4().pb_3()).child(content))
+        .child(banner(view().gap_3().pb_3()).child(content))
         .into_element()
 }
 /// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
@@ -214,7 +222,7 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
         .min_h(px(36.))
         .rounded(px(CONTROL_RADIUS))
         .when(small, |b| b.justify_center())
-        .when(!small, |b| b.px_3().py_2().bg(rgba((color << 8) | 24)))
+        .when(!small, |b| b.px_3().py(px(6.)).bg(rgba((color << 8) | 24)))
         .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
         .when(!small, |b| {
             b.child(
@@ -267,7 +275,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>, narrow: bool) -> impl In
                 )
                 .child(
                     text("Clash Lite")
-                        .text_size(px(TEXT_HEADING))
+                        .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::BOLD)
                         .flex_1(),
                 )
@@ -344,8 +352,8 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>, narrow: bool) -> impl In
                 SIDEBAR_WIDTH
             }))
             .px_3()
-            .py_4()
-            .gap_4()
+            .py_3()
+            .gap_3()
             .bg(rgb(rail()))
             .child(header)
             .child(scroll().flex_1().child(items))

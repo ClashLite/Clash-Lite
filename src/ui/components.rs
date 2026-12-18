@@ -3,11 +3,11 @@ use crate::preferences::Page;
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-pub(super) const BTN_H: f32 = 36.;
-pub(super) const CHIP_RADIUS: f32 = 8.;
-pub(super) const CONTROL_RADIUS: f32 = 10.;
-pub(super) const SUBCARD_RADIUS: f32 = 14.;
-pub(super) const CARD_RADIUS: f32 = 20.;
+pub(super) const BTN_H: f32 = 32.;
+pub(super) const CHIP_RADIUS: f32 = 6.;
+pub(super) const CONTROL_RADIUS: f32 = 8.;
+pub(super) const SUBCARD_RADIUS: f32 = 10.;
+pub(super) const CARD_RADIUS: f32 = 12.;
 pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const ICON_BADGE_SIZE: f32 = 38.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
@@ -18,16 +18,17 @@ pub(super) const MOTION_FAST: f32 = 140.;
 pub(super) const MOTION_ENTER: f32 = 180.;
 const PRESSED_SCALE: f32 = 0.98;
 
-// Type scale. Pages pick a step instead of a raw size so titles and captions line up.
-pub(super) const TEXT_TAG: f32 = 12.;
-pub(super) const TEXT_CAPTION: f32 = 13.;
+// Type scale. Six steps, each a clear jump from the next, so hierarchy reads at a glance.
+/// Tags, hints and secondary lines under a label.
+pub(super) const TEXT_CAPTION: f32 = 12.;
+/// Controls, metadata and table cells.
 pub(super) const TEXT_SMALL: f32 = 13.;
 pub(super) const TEXT_BODY: f32 = 14.;
-pub(super) const TEXT_ITEM: f32 = 15.;
-pub(super) const TEXT_TITLE: f32 = 16.;
-pub(super) const TEXT_HEADING: f32 = 18.;
-pub(super) const TEXT_PAGE: f32 = 22.;
-pub(super) const TEXT_DISPLAY: f32 = 26.;
+/// Section and card headings.
+pub(super) const TEXT_TITLE: f32 = 15.;
+pub(super) const TEXT_PAGE: f32 = 20.;
+/// Rates and other headline numbers.
+pub(super) const TEXT_DISPLAY: f32 = 28.;
 
 pub(super) fn tone(night: u32, day: u32) -> u32 {
     if dark() { night } else { day }
@@ -54,7 +55,7 @@ pub(super) fn ink() -> u32 {
     tone(0xf3f5f9, 0x1a1d26)
 }
 pub(super) fn muted() -> u32 {
-    tone(0xaab0c0, 0x535a6a)
+    tone(0xb4bacb, 0x4a5060)
 }
 pub(super) fn accent() -> u32 {
     tone(0x7aa6ff, 0x2f63d0)
@@ -295,22 +296,15 @@ pub(super) fn card(content: impl IntoElement) -> impl IntoElement {
     card_tinted(surface(), edge(), content)
 }
 
-/// Page-level controls above a list, lighter than a card so the content below stays primary.
+/// Page-level controls directly under the page title. No frame of its own, so the
+/// header, filters and content read as one column instead of stacked boxes.
 pub(super) fn toolbar(content: impl IntoElement) -> View {
-    view()
-        .px_4()
-        .py_3()
-        .gap_3()
-        .rounded(px(SUBCARD_RADIUS))
-        .bg(rgb(surface()))
-        .border_1()
-        .border_color(rgb(edge()))
-        .child(content)
+    view().gap_2().child(content)
 }
 
 pub(super) fn card_tinted(bg: u32, border: u32, content: impl IntoElement) -> impl IntoElement {
     view()
-        .p_5()
+        .p_4()
         .rounded(px(CARD_RADIUS))
         .bg(rgb(bg))
         .border_1()
@@ -613,7 +607,7 @@ pub(super) fn nav_button(
         .gap_3()
         .when(small, |v| v.justify_center())
         .when(!small, |v| v.px_3())
-        .h(px(40.))
+        .h(px(36.))
         .rounded(px(CONTROL_RADIUS))
         .bg(rgb(base))
         .transition()
@@ -670,7 +664,8 @@ pub(super) fn switch_with_detail(
         .flex_row()
         .flex_1()
         .min_w(px(210.))
-        .p(px(14.))
+        .px(px(14.))
+        .py(px(10.))
         .gap_3()
         .items_center()
         .bg(rgb(if active {
@@ -700,7 +695,7 @@ fn row_button(enabled: bool) -> nsh_base::ButtonElement {
     button()
         .flex_row()
         .items_center()
-        .h(px(44.))
+        .h(px(40.))
         .mx(px(-10.))
         .px(px(10.))
         .rounded(px(CONTROL_RADIUS))

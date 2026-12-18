@@ -100,7 +100,7 @@ const MAC_TRAFFIC_LIGHTS_Y: f32 = 18.;
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 84.;
 #[cfg(not(target_os = "macos"))]
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.;
-const SIDEBAR_WIDTH: f32 = 188.;
+const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.
 const NARROW_WINDOW: f32 = 860.;
 const CONTENT_MAX_WIDTH: f32 = 1160.;

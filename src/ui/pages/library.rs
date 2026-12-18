@@ -364,7 +364,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .gap(px(2.))
                                 .child(
                                     text(name.clone())
-                                        .text_size(px(TEXT_ITEM))
+                                        .text_size(px(TEXT_BODY))
                                         .font_weight(FontWeight::BOLD)
                                         .number_of_lines(1),
                                 )
