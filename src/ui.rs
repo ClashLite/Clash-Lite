@@ -113,8 +113,22 @@ pub fn App() -> impl IntoElement {
     let open = signal(session::start_open());
     let panel = signal(None::<desktop::WindowRef>);
     #[cfg(target_os = "macos")]
+    let focus_requested = signal(false);
+    let show_panel = move || {
+        // Setting an already true signal won't restore a minimized or covered window.
+        if open.get_untracked() {
+            if let Some(window) = panel.get_untracked() {
+                window.focus();
+            }
+        } else {
+            open.set(true);
+        }
+        #[cfg(target_os = "macos")]
+        focus_requested.set(true);
+    };
+    #[cfg(target_os = "macos")]
     {
-        desktop::on_reopen(move || open.set(true));
+        desktop::on_reopen(show_panel);
         desktop::on_quit_request(|| session::send(Message::Quit));
     }
     let page = signal(session::status().prefs.page);
@@ -130,7 +144,7 @@ pub fn App() -> impl IntoElement {
             .collect();
         if crate::i18n::apply(language.get(), system.iter().map(String::as_str)) {
             rev.set(rev.get_untracked().wrapping_add(1));
-            set_tray(menu(open, page, panel));
+            set_tray(menu(open, page, show_panel));
         }
     });
     spawn(async move {
@@ -145,7 +159,7 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
-        set_tray(menu(open, page, panel));
+        set_tray(menu(open, page, show_panel));
         if visible {
             if page.get() == Page::Links {
                 inputs.link_rate.set(session::rate());
@@ -187,7 +201,7 @@ pub fn App() -> impl IntoElement {
                 break;
             }
             if session::take_show() {
-                show_panel(open_task, panel);
+                show_panel();
             }
             if session::take_flow_change() {
                 inputs
@@ -245,7 +259,7 @@ pub fn App() -> impl IntoElement {
                 last_check = key;
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            set_tray(menu(open_task, page_task, panel));
+            set_tray(menu(open_task, page_task, show_panel));
         }
     });
     let shown = open;
@@ -273,7 +287,14 @@ pub fn App() -> impl IntoElement {
             #[cfg(target_os = "macos")]
             {
                 let panel = desktop::current_window();
-                desktop::on_reopen(move || panel.focus());
+                // Only the mounted window has a usable ref. Consume the request
+                // here so a hidden window and an obscured one both get focus.
+                effect(move || {
+                    if focus_requested.get() {
+                        focus_requested.set(false);
+                        panel.focus();
+                    }
+                });
             }
             dynamic(move || shell(shown, current, rev, collapsed, inputs))
         })
@@ -807,21 +828,24 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         ("system", t().common.system_proxy, s.network.system()),
         ("tun", t().common.tun_mode, s.network.tun()),
     ] {
-        if !cfg!(windows) && key == "tun" {
+        if !cfg!(any(windows, target_os = "macos")) && key == "tun" {
             continue;
         }
         let enabled = commands::can_toggle(&s, active);
-        let detail = if key == "system" && cfg!(target_os = "macos") {
-            if active {
-                warning.unwrap_or(t().home.takeover_active)
+        let detail =
+            if (key == "tun" && s.tun_authorizing) || (key == "system" && s.proxy_authorizing) {
+                t().home.waiting_auth
+            } else if key == "system" && cfg!(target_os = "macos") {
+                if active {
+                    warning.unwrap_or(t().home.takeover_active)
+                } else {
+                    t().home.takeover_off
+                }
+            } else if active {
+                t().common.on
             } else {
-                t().home.takeover_off
-            }
-        } else if active {
-            t().common.on
-        } else {
-            t().common.off
-        };
+                t().common.off
+            };
         switches = switches.child(switch_with_detail(
             label,
             detail,
@@ -861,17 +885,27 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                 .child(mode_bar(&s.mode, running)),
         )
         .child(switches)
-        .when_some(s.system_proxy.clone(), |v, proxy| {
-            v.child(system_proxy_status(&proxy))
-        })
+        .when(
+            s.system_proxy.is_some() || (cfg!(target_os = "macos") && s.network.system()),
+            |v| {
+                v.child(system_proxy_status(
+                    s.system_proxy.as_ref(),
+                    s.network.system(),
+                ))
+            },
+        )
         .child(
             text({
                 let n = &t().home.note;
                 if s.recovery {
                     n.recovery
                 } else if cfg!(target_os = "macos") {
-                    if warning.is_some() {
-                        n.mac_unconfirmed
+                    if warning == Some(t().phase.takeover_unknown) {
+                        n.mac_unknown
+                    } else if warning.is_some() {
+                        n.mac_external
+                    } else if s.network.tun() {
+                        n.mac_tun
                     } else if s.network.system() {
                         n.mac_active
                     } else {
@@ -918,37 +952,62 @@ fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
         parts.join(" · ")
     }
 }
-fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement {
-    let external = proxy.active && !proxy.managed_by_us;
-    let (color, label, detail) = if !proxy.active {
-        (
-            muted(),
-            t().system_proxy.off,
-            t().system_proxy.mac_none.to_string(),
-        )
-    } else if proxy.managed_by_us {
-        (
-            accent(),
-            t().system_proxy.managed,
-            system_proxy_detail(proxy),
-        )
-    } else {
-        (
+fn system_proxy_status(
+    proxy: Option<&crate::network::SystemProxy>,
+    takeover_on: bool,
+) -> impl IntoElement {
+    use crate::network::ProxyOwner;
+    let (warn, color, label, detail) = match proxy {
+        None => (
+            true,
             warn_color(),
-            t().system_proxy.external,
-            system_proxy_detail(proxy),
-        )
+            t().system_proxy.unknown,
+            t().system_proxy.unknown_detail.to_string(),
+        ),
+        Some(proxy) => match proxy.owner {
+            ProxyOwner::None if takeover_on => (
+                true,
+                warn_color(),
+                t().system_proxy.inactive,
+                t().system_proxy.inactive_detail.to_string(),
+            ),
+            ProxyOwner::None => (
+                false,
+                muted(),
+                t().system_proxy.off,
+                t().system_proxy.mac_none.to_string(),
+            ),
+            ProxyOwner::Ours => (
+                false,
+                accent(),
+                t().system_proxy.managed,
+                system_proxy_detail(proxy),
+            ),
+            ProxyOwner::Unknown => (
+                true,
+                warn_color(),
+                t().system_proxy.owner_unknown,
+                t().system_proxy
+                    .owner_unknown_detail(system_proxy_detail(proxy)),
+            ),
+            ProxyOwner::External => (
+                true,
+                warn_color(),
+                t().system_proxy.external_app,
+                system_proxy_detail(proxy),
+            ),
+        },
     };
     view()
         .p_3()
         .rounded(px(12.))
-        .bg(rgb(if external {
+        .bg(rgb(if warn {
             tone(0x342f25, 0xfff7e5)
         } else {
             control()
         }))
         .border_1()
-        .border_color(rgb(if external {
+        .border_color(rgb(if warn {
             tone(0x6a5a2d, 0xf0d79c)
         } else {
             edge()
@@ -965,7 +1024,7 @@ fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement 
                     text(label)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(13.))
-                        .text_color(rgb(if external { warn_color() } else { ink() })),
+                        .text_color(rgb(if warn { warn_color() } else { ink() })),
                 )
                 .child(
                     text(detail)
@@ -1017,28 +1076,17 @@ fn update_label(state: &crate::updater::State) -> String {
     }
 }
 
-fn show_panel(open: Signal<bool>, panel: Signal<Option<desktop::WindowRef>>) {
-    // Setting an already true signal won't restore a minimized or covered window.
-    if open.get_untracked() {
-        if let Some(window) = panel.get_untracked() {
-            window.focus();
-        }
-    } else {
-        open.set(true);
-    }
-}
-
 fn menu(
     open: Signal<bool>,
     page: Signal<Page>,
-    panel: Signal<Option<desktop::WindowRef>>,
+    show_panel: impl Fn() + Copy + 'static,
 ) -> nsh_core::element::desktop::Tray {
     let status = session::status();
     let label = commands::tray_label(&status);
     let running = status.phase == Phase::Running;
     let show = move |id: Page| {
         page.set(id);
-        show_panel(open, panel);
+        show_panel();
     };
     let needs_profile = status.phase == Phase::Idle && status.yaml.is_empty();
     let toggle = move |key: &str| {
@@ -1054,18 +1102,15 @@ fn menu(
             session::send(msg);
         }
     };
-    // Let AppKit present the menu on a normal click. A primary click
-    // handler would make the menu accessible only by secondary click.
+    // NSH keeps the menu on secondary click (also Control-click on macOS).
     let item = if cfg!(target_os = "macos") {
         tray().icon(nsh_core::element::ImageSrc::svg_markup(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z"/></svg>"#
         ))
     } else {
-        tray()
-            .icon(icons::tray_image(&status))
-            .on_click(move |_| show_panel(open, panel))
+        tray().icon(icons::tray_image(&status))
     };
-    item.menu([
+    item.on_click(move |_| show_panel()).menu([
         MenuItem::new(t().tray.dashboard).on_select(move || show(Page::Home)),
         MenuItem::separator(),
         MenuItem::new(label).disabled(true),
@@ -1131,12 +1176,18 @@ fn menu(
             t().common.tun_mode
         })
         .checked(status.network.tun())
-        .disabled(!cfg!(windows))
+        .disabled(status.tun_authorizing || !cfg!(any(windows, target_os = "macos")))
         .on_select(move || toggle("tun")),
         MenuItem::separator(),
         MenuItem::new(t().tray.lite)
             .checked(!open.get_untracked())
-            .on_select(move || open.set(!open.get_untracked())),
+            .on_select(move || {
+                if open.get_untracked() {
+                    open.set(false);
+                } else {
+                    show_panel();
+                }
+            }),
         MenuItem::submenu(
             t().tray.open_folder,
             [
@@ -1287,13 +1338,30 @@ mod dashboard_test {
 
     #[component]
     fn ProxyStatusPreview() -> impl IntoElement {
-        view().child(system_proxy_status(&crate::network::SystemProxy {
-            active: true,
-            managed_by_us: false,
-            endpoints: vec!["127.0.0.1:7893".into()],
-            automatic: false,
-            incomplete: false,
-        }))
+        view()
+            .gap_2()
+            .child(system_proxy_status(
+                Some(&crate::network::SystemProxy {
+                    active: true,
+                    managed_by_us: false,
+                    owner: crate::network::ProxyOwner::External,
+                    endpoints: vec!["127.0.0.1:7893".into()],
+                    automatic: false,
+                    incomplete: false,
+                }),
+                false,
+            ))
+            .child(system_proxy_status(
+                Some(&crate::network::SystemProxy {
+                    active: true,
+                    managed_by_us: false,
+                    owner: crate::network::ProxyOwner::Unknown,
+                    endpoints: vec!["127.0.0.1:7894".into()],
+                    automatic: false,
+                    incomplete: false,
+                }),
+                true,
+            ))
     }
 
     #[test]
@@ -1303,9 +1371,15 @@ mod dashboard_test {
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProxyStatusPreview>())
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for(t().system_proxy.external).unwrap();
+        app.wait_for(t().system_proxy.external_app).unwrap();
         app.wait_for(&t().system_proxy.current("127.0.0.1:7893"))
             .unwrap();
+        app.wait_for(t().system_proxy.owner_unknown).unwrap();
+        app.wait_for(
+            &t().system_proxy
+                .owner_unknown_detail(t().system_proxy.current("127.0.0.1:7894")),
+        )
+        .unwrap();
     }
 
     #[test]

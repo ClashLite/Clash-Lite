@@ -2,10 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -175,6 +175,26 @@ impl Probe {
     }
 }
 
+// Keep failure diagnostics strictly free of secrets, subscription URLs/paths,
+// group/node names, and response bodies.
+fn format_diag(
+    summary: &str,
+    op: &str,
+    stage: &str,
+    elapsed: Duration,
+    status: Option<u16>,
+    count: Option<usize>,
+) -> String {
+    let mut meta = format!("op={op} stage={stage} elapsed={}ms", elapsed.as_millis());
+    if let Some(code) = status {
+        meta.push_str(&format!(" status={code}"));
+    }
+    if let Some(n) = count {
+        meta.push_str(&format!(" count={n}"));
+    }
+    crate::i18n::t().proxy.diag(summary, meta)
+}
+
 fn group_timeout(count: usize, probe_ms: u64) -> Duration {
     // Concord limits group delay probes to ten at once. Queued probes
     // get their full individual timeout once a slot becomes available.
@@ -274,7 +294,16 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 fn snapshot(value: Value, mode: &str) -> Reply {
-    let map = value["proxies"].as_object().ok_or(fail())?;
+    let map = value["proxies"].as_object().ok_or_else(|| {
+        format_diag(
+            crate::i18n::t().proxy.diag_parse,
+            "refresh",
+            "parse",
+            Duration::ZERO,
+            Some(200),
+            None,
+        )
+    })?;
     let mut data = Snapshot {
         mode: mode.to_owned(),
         ..Default::default()
@@ -335,37 +364,170 @@ impl Controller {
         } else {
             2
         };
-        self.call_with_timeout(method, path, body, Duration::from_secs(timeout))
+        let op = match (method, path) {
+            ("GET", "/proxies") => "refresh",
+            ("PUT", p) if p.starts_with("/proxies/") => "select",
+            ("DELETE", p) if p.starts_with("/proxies/") => "unpin",
+            ("PATCH", "/configs") => "mode",
+            _ => "controller",
+        };
+        self.call_with_timeout(op, method, path, body, Duration::from_secs(timeout), None)
     }
     fn call_with_timeout(
         &self,
+        op: &str,
         method: &str,
         path: &str,
         body: Option<Value>,
         timeout: Duration,
+        count: Option<usize>,
     ) -> Result<Value, String> {
+        let started = Instant::now();
         let body = body.map(|v| v.to_string()).unwrap_or_default();
         let mut socket = TcpStream::connect_timeout(&self.address, Duration::from_millis(400))
-            .map_err(|_| fail())?;
-        socket.set_read_timeout(Some(timeout)).map_err(|_| fail())?;
+            .map_err(|_| {
+                format_diag(
+                    crate::i18n::t().proxy.diag_connect,
+                    op,
+                    "connect",
+                    started.elapsed(),
+                    None,
+                    count,
+                )
+            })?;
+        socket.set_read_timeout(Some(timeout)).map_err(|_| {
+            format_diag(
+                crate::i18n::t().proxy.diag_write,
+                op,
+                "write",
+                started.elapsed(),
+                None,
+                count,
+            )
+        })?;
         socket
             .set_write_timeout(Some(Duration::from_secs(2)))
-            .map_err(|_| fail())?;
-        write!(socket,"{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",self.address,self.secret,body.len()).map_err(|_|fail())?;
+            .map_err(|_| {
+                format_diag(
+                    crate::i18n::t().proxy.diag_write,
+                    op,
+                    "write",
+                    started.elapsed(),
+                    None,
+                    count,
+                )
+            })?;
+        write!(
+            socket,
+            "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.address,
+            self.secret,
+            body.len()
+        )
+        .map_err(|_| {
+            format_diag(
+                crate::i18n::t().proxy.diag_write,
+                op,
+                "write",
+                started.elapsed(),
+                None,
+                count,
+            )
+        })?;
         let mut bytes = Vec::new();
         socket
             .take(16 * 1024 * 1024)
             .read_to_end(&mut bytes)
-            .map_err(|_| fail())?;
-        let response = std::str::from_utf8(&bytes).map_err(|_| fail())?;
-        let (header, payload) = response.split_once("\r\n\r\n").ok_or(fail())?;
-        match header.split_whitespace().nth(1) {
-            Some("200") => serde_json::from_str(payload).map_err(|_| fail().into()),
-            Some("204") => Ok(Value::Null),
-            Some("504") => Err(crate::i18n::t().proxy.timeout.into()),
-            _ => Err(crate::i18n::t().proxy.not_applied.into()),
+            .map_err(|e| {
+                if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                    let msg = if op == "delay" {
+                        crate::i18n::t().proxy.diag_delay_timeout
+                    } else {
+                        crate::i18n::t().proxy.diag_timeout
+                    };
+                    format_diag(msg, op, "read_timeout", started.elapsed(), None, count)
+                } else {
+                    format_diag(
+                        crate::i18n::t().proxy.diag_read,
+                        op,
+                        "read",
+                        started.elapsed(),
+                        None,
+                        count,
+                    )
+                }
+            })?;
+        let response = std::str::from_utf8(&bytes).map_err(|_| {
+            format_diag(
+                crate::i18n::t().proxy.diag_parse,
+                op,
+                "parse",
+                started.elapsed(),
+                None,
+                count,
+            )
+        })?;
+        let (header, payload) = response.split_once("\r\n\r\n").ok_or_else(|| {
+            format_diag(
+                crate::i18n::t().proxy.diag_parse,
+                op,
+                "parse",
+                started.elapsed(),
+                None,
+                count,
+            )
+        })?;
+        let status = header
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok());
+        match status {
+            Some(200) => serde_json::from_str(payload).map_err(|_| {
+                format_diag(
+                    crate::i18n::t().proxy.diag_parse,
+                    op,
+                    "parse",
+                    started.elapsed(),
+                    Some(200),
+                    count,
+                )
+            }),
+            Some(204) => Ok(Value::Null),
+            Some(401 | 403) => Err(format_diag(
+                crate::i18n::t().proxy.diag_auth,
+                op,
+                "http_status",
+                started.elapsed(),
+                status,
+                count,
+            )),
+            Some(504) => Err(format_diag(
+                crate::i18n::t().proxy.diag_group_timeout,
+                op,
+                "http_status",
+                started.elapsed(),
+                Some(504),
+                count,
+            )),
+            Some(code) => Err(format_diag(
+                crate::i18n::t().proxy.not_applied,
+                op,
+                "http_status",
+                started.elapsed(),
+                Some(code),
+                count,
+            )),
+            None => Err(format_diag(
+                crate::i18n::t().proxy.diag_parse,
+                op,
+                "parse",
+                started.elapsed(),
+                None,
+                count,
+            )),
         }
     }
+    #[cfg(any(not(target_os = "macos"), test))]
     pub fn set_tun(&self, enable: bool) -> Result<(), &'static str> {
         let failure = if enable {
             crate::i18n::t().proxy.tun_start
@@ -386,16 +548,40 @@ impl Controller {
         Ok(())
     }
     fn measure(&self, group: &str, url: &str, ms: u64) -> Result<Value, String> {
-        let count = self.call("GET", "/proxies", None)?["proxies"][group]["all"]
+        let started = Instant::now();
+        let count = self.call_with_timeout(
+            "delay",
+            "GET",
+            "/proxies",
+            None,
+            Duration::from_secs(2),
+            None,
+        )?["proxies"][group]["all"]
             .as_array()
-            .ok_or(crate::i18n::t().proxy.group_changed)?
+            .ok_or_else(|| {
+                format_diag(
+                    crate::i18n::t().proxy.group_changed,
+                    "delay",
+                    "group_lookup",
+                    started.elapsed(),
+                    Some(200),
+                    None,
+                )
+            })?
             .len();
         let path = format!(
             "/group/{}/delay?url={}&timeout={ms}",
             segment(group),
             segment(url)
         );
-        self.call_with_timeout("GET", &path, None, group_timeout(count, ms))
+        self.call_with_timeout(
+            "delay",
+            "GET",
+            &path,
+            None,
+            group_timeout(count, ms),
+            Some(count),
+        )
     }
     pub fn test_node(&self, node: &str, probe: Probe) -> Result<(), String> {
         self.measure_node(node, probe.url, probe.ms)
@@ -406,8 +592,15 @@ impl Controller {
             segment(node),
             segment(url)
         );
-        self.call_with_timeout("GET", &path, None, Duration::from_millis(ms + 2500))
-            .map(|_| ())
+        self.call_with_timeout(
+            "node_delay",
+            "GET",
+            &path,
+            None,
+            Duration::from_millis(ms + 2500),
+            None,
+        )
+        .map(|_| ())
     }
     pub fn test_delay(&self, group: &str, probe: Probe) -> Result<(), String> {
         self.measure(group, probe.url, probe.ms).map(|_| ())
@@ -428,10 +621,12 @@ impl Controller {
     /// Asks the core to download one provider again. The core verifies the content.
     pub fn update_provider(&self, kind: ProviderKind, name: &str) -> Reply {
         self.call_with_timeout(
+            "provider_update",
             "PUT",
             &format!("{}/{}", kind.path(), segment(name)),
             None,
             Duration::from_secs(45),
+            None,
         )
         .map_err(|_| crate::i18n::t().proxy.provider_update_failed(name))?;
         self.providers()
@@ -479,12 +674,207 @@ mod tests {
     use super::*;
     #[test]
     fn delay_budget_covers_every_batch() {
-        for (nodes, ms) in [(1, 6000), (10, 6000), (11, 9500), (25, 13000), (99, 37500)] {
+        for (nodes, ms) in [
+            (1, 6000),
+            (10, 6000),
+            (11, 9500),
+            (25, 13000),
+            (99, 37500),
+            (100, 37500),
+        ] {
             assert_eq!(group_timeout(nodes, 3500), Duration::from_millis(ms));
         }
         assert_eq!(Probe::new(ProbeTarget::Apple, 50).ms, 1000);
         assert_eq!(Probe::new(ProbeTarget::Apple, 60000).ms, 10000);
         assert_eq!(Probe::default().url, "https://www.gstatic.com/generate_204");
+    }
+
+    #[test]
+    fn mock_controller_classifies_errors_and_handles_small_and_hundred_node_groups() {
+        use std::io::BufRead;
+        use std::net::TcpListener;
+
+        let secret = "super-secret-controller-token-do-not-log";
+        let group_name = "PrivateSubGroup-SecretLabel";
+
+        // Build synthetic /proxies payloads for a small group and a 100-node group
+        // with partial node timeouts (delay: 0) alongside healthy nodes.
+        let make_proxies = |n: usize| {
+            let mut map = serde_json::Map::new();
+            let mut members = Vec::with_capacity(n);
+            for i in 0..n {
+                let name = format!("SecretNode-{i:03}");
+                let delay = if i % 5 == 0 { 0 } else { 42 + i as u64 };
+                map.insert(
+                    name.clone(),
+                    json!({"type":"vmess","udp":true,"history":[{"delay":delay}]}),
+                );
+                members.push(name);
+            }
+            map.insert(
+                group_name.to_owned(),
+                json!({"type":"Selector","now":"SecretNode-001","all":members}),
+            );
+            json!({"proxies": map}).to_string()
+        };
+
+        let spawn_mock = |responses: Vec<(Duration, String)>| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            let handle = std::thread::spawn(move || {
+                for (delay, resp) in responses {
+                    let (mut socket, _) = server.accept().unwrap();
+                    let mut reader = std::io::BufReader::new(&mut socket);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    let _ = socket.write_all(resp.as_bytes());
+                }
+            });
+            (addr, handle)
+        };
+
+        let assert_sanitized = |err: &str| {
+            assert!(!err.contains(secret), "secret leaked: {err}");
+            assert!(!err.contains(group_name), "group leaked: {err}");
+            assert!(!err.contains("SecretNode"), "node leaked: {err}");
+            assert!(!err.contains("LEAKED_BODY"), "body leaked: {err}");
+        };
+
+        // 1. Small group (5 nodes) + 100-node group with partial node timeouts and slow response.
+        for size in [5usize, 100usize] {
+            let proxies_json = make_proxies(size);
+            let (addr, handle) = spawn_mock(vec![
+                (
+                    Duration::ZERO,
+                    format!("HTTP/1.0 200 OK\r\n\r\n{proxies_json}"),
+                ),
+                (
+                    Duration::from_millis(80),
+                    "HTTP/1.0 200 OK\r\n\r\n{\"SecretNode-001\":43}".into(),
+                ),
+                (
+                    Duration::ZERO,
+                    format!("HTTP/1.0 200 OK\r\n\r\n{proxies_json}"),
+                ),
+            ]);
+            let controller = Controller {
+                address: addr,
+                secret: secret.into(),
+            };
+            let mut mode = "rule".into();
+            let snap = controller
+                .apply(Request::Delay(group_name.into()), &mut mode)
+                .unwrap();
+            handle.join().unwrap();
+            assert_eq!(snap.groups[0].members.len(), size);
+            assert_eq!(snap.nodes["SecretNode-000"].delay, Some(0));
+            assert_eq!(snap.nodes["SecretNode-001"].delay, Some(43));
+        }
+
+        // 2. HTTP 401 auth failure.
+        let (addr, handle) = spawn_mock(vec![(
+            Duration::ZERO,
+            "HTTP/1.0 401 Unauthorized\r\n\r\n{\"message\":\"LEAKED_BODY\"}".into(),
+        )]);
+        let controller = Controller {
+            address: addr,
+            secret: secret.into(),
+        };
+        let err = controller.call("GET", "/proxies", None).unwrap_err();
+        handle.join().unwrap();
+        assert!(
+            err.contains(crate::i18n::t().proxy.diag_auth) && err.contains("status=401"),
+            "{err}"
+        );
+        assert_sanitized(&err);
+
+        // 3. HTTP 504 gateway timeout on group delay.
+        let small = make_proxies(5);
+        let (addr, handle) = spawn_mock(vec![
+            (Duration::ZERO, format!("HTTP/1.0 200 OK\r\n\r\n{small}")),
+            (
+                Duration::ZERO,
+                "HTTP/1.0 504 Gateway Timeout\r\n\r\n{\"message\":\"LEAKED_BODY\"}".into(),
+            ),
+        ]);
+        let controller = Controller {
+            address: addr,
+            secret: secret.into(),
+        };
+        let err = controller
+            .test_delay(group_name, Probe::default())
+            .unwrap_err();
+        handle.join().unwrap();
+        assert!(
+            err.contains("status=504") && err.contains("count=5") && err.contains("op=delay"),
+            "{err}"
+        );
+        assert_sanitized(&err);
+
+        // 4. Invalid JSON response.
+        let (addr, handle) = spawn_mock(vec![(
+            Duration::ZERO,
+            "HTTP/1.0 200 OK\r\n\r\n{not-json LEAKED_BODY".into(),
+        )]);
+        let controller = Controller {
+            address: addr,
+            secret: secret.into(),
+        };
+        let err = controller.call("GET", "/proxies", None).unwrap_err();
+        handle.join().unwrap();
+        assert!(
+            err.contains("stage=parse") && err.contains("status=200"),
+            "{err}"
+        );
+        assert_sanitized(&err);
+
+        // 5. Read timeout on slow controller response.
+        let (addr, handle) = spawn_mock(vec![(
+            Duration::from_millis(250),
+            "HTTP/1.0 200 OK\r\n\r\n{}".into(),
+        )]);
+        let controller = Controller {
+            address: addr,
+            secret: secret.into(),
+        };
+        let err = controller
+            .call_with_timeout(
+                "delay",
+                "GET",
+                "/group/test/delay",
+                None,
+                Duration::from_millis(50),
+                Some(100),
+            )
+            .unwrap_err();
+        handle.join().unwrap();
+        assert!(
+            err.contains("stage=read_timeout")
+                && err.contains("op=delay")
+                && err.contains("count=100"),
+            "{err}"
+        );
+        assert_sanitized(&err);
+
+        // 6. Connect failure on closed local port.
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let controller = Controller {
+            address: closed,
+            secret: secret.into(),
+        };
+        let err = controller.call("GET", "/proxies", None).unwrap_err();
+        assert!(err.contains("stage=connect"), "{err}");
+        assert_sanitized(&err);
     }
 
     #[test]

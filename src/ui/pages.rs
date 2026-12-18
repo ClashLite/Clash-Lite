@@ -154,7 +154,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         ("tun", st.system.tun, s.network.tun()),
         ("system", t().common.system_proxy, s.network.system()),
     ] {
-        if !cfg!(windows) && key == "tun" {
+        if !cfg!(any(windows, target_os = "macos")) && key == "tun" {
             continue;
         }
         system = system.child(setting_switch(

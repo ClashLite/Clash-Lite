@@ -178,7 +178,7 @@ def mac_bundle(folder, core, tmp):
     for name, _ in GEO:
         shutil.copy2(folder / name, resources / name)
         (binaries / name).symlink_to("../Resources/" + name)
-    build_mac_icns(ROOT / "assets/icon.png", resources / "AppIcon.icns")
+    build_mac_icns(ROOT / "icons/icon.png", resources / "AppIcon.icns")
     licenses_dir = resources / "Licenses"
     licenses_dir.mkdir()
     for rel, dest_name in LICENSE_FILES:

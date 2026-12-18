@@ -45,7 +45,19 @@
     "macos_existing": "已有系统代理、SOCKS 或 PAC，请先关闭原代理。",
     "macos_read": "无法读取 macOS 网络服务。",
     "macos_parse": "无法解析 macOS 网络服务。",
-    "macos_apply": "macOS 未能应用系统代理，请检查网络设置权限并允许系统授权。"
+    "macos_apply": "macOS 未能应用系统代理，请检查网络设置权限并允许系统授权。",
+    "macos_auth": "系统代理授权未完成，已保留原设置。",
+    "macos_prompt": "Clash Lite 将安装仅限本应用使用的系统代理助手，以便开关和恢复网页代理时无需重复验证。更新后可能需要重新授权。",
+    "macos_admin": "安装系统代理助手需要使用 macOS 管理员账户。",
+    "macos_helper_invalid": "系统代理助手校验失败，请重新安装应用。",
+    "macos_helper_verify": "系统代理助手安装后校验失败，请重新授权。",
+    "macos_helper_start": "无法启动系统代理助手，请重新授权。",
+    "macos_helper_send": "无法向系统代理助手发送请求。",
+    "macos_helper_wait": "等待系统代理助手返回失败。",
+    "macos_helper_timeout": "系统代理助手执行超时，请重试。",
+    "macos_helper_denied": "系统代理助手权限校验未通过，请重新授权。",
+    "macos_policy": "系统代理变更请求被安全策略拒绝。",
+    "macos_helper_apply": "macOS 未能应用系统代理，请检查网络设置权限。"
   },
   "backup": {
     "write_failed": "无法写入备份文件，请检查保存位置的权限。",
@@ -145,7 +157,16 @@
     "group_changed": "代理组已变化，请刷新后重试。",
     "providers_failed": "无法读取节点源和规则集。",
     "provider_update_failed": "更新「{name}」失败，请检查网络或链接。",
-    "invalid_mode": "无效的代理模式。"
+    "invalid_mode": "无效的代理模式。",
+    "diag": "{summary}（{meta}）",
+    "diag_connect": "无法连接本地控制接口，请确认代理服务正在运行。",
+    "diag_write": "发送控制请求失败，请刷新重试。",
+    "diag_delay_timeout": "批量测速等待控制接口响应超时，请稍后重试。",
+    "diag_timeout": "本地控制接口响应超时，请刷新重试。",
+    "diag_read": "读取本地控制接口响应失败，请刷新重试。",
+    "diag_parse": "控制接口返回数据格式无效，请刷新重试。",
+    "diag_auth": "本地控制接口鉴权失败，请重启代理服务。",
+    "diag_group_timeout": "组内节点测速全部超时，请检查节点或网络。"
   },
   "network": {
     "unsupported": "系统代理暂不支持当前平台。",
@@ -163,7 +184,8 @@
     "needs_mixed_port": "请先在设置中指定混合端口。",
     "start_first": "请先启动代理服务。",
     "hold_port": "无法保留原代理端口，断网保护可能失效，请检查端口占用。",
-    "fail_closed": "断网保护生效，已保留系统代理。请重新启动服务，或关闭系统代理恢复网络。"
+    "fail_closed": "断网保护生效，已保留系统代理。请重新启动服务，或关闭系统代理恢复网络。",
+    "tun_authorize": "TUN 需要授权并重新启动 Concord。"
   },
   "core": {
     "no_port": "没有可用的本地代理端口，请检查端口占用或配置。",
@@ -202,7 +224,9 @@
     "running_neither": "运行中 · 系统代理和 TUN 均未开启",
     "running_both": "运行中 · 系统代理 + TUN",
     "failed": "启动异常",
-    "stopped": "已停止"
+    "stopped": "已停止",
+    "running_proxy_auth": "运行中 · 等待系统代理授权",
+    "running_tun_auth": "运行中 · 等待 TUN 授权"
   },
   "updater": {
     "interrupted": "下载连接中断，请重试以继续下载。",
@@ -296,7 +320,14 @@
     "subscription_saved": "订阅已保存",
     "subscription_save_failed": "无法保存订阅，请检查目录权限。",
     "no_profile": "尚未导入订阅，无法启动代理。请先导入订阅链接或本地配置文件。",
-    "profile_missing": "找不到当前订阅的配置文件，请在「订阅」中更新或重新导入。"
+    "profile_missing": "找不到当前订阅的配置文件，请在「订阅」中更新或重新导入。",
+    "restore_first": "请先完成系统代理恢复。",
+    "tun_reauth": "需要重新授权 TUN。",
+    "tun_recover_failed": "TUN 启动失败，恢复本地服务失败，请重新启动。",
+    "tun_auth_interrupted": "TUN 授权中断。",
+    "proxy_auth_interrupted": "系统代理授权中断，已保留原设置。",
+    "backup_pending": "系统代理备份尚未处理，已暂停网络接管。",
+    "need_port": "请先在设置中指定混合端口。"
   },
   "pages": {
     "home": "首页",
@@ -341,17 +372,20 @@
     "takeover_off": "未启用接管",
     "note": {
       "recovery": "恢复未完成，已暂停网络接管。下次启动时会再次检查。",
-      "mac_unconfirmed": "无法确认 Clash Lite 正在接管网页代理。可关闭接管开关，保留其他程序的设置。",
-      "mac_active": "Clash Lite 正在接管网页代理，停止或退出时尝试恢复原有设置。",
-      "mac_hint": "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。",
+      "mac_active": "Clash Lite 正在接管网页代理。TUN 首次授权后可直接切换。",
+      "mac_hint": "首次开启系统代理或 TUN 需管理员授权。之后可直接切换，无需重复验证。",
       "desktop": "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。",
       "manual": "可在应用中手动填写本地代理地址。",
       "empty": "导入订阅后可开启系统代理或 TUN。",
       "idle": "开启开关将自动启动代理服务。TUN 需要管理员权限。",
       "tun": "TUN 正在接管路由和 DNS，请避免与其他 VPN 同时使用。",
       "system": "支持系统代理的应用将使用当前端口。",
-      "neither": "系统代理与 TUN 均已关闭，可手动使用上方代理地址。"
-    }
+      "neither": "系统代理与 TUN 均已关闭，可手动使用上方代理地址。",
+      "mac_unknown": "无法核实系统代理归属，已保留当前设置。可稍后刷新或关闭接管开关。",
+      "mac_external": "当前系统代理未由 Clash Lite 接管。关闭接管开关会保留其他程序的设置。",
+      "mac_tun": "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。"
+    },
+    "waiting_auth": "等待授权"
   },
   "system_proxy": {
     "current": "当前系统代理 {list}",
@@ -361,7 +395,14 @@
     "off": "系统代理未开启",
     "mac_none": "macOS 当前没有生效的系统代理。",
     "managed": "系统代理由 Clash Lite 管理",
-    "external": "系统代理已开启，未确认由 Clash Lite 管理"
+    "external": "系统代理已开启，未确认由 Clash Lite 管理",
+    "unknown": "系统代理状态未知",
+    "unknown_detail": "无法读取 macOS 当前生效的系统代理配置。",
+    "inactive": "系统代理未生效",
+    "inactive_detail": "已开启接管，但 macOS 当前没有生效的系统代理。",
+    "owner_unknown": "系统代理归属未知",
+    "owner_unknown_detail": "{detail} · 暂时无法核实监听进程归属",
+    "external_app": "系统代理由外部程序管理"
   },
   "update_state": {
     "idle": "尚未检查更新",
@@ -705,6 +746,22 @@
     "node_count": "{n} 个节点",
     "rule_count": "{n} 条规则",
     "not_downloaded": "尚未下载",
-    "updated": "更新于 {time}"
+    "updated": "更新于 {time}",
+    "stale": "{error} 当前显示上次成功读取的旧快照，节点延迟可能已过期，请点击「刷新」重试。"
+  },
+  "macos_tun": {
+    "ipc": "无法建立 Concord 安全会话，请检查内核版本。",
+    "auth": "TUN 授权未完成，请使用管理员账户重试。",
+    "parse": "无法解析 Concord 响应。",
+    "apply": "Concord 未能应用配置或启动内嵌服务。",
+    "no_response": "未收到 Concord 响应。",
+    "wait": "等待 Concord 连接失败。",
+    "session_auth": "Concord 会话认证失败。",
+    "no_port": "没有可用的本地代理端口，请检查端口占用或配置。",
+    "tun_start": "TUN 启动失败，请检查系统授权或其他 VPN。",
+    "tun_stop": "无法确认 TUN 已关闭，请停止服务并检查网络。",
+    "prompt": "Clash Lite 将安装仅供管理员运行的特权 Concord 内核，以便以后直接切换 TUN。更新内核后可能需要重新授权。",
+    "admin": "开启 TUN 需要使用 macOS 管理员账户。",
+    "verify": "TUN 内核安装后校验失败，请重新授权。"
   }
 }

@@ -62,7 +62,7 @@ pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement
         .active(|s| s.opacity(0.82))
 }
 
-pub(super) const LOGO: &str = include_str!("../../assets/icon.svg");
+pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const HORIZON: &str = include_str!("../../assets/horizon.svg");
 const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");

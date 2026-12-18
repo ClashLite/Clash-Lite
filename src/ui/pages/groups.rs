@@ -144,7 +144,19 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         return out.child(empty(page, gt.empty));
     }
     if let Some(e) = session::error() {
-        out = out.child(warning(e));
+        let banner = if session::groups_stale() {
+            t().groups.stale(e)
+        } else {
+            e
+        };
+        out = out.child(
+            view()
+                .px_3()
+                .py_2()
+                .rounded(px(10.))
+                .bg(rgba((danger_color() << 8) | 22))
+                .child(warning(banner)),
+        );
     }
     if !running {
         out = out.child(empty(page, gt.preview));

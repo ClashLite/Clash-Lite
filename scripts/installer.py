@@ -273,7 +273,7 @@ def prepare_linux_tree(stage, root):
         else:
             entry.chmod(0o644)
 
-    icon_src = ROOT / "assets/icon.png"
+    icon_src = ROOT / "icons/icon.png"
     shutil.copyfile(icon_src, payload / "icon.png")
     (payload / "icon.png").chmod(0o644)
 
@@ -492,7 +492,7 @@ def linux_tarball(stage, stem, out_dir, *, min_size=1024 * 1024, **_kwargs):
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
         bundle = Path(tmp) / stem
         shutil.copytree(stage, bundle)
-        shutil.copyfile(ROOT / "assets/icon.png", bundle / "icon.png")
+        shutil.copyfile(ROOT / "icons/icon.png", bundle / "icon.png")
         (bundle / "install-desktop.sh").write_text(TARBALL_INSTALL_DESKTOP, encoding="utf-8")
         (bundle / "uninstall-desktop.sh").write_text(TARBALL_UNINSTALL_DESKTOP, encoding="utf-8")
 

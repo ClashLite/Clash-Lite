@@ -1,6 +1,8 @@
 use crate::core::{Core, Files, Rate};
 use crate::i18n::t;
 use crate::network::{Mode, Session};
+#[cfg(target_os = "macos")]
+use crate::platform::macos_tun::Grant;
 use crate::preferences::{Change, Preferences};
 use crate::subscriptions::{Card, Catalog, Operation};
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,10 @@ pub struct Status {
     pub update_confirm: bool,
     #[serde(default)]
     pub network: Mode,
+    #[serde(skip)]
+    pub tun_authorizing: bool,
+    #[serde(skip)]
+    pub proxy_authorizing: bool,
     #[serde(default)]
     pub system_proxy: Option<crate::network::SystemProxy>,
     #[serde(default)]
@@ -250,6 +256,81 @@ fn quarantine(path: &Path) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn remember_macos_network(prefs: &mut Preferences, mode: Mode, tun_changed: bool) {
+    // Only called after positive readback. Turning TUN off keeps the grant.
+    if tun_changed {
+        prefs.startup_tun = mode.tun();
+        prefs.tun_authorized = true;
+    } else {
+        prefs.startup_proxy = mode.system();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn switch_macos_network(
+    session: &mut Session<'_>,
+    core: &mut Option<Core>,
+    files: &mut Files,
+    dir: &Path,
+    next: Mode,
+    approved: Option<Grant>,
+) -> Result<(), &'static str> {
+    // An already authorized session owns both sides of the hot switch.
+    if !next.tun() || core.as_ref().is_none_or(Core::privileged_session) {
+        return session.set(core.as_ref(), next);
+    }
+    if session.pending() {
+        return Err(t().service.restore_first);
+    }
+    // Cancelled authorization must leave the old service and its ports intact.
+    let grant = approved.ok_or(t().service.tun_reauth)?;
+    let previous = session.mode.with_tun(false);
+    let mode = core.as_ref().map(|c| c.mode.clone());
+    session.release(core.as_ref())?;
+    drop(core.take());
+    files.tun_grant = Some(grant);
+    let start = |files: &Files| {
+        verify_core(&files.exe)?;
+        Core::start_with_mode(files, dir, mode.as_deref())
+    };
+    let result = start(files).and_then(|new| {
+        *core = Some(new);
+        session.resume(core.as_ref(), next)
+    });
+    if result.is_err() {
+        // Never destroy a listener that may still own the system proxy.
+        if session.mode != Mode::Local {
+            session.release(core.as_ref())?;
+        }
+        drop(core.take());
+        files.tun_grant = None;
+        *core = Some(start(files).map_err(|_| t().service.tun_recover_failed)?);
+        session.resume(core.as_ref(), previous)?;
+    }
+    result
+}
+
+fn take_completed_delay(
+    slot: &mut Option<(u64, mpsc::Receiver<Result<(), String>>)>,
+    current_epoch: u64,
+) -> Option<Result<(), String>> {
+    let (epoch, rx) = slot.as_ref()?;
+    if *epoch != current_epoch {
+        *slot = None;
+        return None;
+    }
+    let completed = match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(t().service.delay_interrupted.into())),
+        Err(mpsc::TryRecvError::Empty) => None,
+    };
+    if completed.is_some() {
+        *slot = None;
+    }
+    completed
+}
+
 pub fn start(
     dir: PathBuf,
     publish: impl Fn(Status) + Send + 'static,
@@ -320,10 +401,15 @@ pub(crate) fn serve(
         };
         publish(&view, pending.is_some(), &updater);
         let mut core: Option<Core> = None;
-        let mut fetching: Option<mpsc::Receiver<crate::connections::Response>> = None;
+        let mut core_epoch: u64 = 0;
+        #[cfg(target_os = "macos")]
+        let mut authorization: Option<mpsc::Receiver<Result<Grant, &'static str>>> = None;
+        #[cfg(target_os = "macos")]
+        let mut proxy_authorization: Option<mpsc::Receiver<Result<(), &'static str>>> = None;
+        let mut fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)> = None;
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
-        let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
+        let mut delay: Option<(u64, mpsc::Receiver<Result<(), String>>)> = None;
         let mut provider_job: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
@@ -352,6 +438,18 @@ pub(crate) fn serve(
                 view.recovery = session.pending();
                 view.network_error = Some(t().service.windows_proxy_changed.into());
                 publish(&view, pending.is_some(), &updater);
+            }
+            #[cfg(target_os = "macos")]
+            if core.is_none() {
+                files.tun_grant = None;
+            }
+            #[cfg(target_os = "macos")]
+            if !view.tun_authorizing {
+                authorization = None;
+            }
+            #[cfg(target_os = "macos")]
+            if !view.proxy_authorizing {
+                proxy_authorization = None;
             }
             let refresh = SYSTEM_PROXY_REFRESH.filter(|_| {
                 session.mode.system()
@@ -384,14 +482,18 @@ pub(crate) fn serve(
             if updater.tick(files.prefs.auto_update_check) {
                 publish(&view, pending.is_some(), &updater);
             }
-            if let Some(rx) = &fetching {
-                match rx.try_recv() {
-                    Ok(response) => {
-                        fetching = None;
-                        flows(response);
+            if let Some((epoch, rx)) = &fetching {
+                if *epoch != core_epoch {
+                    fetching = None;
+                } else {
+                    match rx.try_recv() {
+                        Ok(response) => {
+                            fetching = None;
+                            flows(response);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => fetching = None,
+                        Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    Err(mpsc::TryRecvError::Disconnected) => fetching = None,
-                    Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
             if let Some(rx) = &provider_job {
@@ -404,28 +506,18 @@ pub(crate) fn serve(
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
-            if let Some(rx) = &delay {
-                let completed = match rx.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        Some(Err(t().service.delay_interrupted.into()))
-                    }
-                    Err(mpsc::TryRecvError::Empty) => None,
-                };
-                if let Some(result) = completed {
-                    delay = None;
-                    view.delay_group = None;
-                    view.delay_node = None;
-                    // Only the service thread may publish a proxy snapshot. A selector
-                    // or mode may have changed while the worker was measuring.
-                    if let Some(c) = core.as_mut() {
-                        groups(result.and_then(|()| {
-                            c.controller
-                                .apply(crate::proxy::Request::Refresh, &mut c.mode)
-                        }));
-                    }
-                    publish(&view, pending.is_some(), &updater);
+            if let Some(result) = take_completed_delay(&mut delay, core_epoch) {
+                view.delay_group = None;
+                view.delay_node = None;
+                // Only the service thread may publish a proxy snapshot. A selector
+                // or mode may have changed while the worker was measuring.
+                if let Some(c) = core.as_mut() {
+                    groups(result.and_then(|()| {
+                        c.controller
+                            .apply(crate::proxy::Request::Refresh, &mut c.mode)
+                    }));
                 }
+                publish(&view, pending.is_some(), &updater);
             }
             let completed = pending.as_ref().and_then(|r| match r.try_recv() {
                 Ok(value) => Some(value),
@@ -442,12 +534,77 @@ pub(crate) fn serve(
             } else {
                 None
             };
+            #[cfg(target_os = "macos")]
+            let approved = if completed.is_none()
+                && scheduled.is_none()
+                && let Some(receiver) = &authorization
+            {
+                match receiver.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Ok(Ok(grant)) => {
+                        view.tun_authorizing = false;
+                        Some(grant)
+                    }
+                    failure => {
+                        view.tun_authorizing = false;
+                        view.network_error = Some(
+                            match failure {
+                                Ok(Err(e)) => e,
+                                _ => t().service.tun_auth_interrupted,
+                            }
+                            .into(),
+                        );
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(target_os = "macos")]
+            let proxy_granted = if completed.is_none()
+                && scheduled.is_none()
+                && approved.is_none()
+                && let Some(receiver) = &proxy_authorization
+            {
+                match receiver.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => false,
+                    Ok(Ok(())) => {
+                        view.proxy_authorizing = false;
+                        true
+                    }
+                    failure => {
+                        view.proxy_authorizing = false;
+                        view.network_error = Some(
+                            match failure {
+                                Ok(Err(e)) => e,
+                                _ => t().service.proxy_auth_interrupted,
+                            }
+                            .into(),
+                        );
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
+            } else {
+                false
+            };
+            #[cfg(not(target_os = "macos"))]
+            let proxy_granted = false;
+            #[cfg(target_os = "macos")]
+            let granted = approved.is_some();
+            #[cfg(not(target_os = "macos"))]
+            let granted = false;
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
             } else if let Some(id) = scheduled {
                 automatic = true;
                 Message::Subscription(Operation::Update(id))
+            } else if granted {
+                Message::Network(session.mode.with_tun(true))
+            } else if proxy_granted {
+                Message::Network(session.mode.with_system(true))
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
                 let busy = pending.is_some()
@@ -488,6 +645,7 @@ pub(crate) fn serve(
                             }
                             Ok(None) => {}
                             Err(e) => {
+                                core_epoch = core_epoch.wrapping_add(1);
                                 fetching = None;
                                 delay = None;
                                 let issue =
@@ -576,7 +734,7 @@ pub(crate) fn serve(
                     {
                         let api = c.controller.clone();
                         let (tx, rx) = mpsc::channel();
-                        fetching = Some(rx);
+                        fetching = Some((core_epoch, rx));
                         std::thread::spawn(move || {
                             let _ = tx.send((token, crate::connections::fetch(&api)));
                         });
@@ -674,7 +832,7 @@ pub(crate) fn serve(
                             let controller = c.controller.clone();
                             let probe = files.prefs.probe();
                             let (tx, rx) = mpsc::channel();
-                            delay = Some(rx);
+                            delay = Some((core_epoch, rx));
                             if single {
                                 view.delay_node = Some(group.clone());
                             } else {
@@ -850,6 +1008,7 @@ pub(crate) fn serve(
                         view = Status::idle(&next);
                         view.phase = Phase::Starting;
                         publish(&view, subscription || pending.is_some(), &updater);
+                        core_epoch = core_epoch.wrapping_add(1);
                         fetching = None;
                         delay = None;
                         drop(core.take());
@@ -939,6 +1098,7 @@ pub(crate) fn serve(
                     files.prefs.startup_running = false;
                     let issue = session.release(core.as_ref()).err().or(release_warning);
                     session.stopped();
+                    core_epoch = core_epoch.wrapping_add(1);
                     fetching = None;
                     delay = None;
                     core = None;
@@ -982,6 +1142,7 @@ pub(crate) fn serve(
                     }
                     let startup_error = view.network_error.take();
                     resume = Some(active);
+                    core_epoch = core_epoch.wrapping_add(1);
                     fetching = None;
                     delay = None;
                     core = None;
@@ -989,26 +1150,49 @@ pub(crate) fn serve(
                     view = Status::idle(&files);
                     view.phase = Phase::Starting;
                     publish(&view, pending.is_some(), &updater);
-                    match verify_core(&files.exe).and_then(|_| {
+                    #[cfg(target_os = "macos")]
+                    let manual_resume = !files.prefs.startup_running
+                        && matches!(action, Action::Start)
+                        && requested_network.is_none();
+                    #[cfg(not(target_os = "macos"))]
+                    let manual_resume = false;
+                    #[cfg(target_os = "macos")]
+                    if files.prefs.tun_authorized {
+                        files.tun_grant = Grant::installed();
+                    }
+                    let started = verify_core(&files.exe).and_then(|_| {
                         if protecting {
                             session.preparing_restart();
                         }
                         Core::start(&files, &dir)
-                    }) {
+                    });
+                    // Missing privileges, a changed binary or a refused embedded
+                    // session must never prevent local service from starting.
+                    #[cfg(target_os = "macos")]
+                    let started = if started.is_err() && files.tun_grant.take().is_some() {
+                        verify_core(&files.exe).and_then(|_| Core::start(&files, &dir))
+                    } else {
+                        started
+                    };
+                    match started {
                         Ok(c) => {
                             view = Status::running(&files, &c);
                             if !files.prefs.startup_running {
                                 files.prefs.startup_running = true;
-                                // Manual start after Stop runs locally until the user enables takeover.
+                                // Manual Start after Stop leaves the system proxy off. macOS retains TUN intent.
                                 files.prefs.startup_proxy = active.system();
-                                files.prefs.startup_tun = active.tun();
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    files.prefs.startup_tun = active.tun();
+                                }
                                 save_state(&path, &files, &mut view);
                             }
-                            if matches!(action, Action::Startup) {
+                            if matches!(action, Action::Startup) || manual_resume {
                                 view.network_error = startup_error;
                                 if crate::network::supported()
                                     && (files.prefs.startup_proxy
-                                        || (cfg!(windows) && files.prefs.startup_tun))
+                                        || (cfg!(any(windows, target_os = "macos"))
+                                            && files.prefs.startup_tun))
                                     && !session.pending()
                                     && view.network_error.is_none()
                                 {
@@ -1017,7 +1201,7 @@ pub(crate) fn serve(
                                             &c,
                                             Mode::Local
                                                 .with_system(files.prefs.startup_proxy)
-                                                .with_tun(cfg!(windows) && files.prefs.startup_tun),
+                                                .with_tun(files.prefs.startup_tun),
                                         )
                                         .err()
                                         .map(String::from);
@@ -1046,10 +1230,97 @@ pub(crate) fn serve(
             if let Some(next) = requested_network
                 && (core.is_some() || next == Mode::Local)
             {
-                view.network_error = session.set(core.as_ref(), next).err().map(String::from);
+                #[cfg(target_os = "macos")]
+                let tun_changed = next.tun() != session.mode.tun();
+                #[cfg(target_os = "macos")]
+                let change = {
+                    let enable_system = next.system() && !session.mode.system();
+                    if enable_system
+                        && !proxy_granted
+                        && !crate::network::macos::helper_installed()
+                        && crate::network::macos::can_install_helper()
+                    {
+                        if session.pending() {
+                            view.network_error = Some(t().service.backup_pending.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        if core.as_ref().and_then(|c| c.http_port).is_none() {
+                            view.network_error = Some(t().service.need_port.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        if let Err(e) = crate::network::macos::preflight_enable() {
+                            view.network_error = Some(e.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        if !view.proxy_authorizing {
+                            let (send, receive) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = send.send(crate::network::macos::request_helper());
+                            });
+                            proxy_authorization = Some(receive);
+                            view.proxy_authorizing = true;
+                            view.network_error = None;
+                        }
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                    let restart = core
+                        .as_ref()
+                        .is_some_and(|c| next.tun() && !c.privileged_session());
+                    if restart && approved.is_none() {
+                        if !view.tun_authorizing && !session.pending() {
+                            let (send, receive) = mpsc::channel();
+                            let exe = files.exe.clone();
+                            std::thread::spawn(move || {
+                                let _ = send.send(Grant::request(&exe));
+                            });
+                            authorization = Some(receive);
+                            view.tun_authorizing = true;
+                            view.network_error = None;
+                        }
+                        if session.pending() {
+                            view.network_error = Some(t().service.restore_first.into());
+                        }
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                    if restart {
+                        core_epoch = core_epoch.wrapping_add(1);
+                        view.phase = "starting".into();
+                        publish(&view, pending.is_some(), &updater);
+                        job = None;
+                        delay = None;
+                        fetching = None;
+                    }
+                    let result = switch_macos_network(
+                        &mut session,
+                        &mut core,
+                        &mut files,
+                        &dir,
+                        next,
+                        approved,
+                    );
+                    if restart {
+                        view = core
+                            .as_ref()
+                            .map_or_else(|| Status::idle(&files), |c| Status::running(&files, c));
+                    }
+                    result
+                };
+                #[cfg(not(target_os = "macos"))]
+                let change = session.set(core.as_ref(), next);
+                view.network_error = change.err().map(String::from);
                 if view.network_error.is_none() {
-                    files.prefs.startup_proxy = session.mode.system();
-                    files.prefs.startup_tun = session.mode.tun();
+                    #[cfg(target_os = "macos")]
+                    remember_macos_network(&mut files.prefs, session.mode, tun_changed);
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        files.prefs.startup_proxy = session.mode.system();
+                        files.prefs.startup_tun = session.mode.tun();
+                    }
                     save_state(&path, &files, &mut view);
                 }
             } else if let Some(active) = resume
@@ -1079,6 +1350,86 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires ordinary pinned Concord; simulates a refused TUN grant on loopback"]
+    fn refused_tun_restores_local_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("local.yaml"),
+            ..Default::default()
+        };
+        verify_core(&files.exe).unwrap();
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(
+            &files.yaml,
+            format!("mixed-port: {port}\nmode: direct\nrules: ['MATCH,DIRECT']\n"),
+        )
+        .unwrap();
+        let mut session = Session::new(dir.path());
+        let mut core = Some(Core::start(&files, dir.path()).unwrap());
+        let before = core.as_ref().unwrap().proxy_listener();
+        assert!(
+            switch_macos_network(
+                &mut session,
+                &mut core,
+                &mut files,
+                dir.path(),
+                Mode::Tun,
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(before, core.as_ref().unwrap().proxy_listener());
+        let grant = Grant::unprivileged(files.exe.clone());
+        assert!(
+            switch_macos_network(
+                &mut session,
+                &mut core,
+                &mut files,
+                dir.path(),
+                Mode::Tun,
+                Some(grant)
+            )
+            .is_err()
+        );
+        assert!(files.tun_grant.is_none());
+        assert_eq!(session.mode, Mode::Local);
+        let restored = core.unwrap();
+        assert!(!restored.privileged_session());
+        assert_eq!(restored.http_port, Some(port));
+        let config = restored.controller.call("GET", "/configs", None).unwrap();
+        assert_eq!(config["tun"]["enable"], false);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tun_intent_survives_quit_and_is_independent_of_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("files.json");
+        let mut files = Files::default();
+        assert!(!files.prefs.tun_authorized);
+        for (mode, tun_change) in [
+            (Mode::Tun, true),
+            (Mode::Both, false),
+            (Mode::System, true),
+            (Mode::Local, false),
+        ] {
+            remember_macos_network(&mut files.prefs, mode, tun_change);
+            persist(&path, &files).unwrap();
+            files = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(files.prefs.tun_authorized);
+            assert_eq!(files.prefs.startup_tun, mode.tun());
+            assert_eq!(files.prefs.startup_proxy, mode.system());
+            assert!(files.tun_grant.is_none());
+        }
+    }
 
     #[test]
     fn both_probe_types_share_the_same_busy_state() {
@@ -1355,6 +1706,23 @@ mod tests {
             std::fs::read(dir.path().join(&kept[0])).unwrap(),
             br#"{"yaml":"local.yaml","prefs":{"page":"Futu"#
         );
+    }
+
+    #[test]
+    fn stale_delay_results_are_discarded_after_kernel_switch() {
+        let (tx, rx) = mpsc::channel();
+        let mut slot = Some((1u64, rx));
+        tx.send(Err("old-kernel-error".into())).unwrap();
+        // Kernel switched to epoch 2 before the old delay worker completed.
+        assert_eq!(take_completed_delay(&mut slot, 2), None);
+        assert!(slot.is_none());
+
+        // Same-epoch result is delivered cleanly.
+        let (tx, rx) = mpsc::channel();
+        let mut slot = Some((2u64, rx));
+        tx.send(Ok(())).unwrap();
+        assert_eq!(take_completed_delay(&mut slot, 2), Some(Ok(())));
+        assert!(slot.is_none());
     }
 
     #[test]

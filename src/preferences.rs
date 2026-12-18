@@ -31,6 +31,8 @@ pub struct Preferences {
     pub previous_vault: Option<[u8; 16]>,
     pub startup_proxy: bool,
     pub startup_tun: bool,
+    #[cfg(target_os = "macos")]
+    pub tun_authorized: bool,
     pub startup_running: bool,
     pub auto_update_check: bool,
     pub core_log: crate::logs::Level,
@@ -61,6 +63,8 @@ impl Default for Preferences {
             previous_vault: None,
             startup_proxy: cfg!(windows),
             startup_tun: false,
+            #[cfg(target_os = "macos")]
+            tun_authorized: false,
             startup_running: true,
             auto_update_check: true,
             core_log: crate::logs::Level::default(),

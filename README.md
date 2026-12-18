@@ -1,7 +1,7 @@
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
 <h1 align="center">
-  <img src="assets/icon.png" width="80" alt=""><br>
+  <img src="icons/icon.png" width="80" alt=""><br>
   Clash Lite
 </h1>
 
@@ -23,7 +23,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview.jpg" width="840" alt="深色首页：规则模式运行中，系统代理已开启，示例订阅 Daily.yaml 与模拟流量">
+  <img src="docs/preview.jpg" width="840" alt="深色首页：规则模式运行中，系统代理已开启，示例订阅 Daily.yaml 与模拟流量"><br>
+  <sub>旧版界面示例，当前 NSH 版可自定义首页卡片。</sub>
 </p>
 
 ## 它如何保持轻
@@ -32,9 +33,9 @@
 
 | 关窗之后 | 再次打开 | 配置放在哪 |
 | --- | --- | --- |
-| 托盘和 Concord 保持运行，已建立的连接继续转发 | 左键托盘或再次启动，宿主把当前状态交给新面板 | 订阅、偏好和快照在本机数据目录，明文保存。不要分享该目录 |
+| 托盘和 Concord 保持运行，已建立的连接继续转发 | 通过托盘或再次启动应用返回窗口 | Windows 用 DPAPI 保护保存的远程订阅链接。配置快照仍可能包含明文凭据，请勿分享数据目录 |
 
-Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开启时可能要求授权，停止或退出时自动恢复。TUN 仅支持 Windows。
+Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开启时可能要求授权，停止或退出时自动恢复。Windows 支持 TUN，macOS 提供实验性 TUN，首次授权后可直接切换并记住开关状态。
 
 ## 下载
 
@@ -54,7 +55,7 @@ Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开�
 
 1. 安装，或把便携包解压到新目录后启动。
 2. 在「订阅」导入链接或本地 Clash YAML。文件须为 UTF-8，最大 8 MiB。
-3. 有可用订阅后内核会启动。Windows 默认尝试开启系统代理，可在「设置 → 本地代理」关闭。TUN 需手动开启，并以管理员身份运行。
+3. 有可用订阅后内核会启动。Windows 默认尝试开启系统代理，可在「设置 → 本地代理」关闭。TUN 需手动开启。Windows 需以管理员身份运行，macOS 首次按提示授权，之后恢复上次的开关状态。
 
 右键托盘可以切换出站模式、订阅和接入方式，或退出程序。设置里可检查更新；下载在面板关闭后仍会继续。
 
@@ -67,7 +68,7 @@ Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开�
 | 订阅 | 本地文件或 HTTP(S) 链接。校验通过后才替换。可按订阅单独定时更新 |
 | 连接 | 当前活动连接的进程、目标、命中规则和速率。只在这个页面可见时拉取 |
 | 规则 | 按进程名指定直连或代理组。规则跟订阅走，更新订阅时保留 |
-| 日志 / 测试 | 本次面板会话的应用日志；对若干站点做连通检查 |
+| 日志 / 测试 | 应用日志、网站连通性与节点下载测速 |
 | 设置 | 主题、默认页、混合端口、启动时系统代理，以及版本更新 |
 
 本地订阅可以用内置编辑器修改，保存前会先校验。更细的行为、端口和恢复说明见[使用手册](docs/GUIDE.md)。
@@ -89,8 +90,8 @@ Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开�
 
 Windows 11 x64，Core Ultra X7 358H，32 GB 内存。
 
-- [内存](docs/benchmarks/2026-12-16/)统计优化前完整进程树的平均私有工作集。三款使用同一份真实订阅。Verge 未开轻量模式。
-- [吞吐复测](docs/benchmarks/2026-12-16/retest/)走本机回环，规则为 `MATCH,DIRECT`，未开 TUN。Lite 启用 HighQoS；另外两款单独运行随包内核，使用 Windows 默认调度。
+- [内存](archive/benchmarks/2026-12-16/)统计优化前完整进程树的平均私有工作集。三款使用同一份真实订阅。Verge 未开轻量模式。
+- [吞吐复测](archive/benchmarks/2026-12-16/retest/)走本机回环，规则为 `MATCH,DIRECT`，未开 TUN。Lite 启用 HighQoS；另外两款单独运行随包内核，使用 Windows 默认调度。
 - 另一次合成配置、未接管系统代理的空闲测试里，优化后的完整进程树从开窗 51.04 MiB 降到关窗 6.14 MiB。负载与上表不同，不参与降幅计算。
 
 </details>

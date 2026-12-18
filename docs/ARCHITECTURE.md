@@ -12,7 +12,7 @@
 | 服务线程 | [service.rs](../src/service.rs) | 串行执行启停和配置变更，协调异步工作，发布状态 |
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
 | 内核管理 | [core.rs](../src/core.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程 |
-| 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复 |
+| 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复。macOS TUN 的授权和嵌入式会话见 [macos_tun.rs](../src/platform/macos_tun.rs) |
 | 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照和每个订阅的规则覆盖 |
 | 界面语言 | [i18n.rs](../src/i18n.rs)、[build/i18n.rs](../build/i18n.rs)、[locales/](../locales/) | 构建时把语言文件生成带类型的文案表，运行时按设置或系统语言选择 |
 
@@ -31,7 +31,7 @@
 
 ## NSH 界面如何构建
 
-[App](../src/ui.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 `page_body` 里按 [Page](../src/preferences.rs) 切换。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
+[App](../src/ui.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 `page_body` 里按 [Page](../src/preferences.rs) 切换。首页卡片及可见性编辑见 [dashboard.rs](../src/ui/dashboard.rs)。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
 
 ## 界面语言
 
@@ -39,4 +39,4 @@
 
 ## 验证边界
 
-关窗后检查面板是否退出、托盘能否再次打开、现有连接是否继续传输。网络恢复要核对实际占用的端口及当前代理归属。若其他软件已接管设置，不能写回过期备份。测试分层和提交要求见[贡献指南](../CONTRIBUTING.md)。
+关窗后检查窗口是否隐藏、后台服务是否保留、托盘能否再次打开、现有连接是否继续传输。网络恢复要核对实际占用的端口及当前代理归属。若其他软件已接管设置，不能写回过期备份。测试分层和提交要求见[贡献指南](../CONTRIBUTING.md)。

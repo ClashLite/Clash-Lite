@@ -51,6 +51,6 @@ FlClash 与 Clash Lite 的吞吐比从 2.15 降至 1.15，且两轮结果有交�
 
 ## 复核
 
-在仓库根目录运行 `python docs/benchmarks/2026-12-16/summary.py`，读取同目录 6 份逐进程 CSV 和 3 份转发 JSON，无需启动客户端。Lite、Verge、Fl 分别对应表中三款。
+在仓库根目录运行 `python archive/benchmarks/2026-12-16/summary.py`，读取同目录 6 份逐进程 CSV 和 3 份转发 JSON，无需启动客户端。Lite、Verge、Fl 分别对应表中三款。
 
 重新采样时先确认客户端端口、独立服务和内核归属。使用 PowerShell 7 执行 `./scripts/bench/bench-clients.ps1 -Roots $clientId,$coreId -OutputFile sample.csv`，独立服务 PID 也应加入 Roots。用 `python scripts/bench/bench-loopback.py 27890` 测已运行的指定本机代理。采集脚本不会替用户切换系统代理。

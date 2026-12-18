@@ -9,7 +9,9 @@ pub(crate) fn can_start(s: &Status) -> bool {
 }
 
 pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
-    crate::network::supported()
+    !s.tun_authorizing
+        && !s.proxy_authorizing
+        && crate::network::supported()
         && (active || (!s.recovery && (s.phase == Phase::Running || can_start(s))))
 }
 
@@ -20,7 +22,9 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
         "stop" => Message::Run(Action::Stop),
         "restart" => Message::Run(Action::Restart),
         "quit" => Message::Quit,
+        "system" if s.proxy_authorizing => return None,
         "system" => Message::Network(s.network.with_system(!s.network.system())),
+        "tun" if s.tun_authorizing => return None,
         "tun" => Message::Network(s.network.with_tun(!s.network.tun())),
         "rule" | "global" | "direct" => Message::Proxy(Request::Mode(id.into())),
         _ if id.starts_with("sub:") => {
@@ -78,10 +82,12 @@ pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
     if !cfg!(target_os = "macos") || !s.network.system() {
         return None;
     }
-    match &s.system_proxy {
-        None => Some(t().phase.takeover_unknown),
-        Some(proxy) if !proxy.managed_by_us => Some(t().phase.takeover_inactive),
-        Some(_) => None,
+    match s.system_proxy.as_ref().map(|p| p.owner) {
+        None | Some(network::ProxyOwner::Unknown) => Some(t().phase.takeover_unknown),
+        Some(network::ProxyOwner::Ours) => None,
+        Some(network::ProxyOwner::None | network::ProxyOwner::External) => {
+            Some(t().phase.takeover_inactive)
+        }
     }
 }
 
@@ -90,11 +96,13 @@ pub(crate) fn phase_label(s: &Status) -> String {
         Phase::Starting => t().phase.checking.into(),
         Phase::Idle if s.library.busy => t().phase.processing.into(),
         Phase::Idle if s.yaml.is_empty() => t().phase.no_profile.into(),
+        Phase::Running if s.proxy_authorizing => t().phase.running_proxy_auth.into(),
+        Phase::Running if s.tun_authorizing => t().phase.running_tun_auth.into(),
         Phase::Running if s.network_error.is_some() => t().phase.check_network.into(),
         Phase::Running if let Some(warning) = takeover_warning(s) => {
             t().phase.running_warning(warning)
         }
-        Phase::Running if cfg!(target_os = "macos") && !s.network.system() => {
+        Phase::Running if cfg!(target_os = "macos") && s.network == network::Mode::Local => {
             t().phase.running_local_service.into()
         }
         Phase::Running => match s.network {
@@ -124,9 +132,22 @@ mod tests {
             phase_label(&s),
             t().phase.running_warning(t().phase.takeover_unknown)
         );
-        for active in [true, false] {
+        s.system_proxy = Some(network::SystemProxy {
+            active: true,
+            owner: network::ProxyOwner::Unknown,
+            ..Default::default()
+        });
+        assert_eq!(
+            phase_label(&s),
+            t().phase.running_warning(t().phase.takeover_unknown)
+        );
+        for (active, owner) in [
+            (false, network::ProxyOwner::None),
+            (true, network::ProxyOwner::External),
+        ] {
             s.system_proxy = Some(network::SystemProxy {
                 active,
+                owner,
                 ..Default::default()
             });
             assert_eq!(
@@ -141,6 +162,7 @@ mod tests {
         s.system_proxy = Some(network::SystemProxy {
             active: true,
             managed_by_us: true,
+            owner: network::ProxyOwner::Ours,
             ..Default::default()
         });
         assert_eq!(phase_label(&s), t().phase.running_system);
@@ -160,6 +182,7 @@ mod tests {
             status.system_proxy = Some(network::SystemProxy {
                 active: true,
                 managed_by_us: true,
+                owner: network::ProxyOwner::Ours,
                 ..Default::default()
             });
         } else {

@@ -14,9 +14,12 @@ fn main() {
         } else {
             "x86_64"
         };
-        let obj =
-            std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("macos-proxy.o");
+        let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let obj = out_dir.join("macos-proxy.o");
+        let helper = out_dir.join("macos-proxy-helper");
         println!("cargo:rerun-if-changed=src/network/macos.m");
+        println!("cargo:rerun-if-changed=src/network/macos_proxy_helper.m");
+        println!("cargo:rerun-if-changed=src/network/macos_proxy_rules.h");
         assert!(
             std::process::Command::new("xcrun")
                 .args([
@@ -25,6 +28,8 @@ fn main() {
                     arch,
                     "-fobjc-arc",
                     "-mmacosx-version-min=13.0",
+                    "-Wall",
+                    "-Wextra",
                     "-c",
                     "src/network/macos.m",
                     "-o"
@@ -33,6 +38,49 @@ fn main() {
                 .status()
                 .expect("macOS clang")
                 .success()
+        );
+        assert!(
+            std::process::Command::new("xcrun")
+                .args([
+                    "clang",
+                    "-arch",
+                    arch,
+                    "-fobjc-arc",
+                    "-mmacosx-version-min=13.0",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "src/network/macos_proxy_helper.m",
+                    "-framework",
+                    "Foundation",
+                    "-framework",
+                    "Security",
+                    "-framework",
+                    "SystemConfiguration",
+                    "-o",
+                ])
+                .arg(&helper)
+                .status()
+                .expect("macOS proxy helper clang")
+                .success()
+        );
+        let digest = std::process::Command::new("/usr/bin/shasum")
+            .args(["-a", "256"])
+            .arg(&helper)
+            .output()
+            .expect("shasum helper");
+        assert!(digest.status.success());
+        let sha = String::from_utf8(digest.stdout)
+            .expect("utf8 shasum")
+            .split_whitespace()
+            .next()
+            .expect("helper sha256")
+            .to_owned();
+        assert_eq!(sha.len(), 64);
+        println!("cargo:rustc-env=MACOS_PROXY_HELPER_SHA256={sha}");
+        println!(
+            "cargo:rustc-env=MACOS_PROXY_HELPER_BIN={}",
+            helper.display()
         );
         println!("cargo:rustc-link-arg={}", obj.display());
         for framework in ["Foundation", "Security", "SystemConfiguration"] {
@@ -54,10 +102,10 @@ fn main() {
     println!("cargo:rustc-env=CONCORD_VERSION={version}");
     println!("cargo:rustc-env=CONCORD_SHA256={sha}");
     #[cfg(windows)]
-    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
     #[cfg(windows)]
     winresource::WindowsResource::new()
-        .set_icon("assets/icon.ico")
+        .set_icon("icons/icon.ico")
         .compile()
         .unwrap();
 }
