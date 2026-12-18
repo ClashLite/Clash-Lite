@@ -39,6 +39,12 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         st.dns.policy,
         st.dns.flush,
     ]);
+    let geo = show(&[
+        t().geo.title,
+        "geoip geosite mmdb",
+        t().geo.update,
+        t().geo.reset,
+    ]);
     let basic = show(&[
         st.basic.title,
         st.basic.keywords,
@@ -379,7 +385,8 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     }
     let dns_status = s.clone();
     type Build = Box<dyn FnOnce() -> AnyElement>;
-    let sections: [(&'static str, bool, Build); 7] = [
+    let geo_status = s.clone();
+    let sections: [(&'static str, bool, Build); 8] = [
         (
             st.basic.title,
             basic,
@@ -398,13 +405,12 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         (
             st.dns.title,
             dns,
-            Box::new(move || {
-                view()
-                    .gap_4()
-                    .child(card(dns_card(i, &dns_status)))
-                    .child(card(geo_card(i, &dns_status)))
-                    .into_element()
-            }),
+            Box::new(move || card(dns_card(i, &dns_status)).into_element()),
+        ),
+        (
+            t().geo.title,
+            geo,
+            Box::new(move || card(geo_card(i, &geo_status)).into_element()),
         ),
         (
             st.folders.title,
@@ -571,36 +577,36 @@ fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
     use crate::i18n::{Language, languages};
     let mut options = vec![(Language::SYSTEM, t().language.follow_system)];
     options.extend(languages().map(|(tag, name)| (Language::fixed(tag), name)));
-    let mut list = view()
-        .gap_1()
+    let current = options
+        .iter()
+        .find(|(value, _)| *value == choice)
+        .map_or(t().language.follow_system, |(_, name)| *name);
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
         .child(text(t().language.title))
-        .child(view().h(px(4.)));
-    for (value, name) in options {
-        let selected = value == choice;
-        list = list.child(
-            button()
-                .on_press(move || session::send(Message::Set(Change::Language(value))))
-                .accessibility_label(name)
-                .cursor_pointer()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .h(px(40.))
-                .px_3()
-                .rounded(px(CONTROL_RADIUS))
-                .border_1()
-                .border_color(rgb(if selected { selected_edge() } else { edge() }))
-                .bg(rgb(if selected { selected_fill() } else { surface() }))
-                .when(!selected, |b| {
-                    b.hover(|v| v.bg(rgb(hover_fill())))
-                        .active(|v| v.opacity(PRESSED_OPACITY))
+        .child(view().flex_1())
+        .child(emoji(language_flag(choice.tag()), 18.))
+        .child(
+            dropdown(move || current.to_owned())
+                .items(
+                    options
+                        .iter()
+                        .map(|(_, name)| nsh_base::SelectItem::new(*name, *name))
+                        .collect::<Vec<_>>(),
+                )
+                .value(Some(SharedString::from(current)))
+                .on_change(move |value: &Option<SharedString>| {
+                    if let Some((lang, _)) = options
+                        .iter()
+                        .find(|(_, name)| value.as_deref() == Some(*name))
+                    {
+                        session::send(Message::Set(Change::Language(*lang)))
+                    }
                 })
-                .child(emoji(language_flag(value.tag()), 18.))
-                .child(text(name).flex_1().number_of_lines(1))
-                .when(selected, |b| b.child(status_dot(accent(), 8.))),
-        );
-    }
-    list
+                .w(px(126.)),
+        )
 }
 /// Flags are emoji text, kept out of the translations so every locale shows the same set.
 fn language_flag(tag: Option<&str>) -> &'static str {
