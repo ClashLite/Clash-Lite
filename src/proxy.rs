@@ -16,6 +16,30 @@ pub enum Request {
     Delay(String),
     NodeDelay(String),
     Unpin(String),
+    Providers,
+    UpdateProvider(ProviderKind, String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderKind {
+    Proxy,
+    Rule,
+}
+impl ProviderKind {
+    fn path(self) -> &'static str {
+        match self {
+            ProviderKind::Proxy => "/providers/proxies",
+            ProviderKind::Rule => "/providers/rules",
+        }
+    }
+}
+/// An external node source or rule set declared by the profile.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Provider {
+    pub kind: ProviderKind,
+    pub name: String,
+    pub vehicle: String,
+    pub count: usize,
+    pub updated: String,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Node {
@@ -41,6 +65,8 @@ impl Group {
 pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<Vec<crate::routing::Rule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<Provider>>,
     pub groups: Vec<Group>,
     pub nodes: BTreeMap<String, Node>,
     pub mode: String,
@@ -202,6 +228,38 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
     }
     Ok(data)
 }
+fn parse_providers(kind: ProviderKind, value: &Value) -> Vec<Provider> {
+    let mut list: Vec<Provider> = value["providers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, p)| {
+            // Concord lists every proxy group as a "Compatible" pseudo provider.
+            let vehicle = p["vehicleType"].as_str()?;
+            if vehicle == "Compatible" {
+                return None;
+            }
+            let count = match kind {
+                ProviderKind::Proxy => p["proxies"].as_array().map_or(0, Vec::len),
+                ProviderKind::Rule => p["ruleCount"].as_u64().unwrap_or_default() as usize,
+            };
+            let updated = p["updatedAt"]
+                .as_str()
+                .filter(|t| !t.starts_with("0001-"))
+                .map(|t| t.chars().take(16).collect::<String>().replace('T', " "))
+                .unwrap_or_default();
+            Some(Provider {
+                kind,
+                name: name.clone(),
+                vehicle: vehicle.to_owned(),
+                count,
+                updated,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
 fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
@@ -349,6 +407,30 @@ impl Controller {
     pub fn test_delay(&self, group: &str, probe: Probe) -> Result<(), String> {
         self.measure(group, probe.url, probe.ms).map(|_| ())
     }
+    pub fn providers(&self) -> Reply {
+        let mut all = Vec::new();
+        for kind in [ProviderKind::Proxy, ProviderKind::Rule] {
+            let value = self
+                .call("GET", kind.path(), None)
+                .map_err(|_| "无法读取节点源和规则集。")?;
+            all.extend(parse_providers(kind, &value));
+        }
+        Ok(Snapshot {
+            providers: Some(all),
+            ..Default::default()
+        })
+    }
+    /// Asks the core to download one provider again. The core verifies the content.
+    pub fn update_provider(&self, kind: ProviderKind, name: &str) -> Reply {
+        self.call_with_timeout(
+            "PUT",
+            &format!("{}/{}", kind.path(), segment(name)),
+            None,
+            Duration::from_secs(45),
+        )
+        .map_err(|_| format!("更新「{name}」失败，请检查网络或链接。"))?;
+        self.providers()
+    }
     fn select(&self, group: &str, node: &str) -> Result<(), String> {
         self.call(
             "PUT",
@@ -373,6 +455,8 @@ impl Controller {
             Request::Unpin(group) => {
                 self.call("DELETE", &format!("/proxies/{}", segment(&group)), None)?;
             }
+            Request::Providers => return self.providers(),
+            Request::UpdateProvider(kind, name) => return self.update_provider(kind, &name),
             Request::NodeDelay(node) => self.test_node(&node, Probe::default())?,
             Request::Delay(group) => {
                 self.test_delay(&group, Probe::default())?;

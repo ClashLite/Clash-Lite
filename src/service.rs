@@ -262,6 +262,7 @@ pub(crate) fn serve(
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
         let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
+        let mut provider_job: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
         loop {
@@ -332,6 +333,16 @@ pub(crate) fn serve(
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
+            if let Some(rx) = &provider_job {
+                match rx.try_recv() {
+                    Ok(reply) => {
+                        provider_job = None;
+                        groups(reply);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => provider_job = None,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
             if let Some(rx) = &delay {
                 let completed = match rx.try_recv() {
                     Ok(result) => Some(result),
@@ -378,6 +389,7 @@ pub(crate) fn serve(
                 // The core emits one sample per second. Commands wake the receiver immediately.
                 let busy = pending.is_some()
                     || fetching.is_some()
+                    || provider_job.is_some()
                     || delay.is_some()
                     || job.is_some()
                     || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
@@ -576,6 +588,20 @@ pub(crate) fn serve(
                 }
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
+                    if let (Some(c), Request::UpdateProvider(kind, name)) = (core.as_ref(), &req) {
+                        if provider_job.is_some() {
+                            groups(Err("正在更新其他节点源或规则集。".into()));
+                            continue;
+                        }
+                        let controller = c.controller.clone();
+                        let (kind, name) = (*kind, name.clone());
+                        let (tx, rx) = mpsc::channel();
+                        provider_job = Some(rx);
+                        std::thread::spawn(move || {
+                            let _ = tx.send(controller.update_provider(kind, &name));
+                        });
+                        continue;
+                    }
                     if let Some(c) = core.as_mut() {
                         let single = matches!(req, Request::NodeDelay(_));
                         if let Request::Delay(group) | Request::NodeDelay(group) = req {

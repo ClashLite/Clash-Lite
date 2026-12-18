@@ -17,6 +17,9 @@ struct State {
     pending: Vec<Message>,
     status: Status,
     groups: Option<Snapshot>,
+    providers: Option<Vec<crate::proxy::Provider>>,
+    providers_requested: bool,
+    provider_busy: Option<String>,
     rules: Vec<crate::routing::Rule>,
     route_targets: Vec<(String, &'static str)>,
     error: Option<String>,
@@ -42,6 +45,9 @@ fn state() -> &'static Mutex<State> {
             pending: Vec::new(),
             status: Status::default(),
             groups: None,
+            providers: None,
+            providers_requested: false,
+            provider_busy: None,
             rules: vec![],
             route_targets: vec![],
             error: None,
@@ -139,6 +145,9 @@ pub(crate) fn note_status(status: Status) {
         status.library.cards != state.status.library.cards || status.yaml != state.status.yaml;
     if changed || state.status.phase != status.phase {
         state.groups = None;
+        state.providers = None;
+        state.providers_requested = false;
+        state.provider_busy = None;
         state.flows.clear();
         FLOWS_DIRTY.store(true, Ordering::Release);
         state.last = None;
@@ -312,7 +321,10 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
     match reply {
         Ok(mut snap) => {
             s.error = None;
-            if let Some(rules) = snap.rules.take() {
+            if let Some(providers) = snap.providers.take() {
+                s.providers = Some(providers);
+                s.provider_busy = None;
+            } else if let Some(rules) = snap.rules.take() {
                 s.rules = rules;
                 // Only names declared in the profile pass routing::check_target.
                 let groups: std::collections::HashSet<_> =
@@ -338,7 +350,44 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
         Err(e) => {
             s.log("WARN", e.clone());
             s.error = Some(e);
+            s.provider_busy = None;
         }
+    }
+    poke();
+}
+/// The list is read once per running core; returns `None` until it arrives.
+pub(crate) fn providers() -> Option<Vec<crate::proxy::Provider>> {
+    let mut s = state().lock().unwrap();
+    if s.providers.is_none() && !s.providers_requested && s.status.phase == "running" {
+        s.providers_requested = true;
+        if let Some(tx) = s.tx.clone() {
+            let _ = tx.send(Message::Proxy(crate::proxy::Request::Providers));
+        }
+    }
+    s.providers.clone()
+}
+pub(crate) fn reload_providers() {
+    let mut s = state().lock().unwrap();
+    s.providers = None;
+    s.providers_requested = false;
+    drop(s);
+    poke();
+}
+pub(crate) fn provider_busy() -> Option<String> {
+    state().lock().unwrap().provider_busy.clone()
+}
+pub(crate) fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
+    let mut s = state().lock().unwrap();
+    if s.provider_busy.is_some() {
+        return;
+    }
+    s.provider_busy = Some(name.clone());
+    let tx = s.tx.clone();
+    drop(s);
+    if let Some(tx) = tx {
+        let _ = tx.send(Message::Proxy(crate::proxy::Request::UpdateProvider(
+            kind, name,
+        )));
     }
     poke();
 }

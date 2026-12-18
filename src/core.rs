@@ -875,10 +875,13 @@ rules:
 "
         );
         server.set_nonblocking(true).unwrap();
+        let (hit, hits) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
         let worker = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            let mut hits = 0;
-            while hits != 3 && Instant::now() < deadline {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut rule_fetches = 0;
+            while Instant::now() < deadline && !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 let Ok((mut socket, _)) = server.accept() else {
                     sleep(Duration::from_millis(10));
                     continue;
@@ -890,12 +893,15 @@ rules:
                 let mut line = String::new();
                 BufReader::new(&socket).read_line(&mut line).unwrap();
                 let body = if line.contains("/nodes") {
-                    hits |= 1;
                     "proxies:\n  - {name: Fixture, type: socks5, server: 127.0.0.1, port: 1080}\n"
                 } else {
                     assert!(line.contains("/rules"));
-                    hits |= 2;
-                    "payload:\n  - DOMAIN,fixture.invalid\n"
+                    rule_fetches += 1;
+                    if rule_fetches == 1 {
+                        "payload:\n  - DOMAIN,fixture.invalid\n"
+                    } else {
+                        "payload:\n  - DOMAIN,fixture.invalid\n  - DOMAIN,second.invalid\n"
+                    }
                 };
                 write!(
                     socket,
@@ -903,13 +909,18 @@ rules:
                     body.len()
                 )
                 .unwrap();
+                if hit.send(line.contains("/nodes")).is_err() {
+                    return;
+                }
             }
-            assert_eq!(hits, 3);
         });
         inspect(&files.exe, dir.path(), &raw, &Default::default()).unwrap();
         fs::write(&files.yaml, raw).unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
-        worker.join().unwrap();
+        let first: Vec<bool> = (0..2)
+            .map(|_| hits.recv_timeout(Duration::from_secs(15)).unwrap())
+            .collect();
+        assert!(first.contains(&true) && first.contains(&false));
         let nodes = core.controller.call("GET", "/proxies", None).unwrap();
         assert!(
             nodes["proxies"]["Select"]["all"]
@@ -922,6 +933,27 @@ rules:
             .call("GET", "/providers/rules", None)
             .unwrap();
         assert_eq!(rules["providers"]["r"]["ruleCount"], 1, "{rules}");
+        use crate::proxy::ProviderKind;
+        let listed = core.controller.providers().unwrap().providers.unwrap();
+        let names: Vec<_> = listed.iter().map(|p| (p.kind, p.name.as_str())).collect();
+        assert_eq!(
+            names,
+            [(ProviderKind::Proxy, "p"), (ProviderKind::Rule, "r")]
+        );
+        assert_eq!(listed[0].count, 1);
+        assert_eq!(listed[0].vehicle, "HTTP");
+        assert!(!listed[1].updated.is_empty());
+        let refreshed = core
+            .controller
+            .update_provider(ProviderKind::Rule, "r")
+            .unwrap()
+            .providers
+            .unwrap();
+        assert!(!hits.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(refreshed[1].count, 2);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(core);
+        worker.join().unwrap();
     }
     #[test]
     #[ignore = "requires packaged Concord and IPv6 loopback"]

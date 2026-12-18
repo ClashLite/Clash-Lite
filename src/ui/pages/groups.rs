@@ -153,6 +153,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         });
     }
 
+    let sources = running.then(providers_card);
     out.child(
         view()
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -299,6 +300,69 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 })
             })),
     )
+    .when_some(sources, |v, c| v.child(c))
+}
+
+fn providers_card() -> AnyElement {
+    use crate::proxy::ProviderKind;
+    let Some(list) = session::providers() else {
+        return card(subtle("正在读取节点源和规则集…")).into_element();
+    };
+    if list.is_empty() {
+        return view().into_element();
+    }
+    let busy = session::provider_busy();
+    let mut body = view().gap_2().child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(title("节点源与规则集"))
+            .child(view().flex_1())
+            .child(compact(
+                "刷新列表",
+                busy.is_none(),
+                session::reload_providers,
+            )),
+    );
+    for p in list {
+        let kind = match p.kind {
+            ProviderKind::Proxy => "节点源",
+            ProviderKind::Rule => "规则集",
+        };
+        let count = match p.kind {
+            ProviderKind::Proxy => format!("{} 个节点", p.count),
+            ProviderKind::Rule => format!("{} 条规则", p.count),
+        };
+        let updated = if p.updated.is_empty() {
+            "尚未下载".to_owned()
+        } else {
+            format!("更新于 {}", p.updated)
+        };
+        let updating = busy.as_deref() == Some(p.name.as_str());
+        let remote = p.vehicle == "HTTP";
+        let (k, name) = (p.kind, p.name.clone());
+        body = body.child(divider()).child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .py_1()
+                .child(status_badge(kind.into(), muted(), false))
+                .child(text(p.name).number_of_lines(1).flex_1())
+                .child(subtle(format!("{count}  ·  {updated}")))
+                .when(remote, |v| {
+                    v.child(task_action(
+                        "更新",
+                        busy.is_none(),
+                        updating,
+                        false,
+                        move || session::update_provider(k, name.clone()),
+                    ))
+                }),
+        );
+    }
+    card(body).into_element()
 }
 
 fn node(
