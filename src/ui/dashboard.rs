@@ -54,17 +54,18 @@ fn rate(value: u64) -> String {
     }
 }
 
-fn traffic(s: &Status) -> AnyElement {
+/// `wide` puts the rates beside the chart instead of above it.
+fn traffic(s: &Status, wide: bool) -> AnyElement {
     let peak = s
         .samples
         .iter()
         .fold((0, 0), |(d, u), &(down, up)| (d.max(down), u.max(up)));
     let d = &t().dashboard;
     let rates = view()
-        .flex_row()
-        .flex_wrap()
-        .gap_x(px(32.))
-        .gap_y(px(12.))
+        .when(wide, |v| v.w(px(RATE_COLUMN)).gap_4())
+        .when(!wide, |v| {
+            v.flex_row().flex_wrap().gap_x(px(32.)).gap_y(px(12.))
+        })
         .child(live_rate(
             "↓",
             d.download,
@@ -81,7 +82,12 @@ fn traffic(s: &Status) -> AnyElement {
         ));
     let chart = if s.samples.is_empty() {
         view()
-            .h(px(CHART_WAITING_HEIGHT))
+            .when(wide, |v| v.flex_1())
+            .h(px(if wide {
+                CHART_HEIGHT
+            } else {
+                CHART_WAITING_HEIGHT
+            }))
             .rounded(px(SUBCARD_RADIUS))
             .bg(rgb(surface_alt()))
             .items_center()
@@ -91,9 +97,21 @@ fn traffic(s: &Status) -> AnyElement {
     } else {
         let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
         svg(nsh_core::element::ImageSrc::svg_markup(&plot))
-            .w_full()
+            .when(wide, |v| v.flex_1().min_w(px(0.)))
+            .when(!wide, |v| v.w_full())
             .h(px(CHART_HEIGHT))
             .into_element()
+    };
+    let figures = if wide {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_4()
+            .child(rates)
+            .child(chart)
+            .into_element()
+    } else {
+        view().gap_3().child(rates).child(chart).into_element()
     };
     let totals = view()
         .flex_row()
@@ -111,8 +129,7 @@ fn traffic(s: &Status) -> AnyElement {
                 (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
                 None,
             ))
-            .child(rates)
-            .child(chart)
+            .child(figures)
             .child(divider())
             .child(totals),
     )
@@ -121,9 +138,11 @@ fn traffic(s: &Status) -> AnyElement {
 
 const CHART_HEIGHT: f32 = 112.;
 const CHART_WAITING_HEIGHT: f32 = 72.;
-/// Content width from which the side cards move into a column beside the traffic card.
-const TWO_COLUMNS: usize = 820;
-const SIDE_COLUMN: f32 = 320.;
+const RATE_COLUMN: f32 = 180.;
+/// Content widths for the traffic card's side-by-side layout and the summary grid's columns.
+const WIDE_TRAFFIC: usize = 640;
+const FOUR_COLUMNS: usize = 1000;
+const TWO_COLUMNS: usize = 570;
 
 /// The current rate of one direction in large type, with the peak of the chart window.
 fn live_rate(
@@ -152,6 +171,12 @@ fn live_rate(
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(TEXT_CAPTION))
                         .text_color(rgb(muted())),
+                )
+                .child(
+                    text(format!("·  {}", t().dashboard.peak(rate(peak))))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(rgb(muted()))
+                        .number_of_lines(1),
                 ),
         )
         .child(
@@ -159,12 +184,6 @@ fn live_rate(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(TEXT_DISPLAY))
                 .text_color(rgb(ink()))
-                .number_of_lines(1),
-        )
-        .child(
-            text(t().dashboard.peak(rate(peak)))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted()))
                 .number_of_lines(1),
         )
 }
@@ -262,7 +281,7 @@ fn heading(page: Signal<Page>, id: Page, label: &'static str) -> impl IntoElemen
         .cursor_pointer()
         .on_press(move || navigate(page, id))
         .hover(|v| v.opacity(PRESSED_OPACITY))
-        .child(icon_badge(id, accent(), 30.))
+        .child(view().text_color(rgb(accent())).child(glyph(id)))
         .child(title(label))
         .child(view().flex_1())
         .child(chevron(false))
@@ -299,7 +318,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     } else {
         body = body.child(subtle(d.manage_hint));
     }
-    card(body).into_element()
+    card(body).flex_1().into_element()
 }
 
 /// Follows the selection from the first visible group down to the server that carries traffic.
@@ -396,7 +415,7 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
                 ),
         );
     }
-    card(body).into_element()
+    card(body).flex_1().into_element()
 }
 
 fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
@@ -431,17 +450,17 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                 ),
         );
     }
-    card(body).into_element()
+    card(body).flex_1().into_element()
 }
 
 pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
     let prefs = s.prefs.dashboard;
     let mut items = Vec::new();
-    if prefs.subscription {
-        items.push(subscription(page, s));
-    }
     if prefs.groups {
         items.push(groups(page, s.phase == Phase::Running, s.mode));
+    }
+    if prefs.subscription {
+        items.push(subscription(page, s));
     }
     if prefs.sites {
         items.push(sites(
@@ -467,50 +486,28 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
                         false,
                     )),
             )
+            .flex_1()
             .into_element(),
         );
     }
-    let grid = view().gap_3().child(card(status));
     let width = i.layout.get();
-    // Wide windows put traffic on the left and the summaries in a column on the right,
-    // so the first screen holds every card instead of a long single column.
-    if width >= TWO_COLUMNS {
-        // Summaries go right; the rest follows traffic on the left so both columns end close.
-        let summaries = usize::from(prefs.subscription) + usize::from(prefs.groups);
-        let rest = items.split_off(summaries.min(items.len()));
-        let mut side = view().w(px(SIDE_COLUMN)).gap_3();
-        for item in items {
-            side = side.child(item);
-        }
-        let mut main = view()
-            .flex_1()
-            .min_w(px(0.))
-            .gap_3()
-            .when(prefs.traffic, |v| v.child(traffic(s)));
-        let mut row = view().flex_row().items_start().gap_3();
-        for item in rest {
-            row = row.child(view().flex_1().min_w(px(0.)).child(item));
-        }
-        main = main.child(row);
-        return grid
-            .child(
-                view()
-                    .flex_row()
-                    .items_start()
-                    .gap_3()
-                    .child(main)
-                    .child(side),
-            )
-            .into_element();
-    }
-    let mut grid = grid.when(prefs.traffic, |v| v.child(traffic(s)));
-    let count = if width >= 570 { 2 } else { 1 };
+    let mut grid = view().gap_3().child(card(status)).when(prefs.traffic, |v| {
+        v.child(traffic(s, width >= WIDE_TRAFFIC))
+    });
+    // Summary cards share a row and its height, so the grid reads as one block.
+    let count = if width >= FOUR_COLUMNS {
+        4
+    } else if width >= TWO_COLUMNS {
+        2
+    } else {
+        1
+    };
     let mut iter = items.into_iter();
     while iter.len() > 0 {
         let mut row = view().flex_row().gap_3();
         let mut placed = 0;
         for item in iter.by_ref().take(count) {
-            row = row.child(view().flex_1().child(item));
+            row = row.child(view().flex_1().min_w(px(0.)).child(item));
             placed += 1;
         }
         // An odd card keeps the column width instead of stretching across the row.

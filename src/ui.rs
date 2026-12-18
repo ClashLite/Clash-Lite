@@ -20,7 +20,6 @@ mod site_icons;
 mod tray;
 use components::*;
 use nsh_base::button;
-#[cfg(target_os = "macos")]
 use nsh_base::title_bar;
 pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
@@ -84,14 +83,18 @@ struct Inputs {
     port: Signal<String>,
 }
 
-use nsh_core::desktop::{QuitMode, WindowAttributes};
-#[cfg(target_os = "macos")]
-use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
+#[cfg(not(target_os = "macos"))]
+use nsh_core::desktop::TitleBarControls;
+use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
 
+/// The app draws the title bar on every platform: page title, actions and window buttons
+/// share one row. macOS needs the extra height to center its traffic lights.
 #[cfg(target_os = "macos")]
-const MAC_TITLE_BAR_HEIGHT: f32 = 52.;
+const TITLE_BAR_HEIGHT: f32 = 52.;
+#[cfg(not(target_os = "macos"))]
+const TITLE_BAR_HEIGHT: f32 = 48.;
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_X: f32 = 16.;
 #[cfg(target_os = "macos")]
@@ -346,17 +349,22 @@ pub fn App() -> impl IntoElement {
 fn main_window_attributes() -> WindowAttributes {
     let mut attrs = WindowAttributes::default();
     attrs.close_on_press = Some(false);
+    let mut bar = TitleBarOptions::default();
+    bar.style = TitleBarStyle::Hidden;
+    bar.height = Some(px(TITLE_BAR_HEIGHT));
     #[cfg(target_os = "macos")]
     {
-        let mut bar = TitleBarOptions::default();
-        bar.style = TitleBarStyle::Hidden;
-        bar.height = Some(px(MAC_TITLE_BAR_HEIGHT));
         bar.controls_offset = Some(nsh_core::Point::new(
             px(MAC_TRAFFIC_LIGHTS_X),
             px(MAC_TRAFFIC_LIGHTS_Y),
         ));
-        attrs.title_bar = Some(bar);
     }
+    // Windows and Linux get the app's own buttons so the bar looks the same on every desktop.
+    #[cfg(not(target_os = "macos"))]
+    {
+        bar.controls = TitleBarControls::App;
+    }
+    attrs.title_bar = Some(bar);
     attrs
 }
 

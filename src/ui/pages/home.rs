@@ -35,106 +35,85 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     } else {
         muted()
     };
-    // One strip: state and uptime on the first line, mode and endpoint below, action on the right.
-    let hero = view()
-        .flex_row()
-        .gap_3()
-        .items_center()
+    // One strip: state on the left, then mode, takeover switches and the start or stop action.
+    // It wraps as a unit on narrow windows, so no control is stranded on a line of its own.
+    let state = view()
+        .flex_1()
+        .min_w(px(200.))
+        .gap(px(2.))
         .child(
             view()
-                .flex_1()
-                .gap_1()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .child(status_dot(hero_color, 10.).when(busy_dot(&s), |d| d.animate_pulse()))
                 .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            status_dot(hero_color, 10.).when(busy_dot(&s), |d| d.animate_pulse()),
-                        )
-                        .child(
-                            text(phase)
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_PAGE))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .when(running && s.started_at != 0, |v| {
-                            let t = crate::subscriptions::now().saturating_sub(s.started_at);
-                            v.child(subtle(format!(
-                                "{:02}:{:02}:{:02}",
-                                t / 3600,
-                                t / 60 % 60,
-                                t % 60
-                            )))
-                        }),
+                    text(phase)
+                        .number_of_lines(1)
+                        .text_size(px(TEXT_PAGE))
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(subtle(hint))
-                        .when_some(running.then_some(s.http_port).flatten(), |v, port| {
-                            v.child(compact(t().home.copy_env, true, move || {
-                                let line = commands::proxy_env(port, cfg!(windows));
-                                run_task(inputs.owner, async move {
-                                    let result = nsh_core::element::set_clipboard_text(line).await;
-                                    inputs.notify(
-                                        if matches!(
-                                            result,
-                                            nsh_core::element::ClipboardWrite::Failed
-                                        ) {
-                                            t().files.copy_failed
-                                        } else {
-                                            t().home.env_copied
-                                        },
-                                    );
-                                });
-                            }))
-                        }),
-                ),
+                .when(running && s.started_at != 0, |v| {
+                    let t = crate::subscriptions::now().saturating_sub(s.started_at);
+                    v.child(subtle(format!(
+                        "{:02}:{:02}:{:02}",
+                        t / 3600,
+                        t / 60 % 60,
+                        t % 60
+                    )))
+                }),
         )
         .child(
-            (if running {
-                danger_action(t().common.stop, true, || {
-                    session::send(Message::Run(Action::Stop))
-                })
-            } else if empty && s.phase == Phase::Idle {
-                task_action(
-                    t().common.import_subscription,
-                    true,
-                    s.library.busy,
-                    true,
-                    move || navigate(page, Page::Files),
-                )
-            } else {
-                task_action(
-                    t().common.start,
-                    can_start(&s),
-                    s.phase == Phase::Starting,
-                    true,
-                    || session::send(Message::Run(Action::Start)),
-                )
-            })
-            .min_w(px(80.)),
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(subtle(hint))
+                .when_some(running.then_some(s.http_port).flatten(), |v, port| {
+                    v.child(compact(t().home.copy_env, true, move || {
+                        let line = commands::proxy_env(port, cfg!(windows));
+                        run_task(inputs.owner, async move {
+                            let result = nsh_core::element::set_clipboard_text(line).await;
+                            inputs.notify(
+                                if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                                    t().files.copy_failed
+                                } else {
+                                    t().home.env_copied
+                                },
+                            );
+                        });
+                    }))
+                }),
         );
-    // Mode and takeover switches share one row so the service controls read as a single strip.
-    // The switches wrap together, so a narrow window never strands one beside the mode bar.
-    let mut switches = view()
+    let action = (if running {
+        danger_action(t().common.stop, true, || {
+            session::send(Message::Run(Action::Stop))
+        })
+    } else if empty && s.phase == Phase::Idle {
+        task_action(
+            t().common.import_subscription,
+            true,
+            s.library.busy,
+            true,
+            move || navigate(page, Page::Files),
+        )
+    } else {
+        task_action(
+            t().common.start,
+            can_start(&s),
+            s.phase == Phase::Starting,
+            true,
+            || session::send(Message::Run(Action::Start)),
+        )
+    })
+    .min_w(px(80.));
+    let mut controls = view()
         .flex_row()
         .flex_wrap()
-        .gap_3()
-        .flex_1()
-        .min_w(px(400.));
-    let controls = view().flex_row().flex_wrap().items_center().gap_3().child(
-        view()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .child(subtle(t().mode.title))
-            .child(mode_bar(s.mode, running)),
-    );
+        .items_center()
+        .gap_2()
+        .child(mode_bar(s.mode, running));
     for (key, label, active) in [
         ("system", t().common.system_proxy, s.network.system()),
         ("tun", t().common.tun_mode, s.network.tun()),
@@ -145,30 +124,30 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         let enabled = commands::can_toggle(&s, key, active);
         let detail =
             if (key == "tun" && s.tun_authorizing) || (key == "system" && s.proxy_authorizing) {
-                t().home.waiting_auth
+                Some(t().home.waiting_auth)
             } else if key == "system" && cfg!(target_os = "macos") {
-                if active {
+                Some(if active {
                     warning.unwrap_or(t().home.takeover_active)
                 } else {
                     t().home.takeover_off
-                }
-            } else if active {
-                t().common.on
+                })
             } else {
-                t().common.off
+                None
             };
-        switches = switches.child(switch_with_detail(
-            label,
-            detail,
-            active,
-            enabled,
-            move || {
-                if let Some(msg) = commands::command(key, &session::status()) {
-                    session::send(msg);
-                }
-            },
-        ));
+        controls = controls.child(inline_switch(label, detail, active, enabled, move || {
+            if let Some(msg) = commands::command(key, &session::status()) {
+                session::send(msg);
+            }
+        }));
     }
+    let hero = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(16.))
+        .gap_y(px(12.))
+        .child(state)
+        .child(controls.child(action));
     let status = view()
         .gap_3()
         .child(hero)
@@ -189,8 +168,6 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 )
             },
         )
-        .child(divider())
-        .child(controls.child(switches))
         .when(
             s.system_proxy.is_some() || (cfg!(target_os = "macos") && s.network.system()),
             |v| {

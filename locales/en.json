@@ -130,7 +130,11 @@
   },
   "nav": {
     "expand": "Expand navigation",
-    "collapse": "Collapse navigation"
+    "collapse": "Collapse navigation",
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close window"
   },
   "targets": {
     "group": "Proxy groups",

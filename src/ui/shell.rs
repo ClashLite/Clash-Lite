@@ -87,22 +87,14 @@ pub(super) fn shell(
             .max_w(px(CONTENT_MAX_WIDTH))
             .child(page_header),
     );
-    #[cfg(target_os = "macos")]
-    let pane = view()
-        .flex_1()
-        .bg(rgb(backdrop()))
-        .border_l_1()
-        .border_color(rgb(edge()))
-        .rounded_tl(px(22.))
-        .rounded_bl(px(22.))
-        .child(
-            title_bar()
-                .test_id("content-title-bar")
-                .h(px(MAC_TITLE_BAR_HEIGHT))
-                .child(page_header.flex_1().px_6()),
-        )
-        .child(view().flex_1().px_6().pb_6().pt_2().child(body_frame));
+    // The page header is the window's title bar: its background drags the window.
+    let bar = title_bar()
+        .test_id("content-title-bar")
+        .h(px(TITLE_BAR_HEIGHT))
+        .items_center()
+        .child(page_header.flex_1().px_5());
     #[cfg(not(target_os = "macos"))]
+    let bar = bar.child(window_buttons());
     let pane = view()
         .flex_1()
         .bg(rgb(backdrop()))
@@ -110,12 +102,8 @@ pub(super) fn shell(
         .border_color(rgb(edge()))
         .rounded_tl(px(22.))
         .rounded_bl(px(22.))
-        .px_5()
-        .pt_4()
-        .pb_5()
-        .gap_3()
-        .child(page_header)
-        .child(body_frame);
+        .child(bar)
+        .child(view().flex_1().px_5().pb_5().pt_1().child(body_frame));
     view()
         .flex_1()
         .flex_row()
@@ -282,7 +270,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>, narrow: bool) -> impl In
         };
         let top_bar = title_bar()
             .test_id("sidebar-title-bar")
-            .h(px(MAC_TITLE_BAR_HEIGHT))
+            .h(px(TITLE_BAR_HEIGHT))
             .when(!small, |bar| {
                 bar.child(
                     view()
@@ -317,12 +305,13 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>, narrow: bool) -> impl In
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let header = view()
+        let header = title_bar()
+            .test_id("sidebar-title-bar")
             .flex_row()
             .items_center()
             .justify_center()
             .gap_2()
-            .h(px(48.))
+            .h(px(TITLE_BAR_HEIGHT))
             .when(!small, |v| {
                 v.child(
                     svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
@@ -352,7 +341,7 @@ fn sidebar(page: Signal<Page>, collapsed: Signal<bool>, narrow: bool) -> impl In
                 SIDEBAR_WIDTH
             }))
             .px_3()
-            .py_3()
+            .pb_3()
             .gap_3()
             .bg(rgb(rail()))
             .child(header)
@@ -373,4 +362,53 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
         Page::Test => tests(inputs, page).into_element(),
         Page::Settings => settings(inputs).into_element(),
     }
+}
+
+/// Minimize, maximize and close for the title bar the app draws on Windows and Linux.
+/// The platform runs each press, so close still only hides the window.
+#[cfg(not(target_os = "macos"))]
+fn window_buttons() -> impl IntoElement {
+    use nsh_core::desktop::{WindowControl, WindowMode};
+    let maximized = desktop::window_state().is_some_and(|s| s.mode == WindowMode::Maximized);
+    let n = &t().nav;
+    let mut row = view().flex_row().items_center().h_full().window_drag(false);
+    for (control, label, icon) in [
+        (WindowControl::Minimize, n.minimize, WIN_MINIMIZE),
+        (
+            WindowControl::Maximize,
+            if maximized { n.restore } else { n.maximize },
+            if maximized { WIN_RESTORE } else { WIN_MAXIMIZE },
+        ),
+        (WindowControl::Close, n.close, WIN_CLOSE),
+    ] {
+        let close = control == WindowControl::Close;
+        let hover = if close { danger_fill() } else { hover_fill() };
+        row = row.child(
+            view()
+                .window_control(control)
+                .accessible(true)
+                .label(label)
+                .w(px(46.))
+                .h_full()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(muted()))
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| {
+                    let s = s.bg(rgb(hover));
+                    if close {
+                        s.text_color(rgb(0xffffff))
+                    } else {
+                        s.text_color(rgb(ink()))
+                    }
+                })
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(icon))
+                        .w(px(14.))
+                        .h(px(14.)),
+                ),
+        );
+    }
+    row
 }

@@ -21,14 +21,14 @@ fn LoadingPreview() -> impl IntoElement {
         .child(action("完成", true, move || busy.set(false)))
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn macos_embedded_title_bar_attributes() {
+fn the_app_draws_the_title_bar() {
     let attrs = main_window_attributes();
     assert_eq!(attrs.close_on_press, Some(false));
-    let bar = attrs.title_bar.expect("macOS title bar options");
+    let bar = attrs.title_bar.expect("title bar options");
     assert_eq!(bar.style, TitleBarStyle::Hidden);
-    assert_eq!(bar.height, Some(px(MAC_TITLE_BAR_HEIGHT)));
+    assert_eq!(bar.height, Some(px(TITLE_BAR_HEIGHT)));
+    #[cfg(target_os = "macos")]
     assert_eq!(
         bar.controls_offset,
         Some(nsh_core::Point::new(
@@ -36,6 +36,8 @@ fn macos_embedded_title_bar_attributes() {
             px(MAC_TRAFFIC_LIGHTS_Y),
         ))
     );
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(bar.controls, TitleBarControls::App);
 }
 
 #[component]
@@ -214,7 +216,7 @@ fn edit_local_and_navigate() {
             app.press(tr.common.cancel).unwrap();
             app.wait_for_gone(tr.dashboard.customize, std::time::Duration::from_secs(2))
                 .unwrap();
-            app.wait_for(tr.mode.title).unwrap();
+            app.wait_for(tr.common.system_proxy).unwrap();
         }
         if page == p.links {
             app.wait_for("row-0.test").unwrap();

@@ -90,7 +90,7 @@ pub(super) fn selected_fill() -> u32 {
 pub(super) fn selected_edge() -> u32 {
     tone(0x3a5485, 0xc0d2fa)
 }
-fn danger_fill() -> u32 {
+pub(super) fn danger_fill() -> u32 {
     0xc73742
 }
 fn danger_hover() -> u32 {
@@ -136,6 +136,14 @@ const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
 const CHEVRON_RIGHT: &str = include_str!("../../assets/ui/chevron-right.svg");
+#[cfg(not(target_os = "macos"))]
+pub(super) const WIN_MINIMIZE: &str = include_str!("../../assets/ui/window-minimize.svg");
+#[cfg(not(target_os = "macos"))]
+pub(super) const WIN_MAXIMIZE: &str = include_str!("../../assets/ui/window-maximize.svg");
+#[cfg(not(target_os = "macos"))]
+pub(super) const WIN_RESTORE: &str = include_str!("../../assets/ui/window-restore.svg");
+#[cfg(not(target_os = "macos"))]
+pub(super) const WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.svg");
 
 pub(super) fn chevron(down: bool) -> impl IntoElement {
     let shape = if down { CHEVRON_DOWN } else { CHEVRON_RIGHT };
@@ -291,7 +299,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
         )
 }
 
-pub(super) fn card(content: impl IntoElement) -> impl IntoElement {
+pub(super) fn card(content: impl IntoElement) -> View {
     card_tinted(surface(), edge(), content)
 }
 
@@ -301,7 +309,7 @@ pub(super) fn toolbar(content: impl IntoElement) -> View {
     view().gap_2().child(content)
 }
 
-pub(super) fn card_tinted(bg: u32, border: u32, content: impl IntoElement) -> impl IntoElement {
+pub(super) fn card_tinted(bg: u32, border: u32, content: impl IntoElement) -> View {
     view()
         .p_4()
         .rounded(px(CARD_RADIUS))
@@ -689,6 +697,46 @@ pub(super) fn switch_with_detail(
         .child(toggle_track(active))
 }
 
+/// A label and its toggle on one line, for switches inside a toolbar or status strip.
+/// `detail` replaces nothing: it adds a caption only when the state needs explaining.
+pub(super) fn inline_switch(
+    label: &'static str,
+    detail: Option<&'static str>,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    button()
+        .disabled(!enabled)
+        .when(enabled, interactive)
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .on_press(press)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(BTN_H))
+        .px_2()
+        .rounded(px(CONTROL_RADIUS))
+        .child(
+            view()
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_SMALL)),
+                )
+                .when_some(detail, |v, d| {
+                    v.child(
+                        text(d)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(rgb(muted())),
+                    )
+                }),
+        )
+        .child(toggle_track(active))
+}
+
 fn row_button(enabled: bool) -> nsh_base::ButtonElement {
     let hover = hover_fill();
     button()
@@ -941,6 +989,15 @@ mod tests {
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);
+        #[cfg(not(target_os = "macos"))]
+        for (name, icon) in [
+            ("minimize", WIN_MINIMIZE),
+            ("maximize", WIN_MAXIMIZE),
+            ("restore", WIN_RESTORE),
+            ("close", WIN_CLOSE),
+        ] {
+            check_svg(name, icon);
+        }
     }
     #[test]
     fn traffic_grid_is_visible() {

@@ -130,7 +130,11 @@
   },
   "nav": {
     "expand": "展开导航",
-    "collapse": "收起导航"
+    "collapse": "收起导航",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "close": "关闭窗口"
   },
   "targets": {
     "group": "代理组",
