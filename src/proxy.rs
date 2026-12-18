@@ -87,13 +87,69 @@ impl Choices {
 }
 pub type Reply = Result<Snapshot, String>;
 const FAIL: &str = "无法读取代理组，请刷新重试。";
-const PROBE_MS: u64 = 3500;
 
-fn group_timeout(count: usize) -> Duration {
+/// Well-known connectivity endpoints. Users pick one; arbitrary URLs are not accepted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProbeTarget {
+    #[default]
+    Google,
+    Cloudflare,
+    Apple,
+    Microsoft,
+}
+impl ProbeTarget {
+    pub const ALL: [ProbeTarget; 4] = [
+        ProbeTarget::Google,
+        ProbeTarget::Cloudflare,
+        ProbeTarget::Apple,
+        ProbeTarget::Microsoft,
+    ];
+    pub fn url(self) -> &'static str {
+        match self {
+            ProbeTarget::Google => "https://www.gstatic.com/generate_204",
+            ProbeTarget::Cloudflare => "https://cp.cloudflare.com/generate_204",
+            ProbeTarget::Apple => "https://captive.apple.com/hotspot-detect.html",
+            ProbeTarget::Microsoft => "http://www.msftconnecttest.com/connecttest.txt",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ProbeTarget::Google => "Google",
+            ProbeTarget::Cloudflare => "Cloudflare",
+            ProbeTarget::Apple => "Apple",
+            ProbeTarget::Microsoft => "Microsoft",
+        }
+    }
+}
+pub const PROBE_TIMEOUTS: [u16; 4] = [2000, 3500, 5000, 8000];
+#[derive(Clone, Copy, Debug)]
+pub struct Probe {
+    pub url: &'static str,
+    pub ms: u64,
+}
+impl Default for Probe {
+    fn default() -> Self {
+        Self {
+            url: ProbeTarget::default().url(),
+            ms: 3500,
+        }
+    }
+}
+impl Probe {
+    pub fn new(target: ProbeTarget, timeout_ms: u16) -> Self {
+        Self {
+            url: target.url(),
+            ms: u64::from(timeout_ms).clamp(1000, 10000),
+        }
+    }
+}
+
+fn group_timeout(count: usize, probe_ms: u64) -> Duration {
     // Concord limits group delay probes to ten at once. Queued probes
     // get their full individual timeout once a slot becomes available.
     let batches = count.max(1).div_ceil(10) as u64;
-    Duration::from_millis(batches * PROBE_MS + 2500)
+    Duration::from_millis(batches * probe_ms + 2500)
 }
 
 pub fn preview(path: &Path) -> Reply {
@@ -266,33 +322,32 @@ impl Controller {
         }
         Ok(())
     }
-    fn measure(&self, group: &str, url: &str) -> Result<Value, String> {
+    fn measure(&self, group: &str, url: &str, ms: u64) -> Result<Value, String> {
         let count = self.call("GET", "/proxies", None)?["proxies"][group]["all"]
             .as_array()
             .ok_or("代理组已变化，请刷新重试。")?
             .len();
         let path = format!(
-            "/group/{}/delay?url={}&timeout={PROBE_MS}",
+            "/group/{}/delay?url={}&timeout={ms}",
             segment(group),
             segment(url)
         );
-        self.call_with_timeout("GET", &path, None, group_timeout(count))
+        self.call_with_timeout("GET", &path, None, group_timeout(count, ms))
     }
-    pub fn test_node(&self, node: &str) -> Result<(), String> {
-        self.measure_node(node, "https://www.gstatic.com/generate_204")
+    pub fn test_node(&self, node: &str, probe: Probe) -> Result<(), String> {
+        self.measure_node(node, probe.url, probe.ms)
     }
-    fn measure_node(&self, node: &str, url: &str) -> Result<(), String> {
+    fn measure_node(&self, node: &str, url: &str, ms: u64) -> Result<(), String> {
         let path = format!(
-            "/proxies/{}/delay?url={}&timeout={PROBE_MS}",
+            "/proxies/{}/delay?url={}&timeout={ms}",
             segment(node),
             segment(url)
         );
-        self.call_with_timeout("GET", &path, None, Duration::from_millis(PROBE_MS + 2500))
+        self.call_with_timeout("GET", &path, None, Duration::from_millis(ms + 2500))
             .map(|_| ())
     }
-    pub fn test_delay(&self, group: &str) -> Result<(), String> {
-        self.measure(group, "https://www.gstatic.com/generate_204")
-            .map(|_| ())
+    pub fn test_delay(&self, group: &str, probe: Probe) -> Result<(), String> {
+        self.measure(group, probe.url, probe.ms).map(|_| ())
     }
     fn select(&self, group: &str, node: &str) -> Result<(), String> {
         self.call(
@@ -318,9 +373,9 @@ impl Controller {
             Request::Unpin(group) => {
                 self.call("DELETE", &format!("/proxies/{}", segment(&group)), None)?;
             }
-            Request::NodeDelay(node) => self.test_node(&node)?,
+            Request::NodeDelay(node) => self.test_node(&node, Probe::default())?,
             Request::Delay(group) => {
-                self.test_delay(&group)?;
+                self.test_delay(&group, Probe::default())?;
             }
         }
         snapshot(self.call("GET", "/proxies", None)?, mode)
@@ -336,8 +391,11 @@ mod tests {
     #[test]
     fn delay_budget_covers_every_batch() {
         for (nodes, ms) in [(1, 6000), (10, 6000), (11, 9500), (25, 13000), (99, 37500)] {
-            assert_eq!(group_timeout(nodes), Duration::from_millis(ms));
+            assert_eq!(group_timeout(nodes, 3500), Duration::from_millis(ms));
         }
+        assert_eq!(Probe::new(ProbeTarget::Apple, 50).ms, 1000);
+        assert_eq!(Probe::new(ProbeTarget::Apple, 60000).ms, 10000);
+        assert_eq!(Probe::default().url, "https://www.gstatic.com/generate_204");
     }
 
     #[test]
@@ -427,7 +485,8 @@ mod tests {
                 }
             });
             let api = c.controller.clone();
-            let worker = scope.spawn(move || api.measure("G", "http://127.0.0.1:80/generate_204"));
+            let worker =
+                scope.spawn(move || api.measure("G", "http://127.0.0.1:80/generate_204", 3500));
             thread::sleep(Duration::from_millis(500));
             c.controller
                 .apply(Request::Select("G".into(), "n7".into()), &mut c.mode)
@@ -590,10 +649,10 @@ mod tests {
         });
         let delays = c
             .controller
-            .measure("手动 A", &format!("http://{addr}/test"))
+            .measure("手动 A", &format!("http://{addr}/test"), 3500)
             .unwrap();
         c.controller
-            .measure_node("DIRECT", &format!("http://{addr}/node"))
+            .measure_node("DIRECT", &format!("http://{addr}/node"), 3500)
             .unwrap();
         server.join().unwrap();
         assert!(delays["DIRECT"].as_u64().unwrap() > 0);

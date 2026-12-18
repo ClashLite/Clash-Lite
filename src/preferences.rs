@@ -34,6 +34,14 @@ pub struct Preferences {
     pub startup_running: bool,
     pub auto_update_check: bool,
     pub core_log: crate::logs::Level,
+    pub probe_target: crate::proxy::ProbeTarget,
+    pub probe_timeout_ms: u16,
+}
+
+impl Preferences {
+    pub fn probe(&self) -> crate::proxy::Probe {
+        crate::proxy::Probe::new(self.probe_target, self.probe_timeout_ms)
+    }
 }
 
 impl Default for Preferences {
@@ -54,6 +62,8 @@ impl Default for Preferences {
             startup_running: true,
             auto_update_check: true,
             core_log: crate::logs::Level::default(),
+            probe_target: crate::proxy::ProbeTarget::default(),
+            probe_timeout_ms: 3500,
         }
     }
 }
@@ -72,6 +82,7 @@ pub enum Change {
     StartupProxy(bool),
     AutoUpdateCheck(bool),
     CoreLog(crate::logs::Level),
+    Probe(crate::proxy::ProbeTarget, u16),
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -91,6 +102,10 @@ impl Preferences {
             Change::StartupProxy(v) => self.startup_proxy = v,
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
             Change::CoreLog(v) => self.core_log = v,
+            Change::Probe(target, ms) => {
+                self.probe_target = target;
+                self.probe_timeout_ms = ms.clamp(1000, 10000);
+            }
         }
     }
 }

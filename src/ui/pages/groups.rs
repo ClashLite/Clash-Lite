@@ -13,6 +13,38 @@ fn strength(ms: Option<u64>) -> usize {
         _ => 1,
     }
 }
+// Measured nodes first by delay, then timeouts, then untested. Ties keep profile order.
+fn sort_members(
+    members: &mut [&String],
+    nodes: &std::collections::BTreeMap<String, crate::proxy::Node>,
+    order: usize,
+) {
+    match order {
+        1 => members.sort_by_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
+            Some(t) if t > 0 => (0, t),
+            Some(_) => (1, 0),
+            None => (2, 0),
+        }),
+        2 => members.sort_by_key(|n| n.to_lowercase()),
+        _ => {}
+    }
+}
+fn options_bar<T: Copy + PartialEq + 'static>(
+    items: impl IntoIterator<Item = (String, T)>,
+    current: T,
+    enabled: bool,
+    pick: impl Fn(T) + Copy + 'static,
+) -> impl IntoElement {
+    segmented_bar(
+        items
+            .into_iter()
+            .map(|(label, value)| {
+                segment_button(&label, value == current, enabled, move || pick(value))
+                    .into_element()
+            })
+            .collect(),
+    )
+}
 fn toggle(set: Signal<std::collections::HashSet<String>>, key: &str) {
     let mut values = set.get_untracked();
     if !values.remove(key) {
@@ -63,7 +95,44 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .child(compact("刷新", !s.yaml.is_empty(), || {
             refresh(Page::Proxy)
         }));
-    let mut out = view().gap_3().child(tools);
+    let order = i.node_sort.get();
+    let prefs = s.prefs;
+    let options = view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .child(subtle("排序"))
+        .child(options_bar(
+            ["原始", "延迟", "名称"]
+                .into_iter()
+                .enumerate()
+                .map(|(k, label)| (label.to_owned(), k)),
+            order,
+            true,
+            move |k| i.node_sort.set(k),
+        ))
+        .child(subtle("测速地址"))
+        .child(options_bar(
+            crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
+            prefs.probe_target,
+            !s.testing(),
+            move |t| {
+                let ms = session::status().prefs.probe_timeout_ms;
+                session::send(Message::Set(Change::Probe(t, ms)))
+            },
+        ))
+        .child(subtle("超时"))
+        .child(options_bar(
+            crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
+            prefs.probe_timeout_ms,
+            !s.testing(),
+            move |ms| {
+                let target = session::status().prefs.probe_target;
+                session::send(Message::Set(Change::Probe(target, ms)))
+            },
+        ));
+    let mut out = view().gap_3().child(tools).child(options);
     if s.yaml.is_empty() {
         return out.child(empty(page, "导入订阅后查看节点和代理组。"));
     }
@@ -116,6 +185,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     if !matching && members.is_empty() {
                         continue;
                     }
+                    sort_members(&mut members, &data.nodes, order);
                     found = true;
                     let open = !q.is_empty()
                         || ((idx < 2 || g.name == "GLOBAL") ^ flips.contains(&g.name));
@@ -372,4 +442,28 @@ fn compact_rows_and_delay_boundaries() {
         [0, 4, 3, 3, 2, 2, 1]
     );
     assert_eq!(strength(None), 0);
+}
+
+#[test]
+fn delay_order_puts_timeouts_and_untested_last() {
+    let node = |delay| crate::proxy::Node {
+        delay,
+        ..Default::default()
+    };
+    let nodes: std::collections::BTreeMap<String, _> = [
+        ("a", node(None)),
+        ("b", node(Some(0))),
+        ("c", node(Some(300))),
+        ("D", node(Some(80))),
+        ("e", node(Some(300))),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let names: Vec<String> = ["a", "b", "c", "D", "e"].map(str::to_owned).into();
+    let mut members: Vec<&String> = names.iter().collect();
+    sort_members(&mut members, &nodes, 1);
+    assert_eq!(members, ["D", "c", "e", "b", "a"]);
+    sort_members(&mut members, &nodes, 2);
+    assert_eq!(members, ["a", "b", "c", "D", "e"]);
 }

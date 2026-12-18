@@ -560,6 +560,7 @@ pub(crate) fn serve(
                                 continue;
                             }
                             let controller = c.controller.clone();
+                            let probe = files.prefs.probe();
                             let (tx, rx) = mpsc::channel();
                             delay = Some(rx);
                             if single {
@@ -570,9 +571,9 @@ pub(crate) fn serve(
                             publish(&view, pending.is_some(), &updater);
                             std::thread::spawn(move || {
                                 let _ = tx.send(if single {
-                                    controller.test_node(&group)
+                                    controller.test_node(&group, probe)
                                 } else {
-                                    controller.test_delay(&group)
+                                    controller.test_delay(&group, probe)
                                 });
                             });
                         } else {
