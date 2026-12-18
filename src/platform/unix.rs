@@ -42,11 +42,30 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Linux drops the parent-death signal when it executes a file with capabilities.
+/// This plain shell keeps one and stops the core's group if this process dies.
+#[cfg(target_os = "linux")]
+struct Watchdog {
+    shell: Child,
+    pgid: c_int,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        // SIGKILL skips the shell's trap, so stopping it never signals the core.
+        let _ = signal_group(self.pgid, SIGKILL);
+        let _ = self.shell.wait();
+    }
+}
+
 pub struct Process {
     pub child: Child,
     #[cfg(target_os = "macos")]
     pub(super) session: Option<std::sync::Mutex<super::macos_tun::EmbeddedSession>>,
     _group: ProcessGroup,
+    #[cfg(target_os = "linux")]
+    _watchdog: Option<Watchdog>,
 }
 pub fn executable(path: &Path) -> Result<(), &'static str> {
     if path.is_absolute()
@@ -102,7 +121,45 @@ impl Process {
             _group: ProcessGroup { pgid },
             #[cfg(target_os = "macos")]
             session: None,
+            #[cfg(target_os = "linux")]
+            _watchdog: None,
         })
+    }
+
+    /// Starts a core that carries file capabilities, together with its watchdog.
+    #[cfg(target_os = "linux")]
+    pub fn spawn_capable(cmd: &mut Command) -> Result<Self, &'static str> {
+        let fail = crate::i18n::t().platform.unix_start;
+        let mut process = Self::spawn(cmd)?;
+        let parent = std::process::id();
+        let mut watch = Command::new("/bin/sh");
+        watch
+            .args([
+                "-c",
+                "trap 'kill -KILL -- -\"$1\" 2>/dev/null; exit 0' TERM; while :; do sleep 3600 & wait $!; done",
+                "watchdog",
+            ])
+            .arg(process._group.pgid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        // SAFETY: only async-signal-safe, allocation-free syscalls in the child.
+        unsafe {
+            watch.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        let shell = watch.spawn().map_err(|_| fail)?;
+        let pgid = c_int::try_from(shell.id()).map_err(|_| fail)?;
+        process._watchdog = Some(Watchdog { shell, pgid });
+        Ok(process)
     }
 }
 
@@ -177,6 +234,44 @@ mod tests {
         // SAFETY: `kill` takes only scalar arguments and reports failure as
         // -1/errno, so a zero-signal cannot cause undefined behaviour.
         unsafe { kill(pid, 0) == 0 }
+    }
+
+    /// Members of a process group that have not exited yet.
+    #[cfg(target_os = "linux")]
+    fn running_in_group(pgid: c_int) -> usize {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("stat")).ok())
+            .filter(|stat| {
+                // Fields after the parenthesised command name: state, ppid, pgrp.
+                let mut rest = stat
+                    .rsplit_once(')')
+                    .map_or("", |(_, r)| r)
+                    .split_whitespace();
+                let state = rest.next();
+                let group = rest.nth(1).and_then(|g| g.parse::<c_int>().ok());
+                group == Some(pgid) && state != Some("Z")
+            })
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watchdog_stops_core_group_when_spawning_thread_dies() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The grandchild has no death signal of its own, like a core with file
+            // capabilities; only the watchdog can stop it.
+            let process =
+                Process::spawn_capable(Command::new("/bin/sh").args(["-c", "sleep 30; :"]))
+                    .unwrap();
+            tx.send(process._group.pgid).unwrap();
+            std::mem::forget(process);
+        })
+        .join()
+        .unwrap();
+        let pgid = rx.recv().unwrap();
+        assert!(poll(|| (running_in_group(pgid) == 0).then_some(())).is_some());
     }
 
     #[test]

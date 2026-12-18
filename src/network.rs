@@ -189,9 +189,9 @@ impl Backend for Option<&Core> {
     fn elevated(&self) -> bool {
         #[cfg(windows)]
         return windows::elevated();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         return self.is_some_and(Core::privileged_session);
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         false
     }
 }
@@ -206,7 +206,7 @@ pub fn supported() -> bool {
 }
 /// TUN does not depend on a desktop proxy API, so it has its own platform gate.
 pub fn tun_supported() -> bool {
-    cfg!(any(windows, target_os = "macos"))
+    cfg!(any(windows, target_os = "macos", target_os = "linux"))
 }
 fn io() -> &'static str {
     crate::i18n::t().network.backup_io
@@ -486,7 +486,7 @@ impl<'a> Session<'a> {
             return Err(crate::i18n::t().network.pending_backup);
         }
         if start_tun && (!tun_supported() || !b.elevated()) {
-            if cfg!(target_os = "macos") {
+            if cfg!(any(target_os = "macos", target_os = "linux")) {
                 return Err(crate::i18n::t().network.tun_authorize);
             }
             return Err(crate::i18n::t().network.tun_admin);
@@ -1258,7 +1258,7 @@ mod tests {
             let error = s.restore_mode(&b, Some(17891), desired).unwrap_err();
             assert_eq!(
                 error,
-                if cfg!(target_os = "macos") {
+                if cfg!(any(target_os = "macos", target_os = "linux")) {
                     crate::i18n::t().network.tun_authorize
                 } else {
                     crate::i18n::t().network.tun_admin

@@ -1,5 +1,12 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_tun;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_tun;
+/// The platform's one-time TUN authorization, where TUN needs a separate core.
+#[cfg(target_os = "linux")]
+pub(crate) use linux_tun::Grant as TunGrant;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_tun::Grant as TunGrant;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

@@ -374,8 +374,8 @@
       "recovery": "恢复未完成，已暂停网络接管。下次启动时会再次检查。",
       "mac_active": "Clash Lite 正在接管网页代理。TUN 首次授权后可直接切换。",
       "mac_hint": "首次开启系统代理或 TUN 需管理员授权。之后可直接切换，无需重复验证。",
-      "desktop": "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。",
-      "manual": "可在应用中手动填写本地代理地址。",
+      "desktop": "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。首次开启 TUN 需通过系统授权。",
+      "manual": "可在应用中手动填写本地代理地址。首次开启 TUN 需通过系统授权。",
       "empty": "导入订阅后可开启系统代理或 TUN。",
       "idle": "开启开关将自动启动代理服务。TUN 需要管理员权限。",
       "tun": "TUN 正在接管路由和 DNS，请避免与其他 VPN 同时使用。",
@@ -766,5 +766,11 @@
     "prompt": "Clash Lite 将安装仅供管理员运行的特权 Concord 内核，以便以后直接切换 TUN。更新内核后可能需要重新授权。",
     "admin": "开启 TUN 需要使用 macOS 管理员账户。",
     "verify": "TUN 内核安装后校验失败，请重新授权。"
+  },
+  "linux_tun": {
+    "no_pkexec": "未找到 pkexec，无法授权 TUN。请安装 polkit 后重试。",
+    "auth": "TUN 授权未完成，请在系统弹出的授权窗口中输入密码后重试。",
+    "verify": "TUN 内核安装后校验失败，请重新授权。",
+    "no_setcap": "未找到 setcap，无法授权 TUN。请安装 libcap 工具后重试。"
   }
 }

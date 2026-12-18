@@ -374,8 +374,8 @@
       "recovery": "Recovery did not finish, so network takeover is paused. It will be checked again at next launch.",
       "mac_active": "Clash Lite controls the web proxy. You can switch to TUN directly once it is authorized.",
       "mac_hint": "The first time you turn on the system proxy or TUN, administrator authorization is required. After that you can switch directly.",
-      "desktop": "Only the GNOME or KDE HTTP and HTTPS proxy is taken over, and it is restored on quit.",
-      "manual": "You can enter the local proxy address manually in your apps.",
+      "desktop": "Only the GNOME or KDE HTTP and HTTPS proxy is taken over, and it is restored on quit. Turning on TUN for the first time needs system authorization.",
+      "manual": "You can enter the local proxy address manually in your apps. Turning on TUN for the first time needs system authorization.",
       "empty": "Import a subscription to turn on the system proxy or TUN.",
       "idle": "Turning a switch on starts the proxy service automatically. TUN requires administrator rights.",
       "tun": "TUN is handling routing and DNS. Avoid using other VPNs at the same time.",
@@ -766,5 +766,11 @@
     "prompt": "Clash Lite will install a privileged Concord core that only administrators can run, so TUN can be switched directly later. You may need to authorize again after the core is updated.",
     "admin": "Turning on TUN requires a macOS administrator account.",
     "verify": "The TUN core failed verification after installation. Authorize again."
+  },
+  "linux_tun": {
+    "no_pkexec": "pkexec was not found, so TUN cannot be authorized. Install polkit and try again.",
+    "auth": "TUN authorization was not completed. Enter your password in the system authorization window and try again.",
+    "verify": "The TUN core failed verification after installation. Authorize again.",
+    "no_setcap": "setcap was not found, so TUN cannot be authorized. Install the libcap tools and try again."
   }
 }

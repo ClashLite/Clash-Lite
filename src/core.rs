@@ -52,9 +52,9 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
 pub struct Files {
     #[serde(skip)]
     pub exe: PathBuf,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[serde(skip)]
-    pub(crate) tun_grant: Option<crate::platform::macos_tun::Grant>,
+    pub(crate) tun_grant: Option<crate::platform::TunGrant>,
     pub yaml: PathBuf,
     #[serde(default)]
     pub profiles: crate::subscriptions::Catalog,
@@ -348,6 +348,8 @@ pub struct Core {
     pub mode: String,
     pub endpoint: String,
     pub http_port: Option<u16>,
+    #[cfg(target_os = "linux")]
+    privileged: bool,
 }
 // Stage only verified bundled databases. A cancelled first download may have
 // left a truncated database in this app's private working directory.
@@ -453,6 +455,12 @@ impl Core {
         self.process.embedded()
     }
 
+    /// The running core can create TUN without another authorization.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn privileged_session(&self) -> bool {
+        self.privileged
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn proxy_listener(&self) -> Option<(u32, u16)> {
         Some((self.process.child.id(), self.http_port?))
@@ -550,7 +558,22 @@ impl Core {
         } else {
             Process::spawn(&mut cmd)?
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let privileged = files.tun_grant.is_some();
+        #[cfg(target_os = "linux")]
+        let mut process = match &files.tun_grant {
+            Some(grant) => {
+                let mut privileged = command(&grant.exe, dir);
+                privileged
+                    .args(["run", "-d"])
+                    .arg(home.path())
+                    .arg("-c")
+                    .arg(config.path());
+                Process::spawn_capable(&mut privileged)?
+            }
+            None => Process::spawn(&mut cmd)?,
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let mut process = Process::spawn(&mut cmd)?;
         #[cfg(windows)]
         process.prefer_throughput();
@@ -621,6 +644,8 @@ impl Core {
                         .filter_map(|k| v[k].as_u64())
                         .find(|p| *p > 0)
                         .map(|p| p as u16),
+                    #[cfg(target_os = "linux")]
+                    privileged,
                 });
             }
             sleep(Duration::from_millis(80))

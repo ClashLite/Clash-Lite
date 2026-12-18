@@ -921,6 +921,8 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                     } else {
                         n.mac_hint
                     }
+                } else if !cfg!(windows) && s.network.tun() {
+                    n.tun
                 } else if !cfg!(windows) && crate::network::supported() {
                     n.desktop
                 } else if !cfg!(windows) {

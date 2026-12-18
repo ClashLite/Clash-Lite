@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 托盘和 Concord 保持运行，已建立的连接继续转发 | 通过托盘或再次启动应用返回窗口 | Windows 用 DPAPI 保护保存的远程订阅链接。配置快照仍可能包含明文凭据，请勿分享数据目录 |
 
-Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开启时可能要求授权，停止或退出时自动恢复。Windows 支持 TUN，macOS 提供实验性 TUN，首次授权后可直接切换并记住开关状态。
+Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开启时可能要求授权，停止或退出时自动恢复。Windows 支持 TUN，macOS 和 Linux 提供实验性 TUN，首次授权后可直接切换并记住开关状态。
 
 ## 下载
 
@@ -55,7 +55,7 @@ Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。macOS 首次开�
 
 1. 安装，或把便携包解压到新目录后启动。
 2. 在「订阅」导入链接或本地 Clash YAML。文件须为 UTF-8，最大 8 MiB。
-3. 有可用订阅后内核会启动。Windows 默认尝试开启系统代理，可在「设置 → 本地代理」关闭。TUN 需手动开启。Windows 需以管理员身份运行，macOS 首次按提示授权，之后恢复上次的开关状态。
+3. 有可用订阅后内核会启动。Windows 默认尝试开启系统代理，可在「设置 → 本地代理」关闭。TUN 需手动开启。Windows 需以管理员身份运行，macOS 和 Linux 首次按提示授权（Linux 使用 pkexec），之后恢复上次的开关状态。
 
 右键托盘可以切换出站模式、订阅和接入方式，或退出程序。设置里可检查更新；下载在面板关闭后仍会继续。
 
