@@ -127,6 +127,20 @@ def verify_artifact(path, *, min_size=1024 * 1024):
     return path
 
 
+def package_version(version):
+    """Debian and RPM version: a pre-release suffix after `~` sorts before the release.
+
+    RPM rejects `-` in Version, and `0.5.0-alpha.1` would sort after `0.5.0` in dpkg.
+    """
+    return version.replace("-", "~", 1)
+
+
+def file_version(version):
+    """Windows file version: four numbers, without the pre-release suffix."""
+    numbers = version.split("-", 1)[0].split("+", 1)[0].split(".")
+    return ".".join((numbers + ["0"] * 4)[:4])
+
+
 def windows_exe(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
     compiler = shutil.which("iscc") or str(
         Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
@@ -137,6 +151,7 @@ def windows_exe(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAM
         compiler,
         "/Qp",
         f"/DAppVersion={version}",
+        f"/DFileVersion={file_version(version)}",
         f"/DAppArch={app_arch}",
         f"/DPayload={stage}",
         f"/O{out_dir}",
@@ -350,7 +365,7 @@ def directory_size_kib(root):
 def render_deb_control(version, deb_arch, installed_kib):
     return (
         f"Package: clashlite\n"
-        f"Version: {version}\n"
+        f"Version: {package_version(version)}\n"
         f"Architecture: {deb_arch}\n"
         f"Section: net\n"
         f"Priority: optional\n"
@@ -401,7 +416,7 @@ def render_rpm_spec(version, rpm_arch, stage_root):
 %global _build_id_links none
 
 Name:           clashlite
-Version:        {version}
+Version:        {package_version(version)}
 Release:        1
 Summary:        Lightweight desktop proxy client with bundled Concord
 License:        PolyForm-Noncommercial-1.0.0

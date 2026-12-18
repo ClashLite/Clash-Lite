@@ -336,6 +336,10 @@ jobs:
             else
               extra+=(--verify-tag)
             fi
+            # Alpha and beta tags stay off "latest"; the updater offers them to the beta channel only.
+            if [[ "$TAG" == *-* ]]; then
+              extra+=(--prerelease)
+            fi
             gh release create "$TAG" "${files[@]}" artifacts/SHA256SUMS.txt "${extra[@]}" --title "Clash Lite $TAG" --notes-file notes.md
           fi
 

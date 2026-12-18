@@ -161,6 +161,20 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn("/usr/bin/clashlite", spec)
             self.assertIn("/usr/share/icons/hicolor/*/apps/clashlite.png", spec)
 
+    def test_pre_release_versions_fit_each_package_format(self):
+        for version, package_version, file_version in [
+            ("0.4.2", "0.4.2", "0.4.2.0"),
+            ("0.5.0-alpha.1", "0.5.0~alpha.1", "0.5.0.0"),
+            ("0.5.0-beta.2+build.7", "0.5.0~beta.2+build.7", "0.5.0.0"),
+        ]:
+            with self.subTest(version):
+                self.assertEqual(installer.package_version(version), package_version)
+                self.assertEqual(installer.file_version(version), file_version)
+        control = installer.render_deb_control("0.5.0-alpha.1", "amd64", 1)
+        self.assertIn("Version: 0.5.0~alpha.1\n", control)
+        spec = installer.render_rpm_spec("0.5.0-alpha.1", "x86_64", Path("."))
+        self.assertIn("Version:        0.5.0~alpha.1\n", spec)
+
     def test_linux_tarball_build_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -233,6 +247,7 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("InitializeUninstall", iss)
         self.assertIn("App Paths\\clashlite.exe", iss)
         self.assertIn("创建桌面快捷方式", iss)
+        self.assertIn("VersionInfoVersion={#FileVersion}", iss)
 
 
 class ReleaseMatrixTests(unittest.TestCase):

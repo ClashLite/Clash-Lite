@@ -1,4 +1,7 @@
-﻿#ifndef AppArch
+﻿#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
+#ifndef AppArch
   #define AppArch "x64compatible"
 #endif
 
@@ -20,7 +23,7 @@ DisableProgramGroupPage=yes
 SetupIconFile=..\icons\icon.ico
 UninstallDisplayName=Clash Lite
 UninstallDisplayIcon={app}\clashlite.exe
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 VersionInfoProductName=Clash Lite
 VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription=Clash Lite Setup
