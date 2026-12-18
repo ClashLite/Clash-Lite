@@ -140,12 +140,12 @@ impl Process {
         watch
             .args([
                 "-c",
-                "trap 'kill -s KILL -- -\"$1\" 2>/dev/null; exit 0' TERM; while :; do sleep 3600 & wait $!; done",
+                "trap 'kill -s KILL -- -\"$1\" 2>/dev/null; exit 0' TERM; echo; exec >&-; while :; do sleep 3600 & wait $!; done",
                 "watchdog",
             ])
             .arg(process._group.pgid.to_string())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
         // SAFETY: only async-signal-safe, allocation-free syscalls in the child.
@@ -160,10 +160,16 @@ impl Process {
                 Ok(())
             });
         }
-        let shell = watch.spawn().map_err(|_| fail)?;
+        let mut shell = watch.spawn().map_err(|_| fail)?;
         let pgid = c_int::try_from(shell.id()).map_err(|_| fail)?;
+        let ready = shell.stdout.take();
         process._watchdog = Some(Watchdog { shell, pgid });
-        Ok(process)
+        // A SIGTERM that arrives before the trap is installed would kill only the shell.
+        let mut byte = [0];
+        match ready.map(|mut out| std::io::Read::read(&mut out, &mut byte)) {
+            Some(Ok(1)) => Ok(process),
+            _ => Err(fail),
+        }
     }
 }
 
