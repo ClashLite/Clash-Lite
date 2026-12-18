@@ -55,10 +55,14 @@ jobs:
       - name: Check DoH, DoT and IPv6 in private network namespaces
         if: runner.os == 'Linux'
         run: |
-          if test -c /dev/net/tun && unshare -Urnm true; then
+          test -c /dev/net/tun
+          if unshare -Urnm true; then
             python3 scripts/test_linux_egress.py target/debug/concord
           else
-            echo "::warning::TUN or unprivileged namespaces unavailable, skipping isolated egress test"
+            # Ubuntu may deny uid_map to unprivileged processes. Enter fresh
+            # user, mount and network namespaces before running any test code.
+            sudo unshare -Urnm -- env ORIG_NET="$(readlink /proc/self/ns/net)" ORIG_MNT="$(readlink /proc/self/ns/mnt)" \
+              /usr/bin/python3 scripts/test_linux_egress.py --isolated target/debug/concord
           fi
       - name: Check Keychain across processes on a disposable Mac
         if: runner.os == 'macOS' && runner.environment == 'github-hosted'

@@ -1419,8 +1419,10 @@ mod dashboard_test {
             }
             if page == "连接" {
                 app.wait_for("row-0.test").unwrap();
-                app.scroll("text:row-0.test", px(1600.)).unwrap();
-                assert!(!app.shows("row-0.test"));
+                // Scrolling and the virtual list's render batch can arrive separately.
+                app.scroll("text:row-0.test", px(3200.)).unwrap();
+                app.wait_for_gone("text:row-0.test", std::time::Duration::from_secs(5))
+                    .unwrap();
                 app.press("下载量").unwrap();
                 app.wait_for("row-4999.test").unwrap();
                 app.press("暂停刷新").unwrap();

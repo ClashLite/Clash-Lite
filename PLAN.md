@@ -84,5 +84,5 @@
 ### 加密解析与登录权限回归
 - Windows 常规测试 94 项通过，23 项默认跳过。无窗口界面测试曾超时，本次全量和单独重跑均通过。格式、Clippy 与 Git 差异检查通过。
 - WSL 中使用两套网络命名空间和真实 Concord。GNOME GIO 在私有 keyfile 中解析代理地址，测试客户端按返回地址发送 HTTP 请求。TUN 单开时检查 DNS 劫持，双开时另查内网分域解析。TLS 使用临时证书，仅测试内核信任。没有访问公网 DNS 或修改宿主机设置。
-- Linux 在支持非特权用户命名空间、TUN、GIO GNOME 代理插件和 Python GI 的环境中，运行 `python3 scripts/package.py --prepare target/debug` 后执行 `python3 scripts/test_linux_egress.py target/debug/concord`。Ubuntu 22.04 本次仍使用上述独立加载器。CI 缺少 TUN 或命名空间时会明确警告并跳过。
+- Linux 在支持非特权用户命名空间、TUN、GIO GNOME 代理插件和 Python GI 的环境中，运行 `python3 scripts/package.py --prepare target/debug` 后执行 `python3 scripts/test_linux_egress.py target/debug/concord`。Ubuntu 22.04 本次仍使用上述独立加载器。CI 要求实际运行，普通用户命名空间受限时由托管运行器创建隔离环境。
 - macOS 钥匙串跨进程用例仅供临时 GitHub 托管环境执行，使用随机密钥和合成链接。工作流尚未远程运行，不能替代实际授权、拒绝及重新登录验证。
