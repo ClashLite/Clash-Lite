@@ -6,6 +6,7 @@ use crate::session;
 use crate::subscriptions::{Operation, Source};
 mod apps;
 mod components;
+mod dashboard;
 #[cfg(windows)]
 mod exe_icon;
 mod icons;
@@ -42,6 +43,7 @@ struct Inputs {
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
     layout: Signal<usize>,
+    dashboard: Signal<Option<crate::preferences::Dashboard>>,
     settings_query: Signal<String>,
     speed_group: Signal<String>,
     sort: Signal<(usize, bool)>,
@@ -314,6 +316,7 @@ impl Inputs {
             more: signal(Default::default()),
             columns: signal(4),
             layout: signal(830),
+            dashboard: signal(None),
             settings_query: signal(String::new()),
             speed_group: signal(String::new()),
             sort: signal((0, true)),
@@ -383,7 +386,7 @@ fn shell(
     let running = status.phase == "running";
     let title = PAGES.iter().find(|p| p.0 == current).unwrap().1;
     let content = if current == Page::Home {
-        home(page, inputs.layout.get()).into_element()
+        home(page, inputs).into_element()
     } else {
         page_body(page, inputs)
     };
@@ -413,7 +416,18 @@ fn shell(
         .when(current != Page::Settings, |v| {
             let label = commands::phase_label(&status);
             let badge_text = label.strip_prefix("运行中 · ").unwrap_or(&label);
-            v.child(status_badge(badge_text.to_owned(), status_color, true))
+            v.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(status_badge(badge_text.to_owned(), status_color, true))
+                    .when(current == Page::Home, |v| {
+                        v.child(compact("编辑卡片", true, move || {
+                            inputs.dashboard.set(Some(status.prefs.dashboard))
+                        }))
+                    }),
+            )
         });
     let body_frame = view()
         .flex_1()
@@ -488,6 +502,14 @@ fn shell(
         .text_size(px(14.))
         .child(sidebar(page, collapsed))
         .child(pane)
+        .when(
+            current == Page::Home && !status.update_prompt && !status.update_confirm,
+            |v| {
+                v.when_some(inputs.dashboard.get(), |v, draft| {
+                    v.child(dashboard::editor(inputs.dashboard, draft))
+                })
+            },
+        )
         .when(status.update_prompt || status.update_confirm, |v| {
             v.child(pages::update_dialog())
         })
@@ -638,12 +660,13 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
     }
 }
 
-fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
+fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
+    let width = inputs.layout.get();
     let s = session::status();
     let running = s.phase == "running";
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
-    let columns = width >= 964;
+    let columns = width >= 900 && s.prefs.dashboard.traffic;
     let phase = match s.phase.as_str() {
         "running" => "运行中",
         "starting" => "正在校验配置",
@@ -677,24 +700,6 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             |p| format!("混合 127.0.0.1:{p}"),
         )
     };
-    let files = card(
-        view()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
-            .child(
-                view().flex_1().gap(px(2.)).child(title("当前订阅")).child(
-                    text(s.yaml.clone())
-                        .number_of_lines(1)
-                        .text_size(px(13.))
-                        .text_color(rgb(muted())),
-                ),
-            )
-            .child(action("管理订阅", true, move || {
-                navigate(page, Page::Files)
-            })),
-    );
     let hero_color = if s.error.is_some() || s.network_error.is_some() {
         danger_color()
     } else if running {
@@ -716,12 +721,21 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
                         .gap_2()
                         .items_center()
                         .child(status_dot(hero_color, 8.))
-                        .child(subtle("代理服务")),
+                        .child(subtle("代理服务"))
+                        .when(running && s.started_at != 0, |v| {
+                            let t = crate::subscriptions::now().saturating_sub(s.started_at);
+                            v.child(subtle(format!(
+                                "·  {:02}:{:02}:{:02}",
+                                t / 3600,
+                                t / 60 % 60,
+                                t % 60
+                            )))
+                        }),
                 )
                 .child(text(phase).text_size(px(26.)).font_weight(FontWeight::BOLD))
                 .child(subtle(hint)),
         )
-        .when(!columns && width >= 690, |v| {
+        .when((!columns && width >= 690) || width >= 1260, |v| {
             v.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
                     .w(px(156.))
@@ -774,69 +788,32 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             },
         ));
     }
-    let rates = s.rate.as_ref();
-    let format_rate = |value: Option<u64>| match value {
-        None => "—".into(),
-        Some(n) if n < 1024 => format!("{n} B/s"),
-        Some(n) => crate::bandwidth::speed(n),
-    };
-    let metrics = view()
-        .flex_row()
-        .gap_3()
-        .child(metric_tile(
-            "↓  下载",
-            format_rate(rates.map(|r| r.down)),
-            accent(),
-        ))
-        .child(metric_tile(
-            "↑  上传",
-            format_rate(rates.map(|r| r.up)),
-            upload_tint(),
-        ));
-    let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
-    let traffic = card(
-        view()
-            .gap_4()
-            .child(section_header(
-                "实时流量",
-                Some(
-                    if rates.is_some() {
-                        "最近 61 次采样"
-                    } else {
-                        "等待连接"
-                    }
-                    .into(),
-                ),
-                None,
-            ))
-            .child(metrics)
-            .child(
-                view()
-                    .p_3()
-                    .rounded(px(14.))
-                    .bg(rgb(control()))
-                    .border_1()
-                    .border_color(rgb(edge()))
-                    .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(&plot))
-                            .w_full()
-                            .h(px(108.)),
-                    ),
-            ),
-    );
     let status = view()
         .gap_4()
         .child(hero)
-        .when_some(s.error.or(s.network_error), |v, e| {
-            v.child(
-                view()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(10.))
-                    .bg(rgba((danger_color() << 8) | 22))
-                    .child(text(e).text_size(px(13.)).text_color(rgb(danger_color()))),
-            )
-        })
+        .when_some(
+            s.error.clone().or_else(|| s.network_error.clone()),
+            |v, e| {
+                v.child(
+                    view()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(10.))
+                        .bg(rgba((danger_color() << 8) | 22))
+                        .child(text(e).text_size(px(13.)).text_color(rgb(danger_color()))),
+                )
+            },
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .justify_between()
+                .child(subtle("出站模式"))
+                .child(mode_bar(&s.mode, running)),
+        )
         .child(switches)
         .when_some(s.system_proxy.clone(), |v, proxy| {
             v.child(system_proxy_status(&proxy))
@@ -870,20 +847,7 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
             .text_color(rgb(muted()))
             .text_size(px(12.)),
         );
-    let left = view()
-        .gap_4()
-        .child(card(status))
-        .when(!empty, |v| v.child(files));
-    if columns {
-        view()
-            .flex_row()
-            .items_start()
-            .gap_4()
-            .child(left.flex_1())
-            .child(view().flex_1().child(traffic))
-    } else {
-        left.child(traffic)
-    }
+    dashboard::layout(page, inputs, &s, columns, status.into_element())
 }
 fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
     let mut parts = Vec::new();
@@ -1416,6 +1380,13 @@ mod dashboard_test {
             }
             if page == "首页" {
                 assert!(!app.shows("重启"));
+                app.press("编辑卡片").unwrap();
+                app.wait_for("自定义首页").unwrap();
+                app.wait_for("保存布局").unwrap();
+                app.press("取消").unwrap();
+                app.wait_for_gone("自定义首页", std::time::Duration::from_secs(2))
+                    .unwrap();
+                app.wait_for("出站模式").unwrap();
             }
             if page == "连接" {
                 app.wait_for("row-0.test").unwrap();

@@ -442,6 +442,19 @@ pub(crate) fn status() -> Status {
     state().lock().expect("session").status.clone()
 }
 
+// The dashboard repaints on every traffic sample. Only copy the visible labels.
+pub(crate) fn group_preview() -> Vec<(String, String)> {
+    let state = state().lock().expect("session");
+    state
+        .groups
+        .iter()
+        .flat_map(|snapshot| snapshot.groups.iter())
+        .filter(|g| g.name != "GLOBAL" || state.status.mode == "global")
+        .take(3)
+        .map(|g| (g.name.clone(), g.now.clone()))
+        .collect()
+}
+
 pub(crate) fn groups() -> Option<Snapshot> {
     state().lock().expect("session").groups.clone()
 }

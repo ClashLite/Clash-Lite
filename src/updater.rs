@@ -126,11 +126,28 @@ fn changelog(body: &str) -> String {
         if line.is_empty() || line.starts_with('|') || line.starts_with("<!--") {
             continue;
         }
-        let text = line
-            .trim_start_matches('#')
-            .trim()
-            .replace("**", "")
-            .replace('`', "");
+        let line = line.trim_start_matches('#').trim();
+        // Older release notes separated a bold heading and its description with spaces.
+        let formatted;
+        let line = if let Some((prefix, rest)) = line.split_once("**")
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_digit() || ".、-• ".contains(c))
+            && let Some((title, detail)) = rest.split_once("**")
+            && !detail.trim().is_empty()
+            && (detail.starts_with(char::is_whitespace) || detail.starts_with([':', '：']))
+        {
+            let title = title.trim_end_matches([':', '：']);
+            let detail = detail
+                .trim_start()
+                .trim_start_matches([':', '：'])
+                .trim_start();
+            formatted = format!("{prefix}{title}：{detail}");
+            &formatted
+        } else {
+            line
+        };
+        let text = line.replace("**", "").replace('`', "");
         if !notes.is_empty() {
             notes.push('\n');
         }

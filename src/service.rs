@@ -23,6 +23,8 @@ pub struct Library {
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Status {
     #[serde(default)]
+    pub started_at: u64,
+    #[serde(default)]
     pub bandwidth: Box<crate::bandwidth::Report>,
     #[serde(skip)]
     pub bandwidth_auto: bool,
@@ -67,6 +69,7 @@ impl Status {
     }
     fn running(files: &Files, c: &Core) -> Self {
         Self {
+            started_at: crate::subscriptions::now(),
             phase: "running".into(),
             version: c.version.clone(),
             mode: c.mode.clone(),
@@ -203,6 +206,8 @@ pub(crate) fn serve(
         view.network_error = recovery_error;
         view.recovery = session.pending();
         view.system_proxy = session.system_proxy(None);
+        #[cfg(windows)]
+        let mut proxy_watch = crate::network::ProxyWatch::default();
         let mut proxy_checked = std::time::Instant::now();
         let mut pending: Option<mpsc::Receiver<Result<Catalog, &'static str>>> = None;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
@@ -221,6 +226,17 @@ pub(crate) fn serve(
         let mut check_at = std::time::Instant::now();
         let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
         loop {
+            #[cfg(windows)]
+            if proxy_watch.due(session.mode.system() && core.is_some())
+                && let Some(port) = core.as_ref().and_then(|c| c.http_port)
+                && session.check_windows_proxy(port) == Ok(true)
+            {
+                view.network = session.mode;
+                view.recovery = session.pending();
+                view.network_error =
+                    Some("Windows 系统代理已被关闭或更改，Clash Lite 已停止接管。".into());
+                publish(&view, pending.is_some(), &updater);
+            }
             let refresh = SYSTEM_PROXY_REFRESH.filter(|_| {
                 session.mode.system()
                     || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)

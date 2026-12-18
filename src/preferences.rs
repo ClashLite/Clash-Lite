@@ -17,6 +17,7 @@ pub enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub dashboard: Dashboard,
     pub dark: Option<bool>,
     pub page: Page,
     pub mixed_port: Option<NonZeroU16>,
@@ -37,6 +38,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            dashboard: Dashboard::default(),
             dark: None,
             page: Page::Home,
             mixed_port: None,
@@ -56,6 +58,7 @@ impl Default for Preferences {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Change {
+    Dashboard(Dashboard),
     Theme(Option<bool>),
     Open(Page),
     MixedPort(Option<NonZeroU16>),
@@ -70,6 +73,7 @@ pub enum Change {
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
         match change {
+            Change::Dashboard(v) => self.dashboard = v,
             Change::Theme(v) => self.dark = v,
             Change::Open(v) => self.page = v,
             Change::MixedPort(v) => self.mixed_port = v,
@@ -85,4 +89,40 @@ impl Preferences {
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dashboard {
+    pub traffic: bool,
+    pub subscription: bool,
+    pub groups: bool,
+    pub sites: bool,
+    pub protection: bool,
+}
+impl Default for Dashboard {
+    fn default() -> Self {
+        Self {
+            traffic: true,
+            subscription: true,
+            groups: true,
+            sites: true,
+            protection: true,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_defaults_and_roundtrip() {
+    let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(prefs.dashboard, Dashboard::default());
+    let layout = Dashboard {
+        sites: false,
+        traffic: false,
+        ..Default::default()
+    };
+    prefs.apply(Change::Dashboard(layout));
+    let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(loaded.dashboard, layout);
 }

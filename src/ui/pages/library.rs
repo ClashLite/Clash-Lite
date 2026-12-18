@@ -187,7 +187,7 @@ fn pick(owner: Owner, replace: Option<(u64, String)>) {
         }
     });
 }
-fn age(time: u64) -> String {
+pub(in crate::ui) fn age(time: u64) -> String {
     if time == 0 {
         return "尚未更新".into();
     }

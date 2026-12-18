@@ -146,7 +146,18 @@ impl Checks {
             }
         });
     }
-    fn run(self, index: usize) {
+    pub(in crate::ui) fn summary(self, index: usize) -> (String, u32) {
+        if self.busy.get()[index] {
+            return ("测试中…".into(), accent());
+        }
+        self.result.with(|items| match &items[index] {
+            None => ("未测试".into(), muted()),
+            Some(Err(_)) => ("失败".into(), danger_color()),
+            Some(Ok(m)) if m.code >= 400 => (format!("HTTP {}", m.code), danger_color()),
+            Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
+        })
+    }
+    pub(in crate::ui) fn run(self, index: usize) {
         let Some(port) = session::status().http_port else {
             return;
         };

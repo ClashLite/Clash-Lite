@@ -20,12 +20,8 @@ fn toggle(set: Signal<std::collections::HashSet<String>>, key: &str) {
     }
     set.set(values);
 }
-pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
-    let s = session::status();
-    let running = s.phase == "running";
-    let mut data = session::groups().unwrap_or_default();
-    let mode = if running { &s.mode } else { &data.mode };
-    let modes = segmented_bar(
+pub(in crate::ui) fn mode_bar(mode: &str, running: bool) -> impl IntoElement + use<> {
+    segmented_bar(
         [("规则", "rule"), ("全局", "global"), ("直连", "direct")]
             .into_iter()
             .map(|(label, m)| {
@@ -35,7 +31,14 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 .into_element()
             })
             .collect(),
-    );
+    )
+}
+pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
+    let s = session::status();
+    let running = s.phase == "running";
+    let mut data = session::groups().unwrap_or_default();
+    let mode = if running { &s.mode } else { &data.mode };
+    let modes = mode_bar(mode, running);
     let f = i.proxy;
 
     let tools = view()

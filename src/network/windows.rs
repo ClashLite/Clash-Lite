@@ -1,7 +1,20 @@
 use super::{Result, Settings};
-use std::ptr::{null, null_mut};
+use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::{
-    Foundation::GlobalFree, Networking::WinInet::*, UI::Shell::IsUserAnAdmin,
+    Foundation::{GlobalFree, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Networking::WinInet::*,
+    System::{
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
+            REG_NOTIFY_CHANGE_NAME, RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW,
+        },
+        Threading::{CreateEventW, WaitForSingleObject},
+    },
+    UI::Shell::IsUserAnAdmin,
 };
 
 pub fn elevated() -> bool {
@@ -96,4 +109,201 @@ pub fn write(s: &Settings) -> Result<()> {
 #[test]
 fn can_query_lan_options_without_mutation() {
     read().expect("read current LAN options");
+}
+
+struct RegistryKey(HKEY);
+impl Drop for RegistryKey {
+    fn drop(&mut self) {
+        // SAFETY: the key is owned by this wrapper and closed exactly once.
+        unsafe {
+            RegCloseKey(self.0);
+        }
+    }
+}
+
+// The long-lived service thread owns the subscription. Close the key before the event.
+struct Listener {
+    key: RegistryKey,
+    event: OwnedHandle,
+}
+
+impl Listener {
+    fn open(path: &str) -> Option<Self> {
+        let name: Vec<_> = path.encode_utf16().chain(Some(0)).collect();
+        let mut key = null_mut();
+        // SAFETY: name is NUL-terminated and the output pointer is valid.
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_NOTIFY, &mut key) } != 0
+        {
+            return None;
+        }
+        let key = RegistryKey(key);
+        // SAFETY: anonymous, initially unsignalled auto-reset event with default security.
+        let event = unsafe { CreateEventW(null(), 0, 0, null()) };
+        if event.is_null() {
+            return None;
+        }
+        // SAFETY: CreateEventW returned a fresh non-null handle.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let listener = Self { key, event };
+        listener.arm().then_some(listener)
+    }
+
+    fn arm(&self) -> bool {
+        // SAFETY: both handles remain live until the key is closed. Watch Connections too.
+        unsafe {
+            RegNotifyChangeKeyValue(
+                self.key.0,
+                1,
+                REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME,
+                self.event.as_raw_handle(),
+                1,
+            ) == 0
+        }
+    }
+
+    fn changed(&self) -> Option<bool> {
+        // SAFETY: zero timeout only observes the event; it never stalls the service.
+        match unsafe { WaitForSingleObject(self.event.as_raw_handle(), 0) } {
+            WAIT_TIMEOUT => Some(false),
+            // Notifications are one-shot. Rearm before reading the current proxy.
+            WAIT_OBJECT_0 if self.arm() => Some(true),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ProxyWatch {
+    listener: Option<Listener>,
+    last: Option<Instant>,
+}
+
+impl ProxyWatch {
+    pub(crate) fn due(&mut self, active: bool) -> bool {
+        self.poll(
+            active,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        )
+    }
+
+    fn poll(&mut self, active: bool, path: &str) -> bool {
+        if !active {
+            *self = Self::default();
+            return false;
+        }
+        if let Some(listener) = &self.listener {
+            match listener.changed() {
+                Some(false)
+                    if self
+                        .last
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(60)) =>
+                {
+                    return false;
+                }
+                Some(_) => {}
+                None => self.listener = None,
+            }
+        } else {
+            if self
+                .last
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+            {
+                return false;
+            }
+            self.listener = Listener::open(path);
+        }
+        self.last = Some(Instant::now());
+        true
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use windows_sys::Win32::System::Registry::{
+        KEY_SET_VALUE, REG_CREATED_NEW_KEY, REG_DWORD, REG_OPTION_VOLATILE, RegCreateKeyExW,
+        RegDeleteKeyW, RegSetValueExW,
+    };
+
+    struct TemporaryKey(Vec<u16>);
+    impl Drop for TemporaryKey {
+        fn drop(&mut self) {
+            // SAFETY: this test created the unique volatile key with this terminated name.
+            unsafe {
+                RegDeleteKeyW(HKEY_CURRENT_USER, self.0.as_ptr());
+            }
+        }
+    }
+
+    fn create(path: &str) -> (TemporaryKey, RegistryKey) {
+        let name: Vec<_> = path.encode_utf16().chain(Some(0)).collect();
+        let mut key = null_mut();
+        let mut disposition = 0;
+        // SAFETY: both out pointers are valid and the name is UTF-16 with trailing NUL.
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                name.as_ptr(),
+                0,
+                null(),
+                REG_OPTION_VOLATILE,
+                KEY_SET_VALUE,
+                null(),
+                &mut key,
+                &mut disposition,
+            )
+        };
+        assert_eq!(status, 0);
+        let key = RegistryKey(key);
+        assert_eq!(disposition, REG_CREATED_NEW_KEY);
+        (TemporaryKey(name), key)
+    }
+
+    #[test]
+    fn rearm_after_each_notification_and_release_on_stop() {
+        let id = tempfile::tempdir().unwrap();
+        let path = format!(
+            r"Software\ClashLiteTest-{}",
+            id.path().file_name().unwrap().to_string_lossy()
+        );
+        let mut watch = ProxyWatch::default();
+        assert!(!watch.poll(false, &path));
+        assert!(watch.poll(true, &path));
+        assert!(watch.listener.is_none());
+        assert!(!watch.poll(true, &path));
+        let (_parent, _key) = create(&path);
+        let (_child, connection) = create(&format!(r"{path}\Connections"));
+        watch.last = Some(Instant::now() - Duration::from_secs(6));
+        assert!(watch.poll(true, &path));
+        assert!(watch.listener.is_some());
+        for n in 1u32..=3 {
+            assert!(!watch.poll(true, &path));
+            // SAFETY: only the disposable Connections subkey receives this synthetic DWORD.
+            let result = unsafe {
+                RegSetValueExW(
+                    connection.0,
+                    null(),
+                    0,
+                    REG_DWORD,
+                    n.to_le_bytes().as_ptr(),
+                    4,
+                )
+            };
+            assert_eq!(result, 0);
+            let start = Instant::now();
+            while !watch.poll(true, &path) {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(watch.listener.is_some());
+        }
+        watch.last = Some(Instant::now() - Duration::from_secs(61));
+        assert!(watch.poll(true, &path));
+        assert!(!watch.poll(true, &path));
+        assert!(!watch.poll(false, &path));
+        assert!(watch.listener.is_none());
+        assert!(watch.poll(true, &path));
+        assert!(watch.listener.is_some());
+        drop(watch);
+    }
 }

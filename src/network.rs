@@ -11,6 +11,8 @@ mod macos;
 pub(crate) use macos::listens;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::ProxyWatch;
 type Result<T> = std::result::Result<T, &'static str>;
 
 /// Effective system proxy status, kept separate from Clash Lite's takeover mode.
@@ -205,6 +207,38 @@ impl<'a> Session<'a> {
     pub fn pending(&self) -> bool {
         !self.mode.system() && self.path().try_exists().unwrap_or(true)
     }
+    // WinINet can change independently while the host is in the tray. Relinquish
+    // stale ownership without ever writing the old settings over the new ones.
+    #[cfg(windows)]
+    fn reconcile_windows(&mut self, b: &impl Backend, port: u16) -> Result<bool> {
+        if !self.mode.system() {
+            return Ok(false);
+        }
+        let current = b.read()?;
+        if current.flags & 2 != 0 && current.server == Settings::local(port).server {
+            return Ok(false);
+        }
+        let backup: Backup =
+            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        if backup.port != port {
+            return Err(IO);
+        }
+        if b.read()? != current {
+            return Ok(false);
+        }
+        std::fs::remove_file(self.path()).map_err(|_| IO)?;
+        self.mode = self.mode.with_system(false);
+        self.released = None;
+        #[cfg(not(test))]
+        drop(self.guard.take());
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    pub fn check_windows_proxy(&mut self, port: u16) -> Result<bool> {
+        self.reconcile_windows(&None, port)
+    }
+
     /// Read the proxy currently in effect without changing our takeover mode.
     /// The port is only treated as ours when it belongs to the running core.
     pub fn system_proxy(&self, core: Option<&Core>) -> Option<SystemProxy> {
@@ -1075,6 +1109,40 @@ mod tests {
             s.switch(&b, Mode::Local, None).unwrap();
             assert_eq!(b.read().unwrap(), old);
             assert!(!s.path().exists());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn external_proxy_changes_release_only_our_session() {
+        for external in [
+            Settings {
+                flags: 1,
+                ..Settings::local(7890)
+            },
+            Settings::local(9000),
+            Settings {
+                flags: 5,
+                ..Settings::local(7890)
+            },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Session::new(dir.path());
+            let before = Settings {
+                flags: 1,
+                server: vec![],
+                bypass: vec![],
+            };
+            let b = Fake(RefCell::new(before), Default::default(), false);
+            s.switch(&b, Mode::Both, Some(7890)).unwrap();
+            assert_eq!(s.reconcile_windows(&b, 7890), Ok(false));
+            assert!(s.path().exists());
+            b.0.replace(external.clone());
+            assert_eq!(s.reconcile_windows(&b, 7890), Ok(true));
+            assert_eq!(s.mode, Mode::Tun);
+            assert!(!s.path().exists());
+            assert_eq!(b.read().unwrap(), external);
+            s.switch(&b, Mode::Local, None).unwrap();
+            assert_eq!(b.read().unwrap(), external);
         }
     }
     #[cfg(windows)]

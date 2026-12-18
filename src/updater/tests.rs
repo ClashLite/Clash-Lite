@@ -179,7 +179,16 @@ fn release_notes_skip_download_and_install_sections() {
     let State::Available(pkg) = select(info.to_string().as_bytes(), "1.0.0").unwrap() else {
         panic!()
     };
-    assert_eq!(pkg.notes, "- 测速 提速\n- 新图标");
+    assert_eq!(pkg.notes, "- 测速：提速\n- 新图标");
+    assert_eq!(
+        changelog("1. **升级提升**：优化首页"),
+        "1. 升级提升：优化首页"
+    );
+    assert_eq!(changelog("2. **网络**　修复连接"), "2. 网络：修复连接");
+    assert_eq!(
+        changelog("支持 **Windows** 和 macOS"),
+        "支持 Windows 和 macOS"
+    );
     assert_eq!(changelog("Fixes"), "Fixes");
     assert!(!changelog("").is_empty());
 }
