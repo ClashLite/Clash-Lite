@@ -287,20 +287,18 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
                 } else {
                     u.open_confirm
                 }))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(action(t().common.cancel, true, close))
-                        .child(primary_action(t().common.confirm, true, move || {
-                            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-                            if install {
-                                session::send(Message::Update(Action::Install));
-                                return;
-                            }
-                            session::send(Message::Update(Action::Open))
-                        })),
-                ),
+                .child(dialog_footer(vec![
+                    action(t().common.cancel, true, close).into_element(),
+                    primary_action(t().common.confirm, true, move || {
+                        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                        if install {
+                            session::send(Message::Update(Action::Install));
+                            return;
+                        }
+                        session::send(Message::Update(Action::Open))
+                    })
+                    .into_element(),
+                ])),
         )
         .into_element();
     }
@@ -316,11 +314,14 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
         view()
             .gap_3()
             .child(scroll().child(update_controls(true)))
-            .child(action(
-                if busy { u.background } else { t().common.close },
-                true,
-                close,
-            )),
+            .child(dialog_footer(vec![
+                action(
+                    if busy { u.background } else { t().common.close },
+                    true,
+                    close,
+                )
+                .into_element(),
+            ])),
     )
     .into_element()
 }

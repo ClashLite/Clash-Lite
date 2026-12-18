@@ -331,6 +331,21 @@ pub(super) fn button_group(children: Vec<AnyElement>) -> impl IntoElement {
     row
 }
 
+/// Dialog actions sit at the bottom right with the confirming action last.
+pub(super) fn dialog_footer(children: Vec<AnyElement>) -> impl IntoElement {
+    let mut row = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .pt_2();
+    for child in children {
+        row = row.child(child);
+    }
+    row
+}
+
 pub(super) fn metric_tile(
     label: impl Into<String>,
     value: impl Into<String>,

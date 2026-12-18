@@ -311,6 +311,17 @@ fn open_group(c: CustomForm, edit: Option<(usize, &Group)>) {
     c.group.set(Some(edit.map(|(k, _)| k)));
 }
 
+pub(in crate::ui) fn new_group(i: Inputs) {
+    open_group(i.custom, None)
+}
+
+/// Names of the groups this device adds to the active profile.
+pub(in crate::ui) fn group_names() -> std::collections::HashSet<String> {
+    Lists::active()
+        .map(|l| l.groups.into_iter().map(|g| g.name).collect())
+        .unwrap_or_default()
+}
+
 pub(in crate::ui) fn groups_card(i: Inputs) -> impl IntoElement {
     let c = i.custom;
     let ct = &t().custom;
@@ -430,42 +441,46 @@ fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
         .when(!c.error.get().is_empty(), |v| {
             v.child(warning(c.error.get()))
         })
-        .child(primary_action(t().rules.save, ready, move || {
-            let group = Group {
-                name: c.group_name.get_untracked().trim().to_owned(),
-                kind: c.group_kind.get_untracked(),
-                members: c.members.get_untracked(),
-                url: c.test_url.get_untracked().trim().to_owned(),
-                interval: c.interval.get_untracked().trim().parse().unwrap_or(300),
-            };
-            if group.name.is_empty() || group.members.is_empty() {
-                c.error.set(t().rules.missing_fields.into());
-                return;
-            }
-            let Some(mut l) = Lists::active() else {
-                return;
-            };
-            match editing.filter(|k| *k < l.groups.len()) {
-                Some(k) => {
-                    let old = std::mem::replace(&mut l.groups[k], group.clone());
-                    if old.name != group.name {
-                        for r in &mut l.rules {
-                            if r.target == old.name {
-                                r.target.clone_from(&group.name);
+        .child(dialog_footer(vec![
+            action(t().common.cancel, true, move || c.group.set(None)).into_element(),
+            primary_action(t().rules.save, ready, move || {
+                let group = Group {
+                    name: c.group_name.get_untracked().trim().to_owned(),
+                    kind: c.group_kind.get_untracked(),
+                    members: c.members.get_untracked(),
+                    url: c.test_url.get_untracked().trim().to_owned(),
+                    interval: c.interval.get_untracked().trim().parse().unwrap_or(300),
+                };
+                if group.name.is_empty() || group.members.is_empty() {
+                    c.error.set(t().rules.missing_fields.into());
+                    return;
+                }
+                let Some(mut l) = Lists::active() else {
+                    return;
+                };
+                match editing.filter(|k| *k < l.groups.len()) {
+                    Some(k) => {
+                        let old = std::mem::replace(&mut l.groups[k], group.clone());
+                        if old.name != group.name {
+                            for r in &mut l.rules {
+                                if r.target == old.name {
+                                    r.target.clone_from(&group.name);
+                                }
                             }
-                        }
-                        for g in &mut l.groups {
-                            for m in &mut g.members {
-                                if *m == old.name {
-                                    m.clone_from(&group.name);
+                            for g in &mut l.groups {
+                                for m in &mut g.members {
+                                    if *m == old.name {
+                                        m.clone_from(&group.name);
+                                    }
                                 }
                             }
                         }
                     }
+                    None => l.groups.push(group),
                 }
-                None => l.groups.push(group),
-            }
-            c.group.set(None);
-            l.save();
-        }))
+                c.group.set(None);
+                l.save();
+            })
+            .into_element(),
+        ]))
 }

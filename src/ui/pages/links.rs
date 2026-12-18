@@ -379,15 +379,13 @@ fn flow_detail<F: Fn() + 'static>(flow: &Flow, close: F) -> impl IntoElement + u
         .child(info_row(l.download, bytes(flow.down), true))
         .child(info_row(l.upload, bytes(flow.up), true))
         .child(info_row(l.started, or_dash(&flow.start), true))
-        .child(
-            view()
-                .flex_row()
-                .pt_2()
-                .child(danger_action(l.close, !id.is_empty(), move || {
-                    session::send(Message::CloseConnections(Some(id.clone())));
-                    close();
-                })),
-        )
+        .child(dialog_footer(vec![
+            danger_action(l.close, !id.is_empty(), move || {
+                session::send(Message::CloseConnections(Some(id.clone())));
+                close();
+            })
+            .into_element(),
+        ]))
 }
 /// A header cycles through descending, ascending and the core's own order.
 fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {

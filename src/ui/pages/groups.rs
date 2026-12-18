@@ -101,6 +101,12 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 refresh(Page::Proxy)
             })
             .into_element(),
+            compact(
+                t().custom.new_group,
+                !s.yaml.is_empty() && !s.library.busy,
+                move || custom::new_group(i),
+            )
+            .into_element(),
         ]));
     let order = i.node_sort.get();
     let prefs = s.prefs;
@@ -190,6 +196,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 }
             })
             .child(dynamic(move || {
+                let mine = custom::group_names();
                 let cols = i.columns.get();
                 let q = f.query.get().trim().to_lowercase();
                 let flips = i.flips.get();
@@ -246,6 +253,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                                     .text_size(px(TEXT_ITEM)),
                             )
                             .child(status_badge(members.len().to_string(), muted(), false))
+                            .when(mine.contains(&g.name), |v| {
+                                v.child(status_badge(t().rules.custom.into(), accent(), false))
+                            })
                             .child(
                                 text(desc.clone())
                                     .flex_1()
