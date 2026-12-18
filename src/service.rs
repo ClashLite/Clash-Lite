@@ -1,5 +1,7 @@
 use crate::core::{Core, Files, Rate};
 use crate::network::{Mode, Session};
+#[cfg(target_os = "macos")]
+use crate::platform::macos_tun::Grant;
 use crate::preferences::{Change, Preferences};
 use crate::subscriptions::{Card, Catalog, Operation};
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,8 @@ pub struct Status {
     pub update_confirm: bool,
     #[serde(default)]
     pub network: Mode,
+    #[serde(skip)]
+    pub tun_authorizing: bool,
     #[serde(default)]
     pub system_proxy: Option<crate::network::SystemProxy>,
     #[serde(default)]
@@ -164,6 +168,61 @@ fn persist(path: &Path, files: &Files) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn remember_macos_network(prefs: &mut Preferences, mode: Mode, tun_changed: bool) {
+    // Only called after positive readback. Turning TUN off keeps the grant.
+    if tun_changed {
+        prefs.startup_tun = mode.tun();
+        prefs.tun_authorized = true;
+    } else {
+        prefs.startup_proxy = mode.system();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn switch_macos_network(
+    session: &mut Session<'_>,
+    core: &mut Option<Core>,
+    files: &mut Files,
+    dir: &Path,
+    next: Mode,
+    approved: Option<Grant>,
+) -> Result<(), &'static str> {
+    // An already authorized session owns both sides of the hot switch.
+    if !next.tun() || core.as_ref().is_none_or(Core::privileged_session) {
+        return session.set(core.as_ref(), next);
+    }
+    if session.pending() {
+        return Err("请先完成系统代理恢复。");
+    }
+    // Cancelled authorization must leave the old service and its ports intact.
+    let grant = approved.ok_or("需要重新授权 TUN。")?;
+    let previous = session.mode.with_tun(false);
+    let mode = core.as_ref().map(|c| c.mode.clone());
+    session.release(core.as_ref())?;
+    drop(core.take());
+    files.tun_grant = Some(grant);
+    let start = |files: &Files| {
+        verify_core(&files.exe)?;
+        Core::start_with_mode(files, dir, mode.as_deref())
+    };
+    let result = start(files).and_then(|new| {
+        *core = Some(new);
+        session.resume(core.as_ref(), next)
+    });
+    if result.is_err() {
+        // Never destroy a listener that may still own the system proxy.
+        if session.mode != Mode::Local {
+            session.release(core.as_ref())?;
+        }
+        drop(core.take());
+        files.tun_grant = None;
+        *core = Some(start(files).map_err(|_| "TUN 启动失败，恢复本地服务失败，请重新启动。")?);
+        session.resume(core.as_ref(), previous)?;
+    }
+    result
+}
+
 pub fn start(
     dir: PathBuf,
     publish: impl Fn(Status) + Send + 'static,
@@ -221,6 +280,8 @@ pub(crate) fn serve(
         };
         publish(&view, pending.is_some(), &updater);
         let mut core: Option<Core> = None;
+        #[cfg(target_os = "macos")]
+        let mut authorization: Option<mpsc::Receiver<Result<Grant, &'static str>>> = None;
         let mut fetching: Option<mpsc::Receiver<crate::connections::Response>> = None;
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
@@ -236,6 +297,14 @@ pub(crate) fn serve(
                 view.network_error =
                     Some("Windows 系统代理已被关闭或更改，Clash Lite 已停止接管。".into());
                 publish(&view, pending.is_some(), &updater);
+            }
+            #[cfg(target_os = "macos")]
+            if core.is_none() {
+                files.tun_grant = None;
+            }
+            #[cfg(target_os = "macos")]
+            if !view.tun_authorizing {
+                authorization = None;
             }
             let refresh = SYSTEM_PROXY_REFRESH.filter(|_| {
                 session.mode.system()
@@ -314,12 +383,45 @@ pub(crate) fn serve(
             } else {
                 None
             };
+            #[cfg(target_os = "macos")]
+            let approved = if completed.is_none()
+                && scheduled.is_none()
+                && let Some(receiver) = &authorization
+            {
+                match receiver.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Ok(Ok(grant)) => {
+                        view.tun_authorizing = false;
+                        Some(grant)
+                    }
+                    failure => {
+                        view.tun_authorizing = false;
+                        view.network_error = Some(
+                            match failure {
+                                Ok(Err(e)) => e,
+                                _ => "TUN 授权中断。",
+                            }
+                            .into(),
+                        );
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(target_os = "macos")]
+            let granted = approved.is_some();
+            #[cfg(not(target_os = "macos"))]
+            let granted = false;
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
             } else if let Some(id) = scheduled {
                 automatic = true;
                 Message::Subscription(Operation::Update(id))
+            } else if granted {
+                Message::Network(session.mode.with_tun(true))
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
                 let busy = pending.is_some()
@@ -785,26 +887,49 @@ pub(crate) fn serve(
                     view = Status::idle(&files);
                     view.phase = "starting".into();
                     publish(&view, pending.is_some(), &updater);
-                    match verify_core(&files.exe).and_then(|_| {
+                    #[cfg(target_os = "macos")]
+                    let manual_resume = !files.prefs.startup_running
+                        && matches!(action, Action::Start)
+                        && requested_network.is_none();
+                    #[cfg(not(target_os = "macos"))]
+                    let manual_resume = false;
+                    #[cfg(target_os = "macos")]
+                    if files.prefs.tun_authorized {
+                        files.tun_grant = Grant::installed();
+                    }
+                    let started = verify_core(&files.exe).and_then(|_| {
                         if protecting {
                             session.preparing_restart();
                         }
                         Core::start(&files, &dir)
-                    }) {
+                    });
+                    // Missing privileges, a changed binary or a refused embedded
+                    // session must never prevent local service from starting.
+                    #[cfg(target_os = "macos")]
+                    let started = if started.is_err() && files.tun_grant.take().is_some() {
+                        verify_core(&files.exe).and_then(|_| Core::start(&files, &dir))
+                    } else {
+                        started
+                    };
+                    match started {
                         Ok(c) => {
                             view = Status::running(&files, &c);
                             if !files.prefs.startup_running {
                                 files.prefs.startup_running = true;
-                                // Manual start after Stop runs locally until the user enables takeover.
+                                // Manual Start after Stop leaves the system proxy off. macOS retains TUN intent.
                                 files.prefs.startup_proxy = active.system();
-                                files.prefs.startup_tun = active.tun();
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    files.prefs.startup_tun = active.tun();
+                                }
                                 save_state(&path, &files, &mut view);
                             }
-                            if matches!(action, Action::Startup) {
+                            if matches!(action, Action::Startup) || manual_resume {
                                 view.network_error = startup_error;
                                 if crate::network::supported()
                                     && (files.prefs.startup_proxy
-                                        || (cfg!(windows) && files.prefs.startup_tun))
+                                        || (cfg!(any(windows, target_os = "macos"))
+                                            && files.prefs.startup_tun))
                                     && !session.pending()
                                     && view.network_error.is_none()
                                 {
@@ -813,7 +938,7 @@ pub(crate) fn serve(
                                             &c,
                                             Mode::Local
                                                 .with_system(files.prefs.startup_proxy)
-                                                .with_tun(cfg!(windows) && files.prefs.startup_tun),
+                                                .with_tun(files.prefs.startup_tun),
                                         )
                                         .err()
                                         .map(String::from);
@@ -842,10 +967,63 @@ pub(crate) fn serve(
             if let Some(next) = requested_network
                 && (core.is_some() || next == Mode::Local)
             {
-                view.network_error = session.set(core.as_ref(), next).err().map(String::from);
+                #[cfg(target_os = "macos")]
+                let tun_changed = next.tun() != session.mode.tun();
+                #[cfg(target_os = "macos")]
+                let change = {
+                    let restart = core
+                        .as_ref()
+                        .is_some_and(|c| next.tun() && !c.privileged_session());
+                    if restart && approved.is_none() {
+                        if !view.tun_authorizing && !session.pending() {
+                            let (send, receive) = mpsc::channel();
+                            let exe = files.exe.clone();
+                            std::thread::spawn(move || {
+                                let _ = send.send(Grant::request(&exe));
+                            });
+                            authorization = Some(receive);
+                            view.tun_authorizing = true;
+                            view.network_error = None;
+                        }
+                        if session.pending() {
+                            view.network_error = Some("请先完成系统代理恢复。".into());
+                        }
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                    if restart {
+                        view.phase = "starting".into();
+                        publish(&view, pending.is_some(), &updater);
+                        job = None;
+                        delay = None;
+                        fetching = None;
+                    }
+                    let result = switch_macos_network(
+                        &mut session,
+                        &mut core,
+                        &mut files,
+                        &dir,
+                        next,
+                        approved,
+                    );
+                    if restart {
+                        view = core
+                            .as_ref()
+                            .map_or_else(|| Status::idle(&files), |c| Status::running(&files, c));
+                    }
+                    result
+                };
+                #[cfg(not(target_os = "macos"))]
+                let change = session.set(core.as_ref(), next);
+                view.network_error = change.err().map(String::from);
                 if view.network_error.is_none() {
-                    files.prefs.startup_proxy = session.mode.system();
-                    files.prefs.startup_tun = session.mode.tun();
+                    #[cfg(target_os = "macos")]
+                    remember_macos_network(&mut files.prefs, session.mode, tun_changed);
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        files.prefs.startup_proxy = session.mode.system();
+                        files.prefs.startup_tun = session.mode.tun();
+                    }
                     save_state(&path, &files, &mut view);
                 }
             } else if let Some(active) = resume
@@ -874,6 +1052,86 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires ordinary pinned Concord; simulates a refused TUN grant on loopback"]
+    fn refused_tun_restores_local_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("local.yaml"),
+            ..Default::default()
+        };
+        verify_core(&files.exe).unwrap();
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(
+            &files.yaml,
+            format!("mixed-port: {port}\nmode: direct\nrules: ['MATCH,DIRECT']\n"),
+        )
+        .unwrap();
+        let mut session = Session::new(dir.path());
+        let mut core = Some(Core::start(&files, dir.path()).unwrap());
+        let before = core.as_ref().unwrap().proxy_listener();
+        assert!(
+            switch_macos_network(
+                &mut session,
+                &mut core,
+                &mut files,
+                dir.path(),
+                Mode::Tun,
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(before, core.as_ref().unwrap().proxy_listener());
+        let grant = Grant::unprivileged(files.exe.clone());
+        assert!(
+            switch_macos_network(
+                &mut session,
+                &mut core,
+                &mut files,
+                dir.path(),
+                Mode::Tun,
+                Some(grant)
+            )
+            .is_err()
+        );
+        assert!(files.tun_grant.is_none());
+        assert_eq!(session.mode, Mode::Local);
+        let restored = core.unwrap();
+        assert!(!restored.privileged_session());
+        assert_eq!(restored.http_port, Some(port));
+        let config = restored.controller.call("GET", "/configs", None).unwrap();
+        assert_eq!(config["tun"]["enable"], false);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tun_intent_survives_quit_and_is_independent_of_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("files.json");
+        let mut files = Files::default();
+        assert!(!files.prefs.tun_authorized);
+        for (mode, tun_change) in [
+            (Mode::Tun, true),
+            (Mode::Both, false),
+            (Mode::System, true),
+            (Mode::Local, false),
+        ] {
+            remember_macos_network(&mut files.prefs, mode, tun_change);
+            persist(&path, &files).unwrap();
+            files = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(files.prefs.tun_authorized);
+            assert_eq!(files.prefs.startup_tun, mode.tun());
+            assert_eq!(files.prefs.startup_proxy, mode.system());
+            assert!(files.tun_grant.is_none());
+        }
+    }
 
     #[test]
     fn both_probe_types_share_the_same_busy_state() {

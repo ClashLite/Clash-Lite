@@ -24,6 +24,9 @@ const SHORT: Duration = Duration::from_millis(150);
 pub struct Files {
     #[serde(skip)]
     pub exe: PathBuf,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    pub(crate) tun_grant: Option<crate::platform::macos_tun::Grant>,
     pub yaml: PathBuf,
     #[serde(default)]
     pub profiles: crate::subscriptions::Catalog,
@@ -403,6 +406,16 @@ pub fn inspect(
 }
 impl Core {
     #[cfg(target_os = "macos")]
+    pub(crate) fn set_tun(&self, enable: bool) -> Result<()> {
+        self.process.set_tun(enable)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn privileged_session(&self) -> bool {
+        self.process.embedded()
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn proxy_listener(&self) -> Option<(u32, u16)> {
         Some((self.process.child.id(), self.http_port?))
     }
@@ -456,11 +469,16 @@ impl Core {
             .prefix("run-")
             .tempdir_in(dir)
             .map_err(|_| IO)?;
+        #[cfg(target_os = "macos")]
+        let embedded = files.tun_grant.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let embedded = false;
         for line in include_str!("../scripts/geodata.lock").lines() {
             let name = line.split_whitespace().next().unwrap();
             let src = dir.join(name);
             let dest = home.path().join(name);
-            if fs::hard_link(&src, &dest).is_err() {
+            // Elevated Concord rejects multiply-linked files.
+            if embedded || fs::hard_link(&src, &dest).is_err() {
                 fs::copy(src, dest).map_err(|_| IO)?;
             }
         }
@@ -474,6 +492,14 @@ impl Core {
         let ports: Vec<_> = reservations.iter().map(|r| r.number).collect();
         drop(reservations);
         drop(guard);
+        #[cfg(target_os = "macos")]
+        let mut process = if let Some(grant) = &files.tun_grant {
+            fs::copy(config.path(), home.path().join("config.yaml")).map_err(|_| IO)?;
+            crate::platform::macos_tun::launch(&grant.exe, home.path(), addr, &key)?
+        } else {
+            Process::spawn(&mut cmd)?
+        };
+        #[cfg(not(target_os = "macos"))]
         let mut process = Process::spawn(&mut cmd)?;
         #[cfg(windows)]
         process.prefer_throughput();

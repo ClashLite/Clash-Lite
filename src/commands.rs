@@ -8,7 +8,7 @@ pub(crate) fn can_start(s: &Status) -> bool {
 }
 
 pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
-    crate::network::supported()
+    !s.tun_authorizing && crate::network::supported()
         && (active || (!s.recovery && (s.phase == "running" || can_start(s))))
 }
 
@@ -20,6 +20,7 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
         "restart" => Message::Run(Action::Restart),
         "quit" => Message::Quit,
         "system" => Message::Network(s.network.with_system(!s.network.system())),
+        "tun" if s.tun_authorizing => return None,
         "tun" => Message::Network(s.network.with_tun(!s.network.tun())),
         "rule" | "global" | "direct" => Message::Proxy(Request::Mode(id.into())),
         _ if id.starts_with("sub:") => {
@@ -89,9 +90,12 @@ pub(crate) fn phase_label(s: &Status) -> String {
         "starting" => "校验中".into(),
         "idle" if s.library.busy => "正在处理订阅".into(),
         "idle" if s.yaml.is_empty() => "尚未导入订阅".into(),
+        "running" if s.tun_authorizing => "运行中 · 等待 TUN 授权".into(),
         "running" if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
         "running" if let Some(warning) = takeover_warning(s) => format!("运行中 · {warning}"),
-        "running" if cfg!(target_os = "macos") && !s.network.system() => "运行中 · 本地服务".into(),
+        "running" if cfg!(target_os = "macos") && s.network == network::Mode::Local => {
+            "运行中 · 本地服务".into()
+        }
         "running" => match s.network {
             network::Mode::System => "运行中 · 系统代理".into(),
             network::Mode::Tun => "运行中 · TUN".into(),

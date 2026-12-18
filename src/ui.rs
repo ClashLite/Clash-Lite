@@ -94,8 +94,22 @@ pub fn App() -> impl IntoElement {
     let open = signal(session::start_open());
     let panel = signal(None::<desktop::WindowRef>);
     #[cfg(target_os = "macos")]
+    let focus_requested = signal(false);
+    let show_panel = move || {
+        // Setting an already true signal won't restore a minimized or covered window.
+        if open.get_untracked() {
+            if let Some(window) = panel.get_untracked() {
+                window.focus();
+            }
+        } else {
+            open.set(true);
+        }
+        #[cfg(target_os = "macos")]
+        focus_requested.set(true);
+    };
+    #[cfg(target_os = "macos")]
     {
-        desktop::on_reopen(move || open.set(true));
+        desktop::on_reopen(show_panel);
         desktop::on_quit_request(|| session::send(Message::Quit));
     }
     let page = signal(session::status().prefs.page);
@@ -114,7 +128,7 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
-        set_tray(menu(open, page, panel));
+        set_tray(menu(open, page, show_panel));
         if visible {
             if page.get() == Page::Links {
                 inputs.link_rate.set(session::rate());
@@ -155,7 +169,7 @@ pub fn App() -> impl IntoElement {
                 break;
             }
             if session::take_show() {
-                show_panel(open_task, panel);
+                show_panel();
             }
             if session::take_flow_change() {
                 inputs
@@ -206,7 +220,7 @@ pub fn App() -> impl IntoElement {
                 last_check = key;
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            set_tray(menu(open_task, page_task, panel));
+            set_tray(menu(open_task, page_task, show_panel));
         }
     });
     let shown = open;
@@ -234,7 +248,14 @@ pub fn App() -> impl IntoElement {
             #[cfg(target_os = "macos")]
             {
                 let panel = desktop::current_window();
-                desktop::on_reopen(move || panel.focus());
+                // Only the mounted window has a usable ref. Consume the request
+                // here so a hidden window and an obscured one both get focus.
+                effect(move || {
+                    if focus_requested.get() {
+                        focus_requested.set(false);
+                        panel.focus();
+                    }
+                });
             }
             dynamic(move || shell(shown, current, rev, collapsed, inputs))
         })
@@ -761,11 +782,13 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         ("system", "系统代理", s.network.system()),
         ("tun", "TUN 模式", s.network.tun()),
     ] {
-        if !cfg!(windows) && key == "tun" {
+        if !cfg!(any(windows, target_os = "macos")) && key == "tun" {
             continue;
         }
         let enabled = commands::can_toggle(&s, active);
-        let detail = if key == "system" && cfg!(target_os = "macos") {
+        let detail = if key == "tun" && s.tun_authorizing {
+            "等待授权"
+        } else if key == "system" && cfg!(target_os = "macos") {
             if active {
                 warning.unwrap_or("接管已生效")
             } else {
@@ -824,10 +847,12 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
             } else if cfg!(target_os = "macos") {
                 if warning.is_some() {
                     "无法确认 Clash Lite 正在接管网页代理。可关闭接管开关，保留其他程序的设置。"
+                } else if s.network.tun() {
+                    "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。"
                 } else if s.network.system() {
-                    "Clash Lite 正在接管网页代理，停止或退出时尝试恢复原有设置。"
+                    "Clash Lite 正在接管网页代理。TUN 首次授权后可直接切换。"
                 } else {
-                    "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。"
+                    "首次开启 TUN 需管理员授权并重启一次内核。之后可直接切换，自动记住开关状态。"
                 }
             } else if !cfg!(windows) && crate::network::supported() {
                 "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。"
@@ -966,28 +991,17 @@ fn update_label(state: &crate::updater::State) -> String {
     }
 }
 
-fn show_panel(open: Signal<bool>, panel: Signal<Option<desktop::WindowRef>>) {
-    // Setting an already true signal won't restore a minimized or covered window.
-    if open.get_untracked() {
-        if let Some(window) = panel.get_untracked() {
-            window.focus();
-        }
-    } else {
-        open.set(true);
-    }
-}
-
 fn menu(
     open: Signal<bool>,
     page: Signal<Page>,
-    panel: Signal<Option<desktop::WindowRef>>,
+    show_panel: impl Fn() + Copy + 'static,
 ) -> nsh_core::element::desktop::Tray {
     let status = session::status();
     let label = commands::tray_label(&status);
     let running = status.phase == "running";
     let show = move |id: Page| {
         page.set(id);
-        show_panel(open, panel);
+        show_panel();
     };
     let needs_profile = status.phase == "idle" && status.yaml.is_empty();
     let toggle = move |key: &str| {
@@ -1003,18 +1017,15 @@ fn menu(
             session::send(msg);
         }
     };
-    // Let AppKit present the menu on a normal click. A primary click
-    // handler would make the menu accessible only by secondary click.
+    // NSH keeps the menu on secondary click (also Control-click on macOS).
     let item = if cfg!(target_os = "macos") {
         tray().icon(nsh_core::element::ImageSrc::svg_markup(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z"/></svg>"#
         ))
     } else {
-        tray()
-            .icon(icons::tray_image(&status))
-            .on_click(move |_| show_panel(open, panel))
+        tray().icon(icons::tray_image(&status))
     };
-    item.menu([
+    item.on_click(move |_| show_panel()).menu([
         MenuItem::new("仪表板").on_select(move || show(Page::Home)),
         MenuItem::separator(),
         MenuItem::new(label).disabled(true),
@@ -1082,12 +1093,18 @@ fn menu(
             "TUN 模式"
         })
         .checked(status.network.tun())
-        .disabled(!cfg!(windows))
+        .disabled(status.tun_authorizing || !cfg!(any(windows, target_os = "macos")))
         .on_select(move || toggle("tun")),
         MenuItem::separator(),
         MenuItem::new("轻量模式")
             .checked(!open.get_untracked())
-            .on_select(move || open.set(!open.get_untracked())),
+            .on_select(move || {
+                if open.get_untracked() {
+                    open.set(false);
+                } else {
+                    show_panel();
+                }
+            }),
         MenuItem::submenu(
             "打开目录",
             [

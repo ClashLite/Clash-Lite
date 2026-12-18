@@ -113,7 +113,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         ("tun", "虚拟网卡模式 (TUN)", s.network.tun()),
         ("system", "系统代理", s.network.system()),
     ] {
-        if !cfg!(windows) && key == "tun" {
+        if !cfg!(any(windows, target_os = "macos")) && key == "tun" {
             continue;
         }
         system = system.child(setting_switch(

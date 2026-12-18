@@ -12,7 +12,7 @@
 | 服务线程 | [service.rs](../src/service.rs) | 串行执行启停和配置变更，协调异步工作，发布状态 |
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
 | 内核管理 | [core.rs](../src/core.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程 |
-| 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复 |
+| 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复。macOS TUN 的授权和嵌入式会话见 [macos_tun.rs](../src/platform/macos_tun.rs) |
 | 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照和每个订阅的规则覆盖 |
 
 应用流量由 Concord 直接转发。Windows 通过 Job Object 约束内核生命周期。运行中的转发子进程会尝试使用 HighQoS，保留显式调度策略。申请失败仍可正常启动。校验进程、托盘和面板不申请此策略。

@@ -161,12 +161,18 @@ impl Backend for Option<&Core> {
         }
     }
     fn tun(&self, enable: bool) -> Result<()> {
-        self.ok_or("代理服务未运行。")?.controller.set_tun(enable)
+        let core = self.ok_or("代理服务未运行。")?;
+        #[cfg(target_os = "macos")]
+        return core.set_tun(enable);
+        #[cfg(not(target_os = "macos"))]
+        core.controller.set_tun(enable)
     }
     fn elevated(&self) -> bool {
         #[cfg(windows)]
         return windows::elevated();
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        return self.is_some_and(Core::privileged_session);
+        #[cfg(not(any(windows, target_os = "macos")))]
         false
     }
 }
@@ -441,7 +447,10 @@ impl<'a> Session<'a> {
         if (start_proxy || start_tun) && self.pending() {
             return Err("系统代理备份尚未处理，已暂停网络接管。");
         }
-        if start_tun && (!cfg!(windows) || !b.elevated()) {
+        if start_tun && (!cfg!(any(windows, target_os = "macos")) || !b.elevated()) {
+            if cfg!(target_os = "macos") {
+                return Err("TUN 需要授权并重新启动 Concord。");
+            }
             return Err("TUN 需要以管理员身份运行 Windows 版 Clash Lite。");
         }
         if start_proxy && port.is_none() {
@@ -798,7 +807,7 @@ mod tests {
     #[test]
     fn saved_modes_restore_then_release() {
         for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {
-            if mode.tun() && !cfg!(windows) {
+            if mode.tun() && !cfg!(any(windows, target_os = "macos")) {
                 continue;
             }
             let dir = tempfile::tempdir().unwrap();
@@ -1073,7 +1082,7 @@ mod tests {
         assert_eq!(s.switch(&b, Mode::System, Some(7892)), Err(CHANGED));
         assert_eq!(b.read().unwrap(), Settings::local(9000));
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn limited_login_keeps_system_proxy_when_tun_needs_admin() {
         struct Limited(Fake);
@@ -1182,7 +1191,7 @@ mod tests {
         assert_eq!(s.mode, Mode::System);
         s.switch(&fail, Mode::Local, None).unwrap();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn tun_failure_disables_driver() {
         let dir = tempfile::tempdir().unwrap();

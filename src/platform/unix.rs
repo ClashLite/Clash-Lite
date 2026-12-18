@@ -44,6 +44,8 @@ impl Drop for ProcessGroup {
 
 pub struct Process {
     pub child: Child,
+    #[cfg(target_os = "macos")]
+    pub(super) session: Option<std::net::TcpStream>,
     _group: ProcessGroup,
 }
 pub fn executable(path: &Path) -> Result<(), &'static str> {
@@ -59,7 +61,15 @@ pub fn executable(path: &Path) -> Result<(), &'static str> {
     }
 }
 impl Process {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn embedded(&self) -> bool {
+        self.session.is_some()
+    }
+
     pub fn spawn(cmd: &mut Command) -> Result<Self, &'static str> {
+        Self::spawn_with_input(cmd, Stdio::null())
+    }
+    pub(super) fn spawn_with_input(cmd: &mut Command, input: Stdio) -> Result<Self, &'static str> {
         const FAIL: &str = "无法启动内核，请检查文件和权限。";
         #[cfg(target_os = "linux")]
         {
@@ -80,7 +90,7 @@ impl Process {
         }
         let child = cmd
             .process_group(0)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| FAIL)?;
@@ -90,6 +100,8 @@ impl Process {
         Ok(Self {
             child,
             _group: ProcessGroup { pgid },
+            #[cfg(target_os = "macos")]
+            session: None,
         })
     }
 }

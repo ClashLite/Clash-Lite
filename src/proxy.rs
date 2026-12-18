@@ -247,6 +247,7 @@ impl Controller {
             _ => Err("操作未生效，请刷新代理组。".into()),
         }
     }
+    #[cfg(any(not(target_os = "macos"), test))]
     pub fn set_tun(&self, enable: bool) -> Result<(), &'static str> {
         let failure = if enable {
             "TUN 启动失败，请检查管理员权限或其他 VPN。"

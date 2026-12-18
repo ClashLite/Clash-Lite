@@ -32,6 +32,7 @@ nsh-platform-linux = { git = "https://github.com/longbridge/nsh.git", rev = "a44
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
+hmac = "0.13"
 nsh-platform-macos = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]

@@ -35,7 +35,7 @@ The window and tray share a process. Concord runs separately. The interface is d
 | --- | --- | --- |
 | The tray and Concord keep running, and established flows continue | Use the tray or launch the app again to show the window | Windows protects stored remote subscription URLs with DPAPI. Profile snapshots can contain plaintext credentials. Keep the data directory private |
 
-Windows, macOS and Linux (GNOME and KDE) support system proxy controls. macOS may ask for permission and restores previous settings on stop or quit. TUN is available on Windows only.
+Windows, macOS and Linux (GNOME and KDE) support system proxy controls. macOS may ask for permission and restores previous settings on stop or quit. Windows supports TUN. Experimental macOS TUN remembers its last state and switches in place after the initial administrator authorization.
 
 ## Download
 
@@ -55,7 +55,7 @@ Quit the previous build from the tray before upgrading. Closing the window hides
 
 1. Install, or extract a portable archive into a new folder and launch it.
 2. Under 订阅 (Subscriptions), import a URL or a local Clash YAML file. The file must be UTF-8 and at most 8 MiB.
-3. With a usable profile, the core starts on its own. On Windows, Clash Lite tries to enable the system proxy. Turn that off under Settings → local proxy. TUN is manual and requires an elevated process.
+3. With a usable profile, the core starts on its own. On Windows, Clash Lite tries to enable the system proxy. Turn that off under Settings → local proxy. Enable TUN manually. Run as administrator on Windows or approve the separate authorization prompt on macOS.
 
 Right-click the tray to change outbound mode, profile, or network takeover, or to quit. Settings can check for updates; a download continues after the panel closes.
 

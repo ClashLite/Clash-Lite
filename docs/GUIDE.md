@@ -84,9 +84,19 @@ cargo run --locked --release
 
 ## macOS 网络接入
 
-在首页、设置或菜单栏开启「系统代理」。首次使用可能需要 macOS 授权。Clash Lite 等本地端口可用后，才给当前网络位置中启用的 Wi-Fi 和以太网服务设置 HTTP 和 HTTPS 代理。若已有代理、PAC 或自动发现配置，会保留原设置并提示。TUN 目前仅支持 Windows。
+在首页、设置或菜单栏开启「系统代理」。首次使用可能需要 macOS 授权。Clash Lite 等本地端口可用后，才给当前网络位置中启用的 Wi-Fi 和以太网服务设置 HTTP 和 HTTPS 代理。若已有代理、PAC 或自动发现配置，会保留原设置并提示。
 
 关闭窗口会继续代理。关掉开关、停止服务或退出应用时，逐项恢复仍指向 Clash Lite 的设置。若其他软件已修改其中一项，保留该项。异常退出后，下次启动会检查备份和端口归属。若恢复需要授权，请允许后重试。
+
+### macOS TUN（实验性）
+
+首次从首页、设置或菜单栏打开 TUN 时，macOS 会请求管理员授权。授权期间原内核继续运行，取消后保留原服务。首次授权成功后需切换到有权限的内核，已有连接会短暂中断。之后开启和关闭 TUN 通过同一会话更新路由和 DNS，无需重启内核。切换路由仍可能影响正在传输的数据，使用前请检查其他 VPN 是否正在接管网络。
+
+应用只在开关操作成功后保存 TUN 状态。关闭窗口不影响转发。正常退出再启动或手动停止后重新启动服务，会恢复上次的 TUN 选择。使用 `--local-once` 时本次跳过自动接管，不改写偏好。订阅不能自行开启 TUN。授权失效时保留本地服务，请手动开启 TUN 重新授权。
+
+授权时会在 `/Library/PrivilegedHelperTools/app.clashlite.desktop.concord` 安装一份持久的 Concord 副本（root:admin，4750）。原始内核保留普通权限，用于校验配置。关闭 TUN 后，已授权的内核仍在运行，以便再次开启。重新启动时检查文件归属、权限及 SHA-256。内核版本变化或副本被移除后需要重新授权。若要撤销授权，请先从托盘退出，再由管理员移除上述副本。仅删除应用不会自动删除副本。
+
+尚需在隔离的 Mac 上实测授权、虚拟网卡创建、路由和 DNS 恢复。请勿在依赖当前代理的工作环境中首次试用。
 
 ## Windows 网络接入
 
@@ -115,7 +125,7 @@ flowchart LR
 
 ## 配置边界
 
-- 按发布标签和 SHA-256 固定 Concord，设置中只读显示版本。校验执行 concord -t -c，遇到会改变行为的 warning 时拒绝应用，保留旧配置。info 级提示允许通过。运行使用 concord run 和回环 REST API。未捆绑可选 Tailscale 动态库。
+- 按发布标签和 SHA-256 固定 Concord，设置中只读显示版本。校验执行 concord -t -c，遇到会改变行为的 warning 时拒绝应用，保留旧配置。info 级提示允许通过。普通运行使用 concord run 和回环 REST API。macOS TUN 使用嵌入式会话及回环 REST API。未捆绑可选 Tailscale 动态库。
 
 - 远程订阅在「订阅 → 管理」中可单独开启自动更新，默认关闭，开启后默认每 60 分钟更新，可填 1 至 10080 分钟。关闭面板后托盘仍会更新。到期后若应用未运行，下次启动会补查。内容相同时保留现有连接。更新失败后，本次运行内等待一个周期再试。
 - 支持内嵌节点和规则，以及 HTTP(S) 和 inline 类型的 proxy-providers、rule-providers。外部源由 Concord 按配置获取，缓存路径由应用指定，不读取订阅引用的本地 file 源。请只导入可信来源。保留 mode、port、socks-port、mixed-port、ipv6、proxies、proxy-groups、rules、sub-rules、hosts、authentication、unified-delay、tcp-concurrent、find-process-mode 和 global-client-fingerprint。当订阅启用 DNS 且包含非空的 nameserver-policy 时，内核按域名使用指定的解析服务器，其他域名使用系统 DNS。不会打开订阅中的 DNS 监听端口。其余 DNS 配置、TUN、额外监听器、原控制接口和密钥不透传。依赖这些设置的配置可能行为不同。打包时下载固定版本的 GeoSite.dat 和 Country.mmdb，启动前校验并修复工作目录内缺失或不完整的数据文件。用户配置中的节点测速仍可能触发 Concord 自身的联网行为。
