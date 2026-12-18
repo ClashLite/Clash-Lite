@@ -142,7 +142,6 @@ mod native {
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use native::init;
 pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> impl IntoElement {
-    let brand = site_icons::process_brand(name, path).and_then(site_icons::lookup);
     let site = site_icons::lookup(host);
     let name = name.to_owned();
     let path = path.to_owned();
@@ -166,7 +165,7 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
             .justify_center();
         if let Some(src) = native {
             container.child(image(src).w(px(size)).h(px(size)))
-        } else if let Some(src) = brand.clone().or_else(|| site.clone()) {
+        } else if let Some(src) = site.clone() {
             container
                 .bg(rgb(0xffffff))
                 .rounded(px(size * 0.28))

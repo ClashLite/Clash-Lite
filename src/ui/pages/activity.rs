@@ -254,29 +254,9 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .child(icons::mark(i, &proc, &flow.path, "", 19.))
                                 .child(cell(if proc.is_empty() { "—" } else { &proc }).flex_1()),
                         )
-                        .child(
-                            view()
-                                .flex_1()
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .gap_1()
-                                        .items_center()
-                                        .when_some(site_icons::lookup(&flow.host), |v, src| {
-                                            v.child(
-                                                view()
-                                                    .rounded(px(4.))
-                                                    .bg(rgb(0xffffff))
-                                                    .p(px(2.))
-                                                    .child(image(src).w(px(13.)).h(px(13.))),
-                                            )
-                                        })
-                                        .child(cell(&flow.host).flex_1()),
-                                )
-                                .when(!wide, |v| {
-                                    v.child(cell(&flow.network).text_color(rgb(muted())))
-                                }),
-                        )
+                        .child(view().flex_1().child(cell(&flow.host)).when(!wide, |v| {
+                            v.child(cell(&flow.network).text_color(rgb(muted())))
+                        }))
                         .child(
                             view()
                                 .flex_1()
@@ -744,7 +724,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     i,
                     if is_site { "" } else { exe },
                     if is_site { "" } else { path },
-                    if is_site { key } else { "" },
+                    "",
                     20.,
                 ))
                 .child(
