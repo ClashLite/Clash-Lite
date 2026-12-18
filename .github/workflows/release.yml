@@ -141,7 +141,17 @@ jobs:
             libgtk-4-dev \
             libfontconfig-dev \
             clang \
-            rpm
+            rpm \
+            curl \
+            ca-certificates
+      - name: Install AppImage tool
+        if: matrix.platform == 'linux'
+        run: |
+          arch="$(uname -m)"
+          curl -fsSL -o /tmp/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -196,7 +206,7 @@ jobs:
 
           files = sorted(
               p for p in Path("target").glob("ClashLite-*")
-              if p.is_file() and p.suffix in {".zip", ".exe", ".dmg", ".pkg", ".deb", ".rpm", ".gz"}
+              if p.is_file() and p.suffix.lower() in {".zip", ".exe", ".dmg", ".pkg", ".deb", ".rpm", ".gz", ".appimage"}
           )
           lines = [
               f"### Built Packages ({os.environ.get('MATRIX_NAME', '')})",
@@ -225,6 +235,7 @@ jobs:
             target/ClashLite-*.deb
             target/ClashLite-*.rpm
             target/ClashLite-*.tar.gz
+            target/ClashLite-*.AppImage
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
@@ -311,7 +322,7 @@ jobs:
 
           - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
           - **macOS**　打开 DMG 将 Clash Lite 拖到 Applications，或直接运行 PKG 安装到 Applications。应用为临时签名，未经 Apple 公证。
-          - **Linux**　Debian / Ubuntu 安装对应架构的 DEB，Fedora / RHEL / openSUSE 安装对应架构的 RPM。其他发行版解压 TAR.GZ 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。Ubuntu 22.04 默认环境无法启动内核，建议使用 Ubuntu 24.04。x64 与 ARM64 的文件名不同，请按本机架构选择。
+          - **Linux**　DEB 用于 Debian 系，RPM 用于 Fedora、RHEL 和 openSUSE。AppImage 与 TAR.GZ 不绑定发行版，解压 TAR.GZ 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。x64 与 ARM64 的文件名不同，请按本机架构选择。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
           [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)

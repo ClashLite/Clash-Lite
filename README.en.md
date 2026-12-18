@@ -47,8 +47,8 @@ Windows, macOS and Linux (GNOME and KDE) support system proxy controls. macOS ma
 | Windows 11 ARM64 | EXE from the next release | ZIP from the next release |
 | macOS 13+ Apple Silicon | [DMG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-macos-arm64.dmg) · [PKG](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-macos-arm64.pkg) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-macos-arm64.zip) |
 | macOS 13+ Intel | DMG and PKG from the next release | ZIP from the next release |
-| Linux x64 · GTK ≥ 4.14 · glibc ≥ 2.38 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.tar.gz) |
-| Linux ARM64 · GTK ≥ 4.14 · glibc ≥ 2.38 | DEB and RPM from the next release | ZIP and TAR.GZ from the next release |
+| Linux x64 · GTK ≥ 4.14 · glibc ≥ 2.38 | [DEB](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.deb) · [RPM](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.rpm) | [ZIP](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.zip) · [TAR.GZ](https://github.com/ClashLite/Clash-Lite/releases/download/v0.3.4/ClashLite-0.3.4-linux-x64.tar.gz) · AppImage from the next release |
+| Linux ARM64 · GTK ≥ 4.14 · glibc ≥ 2.38 | DEB and RPM from the next release | AppImage, ZIP and TAR.GZ from the next release |
 
 Packages include Concord and GeoData. Extract ZIP archives in full before running them. The Windows installer is unsigned, and the macOS app is not notarized by Apple. The Source code asset GitHub attaches automatically is a source archive.
 

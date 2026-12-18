@@ -18,6 +18,7 @@ MAGIC_BY_EXT = {
     ".deb": b"!<arch>\n",
     ".rpm": b"\xed\xab\xee\xdb",
     ".gz": b"\x1f\x8b",
+    ".appimage": b"\x7fELF",
 }
 
 

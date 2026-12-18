@@ -8,7 +8,7 @@ in another.
 FORMATS = {
     "windows": ("exe", "zip"),
     "macos": ("dmg", "pkg", "zip"),
-    "linux": ("deb", "rpm", "tar.gz", "zip"),
+    "linux": ("deb", "rpm", "AppImage", "tar.gz", "zip"),
 }
 
 # Concord publishes one binary per target. The Rust triple selects both the
@@ -72,6 +72,7 @@ INSTALLERS = {
     "rpm": "下载 RPM",
 }
 PORTABLE = {
+    "AppImage": "下载 AppImage",
     "zip": "下载 ZIP",
     "tar.gz": "下载 TAR.GZ",
 }

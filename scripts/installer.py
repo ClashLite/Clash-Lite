@@ -15,7 +15,7 @@ REPO_URL = "https://github.com/ClashLite/Clash-Lite"
 PLATFORM_FORMATS = {
     "windows": ("exe",),
     "darwin": ("dmg", "pkg"),
-    "linux": ("deb", "rpm", "tar.gz"),
+    "linux": ("deb", "rpm", "AppImage", "tar.gz"),
 }
 
 INSTALLER_MAGIC = {
@@ -23,6 +23,7 @@ INSTALLER_MAGIC = {
     ".deb": b"!<arch>\n",
     ".rpm": b"\xed\xab\xee\xdb",
     ".gz": b"\x1f\x8b",
+    ".appimage": b"\x7fELF",
     ".pkg": b"xar!",
 }
 
@@ -552,12 +553,68 @@ def verify_tarball(path, stem, *, min_size=1024 * 1024):
     return path
 
 
+APPIMAGE_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Clash Lite
+GenericName=Proxy Client
+Comment=Lightweight desktop proxy client with bundled Concord
+Exec=clashlite
+Icon=clashlite
+Categories=Network;
+Terminal=false
+"""
+
+APPIMAGE_RUN = """#!/bin/sh
+set -eu
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+exec "$HERE/usr/bin/clashlite" "$@"
+"""
+
+
+def stage_linux_appdir(stage, appdir):
+    """Lay out a distro-neutral AppDir. The core stays next to the executable."""
+    stage = Path(stage)
+    appdir = Path(appdir)
+    bindir = appdir / "usr/bin"
+    bindir.mkdir(parents=True)
+    for entry in stage.iterdir():
+        dest = bindir / entry.name
+        if entry.is_dir():
+            shutil.copytree(entry, dest)
+        else:
+            shutil.copy2(entry, dest)
+        if dest.is_file() and dest.name in ("clashlite", "concord"):
+            dest.chmod(0o755)
+    shutil.copyfile(ROOT / "icons/icon.png", appdir / "clashlite.png")
+    (appdir / "clashlite.desktop").write_text(APPIMAGE_DESKTOP, encoding="utf-8")
+    (appdir / "AppRun").write_text(APPIMAGE_RUN, encoding="utf-8")
+    (appdir / "AppRun").chmod(0o755)
+    return appdir
+
+
+def linux_appimage(stage, stem, out_dir, *, arch_name=ARCH_NAME, **_kwargs):
+    tool = shutil.which("appimagetool")
+    if tool is None:
+        raise FileNotFoundError("appimagetool is required to build the Linux AppImage")
+    output = out_dir / f"{stem}.AppImage"
+    arch = {"x64": "x86_64", "arm64": "aarch64"}[arch_name]
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        appdir = stage_linux_appdir(stage, Path(tmp) / "ClashLite.AppDir")
+        env = os.environ.copy()
+        env["ARCH"] = arch
+        env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+        subprocess.run([tool, str(appdir), str(output)], check=True, env=env)
+    output.chmod(0o755)
+    return verify_artifact(output)
+
+
 BUILDERS = {
     ("windows", "exe"): windows_exe,
     ("darwin", "dmg"): macos_dmg,
     ("darwin", "pkg"): macos_pkg,
     ("linux", "deb"): linux_deb,
     ("linux", "rpm"): linux_rpm,
+    ("linux", "AppImage"): linux_appimage,
     ("linux", "tar.gz"): linux_tarball,
 }
 
@@ -607,7 +664,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--formats",
         default="all",
-        help="Comma-separated formats to build, or 'all' (windows: exe; macos: dmg,pkg; linux: deb,rpm,tar.gz).",
+        help="Comma-separated formats to build, or 'all' (windows: exe; macos: dmg,pkg; linux: deb,rpm,AppImage,tar.gz).",
     )
     args = parser.parse_args()
     default_stem = f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}"

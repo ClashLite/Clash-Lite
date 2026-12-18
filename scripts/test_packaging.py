@@ -108,7 +108,10 @@ class PackageVerificationTests(unittest.TestCase):
 
 class InstallerBuilderTests(unittest.TestCase):
     def test_resolve_formats(self):
-        self.assertEqual(installer.resolve_formats("linux", "all"), ["deb", "rpm", "tar.gz"])
+        self.assertEqual(
+            installer.resolve_formats("linux", "all"),
+            ["deb", "rpm", "AppImage", "tar.gz"],
+        )
         self.assertEqual(installer.resolve_formats("darwin", "all"), ["dmg", "pkg"])
         self.assertEqual(installer.resolve_formats("windows", "all"), ["exe"])
         self.assertEqual(installer.resolve_formats("linux", "deb, tar.gz"), ["deb", "tar.gz"])
@@ -183,6 +186,20 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn(f"{stem}/uninstall-desktop.sh", names)
             self.assertIn(f"{stem}/icon.png", names)
 
+    def test_linux_appdir_is_not_tied_to_a_distro(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "payload"
+            stage.mkdir()
+            (stage / "clashlite").write_bytes(b"app")
+            (stage / "concord").write_bytes(b"core")
+            appdir = installer.stage_linux_appdir(stage, Path(tmp) / "ClashLite.AppDir")
+            desktop = (appdir / "clashlite.desktop").read_text(encoding="utf-8")
+            self.assertNotIn("Ubuntu", desktop)
+            self.assertIn("Exec=clashlite", desktop)
+            self.assertTrue(os.access(appdir / "AppRun", os.X_OK))
+            self.assertTrue((appdir / "usr/bin/concord").is_file())
+            self.assertTrue((appdir / "clashlite.png").is_file())
+
     def test_macos_dmg_layout_and_distribution_xml(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -230,8 +247,10 @@ class ReleaseMatrixTests(unittest.TestCase):
             version = (package.ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()[0]
             built.append(f"concord-{version.replace('+', '.')}-{target['rust']}{exe}")
         self.assertEqual(sorted(built), sorted(assets))
-        self.assertEqual(len(release_matrix.expected_suffixes()), 18)
+        self.assertEqual(len(release_matrix.expected_suffixes()), 20)
         table = release_matrix.download_table("https://example/ClashLite-1.0.0")
+        self.assertIn("linux-x64.AppImage", table)
+        self.assertIn("linux-arm64.AppImage", table)
         self.assertEqual(sum(target["title"] in table for target in release_matrix.TARGETS), 6)
         self.assertIn("windows-arm64-setup.exe", table)
         self.assertIn("macos-x64.dmg", table)
@@ -255,6 +274,8 @@ class ReleaseVerificationTests(unittest.TestCase):
                 path.write_bytes(b"\xed\xab\xee\xdb" + b"\x00" * 512)
             elif suffix.endswith(".tar.gz"):
                 path.write_bytes(b"\x1f\x8b" + b"\x00" * 512)
+            elif suffix.endswith(".AppImage"):
+                path.write_bytes(b"\x7fELF" + b"\x00" * 512)
             else:
                 path.write_bytes(b"DMG-DATA" * 64)
 
