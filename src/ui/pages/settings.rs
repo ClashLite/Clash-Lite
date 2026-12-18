@@ -446,7 +446,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         (
             t().update.title,
             updates,
-            Box::new(|| card(update_controls(false)).into_element()),
+            Box::new(|| card(update_controls()).into_element()),
         ),
         (
             st.about.title,

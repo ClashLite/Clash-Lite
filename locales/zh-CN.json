@@ -541,6 +541,8 @@
   },
   "update": {
     "title": "版本与更新",
+    "found": "发现新版本",
+    "later": "稍后",
     "keywords": "内核 concord clash lite 下载",
     "auto_check": "自动检查更新",
     "channel": "更新通道",

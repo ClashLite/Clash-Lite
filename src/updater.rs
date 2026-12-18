@@ -217,7 +217,7 @@ fn changelog(body: &str) -> String {
             notes.push('\n');
         }
         notes.extend(text.chars().filter(|c| !c.is_control()).take(512));
-        if notes.len() >= 4096 {
+        if notes.len() >= 16384 {
             notes.push('…');
             break;
         }

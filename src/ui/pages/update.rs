@@ -1,22 +1,12 @@
 use super::*;
-pub(super) fn update_controls(dialog: bool) -> impl IntoElement {
-    use crate::updater::{Action as Update, State};
+use crate::updater::{Action as Update, Package, State};
+
+pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
     let mut update = view()
         .gap_3()
-        .child(section_header(
-            u.title,
-            // Settings lists the versions under About; the standalone dialog still needs them.
-            dialog.then(|| {
-                format!(
-                    "Clash Lite {}  ·  Concord {}",
-                    env!("CARGO_PKG_VERSION"),
-                    s.version
-                )
-            }),
-            None,
-        ))
+        .child(section_header(u.title, None, None))
         .child(setting_switch(
             u.auto_check,
             s.prefs.auto_update_check,
@@ -33,18 +23,6 @@ pub(super) fn update_controls(dialog: bool) -> impl IntoElement {
             matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
             |v| v.child(subtle(update_label(&s.update))),
         );
-    let package = match s.update.as_ref() {
-        State::Available(pkg) | State::Ready(pkg) | State::Downloading { package: pkg, .. } => {
-            Some(pkg)
-        }
-        _ => None,
-    };
-    if dialog
-        && let Some(pkg) = package
-        && !pkg.notes.trim().is_empty()
-    {
-        update = update.child(text(numbered_notes(&pkg.notes)));
-    }
     update = match s.update.as_ref() {
         State::Available(pkg) => update
             .child(subtle(u.available(&pkg.version, bytes(pkg.size))))
@@ -57,70 +35,21 @@ pub(super) fn update_controls(dialog: bool) -> impl IntoElement {
             package,
             retries,
             port,
-        } => {
-            let route = port.map_or_else(
-                || u.default_route.to_owned(),
-                |p| format!("Clash Lite · 127.0.0.1:{p}"),
-            );
-            let route = if *retries > 0 {
-                u.reconnected(route, retries)
-            } else {
-                route
-            };
-            let percent = (*received as f32 / package.size.max(1) as f32).clamp(0., 1.);
-            update
-                .child(subtle(format!("v{} · {route}", package.version)))
-                .child(
-                    view().h(px(6.)).rounded(px(3.)).bg(rgb(edge())).child(
-                        view()
-                            .w(relative(percent))
-                            .h(px(6.))
-                            .rounded(px(3.))
-                            .bg(rgb(accent())),
-                    ),
-                )
-                .child(subtle(format!(
-                    "{:.1}%   {} / {}    {}/s",
-                    percent * 100.,
-                    bytes(*received),
-                    bytes(package.size),
-                    bytes(speed.unwrap_or_default())
-                )))
-                .child(danger_action(u.cancel_download, true, || {
-                    session::send(Message::Update(Update::Cancel))
-                }))
-        }
-        State::Ready(_pkg) => {
-            #[cfg(target_os = "macos")]
-            if _pkg.installer {
-                update = update.child(subtle(u.dmg_hint)).child(primary_action(
-                    u.open_dmg,
-                    true,
-                    || session::send(Message::Update(Update::Install)),
-                ));
-            }
-            #[cfg(target_os = "linux")]
-            if _pkg.installer {
-                let appimage = _pkg.appimage();
+        } => update
+            .child(subtle(format!(
+                "v{} · {}",
+                package.version,
+                route(*retries, *port)
+            )))
+            .child(progress(*received, *speed, package))
+            .child(danger_action(u.cancel_download, true, || {
+                session::send(Message::Update(Update::Cancel))
+            })),
+        State::Ready(pkg) => {
+            if let Some((hint, label)) = installer(pkg) {
                 update = update
-                    .child(subtle(if appimage {
-                        u.appimage_hint
-                    } else {
-                        u.linux_hint
-                    }))
-                    .child(primary_action(
-                        if appimage { u.launch } else { u.install },
-                        true,
-                        || session::send(Message::Update(Update::Install)),
-                    ));
-            }
-            #[cfg(windows)]
-            if _pkg.installer {
-                update = update.child(subtle(u.install_hint)).child(primary_action(
-                    u.install,
-                    true,
-                    || session::send(Message::Update(Update::Install)),
-                ));
+                    .child(subtle(hint))
+                    .child(primary_action(label, true, install));
             }
             update.child(action(u.open_folder, true, || {
                 session::send(Message::Update(Update::Open))
@@ -162,7 +91,7 @@ pub(super) fn update_controls(dialog: bool) -> impl IntoElement {
         s.update.as_ref(),
         State::Downloading { .. } | State::Verifying(_)
     );
-    if !dialog && (package.is_some() || processing) {
+    if package(&s.update).is_some() || processing {
         update = update.child(
             view()
                 .flex_row()
@@ -191,6 +120,70 @@ pub(super) fn update_controls(dialog: bool) -> impl IntoElement {
                 crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
             })),
     )
+}
+fn package(state: &State) -> Option<&Package> {
+    match state {
+        State::Available(pkg) | State::Ready(pkg) | State::Downloading { package: pkg, .. } => {
+            Some(pkg)
+        }
+        _ => None,
+    }
+}
+fn route(retries: u8, port: Option<u16>) -> String {
+    let u = &t().update;
+    let route = port.map_or_else(
+        || u.default_route.to_owned(),
+        |p| format!("Clash Lite · 127.0.0.1:{p}"),
+    );
+    if retries > 0 {
+        u.reconnected(route, retries)
+    } else {
+        route
+    }
+}
+fn progress(received: u64, speed: Option<u64>, package: &Package) -> impl IntoElement {
+    let percent = (received as f32 / package.size.max(1) as f32).clamp(0., 1.);
+    view()
+        .gap_2()
+        .child(
+            view().h(px(6.)).rounded(px(3.)).bg(rgb(edge())).child(
+                view()
+                    .w(relative(percent))
+                    .h(px(6.))
+                    .rounded(px(3.))
+                    .bg(rgb(accent())),
+            ),
+        )
+        .child(subtle(format!(
+            "{:.1}%   {} / {}    {}/s",
+            percent * 100.,
+            bytes(received),
+            bytes(package.size),
+            bytes(speed.unwrap_or_default())
+        )))
+}
+/// The hint and button label for handing a downloaded package to the system installer.
+fn installer(pkg: &Package) -> Option<(&'static str, &'static str)> {
+    let u = &t().update;
+    if !pkg.installer {
+        None
+    } else if cfg!(windows) {
+        Some((u.install_hint, u.install))
+    } else if cfg!(target_os = "macos") {
+        Some((u.dmg_hint, u.open_dmg))
+    } else if cfg!(target_os = "linux") {
+        Some(if pkg.appimage() {
+            (u.appimage_hint, u.launch)
+        } else {
+            (u.linux_hint, u.install)
+        })
+    } else {
+        None
+    }
+}
+fn install() {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    session::send(Message::Update(Update::Install));
 }
 fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElement {
     use crate::preferences::UpdateChannel;
@@ -227,39 +220,70 @@ fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElemen
                 }),
         )
 }
-fn numbered_notes(notes: &str) -> String {
+/// Our release notes end almost every item with this; only platform-specific notes keep theirs.
+const EVERY_PLATFORM: [&str; 2] = ["适用于 Windows 和 Linux。", "Applies to Windows and Linux."]; // l10n: data
+
+/// Splits release notes into (title, detail) items; the updater already turned `**title**：` into `title：`.
+fn note_items(notes: &str) -> Vec<(Option<&str>, &str)> {
     notes
         .lines()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .enumerate()
-        .map(|(n, s)| {
-            let plain = s.trim_start_matches(|c: char| c.is_ascii_digit());
-            let label = plain
+        .filter_map(|line| {
+            let plain = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            let line = plain
                 .strip_prefix(". ")
                 .or_else(|| plain.strip_prefix("、"))
-                .unwrap_or(s);
-            format!(
-                "{}. {}",
-                n + 1,
-                ["- ", "• ", "* "]
-                    .iter()
-                    .find_map(|p| label.strip_prefix(p))
-                    .unwrap_or(label)
-            )
+                .unwrap_or(line);
+            let line = ["- ", "• ", "* "]
+                .iter()
+                .find_map(|p| line.strip_prefix(p))
+                .unwrap_or(line);
+            let (title, detail) = match line.split_once('：') {
+                Some((title, detail)) if title.chars().count() <= 24 => {
+                    (Some(title.trim()), detail.trim())
+                }
+                _ => (None, line),
+            };
+            let detail = EVERY_PLATFORM
+                .iter()
+                .find_map(|s| detail.strip_suffix(s))
+                .unwrap_or(detail)
+                .trim_end();
+            (title.is_some() || !detail.is_empty()).then_some((title, detail))
         })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .collect()
+}
+fn release_notes(notes: &str) -> impl IntoElement {
+    let mut list = view();
+    for (n, (heading, detail)) in note_items(notes).into_iter().enumerate() {
+        if n > 0 {
+            list = list.child(divider());
+        }
+        list = list.child(
+            view()
+                .py(px(10.))
+                .gap_1()
+                .when_some(heading, |v, h| {
+                    v.child(
+                        text(h.to_owned())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(TEXT_BODY)),
+                    )
+                })
+                .when(!detail.is_empty(), |v| v.child(subtle(detail.to_owned()))),
+        );
+    }
+    list
 }
 pub(in crate::ui) fn update_dialog() -> impl IntoElement {
-    use crate::updater::{Action, State};
     let s = session::status();
-    let close = || session::send(Message::Update(Action::Dismiss));
+    let close = || session::send(Message::Update(Update::Dismiss));
     let u = &t().update;
     if s.update_confirm
         && let State::Ready(pkg) = s.update.as_ref()
     {
-        let install = pkg.installer && cfg!(any(windows, target_os = "macos", target_os = "linux"));
+        let installs =
+            pkg.installer && cfg!(any(windows, target_os = "macos", target_os = "linux"));
         return modal_shell(
             370.,
             None,
@@ -267,12 +291,12 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
             close,
             view()
                 .gap_3()
-                .child(title(if install {
+                .child(title(if installs {
                     u.confirm_install
                 } else {
                     u.downloaded
                 }))
-                .child(subtle(if install {
+                .child(subtle(if installs {
                     if cfg!(windows) {
                         u.windows_confirm
                     } else if cfg!(target_os = "linux") {
@@ -290,50 +314,135 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
                 .child(dialog_footer(vec![
                     action(t().common.cancel, true, close).into_element(),
                     primary_action(t().common.confirm, true, move || {
-                        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-                        if install {
-                            session::send(Message::Update(Action::Install));
+                        if installs {
+                            install();
                             return;
                         }
-                        session::send(Message::Update(Action::Open))
+                        session::send(Message::Update(Update::Open))
                     })
                     .into_element(),
                 ])),
         )
         .into_element();
     }
-    let busy = matches!(
-        s.update.as_ref(),
-        State::Downloading { .. } | State::Verifying(_)
-    );
+    let pkg = package(&s.update);
+    let failed = matches!(s.update.as_ref(), State::Missing(_) | State::Failed(_));
+    let header = view()
+        .gap_1()
+        .child(title(if pkg.is_some() { u.found } else { u.title }))
+        .child(match pkg {
+            Some(pkg) => view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(subtle(format!(
+                    "{} → {}  ·  {}",
+                    env!("CARGO_PKG_VERSION"),
+                    pkg.version,
+                    bytes(pkg.size)
+                )))
+                .when(pkg.version.contains('-'), |v| {
+                    v.child(tag(u.beta, accent()))
+                })
+                .into_element(),
+            None if failed => warning(update_label(&s.update)).into_element(),
+            None => subtle(update_label(&s.update)).into_element(),
+        });
+    let notes = pkg.map(|p| p.notes.trim()).filter(|n| !n.is_empty());
+    let status = match s.update.as_ref() {
+        State::Downloading {
+            received,
+            speed,
+            package,
+            retries,
+            port,
+        } => Some(
+            view()
+                .gap_2()
+                .child(subtle(route(*retries, *port)))
+                .child(progress(*received, *speed, package))
+                .into_element(),
+        ),
+        State::Ready(pkg) => installer(pkg).map(|(hint, _)| subtle(hint).into_element()),
+        _ => None,
+    };
+    let buttons = match s.update.as_ref() {
+        State::Available(_) => vec![
+            action(u.later, true, close).into_element(),
+            primary_action(u.download, true, || {
+                session::send(Message::Update(Update::Download))
+            })
+            .into_element(),
+        ],
+        State::Downloading { .. } => vec![
+            action(u.cancel_download, true, || {
+                session::send(Message::Update(Update::Cancel))
+            })
+            .into_element(),
+            primary_action(u.background, true, close).into_element(),
+        ],
+        State::Verifying(_) => vec![action(u.background, true, close).into_element()],
+        State::Ready(pkg) => {
+            let mut buttons = vec![
+                action(u.later, true, close).into_element(),
+                action(u.open_folder, true, || {
+                    session::send(Message::Update(Update::Open))
+                })
+                .into_element(),
+            ];
+            if let Some((_, label)) = installer(pkg) {
+                buttons.push(primary_action(label, true, install).into_element());
+            }
+            buttons
+        }
+        State::Missing(_) | State::Failed(_) => vec![
+            action(t().common.close, true, close).into_element(),
+            primary_action(u.retry, true, || {
+                session::send(Message::Update(Update::Check))
+            })
+            .into_element(),
+        ],
+        _ => vec![action(t().common.close, true, close).into_element()],
+    };
     modal_shell(
-        580.,
+        520.,
         None,
         true,
         close,
         view()
             .gap_3()
-            .child(scroll().child(update_controls(true)))
-            .child(dialog_footer(vec![
-                action(
-                    if busy { u.background } else { t().common.close },
-                    true,
-                    close,
-                )
-                .into_element(),
-            ])),
+            .flex_shrink(1.)
+            .child(header)
+            .when_some(notes, |v, notes| {
+                v.child(divider())
+                    .child(scroll().flex_shrink(1.).child(release_notes(notes)))
+                    .child(divider())
+            })
+            .when_some(status, |v, status| v.child(status))
+            .child(dialog_footer(buttons)),
     )
     .into_element()
 }
 #[test]
-fn release_notes_are_numbered_once() {
+fn release_notes_split_into_titled_items() {
     assert_eq!(
-        numbered_notes("1. 修复\n\n- 新功能"),
-        "1. 修复\n\n2. 新功能"
+        note_items(
+            "1. 重启：自动重启。适用于 Windows 和 Linux。\n\n- 新功能\n2. 托盘：仅适用于 Linux。"
+        ),
+        [
+            (Some("重启"), "自动重启。"),
+            (None, "新功能"),
+            (Some("托盘"), "仅适用于 Linux。"),
+        ]
+    );
+    assert_eq!(
+        note_items("Faster：quicker checks. Applies to Windows and Linux."),
+        [(Some("Faster"), "quicker checks.")]
     );
 }
-fn update_label(state: &crate::updater::State) -> String {
-    use crate::updater::State::*;
+fn update_label(state: &State) -> String {
+    use State::*;
     let u = &t().update_state;
     match state {
         Idle => u.idle.into(),

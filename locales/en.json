@@ -541,6 +541,8 @@
   },
   "update": {
     "title": "Version and updates",
+    "found": "New version available",
+    "later": "Later",
     "keywords": "core concord clash lite download",
     "auto_check": "Check for updates automatically",
     "channel": "Update channel",
