@@ -98,15 +98,6 @@ fn pages() -> [(Page, &'static str); 8] {
     ]
 }
 
-fn mode_name(mode: &str) -> &str {
-    match mode {
-        "rule" => t().mode.rule,
-        "direct" => t().mode.direct,
-        "global" => t().mode.global,
-        other => other,
-    }
-}
-
 #[component]
 pub fn App() -> impl IntoElement {
     set_quit_mode(QuitMode::Explicit);
@@ -754,7 +745,7 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         Phase::Connecting => t().home.connecting,
     };
     let hint = if running {
-        t().home.hint_running(mode_name(&s.mode), &s.endpoint)
+        t().home.hint_running(s.mode.label(), &s.endpoint)
     } else if s.phase == Phase::Starting {
         t().home.hint_starting.into()
     } else if s.library.busy {
@@ -892,7 +883,7 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                 .gap_2()
                 .justify_between()
                 .child(subtle(t().mode.title))
-                .child(mode_bar(&s.mode, running)),
+                .child(mode_bar(s.mode, running)),
         )
         .child(switches)
         .when(
@@ -1144,30 +1135,19 @@ fn menu(
             .on_select(|| session::send(Message::Run(Action::Stop))),
         MenuItem::separator(),
         MenuItem::submenu(
-            match status.mode.as_str() {
-                mode @ ("rule" | "global" | "direct") => t().tray.mode(mode_name(mode)),
-                _ => t().mode.title.into(),
+            if running {
+                t().tray.mode(status.mode.label())
+            } else {
+                t().mode.title.into()
             },
-            [
-                MenuItem::new(t().mode.rule)
-                    .checked(running && status.mode == "rule")
+            crate::proxy::ProxyMode::ALL.map(|mode| {
+                MenuItem::new(mode.label())
+                    .checked(running && status.mode == mode)
                     .disabled(!running)
-                    .on_select(|| {
-                        session::send(Message::Proxy(crate::proxy::Request::Mode("rule".into())))
-                    }),
-                MenuItem::new(t().mode.global)
-                    .checked(running && status.mode == "global")
-                    .disabled(!running)
-                    .on_select(|| {
-                        session::send(Message::Proxy(crate::proxy::Request::Mode("global".into())))
-                    }),
-                MenuItem::new(t().mode.direct)
-                    .checked(running && status.mode == "direct")
-                    .disabled(!running)
-                    .on_select(|| {
-                        session::send(Message::Proxy(crate::proxy::Request::Mode("direct".into())))
-                    }),
-            ],
+                    .on_select(move || {
+                        session::send(Message::Proxy(crate::proxy::Request::Mode(mode)))
+                    })
+            }),
         ),
         profile_menu(&status, move || show(Page::Files)),
         node_menu(&status, move || show(Page::Proxy)),
@@ -1249,7 +1229,7 @@ fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> Me
         for group in snapshot
             .groups
             .iter()
-            .filter(|g| g.selectable() && (g.name != "GLOBAL" || snapshot.mode == "global"))
+            .filter(|g| g.selectable() && g.shown(snapshot.mode))
             .take(12)
         {
             let mut nodes = Vec::new();
@@ -1586,7 +1566,7 @@ mod dashboard_test {
         let (tx, rx) = std::sync::mpsc::channel();
         session::bind_commands(tx);
         assert!(rx.try_iter().any(
-            |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g=="GLOBAL")
+            |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g==crate::proxy::GLOBAL)
         ));
         let ed = &tr.files.editor;
         app.press(tr.files.edit_file).unwrap();

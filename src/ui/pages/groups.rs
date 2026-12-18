@@ -1,5 +1,5 @@
 use super::*;
-use crate::proxy::{Group, Request, Snapshot};
+use crate::proxy::{GLOBAL, Group, ProxyMode, Request, Snapshot};
 
 fn columns(width: f32) -> usize {
     ((width - 26. + 8.) / 180.).floor().max(1.) as usize
@@ -52,28 +52,24 @@ fn toggle(set: Signal<std::collections::HashSet<String>>, key: &str) {
     }
     set.set(values);
 }
-pub(in crate::ui) fn mode_bar(mode: &str, running: bool) -> impl IntoElement + use<> {
+pub(in crate::ui) fn mode_bar(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
     segmented_bar(
-        [
-            (t().mode.rule, "rule"),
-            (t().mode.global, "global"),
-            (t().mode.direct, "direct"),
-        ]
-        .into_iter()
-        .map(|(label, m)| {
-            segment_button(label, mode == m, running, move || {
-                session::send(Message::Proxy(Request::Mode(m.into())))
+        ProxyMode::ALL
+            .into_iter()
+            .map(|m| {
+                segment_button(m.label(), mode == m, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m)))
+                })
+                .into_element()
             })
-            .into_element()
-        })
-        .collect(),
+            .collect(),
     )
 }
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
     let mut data = session::groups().unwrap_or_default();
-    let mode = if running { &s.mode } else { &data.mode };
+    let mode = if running { s.mode } else { data.mode };
     let modes = mode_bar(mode, running);
     let f = i.proxy;
     let gt = &t().groups;
@@ -95,9 +91,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .child(task_action(
             gt.test_delay,
             running && !s.testing(),
-            s.delay_group.as_deref() == Some("GLOBAL"),
+            s.delay_group.as_deref() == Some(GLOBAL),
             false,
-            || session::send(Message::Proxy(Request::Delay("GLOBAL".into()))),
+            || session::send(Message::Proxy(Request::Delay(GLOBAL.into()))),
         ))
         .child(compact(t().common.refresh, !s.yaml.is_empty(), || {
             refresh(Page::Proxy)
@@ -161,8 +157,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     if !running {
         out = out.child(empty(page, gt.preview));
     }
-    data.groups
-        .retain(|g| g.name != "GLOBAL" || mode == "global");
+    data.groups.retain(|g| g.shown(mode));
     if data.groups.is_empty() && !data.nodes.is_empty() {
         data.groups.push(crate::proxy::Group {
             name: gt.all_nodes.into(),
@@ -207,8 +202,8 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     }
                     sort_members(&mut members, &data.nodes, order);
                     found = true;
-                    let open = !q.is_empty()
-                        || ((idx < 2 || g.name == "GLOBAL") ^ flips.contains(&g.name));
+                    let open =
+                        !q.is_empty() || ((idx < 2 || g.name == GLOBAL) ^ flips.contains(&g.name));
                     let name = g.name.clone();
                     let desc = if g.now.is_empty() {
                         g.kind.clone()

@@ -8,10 +8,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Outbound mode understood by Concord.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    #[default]
+    Rule,
+    Global,
+    Direct,
+}
+impl ProxyMode {
+    pub const ALL: [Self; 3] = [Self::Rule, Self::Global, Self::Direct];
+    /// Profiles may spell the mode in any case.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.as_str().eq_ignore_ascii_case(text))
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::Global => "global",
+            Self::Direct => "direct",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        let m = &crate::i18n::t().mode;
+        match self {
+            Self::Rule => m.rule,
+            Self::Global => m.global,
+            Self::Direct => m.direct,
+        }
+    }
+}
+/// Concord's built-in group, meaningful only in global mode.
+pub const GLOBAL: &str = "GLOBAL";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Request {
     Refresh,
-    Mode(String),
+    Mode(ProxyMode),
     Select(String, String),
     Delay(String),
     NodeDelay(String),
@@ -60,6 +96,10 @@ impl Group {
     pub fn selectable(&self) -> bool {
         matches!(self.kind.as_str(), "Selector" | "URLTest" | "Fallback")
     }
+    /// Whether the group applies under `mode`; GLOBAL is hidden outside global mode.
+    pub fn shown(&self, mode: ProxyMode) -> bool {
+        self.name != GLOBAL || mode == ProxyMode::Global
+    }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -69,7 +109,7 @@ pub struct Snapshot {
     pub providers: Option<Vec<Provider>>,
     pub groups: Vec<Group>,
     pub nodes: BTreeMap<String, Node>,
-    pub mode: String,
+    pub mode: ProxyMode,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Choices {
@@ -80,7 +120,7 @@ impl Choices {
     pub fn record(&mut self, request: Request) -> bool {
         match request {
             Request::Mode(mode) => {
-                self.mode = Some(mode);
+                self.mode = Some(mode.as_str().into());
             }
             Request::Select(group, node) => {
                 self.pinned.insert(group, node);
@@ -92,7 +132,11 @@ impl Choices {
         }
         true
     }
-    pub fn restore(&self, controller: &Controller, mode: &str) -> Result<(), &'static str> {
+    /// The saved mode, ignoring values this version does not know.
+    pub fn saved_mode(&self) -> Option<ProxyMode> {
+        self.mode.as_deref().and_then(ProxyMode::parse)
+    }
+    pub fn restore(&self, controller: &Controller, mode: ProxyMode) -> Result<(), &'static str> {
         if self.pinned.is_empty() {
             return Ok(());
         }
@@ -222,8 +266,8 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
         rules: rules.then(|| crate::routing::imported(&value)),
         mode: value["mode"]
             .as_str()
-            .unwrap_or("rule")
-            .to_ascii_lowercase(),
+            .and_then(ProxyMode::parse)
+            .unwrap_or_default(),
         ..Default::default()
     };
     for key in ["proxies", "proxy-groups"] {
@@ -293,7 +337,7 @@ fn strings(v: &Value) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-fn snapshot(value: Value, mode: &str) -> Reply {
+fn snapshot(value: Value, mode: ProxyMode) -> Reply {
     let map = value["proxies"].as_object().ok_or_else(|| {
         format_diag(
             crate::i18n::t().proxy.diag_parse,
@@ -333,11 +377,15 @@ fn snapshot(value: Value, mode: &str) -> Reply {
             });
         }
     }
-    let order = strings(&map.get("GLOBAL").unwrap_or(&Value::Null)["all"]);
+    let order = strings(&map.get(GLOBAL).unwrap_or(&Value::Null)["all"]);
     let ranks: BTreeMap<_, _> = order.iter().enumerate().map(|(i, n)| (n, i)).collect();
     data.groups.sort_by_key(|g| {
-        if g.name == "GLOBAL" {
-            if mode == "global" { 0 } else { usize::MAX }
+        if g.name == GLOBAL {
+            if mode == ProxyMode::Global {
+                0
+            } else {
+                usize::MAX
+            }
         } else {
             ranks.get(&g.name).map_or(usize::MAX - 1, |i| i + 1)
         }
@@ -639,14 +687,11 @@ impl Controller {
         )?;
         Ok(())
     }
-    pub fn apply(&self, request: Request, mode: &mut String) -> Reply {
+    pub fn apply(&self, request: Request, mode: &mut ProxyMode) -> Reply {
         match request {
             Request::Refresh => {}
             Request::Mode(next) => {
-                if !matches!(next.as_str(), "rule" | "global" | "direct") {
-                    return Err(crate::i18n::t().proxy.invalid_mode.into());
-                }
-                self.call("PATCH", "/configs", Some(json!({"mode":next})))?;
+                self.call("PATCH", "/configs", Some(json!({"mode":next.as_str()})))?;
                 *mode = next;
             }
             Request::Select(group, node) => {
@@ -662,7 +707,7 @@ impl Controller {
                 self.test_delay(&group, Probe::default())?;
             }
         }
-        snapshot(self.call("GET", "/proxies", None)?, mode)
+        snapshot(self.call("GET", "/proxies", None)?, *mode)
     }
 }
 pub(crate) fn segment(name: &str) -> String {
@@ -672,6 +717,22 @@ pub(crate) fn segment(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proxy_mode_parses_profile_spelling_and_hides_global_group() {
+        assert_eq!(ProxyMode::parse("Global"), Some(ProxyMode::Global));
+        assert_eq!(ProxyMode::parse("script"), None);
+        let choices = Choices {
+            mode: Some("script".into()),
+            pinned: Default::default(),
+        };
+        assert_eq!(choices.saved_mode(), None);
+        let group = Group {
+            name: GLOBAL.into(),
+            ..Default::default()
+        };
+        assert!(group.shown(ProxyMode::Global));
+        assert!(!group.shown(ProxyMode::Rule));
+    }
     #[test]
     fn delay_budget_covers_every_batch() {
         for (nodes, ms) in [
@@ -768,7 +829,7 @@ mod tests {
                 address: addr,
                 secret: secret.into(),
             };
-            let mut mode = "rule".into();
+            let mut mode = ProxyMode::Rule;
             let snap = controller
                 .apply(Request::Delay(group_name.into()), &mut mode)
                 .unwrap();
@@ -971,13 +1032,13 @@ mod tests {
                 .apply(Request::Select("G".into(), "n7".into()), &mut c.mode)
                 .unwrap();
             c.controller
-                .apply(Request::Mode("global".into()), &mut c.mode)
+                .apply(Request::Mode(ProxyMode::Global), &mut c.mode)
                 .unwrap();
             let scores = worker.join().unwrap();
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(scores.unwrap().as_object().unwrap().len(), 25);
             let fresh = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
-            assert_eq!(fresh.mode, "global");
+            assert_eq!(fresh.mode, ProxyMode::Global);
             assert_eq!(
                 fresh.groups.iter().find(|g| g.name == "G").unwrap().now,
                 "n7"
@@ -1142,16 +1203,14 @@ mod tests {
         c.controller.set_tun(false).unwrap();
         let data = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
         assert!(data.nodes["DIRECT"].delay.unwrap() > 0);
-        for m in ["global", "direct", "rule"] {
-            c.controller
-                .apply(Request::Mode(m.into()), &mut c.mode)
-                .unwrap();
+        for m in [ProxyMode::Global, ProxyMode::Direct, ProxyMode::Rule] {
+            c.controller.apply(Request::Mode(m), &mut c.mode).unwrap();
             assert_eq!(
                 c.controller.call("GET", "/configs", None).unwrap()["mode"]
                     .as_str()
                     .unwrap()
                     .to_ascii_lowercase(),
-                m
+                m.as_str()
             );
         }
     }

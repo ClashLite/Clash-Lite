@@ -1370,7 +1370,7 @@ mod tests {
             fs::read_to_string(&file).unwrap(),
             yaml.replace("direct", "rule")
         );
-        assert_eq!(edited.mode, "rule");
+        assert_eq!(edited.mode.as_str(), "rule");
         assert_eq!(edited.library.cards[0].routes.apps["demo.exe"], "DIRECT");
         assert!(
             op(route(None), true).library.cards[0]
@@ -1381,10 +1381,10 @@ mod tests {
         fs::write(&file, &yaml).unwrap();
         let s = op(Operation::Select(2), true);
         assert!(s.library.cards[1].routes.apps.is_empty());
-        assert_eq!(s.mode, "rule");
+        assert_eq!(s.mode.as_str(), "rule");
         let s = op(Operation::Update(2), true);
         assert_eq!(s.phase, Phase::Running);
-        assert_eq!(s.mode, "global");
+        assert_eq!(s.mode.as_str(), "global");
         let before = fs::read(root.join("files.json")).unwrap();
         let s = op(Operation::Update(2), false);
         assert_eq!(s.phase, Phase::Running);
@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(s.yaml, "工作");
         op(Operation::Update(1), true);
         let s = op(Operation::Remove(2), true);
-        assert_eq!(s.mode, "direct");
+        assert_eq!(s.mode.as_str(), "direct");
         op(Operation::Remove(1), false);
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);

@@ -486,7 +486,7 @@ fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
         dir: PathBuf::new(),
     };
     let mut initial = Snapshot {
-        mode: "rule".into(),
+        mode: crate::proxy::ProxyMode::Rule,
         ..Default::default()
     };
     initial.nodes.insert(
@@ -598,7 +598,7 @@ pub(crate) fn group_preview() -> Vec<(String, String)> {
         .groups
         .iter()
         .flat_map(|snapshot| snapshot.groups.iter())
-        .filter(|g| g.name != "GLOBAL" || state.status.mode == "global")
+        .filter(|g| g.shown(state.status.mode))
         .take(3)
         .map(|g| (g.name.clone(), g.now.clone()))
         .collect()

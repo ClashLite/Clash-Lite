@@ -157,7 +157,6 @@
     "group_changed": "The proxy group has changed. Refresh and try again.",
     "providers_failed": "Unable to read node sources and rule sets.",
     "provider_update_failed": "Failed to update “{name}”. Check the network or link.",
-    "invalid_mode": "Invalid proxy mode.",
     "diag": "{summary} ({meta})",
     "diag_connect": "Unable to reach the local control interface. Make sure the proxy service is running.",
     "diag_write": "Failed to send the control request. Refresh and try again.",

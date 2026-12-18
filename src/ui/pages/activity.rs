@@ -627,18 +627,23 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .border_color(rgb(edge()))
         .gap_3()
         .child(header)
-        .when(s.phase == Phase::Running && s.mode != "rule", |v| {
-            v.child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .items_center()
-                    .child(warning(r.rule_mode_only))
-                    .child(action(r.switch_rule_mode, ready, || {
-                        session::send(Message::Proxy(crate::proxy::Request::Mode("rule".into())))
-                    })),
-            )
-        })
+        .when(
+            s.phase == Phase::Running && s.mode != crate::proxy::ProxyMode::Rule,
+            |v| {
+                v.child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(warning(r.rule_mode_only))
+                        .child(action(r.switch_rule_mode, ready, || {
+                            session::send(Message::Proxy(crate::proxy::Request::Mode(
+                                crate::proxy::ProxyMode::Rule,
+                            )))
+                        })),
+                )
+            },
+        )
         .child(filters)
         .child(library::feedback())
         .when_some(session::error(), |v, e| v.child(warning(e)))

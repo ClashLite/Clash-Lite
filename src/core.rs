@@ -252,12 +252,10 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         return Err(invalid());
     }
     let mode = match v.get("mode") {
-        None => "rule".to_owned(),
-        Some(m) => m.as_str().ok_or(invalid())?.to_ascii_lowercase(),
+        None => crate::proxy::ProxyMode::Rule,
+        Some(m) => crate::proxy::ProxyMode::parse(m.as_str().ok_or(invalid())?)
+            .ok_or(crate::i18n::t().core.mode)?,
     };
-    if !matches!(mode.as_str(), "direct" | "rule" | "global") {
-        return Err(crate::i18n::t().core.mode);
-    }
     if let Some(policy) = split_dns {
         let mut dns = Value::Mapping(Default::default());
         dns["enable"] = true.into();
@@ -265,7 +263,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         dns["nameserver-policy"] = policy;
         v["dns"] = dns;
     }
-    v["mode"] = mode.into();
+    v["mode"] = mode.as_str().into();
     v["allow-lan"] = false.into();
     v["bind-address"] = "127.0.0.1".into();
     v["external-controller"] = format!("127.0.0.1:{api}").into();
@@ -345,7 +343,7 @@ pub struct Core {
     stream: BufReader<TcpStream>,
     last: Instant,
     pub version: String,
-    pub mode: String,
+    pub mode: crate::proxy::ProxyMode,
     pub endpoint: String,
     pub http_port: Option<u16>,
     #[cfg(target_os = "linux")]
@@ -482,7 +480,11 @@ impl Core {
     pub fn start(files: &Files, dir: &Path) -> Result<Self> {
         Self::start_with_mode(files, dir, None)
     }
-    pub fn start_with_mode(files: &Files, dir: &Path, mode: Option<&str>) -> Result<Self> {
+    pub fn start_with_mode(
+        files: &Files,
+        dir: &Path,
+        mode: Option<crate::proxy::ProxyMode>,
+    ) -> Result<Self> {
         executable(&files.exe)?;
         check(&files.yaml, &["yaml", "yml", "json"])?;
         let mut raw = String::new();
@@ -495,19 +497,17 @@ impl Core {
             return Err(crate::i18n::t().proxy.too_large);
         }
         let choices = files.profiles.choices();
-        let saved = choices
-            .and_then(|c| c.mode.as_deref())
-            .filter(|m| matches!(*m, "global" | "direct" | "rule"));
+        let saved = choices.and_then(|c| c.saved_mode());
         let core = Self::start_raw(files, dir, mode.or(saved), &raw)?;
         if let Some(choices) = choices {
-            choices.restore(&core.controller, &core.mode)?;
+            choices.restore(&core.controller, core.mode)?;
         }
         Ok(core)
     }
     pub(crate) fn start_raw(
         files: &Files,
         dir: &Path,
-        mode: Option<&str>,
+        mode: Option<crate::proxy::ProxyMode>,
         raw: &str,
     ) -> Result<Self> {
         let guard = free()?;
@@ -517,7 +517,7 @@ impl Core {
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
         let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
         if let Some(mode) = mode {
-            v["mode"] = mode.into();
+            v["mode"] = mode.as_str().into();
         }
         if let Some(routes) = files.profiles.routes() {
             crate::routing::overlay(&mut v, routes)?;
@@ -637,7 +637,10 @@ impl Core {
                     stream,
                     last: Instant::now(),
                     version,
-                    mode: v["mode"].as_str().unwrap_or_default().into(),
+                    mode: v["mode"]
+                        .as_str()
+                        .and_then(crate::proxy::ProxyMode::parse)
+                        .unwrap_or_default(),
                     endpoint,
                     http_port: ["mixed-port", "port"]
                         .into_iter()
@@ -1276,7 +1279,7 @@ rules:
         fs::write(dir.path().join("GeoSite.dat"), b"truncated").unwrap();
         fs::write(&files.yaml,"mode: rule\nrules: ['GEOSITE,github,DIRECT','GEOSITE,CN,DIRECT','GEOIP,LAN,DIRECT','GEOIP,CN,DIRECT','MATCH,DIRECT']").unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
-        assert_eq!(core.mode, "rule");
+        assert_eq!(core.mode, crate::proxy::ProxyMode::Rule);
         assert!(dir.path().join("Country.mmdb").is_file());
     }
     #[test]
@@ -1383,7 +1386,7 @@ rules:
         let runtime = c._home.path().to_owned();
         assert!(runtime.join("config.yaml").is_file());
         assert_eq!(fs::read_to_string(&original).unwrap(), "do not overwrite");
-        assert_eq!(c.mode, "direct");
+        assert_eq!(c.mode, crate::proxy::ProxyMode::Direct);
         assert_eq!(fs::read_to_string(&files.yaml).unwrap(), raw);
         let end = Instant::now() + Duration::from_secs(6);
         loop {

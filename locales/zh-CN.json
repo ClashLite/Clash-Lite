@@ -157,7 +157,6 @@
     "group_changed": "代理组已变化，请刷新后重试。",
     "providers_failed": "无法读取节点源和规则集。",
     "provider_update_failed": "更新「{name}」失败，请检查网络或链接。",
-    "invalid_mode": "无效的代理模式。",
     "diag": "{summary}（{meta}）",
     "diag_connect": "无法连接本地控制接口，请确认代理服务正在运行。",
     "diag_write": "发送控制请求失败，请刷新重试。",

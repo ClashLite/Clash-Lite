@@ -77,7 +77,7 @@ pub struct Status {
     pub phase: Phase,
     pub error: Option<String>,
     pub version: String,
-    pub mode: String,
+    pub mode: crate::proxy::ProxyMode,
     pub endpoint: String,
     #[serde(default)]
     pub http_port: Option<u16>,
@@ -94,7 +94,7 @@ impl Status {
             started_at: crate::subscriptions::now(),
             phase: Phase::Running,
             version: c.version.clone(),
-            mode: c.mode.clone(),
+            mode: c.mode,
             endpoint: c.endpoint.clone(),
             http_port: c.http_port,
             ..Self::idle(files)
@@ -287,13 +287,13 @@ fn switch_tun_network(
     // Cancelled authorization must leave the old service and its ports intact.
     let grant = approved.ok_or(t().service.tun_reauth)?;
     let previous = session.mode.with_tun(false);
-    let mode = core.as_ref().map(|c| c.mode.clone());
+    let mode = core.as_ref().map(|c| c.mode);
     session.release(core.as_ref())?;
     drop(core.take());
     files.tun_grant = Some(grant);
     let start = |files: &Files| {
         verify_core(&files.exe)?;
-        Core::start_with_mode(files, dir, mode.as_deref())
+        Core::start_with_mode(files, dir, mode)
     };
     let result = start(files).and_then(|new| {
         *core = Some(new);
@@ -854,7 +854,7 @@ pub(crate) fn serve(
                             let reply = c.controller.apply(req.clone(), &mut c.mode);
                             if reply.is_ok() && files.profiles.remember(req) {
                                 save_state(&path, &files, &mut view);
-                                view.mode = c.mode.clone();
+                                view.mode = c.mode;
                                 publish(&view, pending.is_some(), &updater);
                             }
                             groups(reply);
@@ -1007,7 +1007,7 @@ pub(crate) fn serve(
                             continue;
                         }
                         resume = Some(active);
-                        let previous_mode = view.mode.clone();
+                        let previous_mode = view.mode;
                         job = None;
                         view = Status::idle(&next);
                         view.phase = Phase::Starting;
@@ -1016,15 +1016,12 @@ pub(crate) fn serve(
                         fetching = None;
                         delay = None;
                         drop(core.take());
-                        let result = Core::start_with_mode(
-                            &next,
-                            &dir,
-                            routing.then_some(previous_mode.as_str()),
-                        )
-                        .and_then(|c| {
-                            persist(&path, &next).map_err(|_| t().service.save_failed)?;
-                            Ok(c)
-                        });
+                        let result =
+                            Core::start_with_mode(&next, &dir, routing.then_some(previous_mode))
+                                .and_then(|c| {
+                                    persist(&path, &next).map_err(|_| t().service.save_failed)?;
+                                    Ok(c)
+                                });
                         match result {
                             Ok(c) => {
                                 saved = true;
@@ -1036,7 +1033,7 @@ pub(crate) fn serve(
                                 job = None;
                                 view = Status::idle(&files);
                                 match verify_core(&files.exe).and_then(|_| {
-                                    Core::start_with_mode(&files, &dir, Some(&previous_mode))
+                                    Core::start_with_mode(&files, &dir, Some(previous_mode))
                                 }) {
                                     Ok(c) => {
                                         view = Status::running(&files, &c);
@@ -1496,7 +1493,7 @@ mod tests {
     fn both_probe_types_share_the_same_busy_state() {
         let mut view = Status::default();
         assert!(!view.testing());
-        view.delay_group = Some("GLOBAL".into());
+        view.delay_group = Some(crate::proxy::GLOBAL.into());
         assert!(view.testing());
         view.delay_group = None;
         view.delay_node = None;
@@ -1685,9 +1682,9 @@ mod tests {
             assert_eq!(started.network, Mode::Local);
             if round == 0 {
                 request(Request::Select("Pick".into(), "REJECT".into()));
-                request(Request::Mode("global".into()));
+                request(Request::Mode(crate::proxy::ProxyMode::Global));
             } else {
-                assert_eq!(started.mode, "global");
+                assert_eq!(started.mode, crate::proxy::ProxyMode::Global);
                 let snap = request(Request::Refresh);
                 assert_eq!(
                     snap.groups.iter().find(|g| g.name == "Pick").unwrap().now,

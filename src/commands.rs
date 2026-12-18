@@ -31,7 +31,9 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
         "system" => Message::Network(s.network.with_system(!s.network.system())),
         "tun" if s.tun_authorizing => return None,
         "tun" => Message::Network(s.network.with_tun(!s.network.tun())),
-        "rule" | "global" | "direct" => Message::Proxy(Request::Mode(id.into())),
+        _ if let Some(mode) = crate::proxy::ProxyMode::parse(id) => {
+            Message::Proxy(Request::Mode(mode))
+        }
         _ if id.starts_with("sub:") => {
             Message::Subscription(subscriptions::Operation::Select(id[4..].parse().ok()?))
         }

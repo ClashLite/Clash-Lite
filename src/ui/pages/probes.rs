@@ -271,7 +271,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let choice = i.speed_group.get();
     let eligible: Vec<_> = groups
         .iter()
-        .filter(|g| !g.members.is_empty() && (g.name != "GLOBAL" || s.mode == "global"))
+        .filter(|g| !g.members.is_empty() && g.shown(s.mode))
         .collect();
     let current = eligible
         .iter()
