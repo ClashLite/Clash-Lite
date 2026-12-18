@@ -275,7 +275,18 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                         !session::status().prefs.fallback,
                     )))
                 },
-            )),
+            ))
+            .child(setting_switch(
+                "允许局域网连接",
+                s.prefs.allow_lan,
+                cfg!(not(target_os = "macos")) && !s.library.busy,
+                || {
+                    session::send(Message::Set(Change::AllowLan(
+                        !session::status().prefs.allow_lan,
+                    )))
+                },
+            ))
+            .child(subtle(lan_hint(&s))),
     );
     let appearance = card(
         view()
@@ -358,6 +369,24 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         .when(!(sys || net || dns || basic || paths || updates), |v| {
             v.child(card(subtle("没有匹配的设置")))
         })
+}
+fn lan_hint(s: &crate::service::Status) -> String {
+    if cfg!(target_os = "macos") {
+        return "macOS 暂不支持。系统代理检测要求端口只监听本机。".into();
+    }
+    if !s.prefs.allow_lan {
+        return "仅本机可用。开启后同一局域网的设备可通过本机端口上网，修改会重启服务。".into();
+    }
+    match (
+        s.phase == "running",
+        crate::core::lan_address(),
+        s.http_port,
+    ) {
+        (true, Some(ip), Some(port)) => {
+            format!("其他设备可使用 {ip}:{port}。仅接受私有网段地址，请确认防火墙已放行。")
+        }
+        _ => "服务运行后显示局域网地址。仅接受私有网段地址。".into(),
+    }
 }
 impl Inputs {
     pub(super) fn reset_dns(self, dns: &crate::dns::Settings) {

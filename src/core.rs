@@ -19,6 +19,26 @@ const INVALID: &str = "YAML 格式无效，请检查配置文件。";
 const IO: &str = "无法读写本地文件，请检查路径和权限。";
 const LOST: &str = "内核意外退出或控制连接已断开，请重新启动。";
 const SHORT: Duration = Duration::from_millis(150);
+// Private, link-local and loopback ranges. Public addresses stay rejected.
+const LAN_RANGES: [&str; 8] = [
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+/// The address other devices would use to reach this machine, if there is a route.
+pub fn lan_address() -> Option<std::net::IpAddr> {
+    // Connecting a UDP socket only selects a route; no packet is sent.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Files {
@@ -271,6 +291,11 @@ fn prepare(
     }
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
+    }
+    if prefs.allow_lan && cfg!(not(target_os = "macos")) {
+        v["allow-lan"] = true.into();
+        v["bind-address"] = "*".into();
+        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
     }
     let mut requested = vec![];
     for k in ["mixed-port", "port", "socks-port"] {
@@ -715,6 +740,40 @@ dns:
         resolver.join().unwrap();
         let hits: Vec<_> = rx.try_iter().collect();
         assert!(hits.contains(&true) && hits.contains(&false));
+    }
+
+    #[test]
+    fn lan_access_is_opt_in_and_limited_to_private_ranges() {
+        let (v, _) = prepare(
+            "mode: direct",
+            1,
+            "test",
+            Preferences::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(v["allow-lan"], false);
+        assert_eq!(v["bind-address"], "127.0.0.1");
+        let prefs = Preferences {
+            allow_lan: true,
+            ..Default::default()
+        };
+        let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(v["allow-lan"], false);
+        } else {
+            assert_eq!(v["allow-lan"], true);
+            assert_eq!(v["bind-address"], "*");
+            assert_eq!(v["lan-allowed-ips"][1], "10.0.0.0/8");
+            assert!(
+                !v["lan-allowed-ips"]
+                    .as_sequence()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r == "0.0.0.0/0")
+            );
+        }
+        assert_eq!(v["external-controller"], "127.0.0.1:1");
     }
 
     #[test]

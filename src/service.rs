@@ -721,12 +721,15 @@ pub(crate) fn serve(
                         if files.prefs.secure_dns != next.prefs.secure_dns || files.dns != next.dns
                         {
                             "DNS 修改"
+                        } else if files.prefs.allow_lan != next.prefs.allow_lan {
+                            "局域网设置"
                         } else {
                             "端口修改"
                         }
                     };
                     if core.is_some()
                         && (files.prefs.mixed_port != next.prefs.mixed_port
+                            || files.prefs.allow_lan != next.prefs.allow_lan
                             || files.prefs.secure_dns != next.prefs.secure_dns
                             || files.dns != next.dns
                             || files.yaml != next.yaml
