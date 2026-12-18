@@ -101,7 +101,9 @@ fn settings_content(i: Inputs) -> impl IntoElement {
 
     let query = i.settings_query.get().trim().to_ascii_lowercase();
     let show = |words: &str| words.contains(&query);
-    let sys = show("系统设置 系统代理 tun 模式 虚拟网卡 启动时开启系统代理");
+    let sys = show(
+        "系统设置 订阅链接 密钥环 断网保护 加密 dns doh dot 开机自启 登录 系统代理 tun 模式 虚拟网卡 启动时开启系统代理",
+    );
     let net = show("本地代理 端口设置 端口占用时顺延 跟随配置 监听");
     let basic = show("基础设置 界面 主题模式 浅色 深色 跟随系统 启动页面");
     let paths = show("目录 数据目录 订阅目录 程序目录");
@@ -111,7 +113,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         ("tun", "虚拟网卡模式 (TUN)", s.network.tun()),
         ("system", "系统代理", s.network.system()),
     ] {
-        if cfg!(target_os = "macos") && key == "tun" {
+        if !cfg!(windows) && key == "tun" {
             continue;
         }
         system = system.child(setting_switch(
@@ -125,16 +127,85 @@ fn settings_content(i: Inputs) -> impl IntoElement {
             },
         ));
     }
-    let system = system.child(setting_switch(
-        "启动时开启系统代理",
-        s.prefs.startup_proxy,
-        cfg!(any(windows, target_os = "macos")),
-        || {
-            session::send(Message::Set(Change::StartupProxy(
-                !session::status().prefs.startup_proxy,
-            )))
-        },
-    ));
+    #[cfg(unix)]
+    {
+        let enabled = s.prefs.vault.is_some();
+        let previous = s.prefs.previous_vault;
+        system = system
+            .child(setting_switch(
+                "保护订阅链接",
+                enabled,
+                !s.library.busy && !i.vault_busy.get(),
+                move || {
+                    if enabled {
+                        session::send(Message::Set(Change::Vault(None)));
+                        return;
+                    }
+                    i.vault_busy.set(true);
+                    let (tx, rx) = async_channel::bounded(1);
+                    std::thread::spawn(move || {
+                        let _ = tx.send_blocking(crate::subscriptions::vault::create(previous));
+                    });
+                    run_task(i.owner, async move {
+                        i.vault_busy.set(false);
+                        match rx.recv().await {
+                            Ok(Ok(id)) => session::send(Message::Set(Change::Vault(Some(id)))),
+                            _ => i.notify("系统密钥服务不可用，未修改订阅"),
+                        }
+                    });
+                },
+            ))
+            .child(subtle(if cfg!(target_os = "macos") {
+                "钥匙串保存密钥。关闭后链接将以明文保存。"
+            } else {
+                "需要 secret-tool 和已解锁的密钥环。关闭后链接将以明文保存。"
+            }));
+    }
+    let login = i.login.get();
+    let system = system
+        .child(setting_switch(
+            "开机自启",
+            login.unwrap_or(false),
+            login.is_some(),
+            move || i.toggle_login(),
+        ))
+        .child(subtle("当前用户登录后以普通权限启动，TUN 需单独授权。"))
+        .child(setting_switch(
+            "断网保护",
+            s.prefs.fail_closed,
+            crate::network::supported(),
+            || {
+                session::send(Message::Set(Change::FailClosed(
+                    !session::status().prefs.fail_closed,
+                )))
+            },
+        ))
+        .child(subtle(
+            "服务异常时保留系统代理，仅影响遵循该设置的应用。主动退出仍恢复。",
+        ))
+        .child(setting_switch(
+            "加密 DNS",
+            s.prefs.secure_dns,
+            !s.library.busy,
+            || {
+                session::send(Message::Set(Change::SecureDns(
+                    !session::status().prefs.secure_dns,
+                )))
+            },
+        ))
+        .child(subtle(
+            "使用 Cloudflare DoH / DoT，保留订阅域名策略。修改会重启服务。",
+        ))
+        .child(setting_switch(
+            "启动时开启系统代理",
+            s.prefs.startup_proxy,
+            crate::network::supported(),
+            || {
+                session::send(Message::Set(Change::StartupProxy(
+                    !session::status().prefs.startup_proxy,
+                )))
+            },
+        ));
     let saved = s
         .prefs
         .mixed_port
@@ -428,23 +499,30 @@ fn update_controls(dialog: bool) -> impl IntoElement {
         }
     };
 
-    if !dialog && package.is_some() {
+    let processing = matches!(
+        s.update.as_ref(),
+        State::Downloading { .. } | State::Verifying(_)
+    );
+    if !dialog && (package.is_some() || processing) {
         update = update.child(
             view()
                 .flex_row()
                 .gap_2()
                 .flex_wrap()
-                .child(action("更新内容", true, || {
-                    session::send(Message::Update(Update::Details))
-                }))
-                .when(
-                    !matches!(s.update.as_ref(), State::Downloading { .. }),
-                    |v| {
-                        v.child(action("检查更新", true, || {
-                            session::send(Message::Update(Update::Check))
-                        }))
+                .child(action(
+                    if processing {
+                        "查看下载进度"
+                    } else {
+                        "更新内容"
                     },
-                ),
+                    true,
+                    || session::send(Message::Update(Update::Details)),
+                ))
+                .when(!processing, |v| {
+                    v.child(action("检查更新", true, || {
+                        session::send(Message::Update(Update::Check))
+                    }))
+                }),
         );
     }
     update.child(
@@ -496,9 +574,66 @@ fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl I
     )
 }
 pub(super) fn update_dialog() -> impl IntoElement {
-    popup(update_controls(true), || {
-        session::send(Message::Update(crate::updater::Action::Dismiss))
-    })
+    use crate::updater::{Action, State};
+    let s = session::status();
+    let close = || session::send(Message::Update(Action::Dismiss));
+    if s.update_confirm
+        && let State::Ready(pkg) = s.update.as_ref()
+    {
+        let install = pkg.installer && cfg!(any(windows, target_os = "macos"));
+        return modal_shell(
+            370.,
+            None,
+            true,
+            close,
+            view()
+                .gap_3()
+                .child(title(if install {
+                    "立即升级？"
+                } else {
+                    "下载完成"
+                }))
+                .child(subtle(if install {
+                    if cfg!(windows) {
+                        "安装将退出 Clash Lite，代理会短暂中断。"
+                    } else {
+                        "打开 DMG 后将退出，请替换应用程序。"
+                    }
+                } else {
+                    "打开下载目录查看新版安装包？"
+                }))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action("取消", true, close))
+                        .child(primary_action("确认", true, move || {
+                            #[cfg(any(windows, target_os = "macos"))]
+                            if install {
+                                session::send(Message::Update(Action::Install));
+                                return;
+                            }
+                            session::send(Message::Update(Action::Open))
+                        })),
+                ),
+        )
+        .into_element();
+    }
+    let busy = matches!(
+        s.update.as_ref(),
+        State::Downloading { .. } | State::Verifying(_)
+    );
+    modal_shell(
+        580.,
+        None,
+        true,
+        close,
+        view()
+            .gap_3()
+            .child(scroll().child(update_controls(true)))
+            .child(action(if busy { "后台下载" } else { "关闭" }, true, close)),
+    )
+    .into_element()
 }
 #[test]
 fn release_notes_are_numbered_once() {

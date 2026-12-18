@@ -226,30 +226,44 @@ fn check_prompts_once_and_details_can_reopen() {
 
 #[test]
 fn github_requests_use_selected_local_proxy() {
-    let (mut worker, _, server) = mock(vec![
-        ("403 Forbidden".into(), vec![]),
-        ("403 Forbidden".into(), vec![]),
-    ]);
-    worker.port = Some(
-        worker
-            .repository
-            .rsplit(':')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap(),
-    );
     let dir = tempfile::tempdir().unwrap();
     let (_, _, pkg) = fixture();
-    assert!(worker.check(dir.path(), API).is_err());
-    assert!(
-        worker
-            .download_from(dir.path(), &pkg, "https://github.com/test.zip")
-            .is_err()
-    );
+    for (uri, host) in [
+        (API, "api.github.com"),
+        ("https://github.com/test.zip", "github.com"),
+    ] {
+        let (mut worker, _, server) = mock(vec![("403 Forbidden".into(), vec![])]);
+        worker.port = Some(
+            worker
+                .repository
+                .rsplit(':')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        let path = dir.path().join("fetch");
+        let asset = (host == "github.com").then_some(&pkg);
+        assert!(worker.fetch(uri, &path, asset, 0, false).is_err());
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with(&format!("connect {host}:443 ")));
+    }
+}
+
+#[test]
+fn transient_check_retries_once() {
+    let (worker, _, server) = mock(vec![
+        ("503 Unavailable".into(), vec![]),
+        ("404 Not Found".into(), vec![]),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        worker.check(dir.path(), &worker.repository),
+        Ok(State::Empty)
+    ));
     let requests = server.join().unwrap();
-    assert!(requests[0].starts_with("connect api.github.com:443 "));
-    assert!(requests[1].starts_with("connect github.com:443 "));
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
 }
 
 #[test]
@@ -430,4 +444,27 @@ fn prefers_installer_and_rechecks_before_launch() {
     assert!(matches!(m.state, State::Failed(_)));
     release["assets"][1]["digest"] = serde_json::Value::Null;
     assert!(select(release.to_string().as_bytes(), "9.9.0").is_err());
+}
+
+#[test]
+fn background_ready_only_confirms_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Manager::new(dir.path(), false);
+    let (_, _, pkg) = fixture();
+    let (tx, rx) = mpsc::channel();
+    m.job = Some(Job {
+        rx,
+        cancel: Arc::default(),
+        handle: thread::spawn(|| {}),
+    });
+    m.state = State::Verifying(pkg.version.clone());
+    m.command(Action::Details);
+    assert!(m.prompt);
+    m.command(Action::Dismiss);
+    tx.send(State::Ready(pkg)).unwrap();
+    assert!(m.tick(false) && m.confirm && !m.prompt);
+    m.command(Action::Dismiss);
+    assert!(!m.confirm && !m.prompt);
+    m.command(Action::Details);
+    assert!(m.prompt && !m.confirm);
 }

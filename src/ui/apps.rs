@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Application {
+    pub parents: Vec<String>,
     pub exe: String,
     pub shortcut: String,
     pub label: String,
@@ -35,6 +36,7 @@ fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, runnin
         _ => "",
     };
     let item = map.entry(key.clone()).or_insert_with(|| Application {
+        parents: vec![],
         shortcut: String::new(),
         label: alias.into(),
         search: format!("{key} {}", alias.to_lowercase()),
@@ -50,20 +52,47 @@ fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, runnin
         }
     }
 }
+fn add_processes(map: &mut BTreeMap<String, Application>, rows: Vec<(u32, u32, String)>) {
+    let names: BTreeMap<_, _> = rows.iter().map(|(id, _, name)| (*id, name)).collect();
+    for (_, pid, name) in &rows {
+        add(map, name.clone(), "", true);
+        if let Some(parent) = names.get(pid)
+            && !name.eq_ignore_ascii_case(parent)
+            && validate_process(parent).is_ok()
+            && let Some(item) = map.get_mut(&name.to_lowercase())
+            && !item.parents.contains(parent)
+        {
+            item.parents.push((*parent).clone());
+            item.search.push(' ');
+            item.search.push_str(&parent.to_lowercase());
+        }
+    }
+}
 pub(super) fn discover() -> Vec<Application> {
     let mut map = BTreeMap::new();
     #[cfg(windows)]
     windows_apps::collect(&mut map);
     #[cfg(not(windows))]
     if let Ok(out) = std::process::Command::new("ps")
-        .args(["-A", "-o", "comm="])
+        .args(["-A", "-o", "pid=,ppid=,comm="])
         .output()
     {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(name) = std::path::Path::new(line.trim()).file_name() {
-                add(&mut map, name.to_string_lossy().into_owned(), "", true)
-            }
-        }
+        let rows = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (pid, rest) = line.trim().split_once(char::is_whitespace)?;
+                let (ppid, path) = rest.trim().split_once(char::is_whitespace)?;
+                Some((
+                    pid.parse().ok()?,
+                    ppid.parse().ok()?,
+                    std::path::Path::new(path.trim())
+                        .file_name()?
+                        .to_string_lossy()
+                        .into_owned(),
+                ))
+            })
+            .collect();
+        add_processes(&mut map, rows);
     }
     let mut items: Vec<_> = map.into_values().collect();
     items.sort_by_key(|v| !v.running);
@@ -149,9 +178,7 @@ pub(super) mod windows_apps {
         processes
     }
     pub(super) fn collect(map: &mut BTreeMap<String, Application>) {
-        for (_, _, name) in processes() {
-            add(map, name, "", true)
-        }
+        add_processes(map, processes());
         unsafe {
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
@@ -172,6 +199,21 @@ pub(super) mod windows_apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn process_parents_exclude_same_name_and_keep_distinct_apps() {
+        let mut m = BTreeMap::new();
+        add_processes(
+            &mut m,
+            vec![
+                (1, 0, "a.exe".into()),
+                (2, 1, "helper.exe".into()),
+                (3, 2, "helper.exe".into()),
+                (4, 0, "b.exe".into()),
+                (5, 4, "helper.exe".into()),
+            ],
+        );
+        assert_eq!(m["helper.exe"].parents, ["a.exe", "b.exe"]);
+    }
     #[test]
     fn bilingual_names_and_unique_process() {
         let mut names = BTreeMap::new();

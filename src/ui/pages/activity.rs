@@ -17,7 +17,7 @@ fn matches_flow(flow: &Flow, q: &str) -> bool {
 pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let f = i.links;
     let running = session::status().phase == "running";
-    let paused = session::PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+    let paused = signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
     let width = i.layout.get();
     let wide = width >= 1010;
     let process_width = if width < 670 { 100. } else { 138. };
@@ -33,25 +33,28 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             status_badge(total_label.get(), accent(), false)
         }))
         .child(f.search("搜索进程、域名或 IP"))
-        .child(compact(
-            if paused {
-                "继续刷新"
-            } else {
-                "暂停刷新"
-            },
-            running,
-            move || {
-                session::PAUSED.store(!paused, std::sync::atomic::Ordering::Relaxed);
-                if paused {
-                    refresh(Page::Links)
-                }
-                session::poke();
-            },
-        ))
+        .child(dynamic(move || {
+            let current = paused.get();
+            compact(
+                if current {
+                    "继续刷新"
+                } else {
+                    "暂停刷新"
+                },
+                running,
+                move || {
+                    session::PAUSED.store(!current, std::sync::atomic::Ordering::Relaxed);
+                    paused.set(!current);
+                    if current {
+                        i.link_rate.set(session::rate());
+                        refresh(Page::Links)
+                    }
+                },
+            )
+        }))
         .when(width >= 620, |v| {
             v.child(dynamic(move || {
-                let _ = i.flow_rev.get();
-                let rate = session::status().rate;
+                let rate = i.link_rate.get();
                 let speed = |v: Option<u64>| v.map_or("—".into(), |n| format!("{}/s", bytes(n)));
                 view()
                     .flex_row()
@@ -74,7 +77,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let q = f.query.get().trim().to_lowercase();
         let (order, desc) = i.sort.get();
         let data = signal_with(
-            (Vec::<Flow>::new(), None::<String>, 0usize),
+            (Vec::<std::sync::Arc<Flow>>::new(), None::<String>, 0usize),
             nsh_core::element::reactive::SignalEquals::Never,
         );
         let filter = q.clone();
@@ -400,6 +403,23 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         i.target.set(v.as_deref().unwrap_or_default().to_string())
     });
     let editing = i.retarget.get();
+    let mut parents = view().flex_row().items_center().flex_wrap().gap_2();
+    if i.route_open.get()
+        && editing.is_none()
+        && !site
+        && let Some(app) = i
+            .catalog
+            .get()
+            .iter()
+            .find(|a| a.exe.eq_ignore_ascii_case(&i.process.get()))
+        && !app.parents.is_empty()
+    {
+        parents = parents.child(subtle("改为设置父进程（按名称匹配）"));
+        for parent in &app.parents {
+            let exe = parent.clone();
+            parents = parents.child(action(parent, ready, move || i.edit_app(&exe)));
+        }
+    }
     let editor = view()
         .gap_3()
         .when_some(editing.clone(), |v, rule| {
@@ -478,6 +498,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     });
                 })),
         )
+        .child(parents)
         .child(subtle(if s.phase == "running" {
             "应用规则优先于网站和订阅规则。修改后会自动重启内核，已有连接可能短暂中断。"
         } else {

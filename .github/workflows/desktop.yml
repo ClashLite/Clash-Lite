@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [master]
-    paths: ['src/**', 'assets/**', 'Cargo.*', 'build.rs', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+    paths: ['src/**', 'assets/**', 'Cargo.*', 'build.rs', 'scripts/test_linux_recovery.py', 'scripts/test_linux_egress.py', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
@@ -23,12 +23,53 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang
+          sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
       - run: rustup show active-toolchain
       - run: cargo check --all-targets --locked
+      - name: Verify Linux proxy ownership in disposable desktop settings
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile
+          cargo test --locked -- --ignored --exact network::linux::isolated_gnome_restore
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_CURRENT_DESKTOP=KDE LITE_TEST_BUS=isolated
+          export XDG_CONFIG_DIRS="$XDG_CONFIG_HOME"
+          dbus-run-session -- cargo test --locked -- --ignored --exact network::kde::isolated_restore
+      - name: Verify Linux secret storage across processes
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
+          export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          cargo test --locked --no-run
+          dbus-run-session -- bash -ec '
+            export HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"
+            printf synthetic | gnome-keyring-daemon --unlock
+            gnome-keyring-daemon --start --components=secrets
+            cargo test --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
+          '
+      - name: Kill isolated Linux host and verify proxy recovery
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --bin clashlite
+          python3 scripts/package.py --prepare target/debug
+          dbus-run-session -- xvfb-run -a python3 scripts/test_linux_recovery.py target/debug/clashlite
+      - name: Check DoH, DoT and IPv6 in private network namespaces
+        if: runner.os == 'Linux'
+        run: |
+          if test -c /dev/net/tun && unshare -Urnm true; then
+            python3 scripts/test_linux_egress.py target/debug/concord
+          else
+            echo "::warning::TUN or unprivileged namespaces unavailable, skipping isolated egress test"
+          fi
+      - name: Check Keychain across processes on a disposable Mac
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
+          cargo test --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
       - name: Test macOS title bar, proxy detection and recovery
         if: runner.os == 'macOS'
         run: |
-          cargo test --locked -- ui::dashboard_test:: commands::tests:: network::macos::tests:: network::tests::mac_service_backup_recovery
+          cargo test --locked -- ui::dashboard_test:: commands::tests:: subscriptions::vault:: network::macos::tests:: network::tests::mac_service_backup_recovery
           python3 scripts/package.py --prepare "$RUNNER_TEMP/lite-core"
           CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --locked -- --ignored --exact core::tests::live_connections

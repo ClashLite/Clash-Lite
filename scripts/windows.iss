@@ -47,11 +47,13 @@ Filename: "{app}\clashlite.exe"; WorkingDir: "{app}"; Description: "安装完成
 [Code]
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\app.clashlite.desktop_is1';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  RunName = 'app.clashlite.desktop';
   SYNCHRONIZE = $00100000;
 
 var
   DesktopBox, LaunchBox: TNewCheckBox;
-  HadDesktopLink: Boolean;
+  HadDesktopLink, HadLoginItem: Boolean;
 
 function OpenEventW(dwDesiredAccess: Cardinal; bInheritHandle: LongBool; lpName: String): THandle;
   external 'OpenEventW@kernel32.dll stdcall';
@@ -115,7 +117,7 @@ end;
   deliberately outside the payload and must never be an uninstall target. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  OldDir, Uninstaller, Name: String;
+  OldDir, Uninstaller, Name, LoginCommand: String;
   Code, I: Integer;
 begin
   Result := '';
@@ -139,6 +141,8 @@ begin
   if not FileExists(Uninstaller) or not FileExists(ChangeFileExt(Uninstaller, '.dat')) then Exit;
 
   Result := '旧版卸载未完成，已停止安装。请确认旧版已退出后重试。';
+  HadLoginItem := RegQueryStringValue(HKCU, RunKey, RunName, LoginCommand) and
+    (CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"') = 0);
   HadDesktopLink := FileExists(ExpandConstant('{userdesktop}\Clash Lite.lnk'));
   if not ExecAsOriginalUser(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010',
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then Exit;
@@ -162,6 +166,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Link: String;
 begin
+  if (CurStep = ssPostInstall) and HadLoginItem and not RegValueExists(HKCU, RunKey, RunName) then
+    RegWriteStringValue(HKCU, RunKey, RunName, '"' + ExpandConstant('{app}\clashlite.exe') + '"');
   if (CurStep <> ssPostInstall) or not WizardSilent or not HadDesktopLink then Exit;
   Link := ExpandConstant('{userdesktop}\Clash Lite.lnk');
   if not FileExists(Link) then
@@ -210,10 +216,13 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Link: String;
+  Link, LoginCommand: String;
   Shell, Shortcut: Variant;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  if RegQueryStringValue(HKCU, RunKey, RunName, LoginCommand) and
+     (CompareText(LoginCommand, '"' + ExpandConstant('{app}\clashlite.exe') + '"') = 0) then
+    RegDeleteValue(HKCU, RunKey, RunName);
   Link := ExpandConstant('{userdesktop}\Clash Lite.lnk');
   if not FileExists(Link) then Exit;
   try

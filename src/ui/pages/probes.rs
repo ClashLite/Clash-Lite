@@ -34,9 +34,16 @@ impl Measurement {
 }
 
 fn probe(host: &str, port: u16) -> Result<Measurement, String> {
-    let output = crate::subscriptions::curl()?
+    request(host, port, false).map(|(m, _)| m)
+}
+fn request(host: &str, port: u16, media: bool) -> Result<(Measurement, Option<String>), String> {
+    let mut curl = crate::subscriptions::curl()?;
+    curl.arg("-q");
+    if media {
+        curl.args(["--location", "--max-redirs", "3", "--proto-redir", "=https"]);
+    }
+    let output = curl
         .args([
-            "-q",
             "--silent",
             "--head",
             "--noproxy",
@@ -50,7 +57,7 @@ fn probe(host: &str, port: u16) -> Result<Measurement, String> {
             "--output",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "--write-out",
-            "%{http_code} %{time_total}",
+            "%{http_code} %{time_total}\\n%{url_effective}",
             &format!("https://{host}/"),
         ])
         .output()
@@ -63,11 +70,33 @@ fn probe(host: &str, port: u16) -> Result<Measurement, String> {
         }
         .into());
     }
-    Measurement::parse(&String::from_utf8_lossy(&output.stdout))
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (metrics, url) = text.split_once('\n').ok_or("无响应")?;
+    Ok((
+        Measurement::parse(metrics)?,
+        media.then(|| site_locale(host, url)).flatten(),
+    ))
+}
+fn site_locale(host: &str, raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    let domain = host.strip_prefix("www.")?;
+    if url.scheme() != "https" || !matches!(url.host_str(),Some(h) if h==domain || h==host) {
+        return None;
+    }
+    let path = url.path_segments()?.next()?;
+    let region = match (domain, path.split_once('-')) {
+        ("netflix.com", None) => path,
+        ("netflix.com", Some((country, _))) => country,
+        ("disneyplus.com", Some((_, country))) => country,
+        _ => return None,
+    };
+    (region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()))
+        .then(|| region.to_ascii_uppercase())
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Checks {
+    streams: Signal<[String; 2]>,
     owner: Owner,
     result: Signal<[Option<Result<Measurement, String>>; 6]>,
     busy: Signal<[bool; 6]>,
@@ -77,6 +106,7 @@ pub(in crate::ui) struct Checks {
 impl Checks {
     pub(in crate::ui) fn new() -> Self {
         Self {
+            streams: signal(Default::default()),
             owner: Owner::current(),
             result: signal(Default::default()),
             busy: signal([false; 6]),
@@ -85,11 +115,36 @@ impl Checks {
         }
     }
     pub(in crate::ui) fn reset(self) {
+        self.streams.set(Default::default());
         self.result.set(Default::default());
         self.busy.set([false; 6]);
         self.all.set(false);
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
+    }
+    fn media(self, index: usize, host: &'static str, port: u16) {
+        let mut values = self.streams.get_untracked();
+        values[index] = "检测中…".into();
+        self.streams.set(values);
+        let generation = self.generation.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(request(host, port, true));
+        });
+        run_task(self.owner, async move {
+            let result = rx.recv().await.unwrap_or(Err("检测中断".into()));
+            if generation == self.generation.get_untracked() {
+                let mut items = self.streams.get_untracked();
+                items[index] = match result {
+                    Ok((m, Some(locale))) if (200..300).contains(&m.code) => {
+                        format!("网站可达 · 页面地区 {locale}")
+                    }
+                    Ok((m, _)) => media_status(m.code).to_string(),
+                    Err(err) => err,
+                };
+                self.streams.set(items);
+            }
+        });
     }
     fn run(self, index: usize) {
         let Some(port) = session::status().http_port else {
@@ -271,7 +326,55 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     for (name, rate) in rates {
         rows = rows.child(info_row(name.clone(), crate::bandwidth::speed(*rate), true));
     }
-    out.child(card(rows)).child(card(
+    let scope = "系统代理仅覆盖遵循代理的请求。TUN 处理进入虚拟网卡的流量，双开仍遵循分流规则。浏览器可能独立解析 DNS 或发送 WebRTC 流量。";
+    let mut diagnostics = view()
+        .gap_3()
+        .child(title("隐私与流媒体检测"))
+        .child(subtle(scope))
+        .child(action("检测 WebRTC 和公网 IP", true, move || {
+            if !open_diagnostics() {
+                i.notify("无法打开本地检测页");
+            }
+        }));
+    for (index, (name, host)) in [
+        ("Netflix", "www.netflix.com"),
+        ("Disney+", "www.disneyplus.com"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = &checks.streams.get()[index];
+        diagnostics = diagnostics.child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(text(name))
+                .child(view().flex_1())
+                .child(subtle(if result.is_empty() {
+                    "未验证"
+                } else {
+                    result.as_str()
+                }))
+                .child(action(
+                    "检测",
+                    ready && result != "检测中…",
+                    move || {
+                        if let Some(port) = session::status().http_port {
+                            checks.media(index, host, port)
+                        }
+                    },
+                ))
+                .child(action("打开官网", true, move || {
+                    commands::open_url(&format!("https://{host}/"))
+                })),
+        );
+    }
+    diagnostics = diagnostics.child(subtle(
+        "通过当前代理检查站点响应。页面地区来自跳转网址，播放权限请登录官网确认。",
+    ));
+    out.child(card(rows)).child(card(diagnostics)).child(card(
         view()
             .gap_3()
             .child(section_header(
@@ -299,6 +402,56 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 true,
             )),
     ))
+}
+fn media_status(code: u16) -> &'static str {
+    match code {
+        200..=299 => "网站可达",
+        300..=399 => "网站重定向",
+        403 => "访问被拒绝",
+        451 => "地区或法律限制",
+        _ => "未验证",
+    }
+}
+#[test]
+fn reachability_does_not_assert_playback() {
+    assert_eq!(
+        site_locale("www.netflix.com", "https://www.netflix.com/jp-en/").as_deref(),
+        Some("JP")
+    );
+    assert_eq!(
+        site_locale("www.disneyplus.com", "https://www.disneyplus.com/en-gb").as_deref(),
+        Some("GB")
+    );
+    assert_eq!(
+        site_locale("www.netflix.com", "https://example.test/us/"),
+        None
+    );
+    assert_eq!(media_status(200), "网站可达");
+    assert_eq!(media_status(403), "访问被拒绝");
+    assert_eq!(media_status(500), "未验证");
+}
+fn open_diagnostics() -> bool {
+    let dir = session::data_dir();
+    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&dir) else {
+        return false;
+    };
+    use std::io::Write;
+    let path = dir.join("webrtc-check.html");
+    if tmp
+        .write_all(include_bytes!("../../../assets/webrtc-check.html"))
+        .is_err()
+        || tmp.persist(&path).is_err()
+    {
+        return false;
+    }
+    let opener = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(path).spawn().is_ok()
 }
 #[test]
 fn http_latency() {

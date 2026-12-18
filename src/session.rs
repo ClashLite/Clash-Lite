@@ -5,7 +5,7 @@ use crate::service::{Action, Message, Status};
 use std::{
     path::PathBuf,
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
     },
@@ -21,8 +21,9 @@ struct State {
     route_targets: Vec<(String, &'static str)>,
     error: Option<String>,
     events: std::collections::VecDeque<(u64, &'static str, String)>,
+    quiet: u8,
     last: Option<std::time::Instant>,
-    flows: Vec<Flow>,
+    flows: Vec<Arc<Flow>>,
     flow_error: Option<String>,
     awaiting_profile: bool,
     saw_running: bool,
@@ -44,6 +45,7 @@ fn state() -> &'static Mutex<State> {
             route_targets: vec![],
             error: None,
             events: Default::default(),
+            quiet: 0,
             last: None,
             flows: Vec::new(),
             flow_error: None,
@@ -88,6 +90,13 @@ fn wake_sender() -> &'static async_channel::Sender<()> {
     WAKE.get().expect("session wake")
 }
 
+static FLOWS_DIRTY: AtomicBool = AtomicBool::new(false);
+pub(crate) fn take_flow_change() -> bool {
+    FLOWS_DIRTY.swap(false, Ordering::AcqRel)
+}
+pub(crate) fn rate() -> Option<crate::core::Rate> {
+    state().lock().unwrap().status.rate
+}
 static SHELL_DIRTY: AtomicBool = AtomicBool::new(true);
 pub(crate) fn take_shell_change() -> bool {
     SHELL_DIRTY.swap(false, Ordering::AcqRel)
@@ -129,7 +138,9 @@ pub(crate) fn note_status(status: Status) {
     if changed || state.status.phase != status.phase {
         state.groups = None;
         state.flows.clear();
+        FLOWS_DIRTY.store(true, Ordering::Release);
         state.last = None;
+        state.quiet = 0;
         state.flow_error = None;
         state.error = None;
         if changed {
@@ -178,7 +189,9 @@ pub(crate) fn note_status(status: Status) {
         if status.phase == "running"
             && state.page == Page::Links
             && !PAUSED.load(Ordering::Relaxed)
-            && state.last.is_none_or(|t| t.elapsed().as_millis() >= 850)
+            && state
+                .last
+                .is_none_or(|t| t.elapsed().as_millis() >= 850 * (1 + u128::from(state.quiet / 3)))
         {
             let _ = tx.send(Message::Connections(0));
         }
@@ -211,11 +224,11 @@ pub(crate) fn note_status(status: Status) {
     if status.phase != "running" {
         state.saw_running = false;
     }
-    if status.update_prompt && !state.saw_prompt {
+    if (status.update_prompt || status.update_confirm) && !state.saw_prompt {
         state.saw_prompt = true;
         SHOW.store(true, Ordering::Relaxed);
     }
-    if !status.update_prompt {
+    if !status.update_prompt && !status.update_confirm {
         state.saw_prompt = false;
     }
     let mut previous = std::mem::replace(&mut state.status, status);
@@ -225,6 +238,13 @@ pub(crate) fn note_status(status: Status) {
         && (state.page != Page::Home || !VISIBLE.load(Ordering::Relaxed))
         && !SHOW.load(Ordering::Relaxed)
     {
+        if state.page == Page::Links
+            && VISIBLE.load(Ordering::Relaxed)
+            && previous.rate != state.status.rate
+            && !PAUSED.load(Ordering::Relaxed)
+        {
+            let _ = wake_sender().try_send(());
+        }
         previous.rate.clone_from(&state.status.rate);
         previous.samples.clone_from(&state.status.samples);
         if previous == state.status {
@@ -294,21 +314,40 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
     }
     poke();
 }
-fn rates(old: &[Flow], new: &mut [Flow], secs: f64) {
-    if secs <= 0. {
-        return;
-    }
-    let map: std::collections::HashMap<_, _> = old
-        .iter()
-        .filter(|f| !f.id.is_empty())
-        .map(|f| (&f.id, f))
-        .collect();
-    for f in new {
-        if let Some(p) = map.get(&f.id) {
-            f.download_rate = Some((f.down.saturating_sub(p.down) as f64 / secs).round() as u64);
-            f.upload_rate = Some((f.up.saturating_sub(p.up) as f64 / secs).round() as u64);
-        }
-    }
+fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
+    // Most samples keep the previous order. Index only on the first mismatch.
+    let mut index = None;
+    new.into_iter()
+        .enumerate()
+        .map(|(position, mut f)| {
+            let mut previous = || {
+                if let Some(p) = old.get(position).filter(|p| p.id == f.id) {
+                    return Some(p);
+                }
+                index
+                    .get_or_insert_with(|| {
+                        old.iter()
+                            .map(|p| (&p.id, p))
+                            .collect::<std::collections::HashMap<_, _>>()
+                    })
+                    .get(&f.id)
+                    .copied()
+            };
+            if secs > 0.
+                && !f.id.is_empty()
+                && !old.is_empty()
+                && let Some(p) = previous()
+            {
+                f.download_rate =
+                    Some((f.down.saturating_sub(p.down) as f64 / secs).round() as u64);
+                f.upload_rate = Some((f.up.saturating_sub(p.up) as f64 / secs).round() as u64);
+                if p.as_ref() == &f {
+                    return Arc::clone(p);
+                }
+            }
+            Arc::new(f)
+        })
+        .collect()
 }
 pub(crate) fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
@@ -317,10 +356,15 @@ pub(crate) fn note_flows(reply: crate::connections::Response) {
     }
     let now = std::time::Instant::now();
     match reply.1 {
-        Ok(mut flows) => {
-            if let Some(t) = s.last {
-                rates(&s.flows, &mut flows, now.duration_since(t).as_secs_f64());
+        Ok(flows) => {
+            let elapsed = s.last.map_or(0., |t| now.duration_since(t).as_secs_f64());
+            let flows = merge_flows(&s.flows, flows, elapsed);
+            if s.flows == flows && s.flow_error.is_none() {
+                s.last = Some(now);
+                s.quiet = (s.quiet + 1).min(9);
+                return;
             }
+            s.quiet = 0;
             s.flows = flows;
             s.flow_error = None;
         }
@@ -330,6 +374,7 @@ pub(crate) fn note_flows(reply: crate::connections::Response) {
         }
     }
     s.last = Some(now);
+    FLOWS_DIRTY.store(true, Ordering::Release);
     let _ = wake_sender().try_send(());
 }
 #[test]
@@ -340,7 +385,7 @@ fn rate_by_connection() {
         up: 40,
         ..Default::default()
     };
-    let mut new = [
+    let new = vec![
         Flow::default(),
         Flow {
             id: "a".into(),
@@ -349,10 +394,31 @@ fn rate_by_connection() {
             ..Default::default()
         },
     ];
-    rates(&[old], &mut new, 2.);
+    let new = merge_flows(&[Arc::new(old)], new, 2.);
     assert_eq!(new[0].download_rate, None);
     assert_eq!(new[1].download_rate, Some(50));
     assert_eq!(new[1].upload_rate, Some(0));
+}
+#[test]
+fn unchanged_connection_reuses_row_after_reordering() {
+    let row = Arc::new(Flow {
+        id: "same".into(),
+        download_rate: Some(0),
+        upload_rate: Some(0),
+        ..Default::default()
+    });
+    let merged = merge_flows(
+        std::slice::from_ref(&row),
+        vec![
+            Flow::default(),
+            Flow {
+                id: "same".into(),
+                ..Default::default()
+            },
+        ],
+        1.,
+    );
+    assert!(Arc::ptr_eq(&merged[1], &row));
 }
 pub(crate) fn note_quit() {
     QUIT.store(true, Ordering::Relaxed);
@@ -380,7 +446,7 @@ pub(crate) fn groups() -> Option<Snapshot> {
     state().lock().expect("session").groups.clone()
 }
 
-pub(crate) fn flows() -> (Vec<Flow>, Option<String>) {
+pub(crate) fn flows() -> (Vec<Arc<Flow>>, Option<String>) {
     let state = state().lock().expect("session");
     (state.flows.clone(), state.flow_error.clone())
 }

@@ -12,6 +12,8 @@ pub(in crate::ui) struct Editor {
     name: Signal<String>,
     auto: Signal<bool>,
     interval: Signal<String>,
+    request: Signal<u64>,
+    revealed: Signal<Option<String>>,
     link: Signal<String>,
     saving: Signal<bool>,
     loading: Signal<bool>,
@@ -32,6 +34,8 @@ impl Editor {
             name: signal(String::new()),
             auto: signal(false),
             interval: signal(String::new()),
+            request: signal(0),
+            revealed: signal(None),
             link: signal(String::new()),
             saving: signal(false),
             loading: signal(false),
@@ -55,7 +59,52 @@ impl Editor {
             }
         }
     }
+    pub(in crate::ui) fn conceal(self) {
+        self.request
+            .set(self.request.get_untracked().wrapping_add(1));
+        self.revealed.set(None);
+    }
+    fn reveal(self, id: u64, i: Inputs, copy: bool) {
+        if !copy && self.revealed.get_untracked().is_some() {
+            self.conceal();
+            return;
+        }
+        let generation = self.request.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        session::send(Message::ReadLink(id, tx));
+        run_task(self.owner, async move {
+            let url = rx.recv().await.ok().flatten();
+            if self.request.get_untracked() != generation
+                || self.id.get_untracked() != Some(id)
+                || !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return;
+            }
+            let Some(url) = url else {
+                i.notify("无法读取链接，请检查当前账户权限");
+                return;
+            };
+            if copy {
+                let result = nsh_core::element::set_clipboard_text(url).await;
+                i.notify(
+                    if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                        "复制失败，请重试"
+                    } else {
+                        "已复制"
+                    },
+                );
+            } else {
+                self.revealed.set(Some(url));
+                set_timeout(std::time::Duration::from_secs(20), move || {
+                    if self.request.get_untracked() == generation {
+                        self.conceal();
+                    }
+                });
+            }
+        });
+    }
     fn close(self) {
+        self.conceal();
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
         self.saving.set(false);
@@ -312,7 +361,46 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             } else if e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get() {
                 body = body.child(view().flex_row().child(field(e.name, "订阅名称")));
                 if remote {
+                    let visible = e.revealed.get();
+                    let icon = |shape: &'static str, copy: bool| {
+                        button()
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded(px(8.))
+                            .items_center()
+                            .justify_center()
+                            .when(true, interactive)
+                            .on_press(move || e.reveal(id, i, copy))
+                            .child(
+                                svg(nsh_core::element::ImageSrc::svg_markup(shape))
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .text_color(rgb(accent())),
+                            )
+                    };
                     body = body
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    text(
+                                        visible.clone().unwrap_or_else(|| "原链接 ••••••••".into()),
+                                    )
+                                    .flex_1()
+                                    .text_size(px(12.)),
+                                )
+                                .child(icon(
+                                    if visible.is_some() {
+                                        include_str!("../../../assets/ui/eye-off.svg")
+                                    } else {
+                                        include_str!("../../../assets/ui/eye.svg")
+                                    },
+                                    false,
+                                ))
+                                .child(icon(include_str!("../../../assets/ui/copy.svg"), true)),
+                        )
                         .child(
                             view()
                                 .flex_row()

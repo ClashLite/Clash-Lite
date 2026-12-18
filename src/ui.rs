@@ -34,6 +34,7 @@ struct Inputs {
     checks: Checks,
     proxy: Filter,
     flow_rev: Signal<u64>,
+    link_rate: Signal<Option<crate::core::Rate>>,
     links: Filter,
     rules: Filter,
     logs: Filter,
@@ -46,6 +47,10 @@ struct Inputs {
     sort: Signal<(usize, bool)>,
     manual_route: Signal<bool>,
     site: Signal<bool>,
+    toast: Signal<(u64, String)>,
+    #[cfg(unix)]
+    vault_busy: Signal<bool>,
+    login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
     process: Signal<String>,
@@ -95,14 +100,23 @@ pub fn App() -> impl IntoElement {
     let rev = signal(0u64);
     let collapsed = signal(false);
     let inputs = Inputs::new();
+    spawn(async move {
+        inputs.login.set(Some(desktop::launch_at_login().await));
+    });
     #[cfg(windows)]
     icons::init(inputs.icon_rev);
     effect(move || {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
+        if !visible || page.get() != Page::Files {
+            inputs.files.conceal();
+        }
         set_tray(menu(open, page, panel));
         if visible {
+            if page.get() == Page::Links {
+                inputs.link_rate.set(session::rate());
+            }
             refresh(page.get());
             if page.get() == Page::Rules {
                 inputs.scan_apps();
@@ -119,6 +133,7 @@ pub fn App() -> impl IntoElement {
     let rev_task = rev;
     spawn(async move {
         let mut started = false;
+        let mut previous: Option<(crate::preferences::Preferences, bool, bool)> = None;
         let mut last_check = (String::new(), None);
         loop {
             if wake.recv().await.is_err() {
@@ -140,9 +155,16 @@ pub fn App() -> impl IntoElement {
             if session::take_show() {
                 show_panel(open_task, panel);
             }
-            inputs
-                .flow_rev
-                .set(inputs.flow_rev.get_untracked().wrapping_add(1));
+            if session::take_flow_change() {
+                inputs
+                    .flow_rev
+                    .set(inputs.flow_rev.get_untracked().wrapping_add(1));
+            }
+            if page_task.get_untracked() == Page::Links
+                && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                inputs.link_rate.set(session::rate());
+            }
             if !session::take_shell_change() {
                 continue;
             }
@@ -159,6 +181,20 @@ pub fn App() -> impl IntoElement {
                 );
                 set_color_scheme(appearance(status.prefs.dark));
             }
+            if let Some((prefs, failed, busy)) = previous {
+                if status.save_failed && !failed {
+                    inputs.notify("设置保存失败，请检查目录权限");
+                } else if prefs != status.prefs && !status.save_failed {
+                    inputs.notify("设置已保存");
+                } else if busy
+                    && !status.library.busy
+                    && !status.library.automatic
+                    && let Some(Ok(msg)) = &status.library.result
+                {
+                    inputs.notify(msg);
+                }
+            }
+            previous = Some((status.prefs, status.save_failed, status.library.busy));
             inputs.files.complete(&status);
             let key = (status.yaml, status.http_port);
             if key != last_check {
@@ -179,7 +215,18 @@ pub fn App() -> impl IntoElement {
         .open(move || shown.get())
         .restore_bounds(true)
         .attributes(main_window_attributes())
-        .on_close_press(move |_| shown.set(false))
+        .on_close_press(move |_| {
+            let s = session::status();
+            if s.update_prompt
+                && matches!(
+                    s.update.as_ref(),
+                    crate::updater::State::Downloading { .. } | crate::updater::State::Verifying(_)
+                )
+            {
+                session::send(Message::Update(crate::updater::Action::Dismiss));
+            }
+            shown.set(false)
+        })
         .content(move || {
             panel.set(Some(desktop::current_window()));
             #[cfg(target_os = "macos")]
@@ -216,6 +263,35 @@ fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
     });
 }
 impl Inputs {
+    fn notify(self, msg: &str) {
+        let id = self.toast.get_untracked().0.wrapping_add(1);
+        self.toast.set((id, msg.into()));
+        self.owner.run(|| {
+            set_timeout(std::time::Duration::from_millis(2300), move || {
+                if self.toast.get_untracked().0 == id {
+                    self.toast.set((id, String::new()));
+                }
+            });
+        });
+    }
+    fn toggle_login(self) {
+        let Some(active) = self.login.get_untracked() else {
+            return;
+        };
+        self.login.set(None);
+        run_task(self.owner, async move {
+            let result = desktop::set_launch_at_login(!active).await;
+            let enabled = desktop::launch_at_login().await;
+            self.login.set(Some(enabled));
+            self.notify(if result.is_err() || enabled == active {
+                "请在系统登录项中检查 Clash Lite 的启动权限"
+            } else if enabled {
+                "已开启登录自启"
+            } else {
+                "已关闭登录自启"
+            });
+        });
+    }
     fn new() -> Self {
         Self {
             owner: Owner::current(),
@@ -230,6 +306,7 @@ impl Inputs {
             checks: Checks::new(),
             proxy: Filter::new(),
             flow_rev: signal(0),
+            link_rate: signal(session::rate()),
             links: Filter::new(),
             rules: Filter::new(),
             logs: Filter::new(),
@@ -242,6 +319,10 @@ impl Inputs {
             sort: signal((0, true)),
             manual_route: signal(false),
             site: signal(false),
+            toast: signal((0, String::new())),
+            #[cfg(unix)]
+            vault_busy: signal(false),
+            login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),
             process: signal(String::new()),
@@ -407,7 +488,33 @@ fn shell(
         .text_size(px(14.))
         .child(sidebar(page, collapsed))
         .child(pane)
-        .when(status.update_prompt, |v| v.child(pages::update_dialog()))
+        .when(status.update_prompt || status.update_confirm, |v| {
+            v.child(pages::update_dialog())
+        })
+        .when(!inputs.toast.get().1.is_empty(), |v| {
+            v.child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .h(px(62.))
+                    .pt_4()
+                    .items_center()
+                    .child(
+                        view()
+                            .bg(rgb(surface_alt()))
+                            .rounded(px(22.))
+                            .border_1()
+                            .border_color(rgb(edge()))
+                            .px_4()
+                            .py_2()
+                            .child(
+                                text(inputs.toast.get().1)
+                                    .text_color(rgb(ink()))
+                                    .text_size(px(13.)),
+                            ),
+                    ),
+            )
+        })
 }
 fn sidebar(page: Signal<Page>, collapsed: Signal<bool>) -> impl IntoElement {
     let small = collapsed.get();
@@ -640,7 +747,7 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
         ("system", "系统代理", s.network.system()),
         ("tun", "TUN 模式", s.network.tun()),
     ] {
-        if cfg!(target_os = "macos") && key == "tun" {
+        if !cfg!(windows) && key == "tun" {
             continue;
         }
         let enabled = commands::can_toggle(&s, active);
@@ -745,6 +852,8 @@ fn home(page: Signal<Page>, width: usize) -> impl IntoElement {
                 } else {
                     "开启后将配置 HTTP 和 HTTPS 代理，macOS 可能要求授权。"
                 }
+            } else if !cfg!(windows) && crate::network::supported() {
+                "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。"
             } else if !cfg!(windows) {
                 "可在应用中手动填写本地代理地址。"
             } else if empty {
@@ -1001,7 +1110,7 @@ fn menu(
             "系统代理"
         })
         .checked(status.network.system())
-        .disabled(!cfg!(any(windows, target_os = "macos")))
+        .disabled(!crate::network::supported())
         .on_select(move || toggle("system")),
         MenuItem::new(if needs_profile {
             "TUN 模式（请先导入订阅）"
@@ -1258,7 +1367,7 @@ mod dashboard_test {
         session::note_status(saved);
         session::note_flows((
             0,
-            Ok((0..100)
+            Ok((0..5000)
                 .map(|n| crate::connections::Flow {
                     id: n.to_string(),
                     host: format!("row-{n}.test"),
@@ -1301,15 +1410,25 @@ mod dashboard_test {
             }
             app.press(page).unwrap();
             app.wait_for(expected).unwrap();
+            if page == "设置" {
+                app.wait_for("开机自启").unwrap();
+                app.wait_for("断网保护").unwrap();
+            }
             if page == "首页" {
                 assert!(!app.shows("重启"));
             }
             if page == "连接" {
                 app.wait_for("row-0.test").unwrap();
-                app.scroll("text:row-0.test", px(8000.)).unwrap();
-                app.wait_for("row-99.test").unwrap();
+                app.scroll("text:row-0.test", px(1600.)).unwrap();
+                assert!(!app.shows("row-0.test"));
                 app.press("下载量").unwrap();
-                app.wait_for("row-99.test").unwrap();
+                app.wait_for("row-4999.test").unwrap();
+                app.press("暂停刷新").unwrap();
+                app.wait_for("继续刷新").unwrap();
+                session::note_flows((0, Ok(Vec::new())));
+                assert_eq!(session::flows().0.len(), 5000);
+                app.press("继续刷新").unwrap();
+                app.wait_for("暂停刷新").unwrap();
             }
             if page == "代理" {
                 app.press("测试延迟").unwrap();
@@ -1373,6 +1492,48 @@ mod dashboard_test {
             panic!("missing save request")
         };
         assert_eq!(id, 1);
+        use crate::updater::{Action, State};
+        let pkg:crate::updater::Package=serde_json::from_value(serde_json::json!({
+          "version":"9.0.0","size":1024,"notes":"测试版本","installer":true,"tag":"v9.0.0","sha256":""
+        })).unwrap();
+        let mut state = session::status();
+        state.update_prompt = true;
+        state.update = Box::new(State::Downloading {
+            package: pkg.clone(),
+            received: 512,
+            retries: 0,
+            speed: None,
+            port: None,
+        });
+        drop(app);
+        let preview = || {
+            nsh_testing::Headless::start(nsh_engine::EngineConfig {
+                ui_sets: vec![widget_registry()],
+                ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+            })
+            .unwrap()
+        };
+        session::note_status(state.clone());
+        let mut app = preview();
+        app.wait_for("后台下载").unwrap();
+        app.press("后台下载").unwrap();
+        assert!(
+            rx.try_iter()
+                .any(|m| matches!(m, Message::Update(Action::Dismiss)))
+        );
+        state.update_prompt = false;
+        state.update_confirm = true;
+        state.update = Box::new(State::Ready(pkg));
+        session::note_status(state);
+        drop(app);
+        let mut app = preview();
+        app.wait_for("确认").unwrap();
+        assert!(!app.shows("后台下载"));
+        app.press("取消").unwrap();
+        assert!(
+            rx.try_iter()
+                .any(|m| matches!(m, Message::Update(Action::Dismiss)))
+        );
         assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
         assert_eq!(
             original,

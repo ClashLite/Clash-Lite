@@ -61,6 +61,23 @@ pub fn executable(path: &Path) -> Result<(), &'static str> {
 impl Process {
     pub fn spawn(cmd: &mut Command) -> Result<Self, &'static str> {
         const FAIL: &str = "无法启动内核，请检查文件和权限。";
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id();
+            // SAFETY: only async-signal-safe, allocation-free syscalls in the child.
+            // Verify the parent after arming the death signal to close the fork race.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                    Ok(())
+                });
+            }
+        }
         let child = cmd
             .process_group(0)
             .stdin(Stdio::null())

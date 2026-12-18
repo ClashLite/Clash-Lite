@@ -8,7 +8,7 @@ pub(crate) fn can_start(s: &Status) -> bool {
 }
 
 pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
-    cfg!(any(windows, target_os = "macos"))
+    crate::network::supported()
         && (active || (!s.recovery && (s.phase == "running" || can_start(s))))
 }
 

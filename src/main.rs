@@ -32,7 +32,7 @@ fn main() {
     } else {
         "app.clashlite.desktop/core"
     });
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-guard")) {
         network::guard_main(&dir);
         return;
@@ -71,6 +71,7 @@ fn main() {
     let _ = nsh_platform::run_app(
         nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
         nsh_platform::AppOptions {
+            login_item: true,
             title: "Clash Lite".to_owned(),
             app_id: if dev {
                 "app.clashlite.nsh.dev"

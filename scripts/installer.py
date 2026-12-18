@@ -356,7 +356,7 @@ def render_deb_control(version, deb_arch, installed_kib):
         f"Installed-Size: {installed_kib}\n"
         f"Maintainer: Clash Lite contributors <noreply@users.noreply.github.com>\n"
         f"Homepage: {REPO_URL}\n"
-        f"Depends: libgtk-4-1, libc6 (>= 2.38)\n"
+        f"Depends: libgtk-4-1 (>= 4.14), libc6 (>= 2.38)\nRecommends: libsecret-tools\n"
         f"Description: Lightweight desktop proxy client with bundled Concord\n"
         f" Clash Lite draws its window and tray with NSH. Closing the window hides\n"
         f" the interface. The tray and Concord keep forwarding until you quit.\n"
@@ -407,7 +407,8 @@ License:        PolyForm-Noncommercial-1.0.0
 URL:            {REPO_URL}
 BuildArch:      {rpm_arch}
 AutoReqProv:    no
-Requires:       gtk4
+Requires:       gtk4 >= 4.14
+Recommends:     libsecret
 
 %description
 Clash Lite is a lightweight desktop proxy client with bundled Concord.

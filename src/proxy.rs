@@ -14,6 +14,7 @@ pub enum Request {
     Mode(String),
     Select(String, String),
     Delay(String),
+    NodeDelay(String),
     Unpin(String),
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -277,6 +278,18 @@ impl Controller {
         );
         self.call_with_timeout("GET", &path, None, group_timeout(count))
     }
+    pub fn test_node(&self, node: &str) -> Result<(), String> {
+        self.measure_node(node, "https://www.gstatic.com/generate_204")
+    }
+    fn measure_node(&self, node: &str, url: &str) -> Result<(), String> {
+        let path = format!(
+            "/proxies/{}/delay?url={}&timeout={PROBE_MS}",
+            segment(node),
+            segment(url)
+        );
+        self.call_with_timeout("GET", &path, None, Duration::from_millis(PROBE_MS + 2500))
+            .map(|_| ())
+    }
     pub fn test_delay(&self, group: &str) -> Result<(), String> {
         self.measure(group, "https://www.gstatic.com/generate_204")
             .map(|_| ())
@@ -305,6 +318,7 @@ impl Controller {
             Request::Unpin(group) => {
                 self.call("DELETE", &format!("/proxies/{}", segment(&group)), None)?;
             }
+            Request::NodeDelay(node) => self.test_node(&node)?,
             Request::Delay(group) => {
                 self.test_delay(&group)?;
             }
@@ -509,12 +523,20 @@ mod tests {
     fn live_proxy_controls() {
         use crate::core::{Core, Files};
         let dir = tempfile::tempdir().unwrap();
-        let files = Files {
+        let mut files = Files {
             exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
             yaml: dir.path().join("test.yaml"),
             ..Default::default()
         };
         std::fs::write(&files.yaml,"mode: rule\nproxy-groups: [{name: '手动 A', type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,DIRECT']").unwrap();
+        files.prefs.secure_dns = true;
+        files.prefs.mixed_port = std::num::NonZeroU16::new(
+            std::net::TcpListener::bind(("127.0.0.1", 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port(),
+        );
         let mut c = Core::start(&files, dir.path()).unwrap();
         let state = c.controller.call("GET", "/configs", None).unwrap();
         assert_eq!(state["tun"]["enable"], false);
@@ -546,6 +568,7 @@ mod tests {
         let addr = local.local_addr().unwrap();
         local.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
+            let mut hits = 0;
             let start = std::time::Instant::now();
             while start.elapsed() < Duration::from_secs(5) {
                 if let Ok((mut sock, _)) = local.accept() {
@@ -555,7 +578,10 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(10));
                         let _ =
                             sock.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
-                        return;
+                        hits += 1;
+                        if hits == 2 {
+                            return;
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_millis(10))
@@ -565,6 +591,9 @@ mod tests {
         let delays = c
             .controller
             .measure("手动 A", &format!("http://{addr}/test"))
+            .unwrap();
+        c.controller
+            .measure_node("DIRECT", &format!("http://{addr}/node"))
             .unwrap();
         server.join().unwrap();
         assert!(delays["DIRECT"].as_u64().unwrap() > 0);

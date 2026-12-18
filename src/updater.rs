@@ -348,6 +348,9 @@ impl Worker {
         if !output.status.success() {
             return Err(match output.status.code() {
                 Some(18 | 28 | 52 | 55 | 56 | 92) if package.is_some() => INTERRUPTED,
+                Some(5 | 6) => "无法解析 GitHub 或代理地址，请检查 DNS。",
+                Some(7) if self.port.is_some() => "无法连接本地代理，请检查代理服务和端口。",
+                Some(60) => "GitHub 证书校验失败，请检查系统时间和证书。",
                 Some(23) => IO,
                 Some(63) => BAD_FILE,
                 _ => NETWORK,
@@ -364,7 +367,15 @@ impl Worker {
 
     fn check(&self, dir: &Path, api: &str) -> Result<State> {
         let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
-        match self.fetch(api, tmp.path(), None, 0, false)? {
+        let mut response = self.fetch(api, tmp.path(), None, 0, false);
+        // Retry transient transport and server failures once on the same route.
+        if matches!(response, Err(NETWORK) | Ok(500..=599))
+            && self.cancel.load(Ordering::Relaxed) == 0
+        {
+            thread::sleep(Duration::from_millis(350));
+            response = self.fetch(api, tmp.path(), None, 0, false);
+        }
+        match response? {
             404 => Ok(State::Empty),
             403 | 429 => Err("GitHub 暂时限制了请求，请稍后重试。"),
             200 => {
@@ -584,6 +595,7 @@ struct Job {
 pub struct Manager {
     pub state: State,
     pub prompt: bool,
+    pub confirm: bool,
     pub port: Option<u16>,
     dir: PathBuf,
     next: Option<Instant>,
@@ -594,6 +606,7 @@ impl Manager {
         Self {
             state: State::Idle,
             prompt: false,
+            confirm: false,
             port: None,
             dir: dir.join("updates"),
             next: enabled.then(|| Instant::now() + Duration::from_secs(15)),
@@ -621,18 +634,17 @@ impl Manager {
             loop {
                 match job.rx.try_recv() {
                     Ok(state) => {
-                        if (matches!(self.state, State::Checking)
+                        if matches!(self.state, State::Checking)
                             && matches!(
                                 state,
                                 State::Available(_) | State::Ready(_) | State::Downloading { .. }
-                            ))
-                            || (matches!(&state,State::Ready(p) if p.installer)
-                                && matches!(
-                                    self.state,
-                                    State::Downloading { .. } | State::Verifying(_)
-                                ))
+                            )
                         {
                             self.prompt = true;
+                        } else if matches!(state, State::Ready(_))
+                            && matches!(self.state, State::Downloading { .. } | State::Verifying(_))
+                        {
+                            self.confirm = !self.prompt;
                         }
                         self.state = state;
                         changed = true;
@@ -669,6 +681,7 @@ impl Manager {
         if !pkg.installer {
             return false;
         }
+        self.confirm = false;
         match launch_setup(&self.dir, pkg) {
             Ok(()) => true,
             Err(err) => {
@@ -681,10 +694,14 @@ impl Manager {
 
     pub fn command(&mut self, action: Action) {
         if matches!(action, Action::Dismiss | Action::Details) {
+            self.confirm = false;
             self.prompt = matches!(action, Action::Details)
                 && matches!(
                     self.state,
-                    State::Available(_) | State::Ready(_) | State::Downloading { .. }
+                    State::Available(_)
+                        | State::Ready(_)
+                        | State::Downloading { .. }
+                        | State::Verifying(_)
                 );
             return;
         }
@@ -696,6 +713,7 @@ impl Manager {
         }
         let package = match action {
             Action::Check => {
+                self.confirm = false;
                 if self.next.is_some() {
                     self.next = Some(Instant::now() + DAY);
                 }
@@ -718,6 +736,7 @@ impl Manager {
                 Some(package)
             }
             Action::Open if matches!(self.state, State::Ready(_)) => {
+                self.confirm = false;
                 crate::commands::reveal_folder(&self.dir);
                 return;
             }

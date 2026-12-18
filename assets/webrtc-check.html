@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Clash Lite · 浏览器出口检测</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif}
+main{max-width:640px;margin:9vh auto;padding:24px}
+h1{font-size:26px}p{opacity:.8}section{padding:18px 22px;border:1px solid #8494ac55;border-radius:16px;margin:16px 0}
+output{display:block;overflow-wrap:anywhere;color:light-dark(#2755b7,#9fc1ff)}
+button{border:none;background:#3265da;color:white;border-radius:12px;padding:10px 20px;font:inherit;cursor:pointer}
+button:disabled{opacity:.6}
+</style>
+<main>
+<small>Clash Lite</small>
+<h1>浏览器出口检测</h1>
+<p>点击后会向 ipify 查询网页出口，并向 Google STUN 发送 WebRTC 探测。服务方会看到请求地址。检测不使用摄像头或麦克风，结果只在本页显示。</p>
+<button id="run">开始检测</button>
+<section>网页 IPv4 出口<output id="ip4">未验证</output></section>
+<section>网页 IPv6 出口<output id="ip6">未验证</output></section>
+<section>WebRTC 公网候选地址<output id="rtc">未验证</output></section>
+<section>浏览器报告的本地地址或主机名<output id="host">未验证</output></section>
+<p id="hint">请在需要检查的浏览器中运行。地址不同可能来自分流、IPv6 或 WebRTC 绕过了代理，地址一致也不能证明没有泄漏。</p>
+</main>
+<script>
+const el = id => document.getElementById(id)
+async function web(id,api) {
+  try {
+    const res = await fetch('https://'+api+'.ipify.org?format=json', {
+      cache:'no-store', credentials:'omit', signal:AbortSignal.timeout(8000)
+    })
+    if (!res.ok) throw Error()
+    el(id).textContent = (await res.json()).ip || '未验证'
+  } catch { el(id).textContent = '未验证，请检查网络及浏览器权限' }
+}
+async function ice() {
+  let peer
+  const candidates = {host:new Set(), srflx:new Set()}
+  try {
+    peer = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]})
+    peer.createDataChannel('check')
+    const done = new Promise(resolve => {
+      const timer = setTimeout(resolve,8000)
+      peer.onicecandidate = ({candidate:c}) => {
+        if (!c) { clearTimeout(timer); resolve(); return }
+        if (c.address) candidates[c.type]?.add(c.address)
+      }
+    })
+    await peer.setLocalDescription(await peer.createOffer())
+    await done
+  } finally {
+    peer?.close()
+    el('rtc').textContent = [...candidates.srflx].join(' · ') || '未验证，未获得公网候选地址'
+    el('host').textContent = [...candidates.host].join(' · ') || '未验证'
+  }
+}
+el('run').onclick = async () => {
+  el('run').disabled = true
+  for (const id of ['ip4','ip6','rtc','host']) el(id).textContent = '检测中…'
+  await Promise.allSettled([web('ip4','api'),web('ip6','api6'),ice()])
+  el('run').disabled = false
+  el('run').textContent = '重新检测'
+}
+</script></html>

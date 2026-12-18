@@ -1,253 +1,172 @@
-use super::{Result, Settings};
+//! GNOME only. Preserve disabled HTTP(S) values and never toggle another desktop's settings.
+use super::{CHANGED, Result, Settings};
 use std::process::Command;
 
-fn has_tool(name: &str) -> bool {
-    Command::new("which")
-        .arg(name)
+const ERROR: &str = "无法读写 GNOME 代理，请检查桌面环境和 gsettings。";
+const MODE: (&str, &str) = ("org.gnome.system.proxy", "mode");
+const KEYS: [(&str, &str); 4] = [
+    ("org.gnome.system.proxy.http", "host"),
+    ("org.gnome.system.proxy.http", "port"),
+    ("org.gnome.system.proxy.https", "host"),
+    ("org.gnome.system.proxy.https", "port"),
+];
+
+fn get((schema, key): (&str, &str)) -> Result<String> {
+    let out = Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .map_err(|_| ERROR)?;
+    if !out.status.success() {
+        return Err(ERROR);
+    }
+    Ok(String::from_utf8(out.stdout)
+        .map_err(|_| ERROR)?
+        .trim()
+        .to_owned())
+}
+fn set((schema, key): (&str, &str), value: &str) -> Result<()> {
+    if Command::new("gsettings")
+        .args(["set", schema, key, value])
         .output()
         .is_ok_and(|o| o.status.success())
-}
-
-fn read_gnome() -> Option<Settings> {
-    let mode = Command::new("gsettings")
-        .args(["get", "org.gnome.system.proxy", "mode"])
-        .output()
-        .ok()?;
-    if !mode.status.success() {
-        return None;
-    }
-    let enabled = String::from_utf8_lossy(&mode.stdout).contains("manual");
-    if !enabled {
-        return Some(Settings {
-            flags: 1,
-            server: Vec::new(),
-            bypass: Vec::new(),
-        });
-    }
-    let host = Command::new("gsettings")
-        .args(["get", "org.gnome.system.proxy.http", "host"])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .trim_matches('\'')
-                .to_owned()
-        })
-        .unwrap_or_default();
-    let port = Command::new("gsettings")
-        .args(["get", "org.gnome.system.proxy.http", "port"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-    let server = if !host.is_empty() && !port.is_empty() && port != "0" {
-        format!("{host}:{port}")
+        && get((schema, key))? == value
+    {
+        Ok(())
     } else {
-        String::new()
-    };
-    let bypass = Command::new("gsettings")
-        .args(["get", "org.gnome.system.proxy", "ignore-hosts"])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .split(',')
-                .map(|s| s.trim().trim_matches('\''))
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(";")
-        })
-        .unwrap_or_default();
-
-    Some(Settings {
-        flags: 3,
-        server: server.encode_utf16().collect(),
-        bypass: bypass.encode_utf16().collect(),
-    })
-}
-
-fn write_gnome(enable: bool, host: &str, port: &str, bypass_items: &[&str]) -> bool {
-    if !has_tool("gsettings") {
-        return false;
+        Err(ERROR)
     }
-    if !enable {
-        return Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy", "mode", "none"])
-            .status()
-            .is_ok_and(|s| s.success());
-    }
-    let ignore_list = format!(
-        "[{}]",
-        bypass_items
-            .iter()
-            .map(|item| format!("'{}'", item.replace('\'', "\\'")))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let cmds: &[&[&str]] = &[
-        &["set", "org.gnome.system.proxy", "mode", "manual"],
-        &["set", "org.gnome.system.proxy.http", "host", host],
-        &["set", "org.gnome.system.proxy.http", "port", port],
-        &["set", "org.gnome.system.proxy.https", "host", host],
-        &["set", "org.gnome.system.proxy.https", "port", port],
-        &["set", "org.gnome.system.proxy.socks", "host", host],
-        &["set", "org.gnome.system.proxy.socks", "port", port],
-        &[
-            "set",
-            "org.gnome.system.proxy",
-            "ignore-hosts",
-            &ignore_list,
-        ],
-    ];
-    cmds.iter().all(|args| {
-        Command::new("gsettings")
-            .args(*args)
-            .status()
-            .is_ok_and(|s| s.success())
-    })
 }
-
-fn write_kde(enable: bool, host: &str, port: &str, bypass_items: &[&str]) -> bool {
-    let kwrite = if has_tool("kwriteconfig6") {
-        "kwriteconfig6"
-    } else if has_tool("kwriteconfig5") {
-        "kwriteconfig5"
-    } else {
-        return false;
-    };
-    let ok = if enable {
-        let http_url = format!("http://{host}:{port}");
-        let socks_url = format!("socks5://{host}:{port}");
-        let no_proxy = bypass_items.join(",");
-        let ops: &[&[&str]] = &[
-            &[
-                "--file",
-                "kioslaverc",
-                "--group",
-                "Proxy Settings",
-                "--key",
-                "ProxyType",
-                "1",
-            ],
-            &[
-                "--file",
-                "kioslaverc",
-                "--group",
-                "Proxy Settings",
-                "--key",
-                "httpProxy",
-                &http_url,
-            ],
-            &[
-                "--file",
-                "kioslaverc",
-                "--group",
-                "Proxy Settings",
-                "--key",
-                "httpsProxy",
-                &http_url,
-            ],
-            &[
-                "--file",
-                "kioslaverc",
-                "--group",
-                "Proxy Settings",
-                "--key",
-                "socksProxy",
-                &socks_url,
-            ],
-            &[
-                "--file",
-                "kioslaverc",
-                "--group",
-                "Proxy Settings",
-                "--key",
-                "NoProxyFor",
-                &no_proxy,
-            ],
-        ];
-        ops.iter().all(|args| {
-            Command::new(kwrite)
-                .args(*args)
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-    } else {
-        Command::new(kwrite)
-            .args([
-                "--file",
-                "kioslaverc",
-                "--group",
-                "Proxy Settings",
-                "--key",
-                "ProxyType",
-                "0",
-            ])
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    if ok {
-        let qdbus = if has_tool("qdbus6") {
-            "qdbus6"
-        } else {
-            "qdbus"
-        };
-        let _ = Command::new(qdbus)
-            .args([
-                "org.kde.kded6",
-                "/kded",
-                "org.kde.kded6.reparseConfiguration",
-                "kioslaverc",
-            ])
-            .status();
-        let _ = Command::new(qdbus)
-            .args([
-                "org.kde.kded5",
-                "/kded",
-                "org.kde.kded5.reparseConfiguration",
-                "kioslaverc",
-            ])
-            .status();
-    }
-    ok
+fn fields() -> Result<[String; 4]> {
+    Ok([get(KEYS[0])?, get(KEYS[1])?, get(KEYS[2])?, get(KEYS[3])?])
 }
-
 pub fn read() -> Result<Settings> {
-    if let Some(settings) = read_gnome() {
-        return Ok(settings);
+    if !super::supported() {
+        return Err(ERROR);
+    }
+    let mode = get(MODE)?;
+    let values = fields()?;
+    if mode == "'manual'"
+        && get(("org.gnome.system.proxy.http", "use-authentication"))? == "false"
+        && get(("org.gnome.system.proxy.socks", "host"))? == "''"
+        && get(("org.gnome.system.proxy.ftp", "host"))? == "''"
+        && values[0] == "'127.0.0.1'"
+        && values[2] == values[0]
+        && values[1] == values[3]
+        && let Ok(port) = values[1].parse::<u16>()
+    {
+        return Ok(Settings::local(port));
     }
     Ok(Settings {
-        flags: 1,
-        server: Vec::new(),
-        bypass: Vec::new(),
+        flags: match mode.as_str() {
+            "'none'" => 1,
+            "'auto'" => 5,
+            _ => 3,
+        },
+        server: vec![],
+        bypass: vec![],
+        gnome: Some(values),
+        kde: None,
     })
 }
 
-pub fn write(s: &Settings) -> Result<()> {
-    let enable = s.flags & 2 != 0;
-    let server = String::from_utf16_lossy(&s.server);
-    let bypass = String::from_utf16_lossy(&s.bypass);
-    let (host, port) = if enable {
-        server
-            .rsplit_once(':')
-            .ok_or("无效的 Linux 系统代理地址。")?
-    } else {
-        ("", "")
-    };
-    let bypass_items: Vec<&str> = bypass
-        .split(';')
-        .map(str::trim)
-        .filter(|x| !x.is_empty() && *x != "<local>")
-        .collect();
-
-    let gnome_ok = write_gnome(enable, host, port, &bypass_items);
-    let kde_ok = write_kde(enable, host, port, &bypass_items);
-    if !gnome_ok && !kde_ok {
-        return Err("未检测到支持的 Linux 桌面代理配置工具（gsettings / kwriteconfig）。");
+pub fn write(old: &Settings, new: &Settings) -> Result<()> {
+    if read()? != *old {
+        return Err(CHANGED);
     }
-    Ok(())
+    let enable = new.flags == 3;
+    let (from, to) = if enable {
+        if old.flags != 1
+            || get(("org.gnome.system.proxy.http", "use-authentication"))? != "false"
+            || get(("org.gnome.system.proxy.socks", "host"))? != "''"
+            || get(("org.gnome.system.proxy.ftp", "host"))? != "''"
+        {
+            return Err("已有代理、认证或 PAC 设置，已保留原配置。");
+        }
+        let addr = String::from_utf16(&new.server).map_err(|_| ERROR)?;
+        let port = addr
+            .strip_prefix("127.0.0.1:")
+            .ok_or(ERROR)?
+            .parse::<u16>()
+            .map_err(|_| ERROR)?
+            .to_string();
+        (
+            old.gnome.clone().ok_or(ERROR)?,
+            [
+                "'127.0.0.1'".into(),
+                port.clone(),
+                "'127.0.0.1'".into(),
+                port,
+            ],
+        )
+    } else {
+        let target = new.gnome.clone().ok_or(ERROR)?;
+        let from = fields()?;
+        if read()? != *old {
+            return Err(CHANGED);
+        }
+        set(MODE, "'none'")?;
+        (from, target)
+    };
+    let result = (|| {
+        for (i, key) in KEYS.iter().enumerate() {
+            if get(MODE)? != "'none'" || get(*key)? != from[i] {
+                return Err(CHANGED);
+            }
+            if from[i] != to[i] {
+                set(*key, &to[i])?
+            }
+        }
+        if fields()? != to || get(MODE)? != "'none'" {
+            return Err(CHANGED);
+        }
+        if enable {
+            set(MODE, "'manual'")?
+        }
+        Ok(())
+    })();
+    if result.is_err() && get(MODE).as_deref() == Ok("'none'") {
+        for (i, key) in KEYS.iter().enumerate() {
+            if get(*key).as_ref() == Ok(&to[i]) && from[i] != to[i] {
+                let _ = set(*key, &from[i]);
+            }
+        }
+        if !enable && fields().as_ref() == Ok(&from) && get(MODE).as_deref() == Ok("'none'") {
+            let _ = set(MODE, "'manual'");
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires disposable GNOME keyfile backend"]
+fn isolated_gnome_restore() {
+    use super::{Mode, Session};
+    assert_eq!(std::env::var("GSETTINGS_BACKEND").as_deref(), Ok("keyfile"));
+    let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(
+        config.starts_with(std::env::temp_dir()) && config.read_dir().unwrap().next().is_none()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::new(dir.path());
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    set(KEYS[0], "'example.test'").unwrap();
+    set(KEYS[3], "5555").unwrap();
+    let before = read().unwrap();
+    session.switch(&None, Mode::System, Some(port)).unwrap();
+    assert_eq!(read().unwrap(), Settings::local(port));
+    session.switch(&None, Mode::Local, None).unwrap();
+    assert_eq!(read().unwrap(), before);
+    session.switch(&None, Mode::System, Some(port)).unwrap();
+    Session::new(dir.path()).recover_startup().unwrap();
+    assert_eq!(read().unwrap(), before);
+    set(MODE, "'auto'").unwrap();
+    assert!(session.auto_proxy(&None, Some(port)).is_err());
+    assert_eq!(get(MODE).unwrap(), "'auto'");
 }

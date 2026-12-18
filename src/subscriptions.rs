@@ -10,6 +10,11 @@ use std::{
 };
 use url::Url;
 
+#[cfg(windows)]
+mod protected;
+#[cfg(unix)]
+pub(crate) mod vault;
+
 type Result<T> = std::result::Result<T, &'static str>;
 const IO: &str = "无法读写配置，请检查文件路径与权限。";
 const FETCH: &str = "下载失败，请检查订阅链接、网络或订阅有效期。";
@@ -71,6 +76,7 @@ struct Profile {
     routes: Routes,
     id: u64,
     name: String,
+    #[cfg_attr(windows, serde(with = "protected"))]
     source: Source,
     path: PathBuf,
     updated: u64,
@@ -91,6 +97,9 @@ pub struct Card {
     pub active: bool,
     pub updated: u64,
     pub nodes: Option<usize>,
+}
+fn locked(url: &str) -> bool {
+    url.starts_with("dpapi:") || url.starts_with("vault:")
 }
 impl Source {
     fn normalize(self) -> Result<Self> {
@@ -141,6 +150,7 @@ impl Source {
     fn load(&self) -> Result<String> {
         match self {
             Self::Local(p) => read_snapshot(p),
+            Self::Remote(url) if locked(url) => Err("当前用户无法解密订阅，请重新填写链接。"),
             Self::Remote(url) => download(url),
         }
     }
@@ -171,7 +181,10 @@ pub(crate) fn curl() -> Result<Command> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     #[cfg(not(windows))]
+    #[cfg(not(target_os = "linux"))]
     let cmd = Command::new("/usr/bin/curl");
+    #[cfg(target_os = "linux")]
+    let cmd = Command::new("curl");
     Ok(cmd)
 }
 fn download(url: &str) -> Result<String> {
@@ -244,7 +257,8 @@ impl Catalog {
     // leaves the original catalog on cooldown, with its last success intact.
     pub fn claim_due(&mut self, time: u64) -> Option<u64> {
         for p in &mut self.items {
-            if let (Source::Remote(_), Some(minutes @ 1..=10080)) = (&p.source, p.interval)
+            if let (Source::Remote(url), Some(minutes @ 1..=10080)) = (&p.source, p.interval)
+                && !locked(url)
                 && time.saturating_sub(p.updated.max(p.attempted)) >= u64::from(minutes) * 60
             {
                 p.attempted = time;
@@ -257,9 +271,13 @@ impl Catalog {
         self.items
             .iter()
             .filter_map(|p| {
-                let (Source::Remote(_), Some(minutes @ 1..=10080)) = (&p.source, p.interval) else {
+                let (Source::Remote(url), Some(minutes @ 1..=10080)) = (&p.source, p.interval)
+                else {
                     return None;
                 };
+                if locked(url) {
+                    return None;
+                }
                 let due = p
                     .updated
                     .max(p.attempted)
@@ -286,6 +304,12 @@ impl Catalog {
                 nodes: None,
             });
             self.active = Some(1);
+        }
+    }
+    pub fn link(&self, id: u64) -> Option<String> {
+        match &self.items.iter().find(|p| p.id == id)?.source {
+            Source::Remote(url) if !locked(url) => Some(url.clone()),
+            _ => None,
         }
     }
     pub fn cards(&self) -> Vec<Card> {

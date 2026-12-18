@@ -4,7 +4,7 @@ use serde_json::Value;
 
 pub type Response = (u64, Result<Vec<Flow>, String>);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flow {
     pub id: String,
     pub host: String,

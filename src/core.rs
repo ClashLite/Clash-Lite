@@ -253,6 +253,15 @@ fn prepare(
     prefs: Preferences,
 ) -> Result<(Value, Vec<Reservation>)> {
     let mut v = sanitized(raw, api, secret)?;
+    if prefs.secure_dns {
+        v["dns"]["enable"] = true.into();
+        v["dns"]["nameserver"] = Value::Sequence(vec![
+            "https://1.1.1.1/dns-query".into(),
+            "tls://1.0.0.1:853".into(),
+        ]);
+        v["tun"]["enable"] = false.into();
+        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+    }
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
     }
@@ -349,11 +358,28 @@ fn validated(exe: &Path, dir: &Path, v: &Value) -> Result<tempfile::NamedTempFil
     cmd.args(["-t", "-c"])
         .arg(config.path())
         .stdout(report.try_clone().map_err(|_| IO)?);
-    Process::spawn(&mut cmd)?.verify(
+    let result = Process::spawn(&mut cmd)?.verify(
         Duration::from_secs(30),
         "配置校验超过 30 秒，请检查规则与地理数据。",
         "Concord 配置校验失败，请检查节点和规则。",
-    )?;
+    );
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if result.is_err()
+        && Command::new("getconf")
+            .arg("GNU_LIBC_VERSION")
+            .output()
+            .is_ok_and(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout)
+                        .trim()
+                        .strip_prefix("glibc 2.")
+                        .and_then(|minor| minor.parse::<u32>().ok())
+                        .is_some_and(|minor| minor < 38)
+            })
+    {
+        return Err("当前内置 Concord 需要 glibc 2.38 或更高版本，请检查 Linux 发行版兼容性。");
+    }
+    result?;
     report.rewind().map_err(|_| IO)?;
     let diagnostics: serde_json::Value =
         serde_json::from_reader(report.take(8388608)).map_err(|_| "无法读取 Concord 校验结果。")?;
@@ -570,6 +596,18 @@ impl Core {
 mod tests {
     use super::*;
     #[test]
+    fn secure_dns_is_opt_in_and_does_not_start_tun() {
+        let prefs = Preferences {
+            secure_dns: true,
+            ..Default::default()
+        };
+        let (v, _) = prepare("mode: direct", 1, "test", prefs).unwrap();
+        assert_eq!(v["dns"]["nameserver"][1], "tls://1.0.0.1:853");
+        assert!(v["dns"].get("listen").is_none());
+        assert_eq!(v["tun"]["enable"], false);
+        assert_eq!(v["tun"]["dns-hijack"][0], "any:53");
+    }
+    #[test]
     fn split_dns_keeps_domain_policy_without_exposing_a_listener() {
         let raw = r#"rules: ['DOMAIN-SUFFIX,corp.test,DIRECT']
 dns:
@@ -586,6 +624,90 @@ dns:
         assert!(v["dns"].get("enhanced-mode").is_none());
         let disabled = sanitized(&raw.replace("enable: true", "enable: false"), 1, "test").unwrap();
         assert!(disabled.get("dns").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord; synthetic loopback DNS and HTTP"]
+    fn live_isolated_dns() {
+        use std::net::UdpSocket;
+        let dns = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let server = TcpListener::bind((LOCAL, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("dns.yaml"),
+            ..Default::default()
+        };
+        fs::write(&files.yaml,serde_json::json!({
+            "mixed-port":free().unwrap().local_addr().unwrap().port(),
+            "rules":["DOMAIN-SUFFIX,probe.test,DIRECT","MATCH,REJECT"],
+            "dns":{"enable":true,"nameserver-policy":{"+.probe.test":[dns.local_addr().unwrap().to_string()]}}
+        }).to_string()).unwrap();
+        let core = Core::start(&files, dir.path()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        dns.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let resolver = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok((n, addr)) = dns.recv_from(&mut buf) {
+                let Some(end) = buf[12..n].iter().position(|b| *b == 0).map(|i| i + 17) else {
+                    continue;
+                };
+                let missing = buf[12..].starts_with(b"\x07missing");
+                let answer = !missing && buf[end - 3] == 1;
+                let mut packet = buf[..end].to_vec();
+                packet[2..12].copy_from_slice(&[
+                    0x81,
+                    if missing { 0x83 } else { 0x80 },
+                    0,
+                    1,
+                    0,
+                    u8::from(answer),
+                    0,
+                    0,
+                    0,
+                    0,
+                ]);
+                if answer {
+                    packet.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 10, 0, 4, 127, 0, 0, 1]);
+                }
+                dns.send_to(&packet, addr).unwrap();
+                let _ = tx.send(missing);
+            }
+        });
+        let request = |name: &str| {
+            let mut client = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            write!(client,"GET http://{name}.probe.test:{port}/ HTTP/1.1\r\nHost: {name}.probe.test:{port}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut buf = [0; 512];
+            let _ = client.read(&mut buf);
+            buf.starts_with(b"HTTP/1.1 200")
+        };
+        server.set_nonblocking(true).unwrap();
+        let http = std::thread::spawn(move || {
+            for _ in 0..400 {
+                if let Ok((mut s, _)) = server.accept() {
+                    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                    let _ = s.read(&mut [0; 1024]);
+                    s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                    return server;
+                }
+                sleep(Duration::from_millis(10));
+            }
+            panic!("no loopback request")
+        });
+        assert!(request("ok"));
+        let server = http.join().unwrap();
+        assert!(!request("missing"));
+        assert!(server.accept().is_err());
+        resolver.join().unwrap();
+        let hits: Vec<_> = rx.try_iter().collect();
+        assert!(hits.contains(&true) && hits.contains(&false));
     }
 
     #[test]
@@ -748,7 +870,7 @@ rules:
         let port = free().unwrap().local_addr().unwrap().port();
         fs::write(
             &files.yaml,
-            format!("mixed-port: {port}\nipv6: true\nmode: direct\n"),
+            format!("mixed-port: {port}\nipv6: true\nmode: rule\nrules: ['IP-CIDR6,::1/128,DIRECT,no-resolve','IP-CIDR,127.0.0.0/8,DIRECT,no-resolve','MATCH,REJECT']\n"),
         )
         .unwrap();
         let core = Core::start(&files, dir.path()).unwrap();

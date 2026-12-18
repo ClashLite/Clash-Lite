@@ -2,6 +2,8 @@ use crate::core::Core;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[cfg(target_os = "linux")]
+mod kde;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
@@ -59,6 +61,12 @@ impl Mode {
 
 #[derive(Serialize, Deserialize, PartialEq, Clone, Debug)]
 struct Settings {
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    gnome: Option<[String; 4]>,
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    kde: Option<kde::Values>,
     flags: u32,
     server: Vec<u16>,
     bypass: Vec<u16>,
@@ -92,6 +100,10 @@ impl Settings {
         Self {
             #[cfg(target_os = "macos")]
             services: None,
+            #[cfg(target_os = "linux")]
+            gnome: None,
+            #[cfg(target_os = "linux")]
+            kde: None,
             flags: 3, // PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
             server: format!("127.0.0.1:{port}").encode_utf16().collect(),
             bypass: "localhost;127.*;[::1];<local>".encode_utf16().collect(),
@@ -116,17 +128,30 @@ impl Backend for Option<&Core> {
         #[cfg(target_os = "macos")]
         return macos::read();
         #[cfg(target_os = "linux")]
-        return linux::read();
+        return if kde::active() {
+            kde::read()
+        } else {
+            linux::read()
+        };
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err("系统代理暂不支持当前平台。")
     }
     fn replace(&self, _old: &Settings, value: &Settings) -> Result<()> {
         #[cfg(windows)]
-        return windows::write(value);
+        {
+            if windows::read()? != *_old {
+                return Err(CHANGED);
+            }
+            windows::write(value)
+        }
         #[cfg(target_os = "macos")]
         return macos::write(_old, value);
         #[cfg(target_os = "linux")]
-        return linux::write(value);
+        return if kde::active() {
+            kde::write(_old, value)
+        } else {
+            linux::write(_old, value)
+        };
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = value;
@@ -143,6 +168,15 @@ impl Backend for Option<&Core> {
         false
     }
 }
+pub fn supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {
+        s.split(':')
+            .any(|d| d.eq_ignore_ascii_case("gnome") || d.eq_ignore_ascii_case("KDE"))
+    });
+    #[cfg(not(target_os = "linux"))]
+    cfg!(any(windows, target_os = "macos"))
+}
 const IO: &str = "无法读写系统代理备份，请检查数据目录。";
 const CHANGED: &str = "系统代理已被其他程序修改，已保留外部设置。";
 const RETRY: &str = "系统代理恢复失败，请重试或检查系统代理设置。";
@@ -150,7 +184,8 @@ pub struct Session<'a> {
     pub mode: Mode,
     dir: &'a Path,
     released: Option<Settings>,
-    #[cfg(all(windows, not(test)))]
+    blocked: Option<socket2::Socket>,
+    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     guard: Option<Guard>,
 }
 impl<'a> Session<'a> {
@@ -159,7 +194,8 @@ impl<'a> Session<'a> {
             mode: Mode::Local,
             dir,
             released: None,
-            #[cfg(all(windows, not(test)))]
+            blocked: None,
+            #[cfg(all(any(windows, target_os = "linux"), not(test)))]
             guard: None,
         }
     }
@@ -279,10 +315,11 @@ impl<'a> Session<'a> {
             };
         #[cfg(not(target_os = "macos"))]
         let changed = Self::restore_single(b, &current, &backup)?;
+        self.blocked = None;
         self.released = Some(backup.before);
         self.mode = self.mode.with_system(false);
         std::fs::remove_file(path).map_err(|_| IO)?;
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         drop(self.guard.take());
         if changed {
             return Err(CHANGED);
@@ -290,6 +327,10 @@ impl<'a> Session<'a> {
         Ok(())
     }
     fn restore_single(b: &impl Backend, current: &Settings, backup: &Backup) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        if backup.before.kde.is_some() != current.kde.is_some() {
+            return Err(RETRY);
+        }
         let ours = current.matches_local(backup.port);
         let changed = !ours && current != &backup.before;
         if ours {
@@ -302,6 +343,10 @@ impl<'a> Session<'a> {
     }
     fn enable_proxy(&mut self, b: &impl Backend, port: u16) -> Result<()> {
         let before = b.read()?;
+        #[cfg(target_os = "linux")]
+        if (before.gnome.is_some() || before.kde.is_some()) && before.flags != 1 {
+            return Err("已有系统代理或 PAC，已保留原设置。");
+        }
         if let Some(expected) = self.released.take()
             && before != expected
         {
@@ -326,7 +371,7 @@ impl<'a> Session<'a> {
         serde_json::to_writer(&mut file, &backup).map_err(|_| IO)?;
         file.as_file().sync_all().map_err(|_| IO)?;
         file.persist_noclobber(self.path()).map_err(|_| IO)?;
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         let guard = match Guard::start(self.dir) {
             Ok(g) => g,
             Err(_) => {
@@ -338,7 +383,7 @@ impl<'a> Session<'a> {
             let _ = std::fs::remove_file(self.path());
             return Err(CHANGED);
         }
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         {
             self.guard = Some(guard);
         }
@@ -425,6 +470,12 @@ impl<'a> Session<'a> {
     }
     pub fn set(&mut self, core: Option<&Core>, next: Mode) -> Result<()> {
         self.released = None;
+        if core.is_none() && self.mode.system() && next == Mode::Local && self.blocked.is_none() {
+            let backup: Backup =
+                serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?)
+                    .map_err(|_| IO)?;
+            return self.restore_after_failure(&None, &backup);
+        }
         self.resume(core, next)
     }
     pub fn resume(&mut self, core: Option<&Core>, next: Mode) -> Result<()> {
@@ -432,6 +483,57 @@ impl<'a> Session<'a> {
             return Err("请先启动代理服务。");
         }
         self.switch(&core, next, core.and_then(|c| c.http_port))
+    }
+    // Bind without listening so proxy clients fail immediately and a new
+    // program cannot silently receive traffic while our core is down.
+    pub fn reserve_failed_port(&mut self) -> Result<()> {
+        if self.blocked.is_some() || !self.mode.system() {
+            return Ok(());
+        }
+        let backup: Backup =
+            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        if backup.port == 0 {
+            return Err(IO);
+        }
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+            .map_err(|_| IO)?;
+        #[cfg(windows)]
+        socket.set_exclusive_address(true).map_err(|_| IO)?;
+        socket
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], backup.port)).into())
+            .map_err(|_| "无法保留原代理端口，断网保护可能失效，请检查端口占用。")?;
+        self.blocked = Some(socket);
+        Ok(())
+    }
+    pub fn preparing_restart(&mut self) {
+        self.blocked = None;
+    }
+    pub fn reconcile_protected(&mut self, port: Option<u16>) -> Result<()> {
+        let backup: Backup =
+            serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| IO)?).map_err(|_| IO)?;
+        if Some(backup.port) == port && None.read()?.owns_any(&backup) {
+            return Ok(());
+        }
+        // A fallback port can mean another client took the old one during restart.
+        // Reserve it through restore, or retire our snapshot without writing.
+        self.restore_after_failure(&None, &backup)
+    }
+    fn restore_after_failure(&mut self, b: &impl Backend, backup: &Backup) -> Result<()> {
+        if self.blocked.is_none()
+            && b.read()?.owns_any(backup)
+            && let Err(err) = self.reserve_failed_port()
+        {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], backup.port));
+            if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150))
+                .is_err()
+            {
+                return Err(err);
+            }
+            std::fs::remove_file(self.path()).map_err(|_| IO)?;
+            self.stopped();
+            return Err(CHANGED);
+        }
+        self.restore(b)
     }
     pub fn release(&mut self, core: Option<&Core>) -> Result<()> {
         if self.mode == Mode::Local {
@@ -450,7 +552,7 @@ impl<'a> Session<'a> {
             result => Ok(result.err()),
         }
     }
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     pub fn guard_failed(&mut self) -> bool {
         self.mode.system()
             && self
@@ -458,8 +560,20 @@ impl<'a> Session<'a> {
                 .as_mut()
                 .is_none_or(|g| !matches!(g.0.try_wait(), Ok(None)))
     }
+    /// A dead core has no TUN interface. Keep an owned system proxy configured
+    /// until explicit release when the user opted out of automatic fallback.
+    pub fn core_failed(&mut self, protect: bool, core: Option<&Core>) -> Option<&'static str> {
+        self.mode = self.mode.with_tun(false);
+        if protect && self.mode.system() {
+            return Some("断网保护生效，已保留系统代理。请重新启动服务，或关闭系统代理恢复网络。");
+        }
+        let issue = self.release(core).err();
+        self.stopped();
+        issue
+    }
     pub fn stopped(&mut self) {
-        #[cfg(all(windows, not(test)))]
+        self.blocked = None;
+        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         drop(self.guard.take());
         self.mode = Mode::Local;
     }
@@ -467,15 +581,14 @@ impl<'a> Session<'a> {
 
 // The private pipe closes even on TerminateProcess. The helper has no window,
 // network listener or polling timer, and only exists during system proxy use.
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 struct Guard(std::process::Child);
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 impl Guard {
     fn start(dir: &Path) -> std::io::Result<Self> {
         use std::{
             io::Read,
-            os::windows::process::CommandExt,
             process::{Command, Stdio},
         };
         let mut cmd = Command::new(std::env::current_exe()?);
@@ -483,9 +596,12 @@ impl Guard {
         if dir.ends_with(crate::DEV_DIR) {
             cmd.arg("--dev-host");
         }
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+        #[cfg(target_os = "linux")]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut guard = Self(
-            cmd.creation_flags(0x08000000)
-                .stdin(Stdio::piped())
+            cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?,
@@ -505,14 +621,14 @@ impl Guard {
         Ok(guard)
     }
 }
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 impl Drop for Guard {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn guard_main(dir: &Path) {
     use std::io::{Read, Write};
     let mut s = Session::new(dir);
@@ -522,7 +638,7 @@ pub fn guard_main(dir: &Path) {
     let Ok(backup) = serde_json::from_slice::<Backup>(&data) else {
         return;
     };
-    if windows::read().as_ref() != Ok(&backup.before) {
+    if None.read().as_ref() != Ok(&backup.before) {
         return;
     }
     let mut out = std::io::stdout().lock();
@@ -533,7 +649,29 @@ pub fn guard_main(dir: &Path) {
     if std::io::stdin().read_exact(&mut [0]).is_err()
         && std::fs::read(s.path()).as_ref().ok() == Some(&data)
     {
-        let _ = s.restore_snapshot(&None, backup);
+        // Consult the last atomically saved preference, including changes after takeover.
+        if !std::fs::read(dir.join("files.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|v| v["prefs"]["fail_closed"] == true)
+        {
+            // Terminating the host and releasing its core's sockets are asynchronous.
+            // Do not restore over another application that has already taken the port.
+            for _ in 0..25 {
+                if std::fs::read(s.path()).as_ref().ok() != Some(&data) {
+                    return;
+                }
+                if let Ok(_held) =
+                    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, backup.port))
+                {
+                    if std::fs::read(s.path()).as_ref().ok() == Some(&data) {
+                        let _ = s.restore_snapshot(&None, backup);
+                    }
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        }
     }
 }
 #[cfg(test)]
@@ -634,6 +772,10 @@ mod tests {
             let before = Settings {
                 #[cfg(target_os = "macos")]
                 services: None,
+                #[cfg(target_os = "linux")]
+                gnome: None,
+                #[cfg(target_os = "linux")]
+                kde: None,
                 flags: 1,
                 server: vec![],
                 bypass: vec![],
@@ -672,6 +814,10 @@ mod tests {
             let before = Settings {
                 #[cfg(target_os = "macos")]
                 services: None,
+                #[cfg(target_os = "linux")]
+                gnome: None,
+                #[cfg(target_os = "linux")]
+                kde: None,
                 flags,
                 server: vec![65],
                 bypass: vec![],
@@ -690,11 +836,74 @@ mod tests {
         }
     }
     #[test]
+    fn protected_failure_keeps_owned_proxy_until_explicit_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Settings {
+            #[cfg(target_os = "macos")]
+            services: None,
+            #[cfg(target_os = "linux")]
+            gnome: None,
+            #[cfg(target_os = "linux")]
+            kde: None,
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+        };
+        let b = Fake(RefCell::new(old.clone()), Default::default(), true);
+        let mut s = Session::new(dir.path());
+        let addr = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        s.switch(&b, Mode::System, Some(addr.port())).unwrap();
+        assert!(s.core_failed(true, None).is_some());
+        s.reserve_failed_port().unwrap();
+        assert!(std::net::TcpListener::bind(addr).is_err());
+        #[cfg(windows)]
+        {
+            let competing =
+                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+            competing.set_reuse_address(true).unwrap();
+            assert!(competing.bind(&addr.into()).is_err());
+        }
+        assert!(
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+                .is_err()
+        );
+        s.preparing_restart();
+        let other = std::net::TcpListener::bind(addr).unwrap();
+        assert!(s.reserve_failed_port().is_err());
+        drop(other);
+        s.reserve_failed_port().unwrap();
+        assert_eq!(b.read().unwrap(), Settings::local(addr.port()));
+        assert!(s.mode.system() && s.path().exists());
+        s.switch(&b, Mode::Local, None).unwrap();
+        assert_eq!(b.read().unwrap(), old);
+    }
+    #[test]
+    fn failed_restart_retains_reused_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        let mut s = Session::new(dir.path());
+        let b = Fake(RefCell::new(Settings::local(1)), Default::default(), true);
+        s.switch(&b, Mode::System, Some(port)).unwrap();
+        let backup = serde_json::from_slice(&std::fs::read(s.path()).unwrap()).unwrap();
+        assert_eq!(s.restore_after_failure(&b, &backup), Err(CHANGED));
+        assert_eq!(b.read().unwrap(), Settings::local(port));
+        assert_eq!(s.mode, Mode::Local);
+        assert!(!s.pending());
+    }
+    #[test]
     fn system_restore_and_external_owner() {
         let dir = tempfile::tempdir().unwrap();
         let old = Settings {
             #[cfg(target_os = "macos")]
             services: None,
+            #[cfg(target_os = "linux")]
+            gnome: None,
+            #[cfg(target_os = "linux")]
+            kde: None,
             flags: 13,
             server: vec![65],
             bypass: vec![66],
@@ -829,6 +1038,44 @@ mod tests {
         b.write(&Settings::local(9000)).unwrap();
         assert_eq!(s.switch(&b, Mode::System, Some(7892)), Err(CHANGED));
         assert_eq!(b.read().unwrap(), Settings::local(9000));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn limited_login_keeps_system_proxy_when_tun_needs_admin() {
+        struct Limited(Fake);
+        impl Backend for Limited {
+            fn read(&self) -> Result<Settings> {
+                self.0.read()
+            }
+            fn replace(&self, old: &Settings, value: &Settings) -> Result<()> {
+                self.0.replace(old, value)
+            }
+            fn tun(&self, _: bool) -> Result<()> {
+                panic!("must not start a driver without elevation")
+            }
+            fn elevated(&self) -> bool {
+                false
+            }
+        }
+        let old = Settings {
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+        };
+        let b = Limited(Fake(RefCell::new(old.clone()), Default::default(), false));
+        for desired in [Mode::Tun, Mode::Both] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Session::new(dir.path());
+            let error = s.restore_mode(&b, Some(17891), desired).unwrap_err();
+            assert!(error.contains("管理员"));
+            assert_eq!(s.mode, desired.with_tun(false));
+            if desired.system() {
+                assert_eq!(b.read().unwrap(), Settings::local(17891));
+            }
+            s.switch(&b, Mode::Local, None).unwrap();
+            assert_eq!(b.read().unwrap(), old);
+            assert!(!s.path().exists());
+        }
     }
     #[cfg(windows)]
     #[test]

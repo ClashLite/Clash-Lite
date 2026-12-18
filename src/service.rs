@@ -28,10 +28,14 @@ pub struct Status {
     pub bandwidth_auto: bool,
     #[serde(skip)]
     pub delay_group: Option<String>,
+    #[serde(skip)]
+    pub delay_node: Option<String>,
     #[serde(default)]
     pub update: Box<crate::updater::State>,
     #[serde(default)]
     pub update_prompt: bool,
+    #[serde(default)]
+    pub update_confirm: bool,
     #[serde(default)]
     pub network: Mode,
     #[serde(default)]
@@ -59,7 +63,7 @@ pub struct Status {
 }
 impl Status {
     pub fn testing(&self) -> bool {
-        self.bandwidth.running || self.delay_group.is_some()
+        self.bandwidth.running || self.delay_group.is_some() || self.delay_node.is_some()
     }
     fn running(files: &Files, c: &Core) -> Self {
         Self {
@@ -112,6 +116,8 @@ pub enum Message {
     Update(crate::updater::Action),
     Network(Mode),
     ReadRules,
+    #[serde(skip)]
+    ReadLink(u64, async_channel::Sender<Option<String>>),
     Connections(u64),
     Subscription(Operation),
 
@@ -140,6 +146,16 @@ fn persist(path: &Path, files: &Files) -> std::io::Result<()> {
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(unix)]
+    let protected;
+    #[cfg(unix)]
+    let files = if let Some(id) = files.prefs.vault {
+        protected =
+            crate::subscriptions::vault::sealed(files, id).map_err(std::io::Error::other)?;
+        &protected
+    } else {
+        files
+    };
     serde_json::to_writer(&mut tmp, files)?;
     tmp.persist(path)?;
     Ok(())
@@ -165,18 +181,26 @@ pub(crate) fn serve(
     flows: impl Fn(crate::connections::Response) + Send + 'static,
     finished: impl FnOnce() + Send + 'static,
 ) -> Sender<Message> {
-    let path = dir.join("files.json");
-    let mut files: Files = std::fs::read(&path)
-        .ok()
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or_default();
-    files.exe = exe;
-    files.profiles.migrate(&files.yaml);
     let (tx, rx) = mpsc::channel();
-    let mut view = Status::idle(&files);
     std::thread::spawn(move || {
         let mut session = Session::new(&dir);
-        view.network_error = session.recover_startup().err().map(String::from);
+        let recovery_error = session.recover_startup().err().map(String::from);
+        let path = dir.join("files.json");
+        let mut files: Files = std::fs::read(&path)
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default();
+        #[cfg(unix)]
+        let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
+        files.exe = exe;
+        files.profiles.migrate(&files.yaml);
+        let mut view = Status::idle(&files);
+        #[cfg(unix)]
+        if locked {
+            view.error =
+                Some("订阅链接尚未解锁，请解锁系统密钥环后重新打开。缓存仍可使用。".into());
+        }
+        view.network_error = recovery_error;
         view.recovery = session.pending();
         view.system_proxy = session.system_proxy(None);
         let mut proxy_checked = std::time::Instant::now();
@@ -186,6 +210,7 @@ pub(crate) fn serve(
             let mut status = s.clone();
             status.library.busy = busy;
             status.update_prompt = updater.prompt;
+            status.update_confirm = updater.confirm;
             (*status.update).clone_from(&updater.state);
             publish(status)
         };
@@ -196,7 +221,11 @@ pub(crate) fn serve(
         let mut check_at = std::time::Instant::now();
         let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
         loop {
-            if SYSTEM_PROXY_REFRESH.is_some_and(|interval| proxy_checked.elapsed() >= interval) {
+            let refresh = SYSTEM_PROXY_REFRESH.filter(|_| {
+                session.mode.system()
+                    || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            });
+            if refresh.is_some_and(|interval| proxy_checked.elapsed() >= interval) {
                 let next = session.system_proxy(core.as_ref());
                 proxy_checked = std::time::Instant::now();
                 if view.system_proxy != next {
@@ -242,6 +271,7 @@ pub(crate) fn serve(
                 if let Some(result) = completed {
                     delay = None;
                     view.delay_group = None;
+                    view.delay_node = None;
                     // Only the service thread may publish a proxy snapshot. A selector
                     // or mode may have changed while the worker was measuring.
                     if let Some(c) = core.as_mut() {
@@ -275,12 +305,23 @@ pub(crate) fn serve(
                 automatic = true;
                 Message::Subscription(Operation::Update(id))
             } else if let Some(c) = core.as_mut() {
-                match rx.recv_timeout(Duration::from_millis(200)) {
+                // The core emits one sample per second. Commands wake the receiver immediately.
+                let busy = pending.is_some()
+                    || fetching.is_some()
+                    || delay.is_some()
+                    || job.is_some()
+                    || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
+                let interval = Duration::from_millis(if busy { 200 } else { 650 });
+                let wait = updater
+                    .wait()
+                    .map_or(interval, |d| d.min(interval))
+                    .max(Duration::from_millis(50));
+                match rx.recv_timeout(wait) {
                     Ok(m) => m,
                     Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {
-                        #[cfg(all(windows, not(test)))]
-                        if session.guard_failed() {
+                        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+                        if !files.prefs.fail_closed && session.guard_failed() {
                             let next = session.mode.with_system(false);
                             let error = session
                                 .set(Some(c), next)
@@ -304,11 +345,17 @@ pub(crate) fn serve(
                             Err(e) => {
                                 fetching = None;
                                 delay = None;
-                                let issue = session.release(core.as_ref()).err();
-                                session.stopped();
+                                let issue =
+                                    session.core_failed(files.prefs.fail_closed, core.as_ref());
                                 core = None;
+                                let issue = if files.prefs.fail_closed {
+                                    session.reserve_failed_port().err().or(issue)
+                                } else {
+                                    issue
+                                };
                                 job = None;
                                 view = Status::idle(&files);
+                                view.network = session.mode;
                                 view.error = Some(e.into());
                                 view.network_error = issue.map(String::from);
                                 view.recovery = session.pending();
@@ -324,10 +371,7 @@ pub(crate) fn serve(
                 .or_else(|| updater.wait())
                 .into_iter()
                 .chain(files.profiles.refresh_wait(crate::subscriptions::now()))
-                .chain(
-                    SYSTEM_PROXY_REFRESH
-                        .map(|interval| interval.saturating_sub(proxy_checked.elapsed())),
-                )
+                .chain(refresh.map(|interval| interval.saturating_sub(proxy_checked.elapsed())))
                 .min()
             {
                 match rx.recv_timeout(wait) {
@@ -395,6 +439,10 @@ pub(crate) fn serve(
                     }
                     continue;
                 }
+                Message::ReadLink(id, tx) => {
+                    let _ = tx.try_send(files.profiles.link(id));
+                    continue;
+                }
                 Message::ReadRules => {
                     groups(crate::proxy::read_profile(&files.yaml, true));
                     continue;
@@ -434,7 +482,8 @@ pub(crate) fn serve(
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
                     if let Some(c) = core.as_mut() {
-                        if let Request::Delay(group) = req {
+                        let single = matches!(req, Request::NodeDelay(_));
+                        if let Request::Delay(group) | Request::NodeDelay(group) = req {
                             if view.testing() {
                                 groups(Err("测速正在进行。".into()));
                                 continue;
@@ -442,10 +491,18 @@ pub(crate) fn serve(
                             let controller = c.controller.clone();
                             let (tx, rx) = mpsc::channel();
                             delay = Some(rx);
-                            view.delay_group = Some(group.clone());
+                            if single {
+                                view.delay_node = Some(group.clone());
+                            } else {
+                                view.delay_group = Some(group.clone());
+                            }
                             publish(&view, pending.is_some(), &updater);
                             std::thread::spawn(move || {
-                                let _ = tx.send(controller.test_delay(&group));
+                                let _ = tx.send(if single {
+                                    controller.test_node(&group)
+                                } else {
+                                    controller.test_delay(&group)
+                                });
                             });
                         } else {
                             let reply = c.controller.apply(req.clone(), &mut c.mode);
@@ -514,6 +571,14 @@ pub(crate) fn serve(
                                 continue;
                             }
                         }
+                        #[cfg(unix)]
+                        Message::Set(Change::Vault(_))
+                            if crate::subscriptions::vault::is_locked(&files) =>
+                        {
+                            view.error = Some("请先解锁原订阅，再修改链接保护。".into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
                         Message::Set(change) => next.prefs.apply(change),
                         _ => unreachable!(),
                     }
@@ -527,10 +592,15 @@ pub(crate) fn serve(
                     } else if subscription {
                         "订阅变更"
                     } else {
-                        "端口修改"
+                        if files.prefs.secure_dns != next.prefs.secure_dns {
+                            "DNS 修改"
+                        } else {
+                            "端口修改"
+                        }
                     };
                     if core.is_some()
                         && (files.prefs.mixed_port != next.prefs.mixed_port
+                            || files.prefs.secure_dns != next.prefs.secure_dns
                             || files.yaml != next.yaml
                             || routing)
                     {
@@ -615,6 +685,10 @@ pub(crate) fn serve(
                     } else {
                         view.save_failed = true;
                     }
+                    if saved && core.is_none() && session.mode.system() && !files.prefs.fail_closed
+                    {
+                        view.network_error = session.release(None).err().map(String::from);
+                    }
                     if subscription {
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);
@@ -678,7 +752,8 @@ pub(crate) fn serve(
                         continue;
                     }
                     let active = session.mode;
-                    if let Err(e) = session.release(core.as_ref()) {
+                    let protecting = core.is_none() && active.system() && files.prefs.fail_closed;
+                    if !protecting && let Err(e) = session.release(core.as_ref()) {
                         view.network_error = Some(e.into());
                         view.network = session.mode;
                         view.recovery = session.pending();
@@ -694,7 +769,12 @@ pub(crate) fn serve(
                     view = Status::idle(&files);
                     view.phase = "starting".into();
                     publish(&view, pending.is_some(), &updater);
-                    match verify_core(&files.exe).and_then(|_| Core::start(&files, &dir)) {
+                    match verify_core(&files.exe).and_then(|_| {
+                        if protecting {
+                            session.preparing_restart();
+                        }
+                        Core::start(&files, &dir)
+                    }) {
                         Ok(c) => {
                             view = Status::running(&files, &c);
                             if !files.prefs.startup_running {
@@ -706,7 +786,7 @@ pub(crate) fn serve(
                             }
                             if matches!(action, Action::Startup) {
                                 view.network_error = startup_error;
-                                if cfg!(any(windows, target_os = "macos"))
+                                if crate::network::supported()
                                     && (files.prefs.startup_proxy
                                         || (cfg!(windows) && files.prefs.startup_tun))
                                     && !session.pending()
@@ -723,9 +803,20 @@ pub(crate) fn serve(
                                         .map(String::from);
                                 }
                             }
+                            if protecting && let Err(e) = session.reconcile_protected(c.http_port) {
+                                view.network_error = Some(e.into());
+                                resume = None;
+                            }
                             core = Some(c)
                         }
                         Err(e) => {
+                            if protecting {
+                                view.network_error = session
+                                    .reserve_failed_port()
+                                    .err()
+                                    .map(String::from)
+                                    .or(startup_error);
+                            }
                             view.phase = "idle".into();
                             view.error = Some(e.into())
                         }
@@ -775,6 +866,7 @@ mod tests {
         view.delay_group = Some("GLOBAL".into());
         assert!(view.testing());
         view.delay_group = None;
+        view.delay_node = None;
         view.bandwidth.running = true;
         assert!(view.testing());
         view.bandwidth.running = false;
@@ -970,7 +1062,20 @@ mod tests {
         let items = &saved["profiles"]["items"];
         assert_eq!(items[1]["choices"]["pinned"]["Pick"], "A");
         for i in 0..2 {
-            assert_eq!(items[i]["source"], old["profiles"]["items"][i]["source"]);
+            if cfg!(windows) && i == 1 {
+                assert!(
+                    items[i]["source"]["Remote"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("dpapi:v1:")
+                );
+                assert_eq!(
+                    files.profiles.link(2).as_deref(),
+                    Some("https://example.invalid/sub")
+                );
+            } else {
+                assert_eq!(items[i]["source"], old["profiles"]["items"][i]["source"]);
+            }
             assert_eq!(items[i]["path"], old["profiles"]["items"][i]["path"]);
         }
     }

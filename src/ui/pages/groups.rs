@@ -195,7 +195,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         for chunk in members.chunks(cols) {
                             let mut row = view().flex_row().gap_2();
                             for n in chunk {
-                                row = row.child(node(g, n, &data, running));
+                                row = row.child(node(g, n, &data, running, &s));
                             }
                             for _ in chunk.len()..cols {
                                 row = row.child(view().flex_1());
@@ -228,7 +228,15 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     )
 }
 
-fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement {
+fn node(
+    g: &Group,
+    n: &str,
+    data: &Snapshot,
+    running: bool,
+    status: &crate::service::Status,
+) -> impl IntoElement {
+    let can_test = running && !status.testing();
+    let busy = status.delay_node.as_deref() == Some(n);
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let label = if meta.is_some_and(|v| v.udp) {
@@ -275,18 +283,36 @@ fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement 
                 ),
         );
     }
-    let bottom = view()
+    let bottom = view().flex_row().gap_1().items_center().child(
+        text(label)
+            .text_color(rgb(muted()))
+            .text_size(px(11.))
+            .flex_1()
+            .number_of_lines(1),
+    );
+    let probe = n.to_owned();
+    let test = button()
         .flex_row()
-        .gap_1()
         .items_center()
-        .child(
-            text(label)
-                .text_color(rgb(muted()))
-                .text_size(px(11.))
-                .flex_1()
-                .number_of_lines(1),
-        )
-        .child(bars)
+        .gap_1()
+        .h(px(32.))
+        .px_2()
+        .rounded(px(8.))
+        .disabled(!can_test)
+        .when(can_test, interactive)
+        .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
+        .when(!busy, |b| b.child(bars))
+        .when(busy, |b| {
+            b.child(
+                svg(nsh_core::element::ImageSrc::svg_markup(include_str!(
+                    "../../../assets/ui/loader-circle.svg"
+                )))
+                .w(px(15.))
+                .h(px(15.))
+                .text_color(rgb(accent()))
+                .animate_spin(),
+            )
+        })
         .child(
             text(match ms {
                 None => "—".into(),
@@ -296,34 +322,43 @@ fn node(g: &Group, n: &str, data: &Snapshot, running: bool) -> impl IntoElement 
             .text_size(px(11.))
             .text_color(rgb(color)),
         );
-    view().flex_1().child(
-        button()
-            .flex_col()
-            .h(px(62.))
-            .justify_center()
-            .gap(px(4.))
-            .px(px(12.))
-            .rounded(px(14.))
-            .border_1()
-            .bg(rgb(if selected {
-                tone(0x263552, 0xe8efff)
-            } else {
-                surface_alt()
-            }))
-            .border_color(rgb(if selected {
-                tone(0x3a5485, 0xc0d2fa)
-            } else {
-                edge()
-            }))
-            .text_color(rgb(ink()))
-            .disabled(!enabled)
-            .when(enabled, interactive)
-            .on_press(move || {
-                session::send(Message::Proxy(Request::Select(group.clone(), id.clone())))
-            })
-            .child(top)
-            .child(bottom),
-    )
+    view()
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .h(px(62.))
+        .px_1()
+        .rounded(px(14.))
+        .border_1()
+        .bg(rgb(if selected {
+            tone(0x263552, 0xe8efff)
+        } else {
+            surface_alt()
+        }))
+        .border_color(rgb(if selected {
+            tone(0x3a5485, 0xc0d2fa)
+        } else {
+            edge()
+        }))
+        .child(
+            button()
+                .flex_1()
+                .flex_col()
+                .h(px(60.))
+                .justify_center()
+                .gap_1()
+                .px_2()
+                .rounded(px(12.))
+                .text_color(rgb(ink()))
+                .disabled(!enabled)
+                .when(enabled, interactive)
+                .on_press(move || {
+                    session::send(Message::Proxy(Request::Select(group.clone(), id.clone())))
+                })
+                .child(top)
+                .child(bottom),
+        )
+        .child(test)
 }
 
 #[test]
