@@ -438,6 +438,8 @@
       "vault_unavailable": "The system keyring is unavailable. Subscriptions were not changed",
       "vault_mac": "The key is stored in Keychain. When turned off, links are saved in plain text.",
       "vault_linux": "Requires secret-tool and an unlocked keyring. When turned off, links are saved in plain text.",
+      "vault_off_confirm": "Subscription links will be stored in plain text on this computer. Turn off protection?",
+      "vault_off_apply": "Turn off protection",
       "keywords": "keyring login encrypted doh dot tun",
       "login": "Launch at login",
       "login_hint": "Starts with normal permissions after the current user signs in. TUN needs separate authorization.",
@@ -450,9 +452,10 @@
     },
     "network": {
       "title": "Local proxy",
-      "port": "Port",
+      "port": "Mixed port",
       "follow_profile": "From profile",
       "save_port": "Save port",
+      "fallback_hint": "When the port is taken, later ports are tried. Takes effect the next time the service starts.",
       "port_hint": "Save an empty value to use the profile's port. Changing it briefly interrupts connections.",
       "port_invalid": "Enter a number from 1 to 65535, or leave it empty to use the profile's port.",
       "listening": "Listening on  {ports}",
@@ -482,13 +485,15 @@
     "dns": {
       "custom": "Custom DNS",
       "custom_on": "Replaces the resolvers of the subscription and Encrypted DNS, and keeps domain policies the subscription doesn't override. Changing it restarts the service.",
-      "custom_off": "Fill in the main DNS before turning this on. When off, the subscription settings or Encrypted DNS are used.",
+      "custom_off": "Fill in the main DNS before turning this on. Turning it on or changing it restarts the service. When off, the subscription settings or Encrypted DNS are used.",
       "main": "Main DNS",
       "fallback": "Fallback DNS",
       "optional": "Optional",
       "policy": "Domain policy",
       "keywords": "fake-ip",
-      "fake_ip_hint": "Only takes effect in TUN mode. Some apps may need to reconnect after TUN is turned off.",
+      "title": "DNS",
+      "fake_ip": "Fake-IP",
+      "fake_ip_hint": "Only takes effect in TUN mode. Changing it restarts the service. Some apps may need to reconnect after TUN is turned off.",
       "save": "Save DNS",
       "flush": "Clear DNS cache"
     }

@@ -437,6 +437,7 @@ pub(crate) fn serve(
         #[cfg(target_os = "macos")]
         let mut proxy_authorization: Option<mpsc::Receiver<Result<(), &'static str>>> = None;
         let mut check_at = std::time::Instant::now();
+        let mut notice_at: Option<std::time::Instant> = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
         loop {
@@ -505,6 +506,11 @@ pub(crate) fn serve(
                 publish(&view, pending.is_some(), &updater);
             }
             updater.port = core.as_ref().and_then(|c| c.http_port);
+            if notice_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
+                notice_at = None;
+                view.notice = None;
+                publish(&view, pending.is_some(), &updater);
+            }
             if updater.tick(files.prefs.auto_update_check) {
                 publish(&view, pending.is_some(), &updater);
             }
@@ -766,6 +772,7 @@ pub(crate) fn serve(
                             || c.controller
                                 .call("POST", "/cache/fakeip/flush", None)
                                 .is_ok());
+                    notice_at = Some(std::time::Instant::now());
                     view.notice = Some(if flushed {
                         t().service.dns_flushed.into()
                     } else {

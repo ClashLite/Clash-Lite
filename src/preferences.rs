@@ -133,7 +133,11 @@ impl Preferences {
             Change::Language(v) => self.language = v,
             Change::Probe(target, ms) => {
                 self.probe_target = target;
-                self.probe_timeout_ms = ms.clamp(1000, 10000);
+                // Backups may carry any value; the picker only offers the presets.
+                self.probe_timeout_ms = crate::proxy::PROBE_TIMEOUTS
+                    .into_iter()
+                    .min_by_key(|t| t.abs_diff(ms))
+                    .unwrap_or(ms);
             }
         }
     }

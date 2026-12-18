@@ -438,6 +438,8 @@
       "vault_unavailable": "系统密钥服务不可用，未修改订阅",
       "vault_mac": "钥匙串保存密钥。关闭后链接将以明文保存。",
       "vault_linux": "需要 secret-tool 和已解锁的密钥环。关闭后链接将以明文保存。",
+      "vault_off_confirm": "关闭后订阅链接将以明文保存在本机。确定关闭保护？",
+      "vault_off_apply": "关闭保护",
       "keywords": "密钥环 登录 加密 doh dot tun",
       "login": "开机自启",
       "login_hint": "当前用户登录后以普通权限启动，TUN 需单独授权。",
@@ -450,9 +452,10 @@
     },
     "network": {
       "title": "本地代理",
-      "port": "端口设置",
+      "port": "混合端口",
       "follow_profile": "跟随配置",
       "save_port": "保存端口",
+      "fallback_hint": "端口被占用时向后尝试其他端口，下次启动服务时生效。",
       "port_hint": "清空后保存可跟随配置，修改会短暂中断连接。",
       "port_invalid": "请输入 1 到 65535，或留空跟随配置。",
       "listening": "正在监听  {ports}",
@@ -482,13 +485,15 @@
     "dns": {
       "custom": "自定义 DNS",
       "custom_on": "替换订阅和「加密 DNS」的解析服务器，保留订阅中未覆盖的域名策略。修改会重启服务。",
-      "custom_off": "先填写主 DNS 再开启。未开启时使用订阅设置或「加密 DNS」。",
+      "custom_off": "先填写主 DNS 再开启，开启或修改会重启服务。未开启时使用订阅设置或「加密 DNS」。",
       "main": "主 DNS",
       "fallback": "备用 DNS",
       "optional": "可留空",
       "policy": "域名策略",
       "keywords": "fake-ip",
-      "fake_ip_hint": "仅在 TUN 模式下生效。关闭 TUN 后部分应用可能需要重新连接。",
+      "title": "DNS",
+      "fake_ip": "Fake-IP",
+      "fake_ip_hint": "仅在 TUN 模式下生效，修改会重启服务。关闭 TUN 后部分应用可能需要重新连接。",
       "save": "保存 DNS",
       "flush": "清除 DNS 缓存"
     }

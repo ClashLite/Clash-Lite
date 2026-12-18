@@ -150,7 +150,7 @@ mod tests {
         bundle.dns.custom = true;
         bundle.dns.nameserver = vec!["not a server".into()];
         let (prefs, dns) = bundle.settings(Preferences::default());
-        assert_eq!(prefs.probe_timeout_ms, 10000);
+        assert_eq!(prefs.probe_timeout_ms, 8000);
         assert_eq!(prefs.allow_lan, cfg!(not(target_os = "macos")));
         assert_eq!(dns, Default::default());
     }

@@ -179,7 +179,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 !s.library.busy && !i.vault_busy.get(),
                 move || {
                     if enabled {
-                        session::send(Message::Set(Change::Vault(None)));
+                        i.vault_off.set(true);
                         return;
                     }
                     i.vault_busy.set(true);
@@ -201,7 +201,30 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 st.system.vault_mac
             } else {
                 st.system.vault_linux
-            }));
+            }))
+            .when(enabled && i.vault_off.get(), |v| {
+                v.child(
+                    text(st.system.vault_off_confirm)
+                        .text_size(px(12.))
+                        .text_color(rgb(warn_color())),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action(t().common.cancel, true, move || {
+                            i.vault_off.set(false)
+                        }))
+                        .child(danger_action(
+                            st.system.vault_off_apply,
+                            !s.library.busy,
+                            move || {
+                                i.vault_off.set(false);
+                                session::send(Message::Set(Change::Vault(None)));
+                            },
+                        )),
+                )
+            });
     }
     let login = i.login.get();
     let system = system
@@ -323,6 +346,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                     )))
                 },
             ))
+            .child(subtle(st.network.fallback_hint))
             .child(setting_switch(
                 st.network.allow_lan,
                 s.prefs.allow_lan,
@@ -523,32 +547,33 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     let running = s.phase == Phase::Running;
     let ready = !s.library.busy && s.phase != Phase::Starting;
     let d = &t().settings.dns;
-    let mut body =
-        view()
-            .gap_3()
-            .child(title("DNS"))
-            .child(setting_switch(d.custom, saved.custom, ready, {
-                let saved = saved.clone();
-                move || {
-                    if saved.custom {
-                        session::send(Message::Dns(crate::dns::Settings {
-                            custom: false,
-                            ..saved.clone()
-                        }));
-                        return;
-                    }
-                    match i.edited_dns(&crate::dns::Settings {
-                        custom: true,
+    let mut body = view().gap_3().child(title(d.title)).child(setting_switch(
+        d.custom,
+        saved.custom,
+        ready,
+        {
+            let saved = saved.clone();
+            move || {
+                if saved.custom {
+                    session::send(Message::Dns(crate::dns::Settings {
+                        custom: false,
                         ..saved.clone()
-                    }) {
-                        Ok(next) => {
-                            i.dns_error.set(String::new());
-                            session::send(Message::Dns(next));
-                        }
-                        Err(e) => i.dns_error.set(e.into()),
-                    }
+                    }));
+                    return;
                 }
-            }));
+                match i.edited_dns(&crate::dns::Settings {
+                    custom: true,
+                    ..saved.clone()
+                }) {
+                    Ok(next) => {
+                        i.dns_error.set(String::new());
+                        session::send(Message::Dns(next));
+                    }
+                    Err(e) => i.dns_error.set(e.into()),
+                }
+            }
+        },
+    ));
     body = body
         .child(subtle(if saved.custom {
             d.custom_on
@@ -571,7 +596,7 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
         let base = saved.clone();
         body = body
             .child(setting_switch(
-                "Fake-IP",
+                d.fake_ip,
                 fake,
                 ready && saved.custom,
                 move || {

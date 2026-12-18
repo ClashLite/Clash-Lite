@@ -59,6 +59,8 @@ struct Inputs {
     toast: Signal<(u64, String)>,
     #[cfg(unix)]
     vault_busy: Signal<bool>,
+    #[cfg(unix)]
+    vault_off: Signal<bool>,
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
@@ -392,6 +394,8 @@ impl Inputs {
             toast: signal((0, String::new())),
             #[cfg(unix)]
             vault_busy: signal(false),
+            #[cfg(unix)]
+            vault_off: signal(false),
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),
