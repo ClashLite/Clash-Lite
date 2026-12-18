@@ -12,7 +12,7 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 使用 Rust 和 Python 3.9+，按[构建说明](#构建与启动)准备平台依赖，然后运行 `cargo dev`。首次启动需下载并校验内核和地理数据。Windows 有可用配置后默认尝试开启系统代理，已有代理正在使用时请先阅读 [Windows 网络接入](#windows-网络接入)。
 
-想改界面可以从 [ui.rs](../src/ui.rs) 开始。欢迎从自己的 Fork 向 `master` 提交 PR，详见[本地验证、截图和评审流程](../CONTRIBUTING.md)。
+想改界面可以从 [ui.rs](../src/ui.rs) 开始。欢迎从自己的 Fork 向 `main` 提交 PR，详见[本地验证、截图和评审流程](../CONTRIBUTING.md)。
 
 旧版性能数据及复算步骤见[历史归档](../archive/README.md)。
 

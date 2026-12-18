@@ -17,7 +17,7 @@
 
 ## 针对本次改动的检查
 
-请保留适用项，注明未验证的部分。规范见 [贡献指南](https://github.com/ClashLite/Clash-Lite/blob/master/CONTRIBUTING.md)。
+请保留适用项，注明未验证的部分。规范见 [贡献指南](https://github.com/ClashLite/Clash-Lite/blob/main/CONTRIBUTING.md)。
 
 - [ ] 已列出 fmt、test、Clippy 和差异检查的结果。
 - [ ] 界面改动已检查亮暗主题、窄窗和宽窗、缩放、键盘焦点，并附脱敏截图。

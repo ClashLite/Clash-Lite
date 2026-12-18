@@ -1,6 +1,6 @@
 # 参与 Clash Lite
 
-欢迎提交 Bug 报告、文档修订、界面改进和性能优化。项目以 `master` 为主分支。较大的交互改动、协议变化或新增依赖，建议先在 [Issues](https://github.com/ClashLite/Clash-Lite/issues) 说明使用场景和代价。
+欢迎提交 Bug 报告、文档修订、界面改进和性能优化。项目以 `main` 为主分支。较大的交互改动、协议变化或新增依赖，建议先在 [Issues](https://github.com/ClashLite/Clash-Lite/issues) 说明使用场景和代价。
 
 ## 1. 准备工作区
 
@@ -109,7 +109,7 @@ git commit -m "Fix truncated labels on narrow windows"
 git push -u origin HEAD
 ```
 
-在 GitHub 点击 **Compare & pull request**，目标选择 `ClashLite/Clash-Lite` 的 `master`。按模板填写问题、改动、验证结果和已知限制。根据评审意见向同一分支追加提交即可。涉及桌面构建的检查配置见 [Desktop checks](.github/workflows/desktop.yml)。
+在 GitHub 点击 **Compare & pull request**，目标选择 `ClashLite/Clash-Lite` 的 `main`。按模板填写问题、改动、验证结果和已知限制。根据评审意见向同一分支追加提交即可。涉及桌面构建的检查配置见 [Desktop checks](.github/workflows/desktop.yml)。
 
 ## 许可
 
