@@ -2,8 +2,10 @@ name: Desktop checks
 on:
   workflow_dispatch:
   push:
-    branches: [master]
-    paths: ['src/**', 'assets/**', 'icons/**', 'Cargo.*', 'build.rs', 'scripts/test_linux_recovery.py', 'scripts/test_linux_egress.py', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+    branches: [master, 'feat/**', 'fix/**']
+    paths: ['src/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/test_linux_recovery.py', 'scripts/test_linux_egress.py', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['src/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/test_linux_recovery.py', 'scripts/test_linux_egress.py', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
