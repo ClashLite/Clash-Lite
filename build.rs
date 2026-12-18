@@ -16,10 +16,12 @@ fn main() {
         };
         let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let obj = out_dir.join("macos-proxy.o");
+        let ui_obj = out_dir.join("macos-ui.o");
         let helper = out_dir.join("macos-proxy-helper");
         println!("cargo:rerun-if-changed=src/network/macos.m");
         println!("cargo:rerun-if-changed=src/network/macos_proxy_helper.m");
         println!("cargo:rerun-if-changed=src/network/macos_proxy_rules.h");
+        println!("cargo:rerun-if-changed=src/ui/macos.m");
         assert!(
             std::process::Command::new("xcrun")
                 .args([
@@ -83,7 +85,33 @@ fn main() {
             helper.display()
         );
         println!("cargo:rustc-link-arg={}", obj.display());
-        for framework in ["Foundation", "Security", "SystemConfiguration"] {
+        assert!(
+            std::process::Command::new("xcrun")
+                .args([
+                    "clang",
+                    "-arch",
+                    arch,
+                    "-fobjc-arc",
+                    "-mmacosx-version-min=13.0",
+                    "-Wall",
+                    "-Wextra",
+                    "-c",
+                    "src/ui/macos.m",
+                    "-o"
+                ])
+                .arg(&ui_obj)
+                .status()
+                .expect("macOS ui clang")
+                .success()
+        );
+        println!("cargo:rustc-link-arg={}", ui_obj.display());
+        for framework in [
+            "AppKit",
+            "CoreGraphics",
+            "Foundation",
+            "Security",
+            "SystemConfiguration",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

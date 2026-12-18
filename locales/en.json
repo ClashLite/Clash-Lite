@@ -292,6 +292,7 @@
     "settings_stuck": "The settings file could not be read or moved aside. Check permissions for the data folder.",
     "links_locked": "Subscription links are still locked. Unlock the system keyring and reopen the app. Cached copies remain usable.",
     "windows_proxy_changed": "The Windows system proxy was turned off or changed. Clash Lite stopped managing it.",
+    "macos_proxy_changed": "The macOS system proxy was turned off or changed. Clash Lite stopped managing it.",
     "delay_interrupted": "The delay test was interrupted.",
     "task_interrupted": "The subscription task was interrupted.",
     "guard_exited": "The recovery process exited, so the system proxy was turned off.",

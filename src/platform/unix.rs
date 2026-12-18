@@ -63,6 +63,8 @@ pub struct Process {
     pub child: Child,
     #[cfg(target_os = "macos")]
     pub(super) session: Option<std::sync::Mutex<super::macos_tun::EmbeddedSession>>,
+    #[cfg(target_os = "macos")]
+    pub(super) privileged: bool,
     _group: ProcessGroup,
     #[cfg(target_os = "linux")]
     _watchdog: Option<Watchdog>,
@@ -81,8 +83,8 @@ pub fn executable(path: &Path) -> Result<(), &'static str> {
 }
 impl Process {
     #[cfg(target_os = "macos")]
-    pub(crate) fn embedded(&self) -> bool {
-        self.session.is_some()
+    pub(crate) fn privileged(&self) -> bool {
+        self.privileged
     }
 
     pub fn spawn(cmd: &mut Command) -> Result<Self, &'static str> {
@@ -123,6 +125,8 @@ impl Process {
             session: None,
             #[cfg(target_os = "linux")]
             _watchdog: None,
+            #[cfg(target_os = "macos")]
+            privileged: false,
         })
     }
 

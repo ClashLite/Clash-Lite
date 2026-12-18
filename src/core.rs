@@ -268,7 +268,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     v["bind-address"] = "127.0.0.1".into();
     v["external-controller"] = format!("127.0.0.1:{api}").into();
     v["secret"] = secret.into();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if v.get("find-process-mode").is_none() {
         v["find-process-mode"] = "always".into();
     }
@@ -450,7 +450,7 @@ impl Core {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn privileged_session(&self) -> bool {
-        self.process.embedded()
+        self.process.privileged()
     }
 
     /// The running core can create TUN without another authorization.
@@ -543,20 +543,26 @@ impl Core {
         }
         let version = env!("CONCORD_VERSION").to_owned();
         let config = validated(&files.exe, dir, &v)?;
-        let mut cmd = command(&files.exe, dir);
-        cmd.args(["run", "-d"])
-            .arg(home.path())
-            .arg("-c")
-            .arg(config.path());
+        #[cfg(not(target_os = "macos"))]
+        let mut cmd = {
+            let mut cmd = command(&files.exe, dir);
+            cmd.args(["run", "-d"])
+                .arg(home.path())
+                .arg("-c")
+                .arg(config.path());
+            cmd
+        };
         let ports: Vec<_> = reservations.iter().map(|r| r.number).collect();
         drop(reservations);
         drop(guard);
         #[cfg(target_os = "macos")]
-        let mut process = if let Some(grant) = &files.tun_grant {
+        let mut process = {
             fs::copy(config.path(), home.path().join("config.yaml")).map_err(|_| io())?;
-            crate::platform::macos_tun::launch(&grant.exe, home.path(), addr, &key)?
-        } else {
-            Process::spawn(&mut cmd)?
+            if let Some(grant) = &files.tun_grant {
+                crate::platform::macos_tun::launch(&grant.exe, home.path(), addr, &key)?
+            } else {
+                crate::platform::macos_tun::launch_local(&files.exe, home.path(), addr, &key)?
+            }
         };
         #[cfg(target_os = "linux")]
         let privileged = files.tun_grant.is_some();
@@ -1470,5 +1476,21 @@ rules:
         assert!(remaining.iter().all(|v| v.id != flow.id));
         assert_eq!(client.read(&mut buf).unwrap_or(0), 0);
         crate::connections::close(&core.controller, None).unwrap();
+    }
+
+    #[test]
+    fn defaults_find_process_mode_on_windows_and_macos() {
+        let base = "proxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n";
+        let generated = sanitized(base, 9090, "secret").unwrap();
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(generated["find-process-mode"], "always");
+        } else {
+            assert!(generated.get("find-process-mode").is_none());
+        }
+        let custom = format!("find-process-mode: off\n{base}");
+        assert_eq!(
+            sanitized(&custom, 9090, "secret").unwrap()["find-process-mode"],
+            "off"
+        );
     }
 }

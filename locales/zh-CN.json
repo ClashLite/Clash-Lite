@@ -292,6 +292,7 @@
     "settings_stuck": "设置文件无法读取，也无法另存，请检查数据目录权限。",
     "links_locked": "订阅链接尚未解锁，请解锁系统密钥环后重新打开。缓存仍可使用。",
     "windows_proxy_changed": "Windows 系统代理已被关闭或更改，Clash Lite 已停止接管。",
+    "macos_proxy_changed": "macOS 系统代理已被关闭或更改，Clash Lite 已停止接管。",
     "delay_interrupted": "延迟测试中断。",
     "task_interrupted": "订阅任务中断。",
     "guard_exited": "恢复进程已退出，已关闭系统代理。",
