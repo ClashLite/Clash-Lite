@@ -39,10 +39,25 @@ pub(super) const GLOBE: &str = "🌐";
 /// The flag for a server named `name`, a globe when its region is unknown, and
 /// `None` for groups and built-ins such as DIRECT.
 pub(super) fn node_flag(name: &str, kind: Option<&str>) -> Option<String> {
+    node_region(name, kind).map(|code| region_flag(&code))
+}
+
+/// The ISO code of a server's region, empty when the name gives none, and `None`
+/// for groups and built-ins.
+pub(super) fn node_region(name: &str, kind: Option<&str>) -> Option<String> {
     if kind.is_none_or(|k| NOT_SERVERS.contains(&k)) {
         return None;
     }
-    Some(region(name).map_or_else(|| GLOBE.to_owned(), flag))
+    Some(region(name).unwrap_or_default())
+}
+
+/// The flag for a code from [`node_region`], a globe for an unknown region.
+pub(super) fn region_flag(code: &str) -> String {
+    if code.is_empty() {
+        GLOBE.to_owned()
+    } else {
+        flag(code.to_owned())
+    }
 }
 
 /// The flag for an ISO 3166 code such as `US`.
@@ -163,6 +178,12 @@ mod tests {
         ] {
             assert_eq!(node_flag("香港 自动", kind), None);
         }
+        assert_eq!(
+            node_region("Premium 01", Some("Vmess")).as_deref(),
+            Some("")
+        );
+        assert_eq!(region_flag(""), GLOBE);
+        assert_eq!(region_flag("JP"), "🇯🇵");
     }
 
     #[test]

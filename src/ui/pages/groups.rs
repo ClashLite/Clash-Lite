@@ -1,33 +1,22 @@
 use super::*;
 use crate::proxy::{GLOBAL, Group, ProxyMode, Request, Snapshot};
-use crate::ui::regions::{node_flag, without_flag};
+use crate::ui::regions::{node_flag, node_region, region_flag, without_flag};
 
 fn columns(width: f32) -> usize {
     ((width - 26. + 8.) / 180.).floor().max(1.) as usize
-}
-fn strength(ms: Option<u64>) -> usize {
-    match ms {
-        None | Some(0) => 0,
-        Some(1..=99) => 4,
-        Some(100..=299) => 3,
-        Some(300..=500) => 2,
-        _ => 1,
-    }
 }
 // Measured nodes first by delay, then timeouts, then untested. Ties keep profile order.
 fn sort_members(
     members: &mut [&String],
     nodes: &std::collections::BTreeMap<String, crate::proxy::Node>,
-    order: usize,
+    by_delay: bool,
 ) {
-    match order {
-        1 => members.sort_by_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
+    if by_delay {
+        members.sort_by_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
             Some(t) if t > 0 => (0, t),
             Some(_) => (1, 0),
             None => (2, 0),
-        }),
-        2 => members.sort_by_key(|n| n.to_lowercase()),
-        _ => {}
+        });
     }
 }
 fn options_bar<T: Copy + PartialEq + 'static>(
@@ -96,14 +85,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .flex_wrap()
         .gap_2()
         .child(modes)
-        .child(f.search(gt.search))
-        .child(dynamic(move || {
-            view().when(!f.query.get().is_empty(), |v| {
-                v.child(compact(t().common.clear, true, move || {
-                    f.query.set(String::new())
-                }))
-            })
-        }))
+        .child(view().flex_1())
         .child(button_group(vec![
             task_action(
                 gt.test_delay,
@@ -123,56 +105,70 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 move || custom::new_group(i),
             )
             .into_element(),
-        ]));
-    let order = i.node_sort.get();
-    let prefs = s.prefs;
-    let options = view()
+        ]))
+        .child(probe_settings(i, &s));
+    let search = view()
         .flex_row()
         .items_center()
+        .gap_2()
+        .child(f.search(gt.search))
+        .child(dynamic(move || {
+            view().when(!f.query.get().is_empty(), |v| {
+                v.child(compact(t().common.clear, true, move || {
+                    f.query.set(String::new())
+                }))
+            })
+        }));
+    let by_delay = i.node_sort.get() == 1;
+    let hide = i.hide_timeouts.get();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for (name, node) in &data.nodes {
+        if let Some(code) = node_region(name, Some(&node.kind)) {
+            *counts.entry(code).or_default() += 1;
+        }
+    }
+    let servers: usize = counts.values().sum();
+    let mut regions: Vec<_> = counts.into_iter().collect();
+    // Most nodes first; names that give no region go last.
+    regions.sort_by_key(|(code, n)| (code.is_empty(), std::cmp::Reverse(*n)));
+    let region = i
+        .region
+        .get()
+        .filter(|r| regions.iter().any(|(code, _)| code == r));
+    let mut chips = view()
+        .flex_row()
         .flex_wrap()
-        .gap_x(px(12.))
-        .gap_y(px(8.))
-        .child(labeled(
-            gt.sort,
-            options_bar(
-                [gt.sort_original, gt.sort_delay, gt.sort_name]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(k, label)| (label.to_owned(), k)),
-                order,
-                true,
-                move |k| i.node_sort.set(k),
-            ),
-        ))
-        .child(labeled(
-            gt.probe_target,
-            options_bar(
-                crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
-                prefs.probe_target,
-                !s.testing(),
-                move |t| {
-                    let ms = session::status().prefs.probe_timeout_ms;
-                    session::send(Message::Set(Change::Probe(t, ms)))
-                },
-            ),
-        ))
-        .child(labeled(
-            gt.timeout,
-            options_bar(
-                crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
-                prefs.probe_timeout_ms,
-                !s.testing(),
-                move |ms| {
-                    let target = session::status().prefs.probe_target;
-                    session::send(Message::Set(Change::Probe(target, ms)))
-                },
-            ),
-        ));
+        .items_center()
+        .gap_2()
+        .child(
+            chip(by_delay, move || i.node_sort.set(usize::from(!by_delay)))
+                .child(text(gt.sort_delay)),
+        )
+        .child(chip(hide, move || i.hide_timeouts.set(!hide)).child(text(gt.hide_timeouts)))
+        .child(view().w(px(1.)).h(px(16.)).bg(rgb(edge())))
+        .child(chip(region.is_none(), move || i.region.set(None)).child(text(gt.all(servers))));
+    if regions.len() > 1 {
+        for (code, n) in regions {
+            let active = region.as_deref() == Some(code.as_str());
+            let flag = region_flag(&code);
+            chips = chips.child(
+                chip(active, move || {
+                    i.region.set((!active).then(|| code.clone()))
+                })
+                .child(emoji(flag, TEXT_SMALL))
+                .child(text(n.to_string())),
+            );
+        }
+    }
     let mut out = view().gap_4().child(toolbar(
-        view().gap_3().child(tools).child(divider()).child(options),
+        view()
+            .gap_3()
+            .child(tools)
+            .when(!s.yaml.is_empty(), |v| v.child(search))
+            .when(!data.nodes.is_empty(), |v| v.child(chips)),
     ));
     if s.yaml.is_empty() {
-        return out.child(empty(page, gt.empty));
+        return out.child(no_subscription(page));
     }
     if let Some(e) = session::error() {
         let banner = if session::groups_stale() {
@@ -221,25 +217,30 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 let mut found = false;
                 for (idx, g) in data.groups.iter().enumerate() {
                     let matching = g.name.to_lowercase().contains(&q);
+                    let filtering = hide || region.is_some();
                     let mut members: Vec<_> = g
                         .members
                         .iter()
                         .filter(|n| {
-                            matching
+                            let meta = data.nodes.get(*n);
+                            (matching
                                 || n.to_lowercase().contains(&q)
-                                || data
-                                    .nodes
-                                    .get(*n)
-                                    .is_some_and(|v| v.kind.to_lowercase().contains(&q))
+                                || meta.is_some_and(|v| v.kind.to_lowercase().contains(&q)))
+                                && !(hide && meta.and_then(|v| v.delay) == Some(0))
+                                && region.as_ref().is_none_or(|r| {
+                                    node_region(n, meta.map(|v| v.kind.as_str())).as_ref()
+                                        == Some(r)
+                                })
                         })
                         .collect();
-                    if !matching && members.is_empty() {
+                    if members.is_empty() && (!matching || filtering) {
                         continue;
                     }
-                    sort_members(&mut members, &data.nodes, order);
+                    sort_members(&mut members, &data.nodes, by_delay);
                     found = true;
-                    let open =
-                        !q.is_empty() || ((idx < 2 || g.name == GLOBAL) ^ flips.contains(&g.name));
+                    let open = !q.is_empty()
+                        || filtering
+                        || ((idx < 2 || g.name == GLOBAL) ^ flips.contains(&g.name));
                     let name = g.name.clone();
                     let now_flag =
                         node_flag(&g.now, data.nodes.get(&g.now).map(|v| v.kind.as_str()));
@@ -352,7 +353,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     list = list.child(tile);
                 }
                 list.when(!found, |v| {
-                    v.child(card(subtle(if q.is_empty() {
+                    v.child(card(subtle(if q.is_empty() && !hide && region.is_none() {
                         gt.none
                     } else {
                         gt.no_match
@@ -362,6 +363,143 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     )
     .when_some(sources, |v, c| v.child(c))
     .child(custom::groups_card(i))
+}
+
+/// A filter that is on or off, in the chip row under the search.
+fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    button()
+        .on_press(press)
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .px_3()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(if active { selected_edge() } else { edge() }))
+        .bg(rgb(if active { selected_fill() } else { control() }))
+        .text_color(rgb(if active { accent() } else { ink() }))
+        .text_size(px(TEXT_SMALL))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .cursor_pointer()
+        .transition()
+        .duration(MOTION_FAST)
+        .when(!active, move |b| b.hover(move |v| v.bg(rgb(hover))))
+        .active(|v| v.opacity(PRESSED_OPACITY))
+}
+
+/// The test URL and timeout, which change rarely, in a panel off the toolbar.
+fn probe_settings(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
+    let gt = &t().groups;
+    let prefs = s.prefs;
+    let hover = hover_fill();
+    let section = |label: &'static str, control: AnyElement| {
+        view()
+            .gap_2()
+            .child(
+                text(label)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(rgb(muted())),
+            )
+            .child(control)
+    };
+    nsh_base::popover()
+        .open(Some(i.probe_open.get()))
+        .on_open_change(move |e: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(open, _) = e {
+                i.probe_open.set(*open);
+            }
+        })
+        .align(Align::End)
+        .offset(px(6.))
+        .margin(px(8.))
+        .trigger(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(BTN_H))
+                .px_3()
+                .rounded(px(CONTROL_RADIUS))
+                .border_1()
+                .border_color(rgb(edge()))
+                .bg(rgb(control()))
+                .cursor_pointer()
+                .hover(move |v| v.bg(rgb(hover)))
+                .child(
+                    text(gt.probe_settings)
+                        .text_size(px(TEXT_SMALL))
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(chevron(true)),
+        )
+        .child(
+            view()
+                .gap_4()
+                .p_4()
+                .rounded(px(CARD_RADIUS))
+                .bg(rgb(surface()))
+                .border_1()
+                .border_color(rgb(edge()))
+                .shadow_lg()
+                .child(section(
+                    gt.probe_target,
+                    options_bar(
+                        crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
+                        prefs.probe_target,
+                        !s.testing(),
+                        move |t| {
+                            let ms = session::status().prefs.probe_timeout_ms;
+                            session::send(Message::Set(Change::Probe(t, ms)))
+                        },
+                    )
+                    .into_element(),
+                ))
+                .child(section(
+                    gt.timeout,
+                    options_bar(
+                        crate::proxy::PROBE_TIMEOUTS
+                            .map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
+                        prefs.probe_timeout_ms,
+                        !s.testing(),
+                        move |ms| {
+                            let target = session::status().prefs.probe_target;
+                            session::send(Message::Set(Change::Probe(target, ms)))
+                        },
+                    )
+                    .into_element(),
+                )),
+        )
+}
+
+fn no_subscription(page: Signal<Page>) -> impl IntoElement {
+    let gt = &t().groups;
+    card(
+        view()
+            .items_center()
+            .gap_3()
+            .py(px(48.))
+            .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
+            .child(
+                text(gt.empty_title)
+                    .text_size(px(TEXT_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                text(gt.empty)
+                    .text_center()
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(rgb(muted())),
+            )
+            .child(action(t().common.import_subscription, true, move || {
+                navigate(page, Page::Files)
+            })),
+    )
 }
 
 fn providers_card() -> AnyElement {
@@ -438,23 +576,8 @@ fn node(
     let busy = status.delay_node.as_deref() == Some(n);
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
-    let label = if meta.is_some_and(|v| v.udp) {
-        format!("{kind} · UDP")
-    } else {
-        kind.to_string()
-    };
     let ms = meta.and_then(|v| v.delay);
     let color = ms.map(latency).unwrap_or_else(muted);
-    let mut bars = view().flex_row().items_end().gap(px(2.));
-    for j in 0..4 {
-        bars = bars.child(
-            view()
-                .w(px(3.))
-                .h(px(4. + j as f32 * 2.5))
-                .rounded(px(1.))
-                .bg(rgb(if j < strength(ms) { color } else { edge() })),
-        );
-    }
     let selected = g.now == n;
     let group = g.name.clone();
     let id = n.to_string();
@@ -489,13 +612,22 @@ fn node(
                 ),
         );
     }
-    let bottom = view().flex_row().gap_1().items_center().child(
+    let tag = |label: String| {
         text(label)
+            .number_of_lines(1)
+            .px(px(5.))
+            .rounded(px(CHIP_RADIUS))
+            .bg(rgba((muted() << 8) | 0x24))
             .text_color(rgb(muted()))
             .text_size(px(TEXT_CAPTION))
-            .flex_1()
-            .number_of_lines(1),
-    );
+    };
+    let bottom = view()
+        .flex_row()
+        .gap_1()
+        .items_center()
+        .overflow_hidden()
+        .child(tag(kind.to_owned()))
+        .when(meta.is_some_and(|v| v.udp), |v| v.child(tag("UDP".into())));
     let probe = n.to_owned();
     let test = button()
         .flex_row()
@@ -507,7 +639,6 @@ fn node(
         .disabled(!can_test)
         .when(can_test, interactive)
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
-        .when(!busy, |b| b.child(bars))
         .when(busy, |b| {
             b.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(include_str!(
@@ -564,13 +695,8 @@ fn node(
 }
 
 #[test]
-fn compact_rows_and_delay_boundaries() {
+fn compact_rows() {
     assert_eq!([520., 750., 1330.].map(columns), [2, 4, 7]);
-    assert_eq!(
-        [0, 99, 100, 299, 300, 500, 501].map(|v| strength(Some(v))),
-        [0, 4, 3, 3, 2, 2, 1]
-    );
-    assert_eq!(strength(None), 0);
 }
 
 #[test]
@@ -591,8 +717,6 @@ fn delay_order_puts_timeouts_and_untested_last() {
     .collect();
     let names: Vec<String> = ["a", "b", "c", "D", "e"].map(str::to_owned).into();
     let mut members: Vec<&String> = names.iter().collect();
-    sort_members(&mut members, &nodes, 1);
+    sort_members(&mut members, &nodes, true);
     assert_eq!(members, ["D", "c", "e", "b", "a"]);
-    sort_members(&mut members, &nodes, 2);
-    assert_eq!(members, ["a", "b", "c", "D", "e"]);
 }
