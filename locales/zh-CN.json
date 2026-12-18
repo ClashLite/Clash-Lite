@@ -770,7 +770,6 @@
     "upload": "上传",
     "waiting": "等待连接",
     "samples": "最近 {n} 次采样",
-    "peak": "峰值 {rate}",
     "not_imported": "尚未导入",
     "remote": "远程订阅",
     "local": "本地文件",
@@ -781,14 +780,19 @@
     "auto": "自动分配",
     "tap_test": "点击测试",
     "port": "端口",
-    "session": "本次",
     "today": "今日",
     "month": "本月",
     "history_title": "近 30 天流量",
     "history_total": "下载 {down}  ·  上传 {up}",
     "history_hint": "仅保存在本机，保留 90 天",
     "history_empty": "暂无流量记录，代理运行时按天统计",
-    "exit_via": "经 {path}"
+    "exit_via": "经 {path}",
+    "ip": "IP 信息",
+    "actions": "快捷操作",
+    "live_down": "实时下载",
+    "live_up": "实时上传",
+    "ago": "{n} 秒前",
+    "now": "现在"
   },
   "groups": {
     "search": "搜索代理组或节点",
@@ -917,5 +921,15 @@
     "reset": "恢复随包数据",
     "site_url": "GeoSite 数据源（留空使用 MetaCubeX meta-rules-dat）",
     "mmdb_url": "GeoIP 数据源（留空使用 MetaCubeX meta-rules-dat）"
+  },
+  "ip": {
+    "idle": "启动代理后自动查询出口 IP",
+    "querying": "正在查询出口 IP…",
+    "provider": "运营商",
+    "location": "位置",
+    "timezone": "时区",
+    "show": "显示完整 IP",
+    "hide": "隐藏 IP",
+    "refresh": "重新查询"
   }
 }

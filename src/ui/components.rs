@@ -18,7 +18,7 @@ pub(super) const MOTION_FAST: f32 = 140.;
 pub(super) const MOTION_ENTER: f32 = 180.;
 const PRESSED_SCALE: f32 = 0.98;
 
-// Type scale. Six steps, each a clear jump from the next, so hierarchy reads at a glance.
+// Type scale. Five steps, each a clear jump from the next, so hierarchy reads at a glance.
 /// Tags, hints and secondary lines under a label.
 pub(super) const TEXT_CAPTION: f32 = 12.;
 /// Controls, metadata and table cells.
@@ -27,8 +27,6 @@ pub(super) const TEXT_BODY: f32 = 14.;
 /// Section and card headings.
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
-/// Rates and other headline numbers.
-pub(super) const TEXT_DISPLAY: f32 = 28.;
 
 pub(super) fn tone(night: u32, day: u32) -> u32 {
     if dark() { night } else { day }
@@ -630,11 +628,20 @@ pub(super) fn nav_button(
                 .child(glyph(id)),
         )
         .when(!small, |v| {
-            v.child(text(label).font_weight(if selected {
+            v.child(text(label).flex_1().font_weight(if selected {
                 FontWeight::SEMIBOLD
             } else {
                 FontWeight::MEDIUM
             }))
+            .when(selected, |v| {
+                v.child(
+                    view()
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded(px(2.))
+                        .bg(rgb(accent())),
+                )
+            })
         })
 }
 
@@ -693,46 +700,6 @@ pub(super) fn switch_with_detail(
                         .text_color(rgb(if active { accent() } else { muted() }))
                         .text_size(px(TEXT_CAPTION)),
                 ),
-        )
-        .child(toggle_track(active))
-}
-
-/// A label and its toggle on one line, for switches inside a toolbar or status strip.
-/// `detail` replaces nothing: it adds a caption only when the state needs explaining.
-pub(super) fn inline_switch(
-    label: &'static str,
-    detail: Option<&'static str>,
-    active: bool,
-    enabled: bool,
-    press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    button()
-        .disabled(!enabled)
-        .when(enabled, interactive)
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .min_h(px(BTN_H))
-        .px_2()
-        .rounded(px(CONTROL_RADIUS))
-        .child(
-            view()
-                .child(
-                    text(label)
-                        .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(TEXT_SMALL)),
-                )
-                .when_some(detail, |v, d| {
-                    v.child(
-                        text(d)
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
-                    )
-                }),
         )
         .child(toggle_track(active))
 }

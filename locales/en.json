@@ -770,7 +770,6 @@
     "upload": "Upload",
     "waiting": "Waiting for connections",
     "samples": "Samples: {n}",
-    "peak": "Peak {rate}",
     "not_imported": "Not imported yet",
     "remote": "Remote subscription",
     "local": "Local file",
@@ -781,14 +780,19 @@
     "auto": "Automatic",
     "tap_test": "Click to test",
     "port": "Port",
-    "session": "This session",
     "today": "Today",
     "month": "This month",
     "history_title": "Last 30 days",
     "history_total": "Down {down}  ·  Up {up}",
     "history_hint": "Stored on this device only, kept for 90 days",
     "history_empty": "No traffic yet. Usage is counted per day while the proxy runs.",
-    "exit_via": "Via {path}"
+    "exit_via": "Via {path}",
+    "ip": "IP info",
+    "actions": "Quick actions",
+    "live_down": "Live download",
+    "live_up": "Live upload",
+    "ago": "{n}s ago",
+    "now": "Now"
   },
   "groups": {
     "search": "Search proxy groups or nodes",
@@ -917,5 +921,15 @@
     "reset": "Restore bundled data",
     "site_url": "GeoSite source (blank for MetaCubeX meta-rules-dat)",
     "mmdb_url": "GeoIP source (blank for MetaCubeX meta-rules-dat)"
+  },
+  "ip": {
+    "idle": "The exit IP is looked up once the proxy runs",
+    "querying": "Looking up the exit IP…",
+    "provider": "Provider",
+    "location": "Location",
+    "timezone": "Time zone",
+    "show": "Show full IP",
+    "hide": "Hide IP",
+    "refresh": "Look up again"
   }
 }

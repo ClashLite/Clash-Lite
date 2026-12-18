@@ -66,6 +66,21 @@ pub(in crate::ui) fn mode_bar(mode: ProxyMode, running: bool) -> impl IntoElemen
             .collect(),
     )
 }
+/// The mode control stretched across its parent, with equal segments.
+pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
+    segmented_bar(
+        ProxyMode::ALL
+            .into_iter()
+            .map(|m| {
+                segment_button(m.label(), mode == m, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m)))
+                })
+                .flex_1()
+                .into_element()
+            })
+            .collect(),
+    )
+}
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;

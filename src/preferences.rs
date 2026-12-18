@@ -173,6 +173,8 @@ pub struct Dashboard {
     pub groups: bool,
     pub sites: bool,
     pub protection: bool,
+    pub ip: bool,
+    pub actions: bool,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -182,6 +184,8 @@ impl Default for Dashboard {
             groups: true,
             sites: true,
             protection: true,
+            ip: true,
+            actions: true,
         }
     }
 }

@@ -8,6 +8,7 @@ mod diagnose;
 mod dns;
 mod geo;
 mod i18n;
+mod ipinfo;
 mod logs;
 mod network;
 mod platform;

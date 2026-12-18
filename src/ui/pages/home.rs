@@ -35,8 +35,6 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     } else {
         muted()
     };
-    // One strip: state on the left, then mode, takeover switches and the start or stop action.
-    // It wraps as a unit on narrow windows, so no control is stranded on a line of its own.
     let state = view()
         .flex_1()
         .min_w(px(200.))
@@ -107,13 +105,9 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             || session::send(Message::Run(Action::Start)),
         )
     })
-    .min_w(px(80.));
-    let mut controls = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(mode_bar(s.mode, running));
+    .h(px(40.))
+    .min_w(px(120.));
+    let mut switches = view().flex_row().flex_wrap().gap_2();
     for (key, label, active) in [
         ("system", t().common.system_proxy, s.network.system()),
         ("tun", t().common.tun_mode, s.network.tun()),
@@ -134,20 +128,36 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             } else {
                 None
             };
-        controls = controls.child(inline_switch(label, detail, active, enabled, move || {
-            if let Some(msg) = commands::command(key, &session::status()) {
-                session::send(msg);
-            }
-        }));
+        let detail = detail.unwrap_or(if active {
+            t().common.on
+        } else {
+            t().common.off
+        });
+        switches = switches.child(switch_with_detail(
+            label,
+            detail,
+            active,
+            enabled,
+            move || {
+                if let Some(msg) = commands::command(key, &session::status()) {
+                    session::send(msg);
+                }
+            },
+        ));
     }
     let hero = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(state)
-        .child(controls.child(action));
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(state)
+                .child(action),
+        )
+        .child(mode_bar_wide(s.mode, running))
+        .child(switches);
     let status = view()
         .gap_3()
         .child(hero)

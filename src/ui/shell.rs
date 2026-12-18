@@ -214,12 +214,28 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
         .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
         .when(!small, |b| {
             b.child(
-                text(label)
-                    .number_of_lines(2)
+                view()
                     .flex_1()
-                    .text_size(px(TEXT_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(color)),
+                    .gap(px(2.))
+                    .child(
+                        text(label)
+                            .number_of_lines(2)
+                            .text_size(px(TEXT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(color)),
+                    )
+                    .when_some(status.rate.filter(|_| running), |v, r| {
+                        v.child(
+                            text(format!(
+                                "↓ {}   ↑ {}",
+                                dashboard::rate(r.down),
+                                dashboard::rate(r.up)
+                            ))
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(rgb(muted())),
+                        )
+                    }),
             )
         })
 }

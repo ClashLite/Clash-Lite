@@ -23,6 +23,8 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
     option!(d.groups, groups);
     option!(d.sites, sites);
     option!(d.protection, protection);
+    option!(d.ip, ip);
+    option!(d.actions, actions);
     modal_shell(
         420.,
         None,
@@ -46,7 +48,7 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
     )
 }
 
-fn rate(value: u64) -> String {
+pub(super) fn rate(value: u64) -> String {
     if value < 1024 {
         format!("{value} B/s")
     } else {
@@ -54,42 +56,25 @@ fn rate(value: u64) -> String {
     }
 }
 
-/// `wide` puts the rates beside the chart instead of above it.
-fn traffic(s: &Status, wide: bool) -> AnyElement {
-    let peak = s
-        .samples
-        .iter()
-        .fold((0, 0), |(d, u), &(down, up)| (d.max(down), u.max(up)));
+/// The chart sits in an inset panel with its legend and time axis; live rates and
+/// totals follow in a strip of equal columns.
+fn traffic(s: &Status) -> AnyElement {
     let d = &t().dashboard;
-    let rates = view()
-        .when(wide, |v| v.w(px(RATE_COLUMN)).gap_4())
-        .when(!wide, |v| {
-            v.flex_row().flex_wrap().gap_x(px(32.)).gap_y(px(12.))
-        })
-        .child(live_rate(
-            "↓",
-            d.download,
-            s.rate.map(|r| r.down),
-            peak.0,
-            accent(),
-        ))
-        .child(live_rate(
-            "↑",
-            d.upload,
-            s.rate.map(|r| r.up),
-            peak.1,
-            upload_tint(),
-        ));
+    let legend = |color: u32, label: &str| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .child(status_dot(color, 8.))
+            .child(
+                text(label.to_owned())
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(rgb(muted())),
+            )
+    };
     let chart = if s.samples.is_empty() {
         view()
-            .when(wide, |v| v.flex_1())
-            .h(px(if wide {
-                CHART_HEIGHT
-            } else {
-                CHART_WAITING_HEIGHT
-            }))
-            .rounded(px(SUBCARD_RADIUS))
-            .bg(rgb(surface_alt()))
+            .h(px(CHART_HEIGHT))
             .items_center()
             .justify_center()
             .child(subtle(d.waiting))
@@ -97,135 +82,124 @@ fn traffic(s: &Status, wide: bool) -> AnyElement {
     } else {
         let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
         svg(nsh_core::element::ImageSrc::svg_markup(&plot))
-            .when(wide, |v| v.flex_1().min_w(px(0.)))
-            .when(!wide, |v| v.w_full())
+            .w_full()
             .h(px(CHART_HEIGHT))
             .into_element()
     };
-    let figures = if wide {
+    let axis = |label: String| {
+        text(label)
+            .text_size(px(TEXT_CAPTION))
+            .text_color(rgb(muted()))
+    };
+    let plot = inset(
+        view().gap_2().child(chart).child(
+            view()
+                .flex_row()
+                .justify_between()
+                .child(axis(d.ago(CHART_SECONDS)))
+                .child(axis(d.ago(CHART_SECONDS / 2)))
+                .child(axis(d.now.into())),
+        ),
+    );
+    let live = |label: &'static str, value: Option<u64>| {
+        figure(label, text(value.map_or("—".into(), rate)).into_element())
+    };
+    let strip = inset(
         view()
             .flex_row()
-            .items_center()
-            .gap_4()
-            .child(rates)
-            .child(chart)
-            .into_element()
-    } else {
-        view().gap_3().child(rates).child(chart).into_element()
-    };
-    let totals = view()
-        .flex_row()
-        .flex_wrap()
-        .gap_x(px(24.))
-        .gap_y(px(12.))
-        .child(total(d.session, s.totals))
-        .child(total(d.today, s.traffic.today))
-        .child(total(d.month, s.traffic.month));
+            .flex_wrap()
+            .gap_y(px(12.))
+            // Pairs wrap together, so a narrow card shows two rows of two.
+            .child(
+                view()
+                    .flex_row()
+                    .flex_1()
+                    .min_w(px(240.))
+                    .child(live(d.live_down, s.rate.map(|r| r.down)))
+                    .child(live(d.live_up, s.rate.map(|r| r.up))),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .flex_1()
+                    .min_w(px(240.))
+                    .child(figure(d.today, totals(s.traffic.today)))
+                    .child(figure(d.month, totals(s.traffic.month))),
+            ),
+    );
     card(
         view()
             .gap_3()
             .child(section_header(
                 d.traffic,
                 (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
-                None,
+                Some(
+                    view()
+                        .flex_row()
+                        .gap_3()
+                        .child(legend(accent(), d.download))
+                        .child(legend(upload_tint(), d.upload))
+                        .into_element(),
+                ),
             ))
-            .child(figures)
-            .child(divider())
-            .child(totals),
+            .child(plot)
+            .child(strip),
     )
     .into_element()
 }
 
 const CHART_HEIGHT: f32 = 112.;
-const CHART_WAITING_HEIGHT: f32 = 72.;
-const RATE_COLUMN: f32 = 180.;
-/// Content widths for the traffic card's side-by-side layout and the summary grid's columns.
-const WIDE_TRAFFIC: usize = 640;
-const FOUR_COLUMNS: usize = 1000;
-const TWO_COLUMNS: usize = 570;
+/// The chart keeps 61 one-second samples.
+const CHART_SECONDS: usize = 60;
+/// Content width at which the summary grid gets two columns.
+const TWO_COLUMNS: usize = 640;
 
-/// The current rate of one direction in large type, with the peak of the chart window.
-fn live_rate(
-    arrow: &str,
-    label: &str,
-    now: Option<u64>,
-    peak: u64,
-    color: u32,
-) -> impl IntoElement {
+/// A lighter panel inside a card that holds one block of data.
+fn inset(content: impl IntoElement) -> View {
     view()
-        .min_w(px(150.))
+        .p_3()
+        .rounded(px(SUBCARD_RADIUS))
+        .bg(rgb(surface_alt()))
+        .child(content)
+}
+
+/// One column of a figure strip: a caption above its value.
+fn figure(label: &str, value: AnyElement) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_w(px(0.))
+        .items_center()
         .gap_1()
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    text(arrow.to_owned())
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(color)),
-                )
-                .child(
-                    text(label.to_owned())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted())),
-                )
-                .child(
-                    text(format!("·  {}", t().dashboard.peak(rate(peak))))
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted()))
-                        .number_of_lines(1),
-                ),
+            text(label.to_owned())
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(rgb(muted())),
         )
         .child(
-            text(now.map_or("—".into(), rate))
+            view()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(TEXT_DISPLAY))
-                .text_color(rgb(ink()))
-                .number_of_lines(1),
+                .text_size(px(TEXT_BODY))
+                .child(value),
         )
 }
 
 /// Downloaded and uploaded bytes over one period.
-fn total(label: &str, (down, up): (u64, u64)) -> impl IntoElement {
+fn totals((down, up): (u64, u64)) -> AnyElement {
     let amount = |arrow: &str, value: u64, color: u32| {
         view()
             .flex_row()
             .items_center()
-            .gap(px(4.))
-            .child(
-                text(arrow.to_owned())
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(color)),
-            )
-            .child(
-                text(bytes(value))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(ink()))
-                    .number_of_lines(1),
-            )
+            .gap(px(3.))
+            .child(text(arrow.to_owned()).text_color(rgb(color)))
+            .child(text(bytes(value)).number_of_lines(1))
     };
     view()
-        .flex_1()
-        .min_w(px(150.))
-        .gap_1()
-        .child(
-            text(label.to_owned())
-                .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted()))
-                .number_of_lines(1),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap_3()
-                .child(amount("↓", down, accent()))
-                .child(amount("↑", up, upload_tint())),
-        )
+        .flex_row()
+        .gap_3()
+        .child(amount("↓", down, accent()))
+        .child(amount("↑", up, upload_tint()))
+        .into_element()
 }
 
 /// The last 30 days of traffic recorded on this device.
@@ -418,56 +392,271 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
     card(body).flex_1().into_element()
 }
 
+/// A square button with an icon above its label, for the site and shortcut cards.
+fn tile(enabled: bool) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    button()
+        .disabled(!enabled)
+        .flex_1()
+        .min_w(px(88.))
+        .items_center()
+        .gap_1()
+        .py_3()
+        .px_2()
+        .rounded(px(SUBCARD_RADIUS))
+        .bg(rgb(surface_alt()))
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |v| v.bg(rgb(hover)))
+                .active(|v| v.opacity(PRESSED_OPACITY))
+        })
+}
+
 fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
-    let mut body = view()
-        .gap_2()
-        .child(heading(page, Page::Test, t().dashboard.sites));
-    for index in [3, 2, 0] {
+    let mut tiles = view().flex_row().flex_wrap().gap_2();
+    for index in [0, 3, 2, 4] {
         let (name, host) = SITES[index];
         let (label, color) = i.checks.summary(index);
-        body = body.child(
-            button()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .h(px(28.))
-                .disabled(!ready)
-                .when(ready, |b| {
-                    b.cursor_pointer().hover(|v| v.bg(rgb(surface_alt())))
-                })
+        let label = if ready && label == t().probes.untested {
+            t().dashboard.tap_test.into()
+        } else {
+            label
+        };
+        tiles = tiles.child(
+            tile(ready)
                 .on_press(move || i.checks.run(index))
-                .child(icons::mark(i, "", "", host, 18.))
-                .child(text(name))
-                .child(view().flex_1())
+                .child(icons::mark(i, "", "", host, 28.))
                 .child(
-                    text(if ready && label == t().probes.untested {
-                        t().dashboard.tap_test.into()
-                    } else {
-                        label
-                    })
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(color)),
+                    text(name)
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_SMALL)),
+                )
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(rgb(color)),
                 ),
         );
     }
-    card(body).flex_1().into_element()
+    card(
+        view()
+            .gap_3()
+            .child(heading(page, Page::Test, t().dashboard.sites))
+            .child(tiles),
+    )
+    .flex_1()
+    .into_element()
+}
+
+/// The exit address of the running proxy. It is looked up again whenever the port,
+/// the mode or the node traffic leaves from changes, and on request.
+#[derive(Clone, Copy)]
+pub(super) struct IpLookup {
+    owner: Owner,
+    result: Signal<Option<Result<crate::ipinfo::IpInfo, String>>>,
+    busy: Signal<bool>,
+    key: Signal<String>,
+    reveal: Signal<bool>,
+}
+
+impl IpLookup {
+    pub(super) fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            result: signal(None),
+            busy: signal(false),
+            key: signal(String::new()),
+            reveal: signal(false),
+        }
+    }
+
+    fn follow(self, key: String, port: Option<u16>) {
+        if self.key.get_untracked() == key {
+            return;
+        }
+        self.key.set(key);
+        match port {
+            Some(port) => self.refresh(port),
+            None => self.result.set(None),
+        }
+    }
+
+    fn refresh(self, port: u16) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        let key = self.key.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::ipinfo::lookup(port));
+        });
+        run_task(self.owner, async move {
+            let answer = rx
+                .recv()
+                .await
+                .unwrap_or(Err(t().probes.test_interrupted.into()));
+            // An answer for an exit that has since changed would show the wrong address.
+            if key == self.key.get_untracked() {
+                self.result.set(Some(answer));
+            }
+            self.busy.set(false);
+        });
+    }
+}
+
+fn ip(i: Inputs, s: &Status) -> AnyElement {
+    let it = &t().ip;
+    let running = s.phase == Phase::Running;
+    let port = running.then_some(s.http_port).flatten();
+    let exit = session::groups()
+        .filter(|_| running)
+        .and_then(|g| exit_node(&g, s.mode))
+        .map(|(_, node)| node)
+        .unwrap_or_default();
+    i.ip.follow(format!("{port:?}|{:?}|{exit}", s.mode), port);
+    let busy = i.ip.busy.get();
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(view().text_color(rgb(accent())).child(glyph(Page::Links)))
+        .child(title(t().dashboard.ip))
+        .child(view().flex_1())
+        .when_some(port, |v, port| {
+            v.child(task_action(it.refresh, true, busy, false, move || {
+                i.ip.refresh(port)
+            }))
+        });
+    let body = match (port, i.ip.result.get()) {
+        (None, _) => subtle(it.idle).into_element(),
+        (Some(_), None) => subtle(it.querying).into_element(),
+        (Some(_), Some(Err(e))) => text(e)
+            .text_size(px(TEXT_SMALL))
+            .text_color(rgb(danger_color()))
+            .into_element(),
+        (Some(_), Some(Ok(info))) => {
+            let reveal = i.ip.reveal.get();
+            let place = [info.country.clone(), info.location()]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+            inset(
+                view()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .when_some(regions::country_flag(&info.country), |v, f| {
+                                v.child(emoji(f, TEXT_TITLE))
+                            })
+                            .child(
+                                text(place)
+                                    .flex_1()
+                                    .number_of_lines(1)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text(if reveal {
+                                    info.ip.clone()
+                                } else {
+                                    info.masked()
+                                })
+                                .flex_1()
+                                .number_of_lines(1)
+                                .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(
+                                interactive(button())
+                                    .on_press(move || i.ip.reveal.set(!reveal))
+                                    .child(
+                                        text(if reveal { it.hide } else { it.show })
+                                            .text_size(px(TEXT_CAPTION))
+                                            .text_color(rgb(accent())),
+                                    ),
+                            ),
+                    )
+                    .when(!info.provider().is_empty(), |v| {
+                        v.child(info_row(it.provider, info.provider(), false))
+                    })
+                    .when_some(info.asn(), |v, asn| v.child(info_row("ASN", asn, false)))
+                    .when(!info.timezone.is_empty(), |v| {
+                        v.child(info_row(it.timezone, info.timezone.clone(), false))
+                    }),
+            )
+            .into_element()
+        }
+    };
+    card(view().gap_3().child(header).child(body))
+        .flex_1()
+        .into_element()
+}
+
+fn actions(page: Signal<Page>, i: Inputs) -> AnyElement {
+    let n = &t().pages;
+    let p = &t().probes;
+    let mut row = view().flex_row().flex_wrap().gap_2();
+    for (id, label, tab) in [
+        (Page::Rules, n.rules, None),
+        (Page::Links, n.links, None),
+        (Page::Logs, n.logs, None),
+        (Page::Test, p.tab_diagnose, Some(2)),
+    ] {
+        row = row.child(
+            tile(true)
+                .on_press(move || {
+                    if let Some(tab) = tab {
+                        i.test_view.set(tab);
+                    }
+                    navigate(page, id)
+                })
+                .child(view().text_color(rgb(accent())).child(glyph(id)))
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_SMALL)),
+                ),
+        );
+    }
+    card(
+        view()
+            .gap_3()
+            .child(title(t().dashboard.actions))
+            .child(row),
+    )
+    .flex_1()
+    .into_element()
 }
 
 pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
     let prefs = s.prefs.dashboard;
+    let running = s.phase == Phase::Running;
     let mut items = Vec::new();
+    if prefs.sites {
+        items.push(sites(page, i, running && s.http_port.is_some()));
+    }
+    if prefs.ip {
+        items.push(ip(i, s));
+    }
     if prefs.groups {
-        items.push(groups(page, s.phase == Phase::Running, s.mode));
+        items.push(groups(page, running, s.mode));
     }
     if prefs.subscription {
         items.push(subscription(page, s));
-    }
-    if prefs.sites {
-        items.push(sites(
-            page,
-            i,
-            s.phase == Phase::Running && s.http_port.is_some(),
-        ));
     }
     if prefs.protection {
         let on = |v| if v { t().common.on } else { t().common.off };
@@ -490,18 +679,15 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
             .into_element(),
         );
     }
-    let width = i.layout.get();
-    let mut grid = view().gap_3().child(card(status)).when(prefs.traffic, |v| {
-        v.child(traffic(s, width >= WIDE_TRAFFIC))
-    });
-    // Summary cards share a row and its height, so the grid reads as one block.
-    let count = if width >= FOUR_COLUMNS {
-        4
-    } else if width >= TWO_COLUMNS {
-        2
-    } else {
-        1
-    };
+    if prefs.actions {
+        items.push(actions(page, i));
+    }
+    let mut grid = view()
+        .gap_3()
+        .child(card(status))
+        .when(prefs.traffic, |v| v.child(traffic(s)));
+    // Cards share a row and its height, so the grid reads as one block.
+    let count = if i.layout.get() >= TWO_COLUMNS { 2 } else { 1 };
     let mut iter = items.into_iter();
     while iter.len() > 0 {
         let mut row = view().flex_row().gap_3();

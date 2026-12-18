@@ -45,6 +45,11 @@ pub(super) fn node_flag(name: &str, kind: Option<&str>) -> Option<String> {
     Some(region(name).map_or_else(|| GLOBE.to_owned(), flag))
 }
 
+/// The flag for an ISO 3166 code such as `US`.
+pub(super) fn country_flag(code: &str) -> Option<String> {
+    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())).then(|| flag(code.to_owned()))
+}
+
 /// `name` without a leading flag, which the card draws in the bundled font.
 pub(super) fn without_flag(name: &str) -> &str {
     let mut chars = name.chars();

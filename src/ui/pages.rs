@@ -107,7 +107,7 @@ pub(super) fn bytes(n: u64) -> String {
     }
 }
 mod groups;
-pub(super) use groups::{mode_bar, proxies};
+pub(super) use groups::{mode_bar_wide, proxies};
 
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
     modal_shell(
