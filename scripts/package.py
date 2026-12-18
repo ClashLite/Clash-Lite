@@ -130,9 +130,9 @@ def prepare(folder):
 
 
 def build_mac_icns(src_png, dest_icns):
-    """Rasterize the full-bleed icon into an .icns. The system squircle is the only mask.
+    """Rasterize the edge-to-edge rounded icon into an .icns.
 
-    icons/icon.png already fills the square and keeps the mark inside the center,
+    icons/icon.png reaches the edges and keeps the mark inside the center,
     so a second transparent margin would leave a gap inside the Dock icon.
     """
     with tempfile.TemporaryDirectory() as tmp:

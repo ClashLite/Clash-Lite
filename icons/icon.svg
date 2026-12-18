@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Full-bleed square. macOS, Windows and Linux mask the corners themselves.
-       The mark stays inside the center so those masks do not clip it. -->
+  <!-- Rounded plate reaching the edges. Padding around it made the Dock and
+       taskbar show a smaller tile, so only the corners are cut. -->
   <defs>
     <linearGradient id="m1Bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#1e293b"/>
@@ -16,7 +16,7 @@
       <stop offset="100%" stop-color="#2563eb"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" fill="url(#m1Bg)"/>
+  <rect width="512" height="512" rx="112" fill="url(#m1Bg)"/>
   <g transform="translate(256, 256)">
     <path d="M -116,46 L -14,-118 L -14,22 L -74,88 Z" fill="url(#m1WingL)"/>
     <path d="M 116,46 L 14,-118 L 14,22 L 74,88 Z" fill="url(#m1WingR)"/>

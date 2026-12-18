@@ -1,61 +1,32 @@
 use super::*;
-use crate::{network, service::Status};
+use crate::service::Status;
 use nsh_core::element::ImageSrc;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrayColor {
-    Neutral,
-    System,
-    Tun,
-}
-
-impl TrayColor {
-    fn from_status(s: &Status) -> Self {
-        if s.phase != Phase::Running {
-            return Self::Neutral;
-        }
-        match s.network {
-            network::Mode::Local => Self::Neutral,
-            network::Mode::System => Self::System,
-            network::Mode::Tun | network::Mode::Both => Self::Tun,
-        }
+/// The tray shows whether the core is running; takeover modes share the "on" icon.
+fn tray_pixels(on: bool) -> Vec<u8> {
+    let mut pixels = image::load_from_memory(include_bytes!("../../icons/tray.png"))
+        .expect("bundled tray icon")
+        .into_rgba8()
+        .into_raw();
+    if on {
+        return pixels;
     }
-
-    fn pixels(self) -> Vec<u8> {
-        let mut pixels = image::load_from_memory(include_bytes!("../../icons/tray.png"))
-            .expect("bundled tray icon")
-            .into_rgba8()
-            .into_raw();
-        // tray.png is the sail mark on a transparent square. The app icon's
-        // plate is omitted so a 16px status icon stays a glyph. Tint only
-        // active modes; system mode uses a dark sail on yellow.
-        let (base, sail): ([u8; 3], [u8; 3]) = match self {
-            Self::Neutral => return pixels,
-            Self::System => ([255, 205, 14], [26, 31, 44]),
-            Self::Tun => ([0, 135, 80], [255; 3]),
-        };
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            let [r, g, b, _] = *pixel;
-            let luma = (54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b)) / 256;
-            let light = if self == Self::System {
-                (luma.saturating_sub(35) * 2).min(255)
-            } else {
-                (luma * 3 / 2).min(255)
-            };
-            for ((channel, tint), ink) in pixel.iter_mut().zip(base).zip(sail) {
-                *channel = ((u32::from(tint) * (255 - light) + u32::from(ink) * light) / 255) as u8;
-            }
-        }
-        pixels
+    // Off is the same sail in grey at reduced opacity, readable on light and dark bars.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
+        let luma = ((54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b)) / 256) as u8;
+        let grey = 96 + luma / 3;
+        *pixel = [grey, grey, grey, (u32::from(a) * 3 / 4) as u8];
     }
+    pixels
 }
 thread_local! {
-    static TRAY: [std::cell::OnceCell<ImageSrc>;3]=Default::default();
+    static TRAY: [std::cell::OnceCell<ImageSrc>; 2] = Default::default();
 }
 pub(super) fn tray_image(status: &Status) -> ImageSrc {
-    let color = TrayColor::from_status(status);
+    let on = status.phase == Phase::Running;
     TRAY.with(|cache| {
-        cache[color as usize]
-            .get_or_init(|| ImageSrc::rgba(64, 64, color.pixels()))
+        cache[usize::from(on)]
+            .get_or_init(|| ImageSrc::rgba(64, 64, tray_pixels(on)))
             .clone()
     })
 }
@@ -176,21 +147,14 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
     })
 }
 #[test]
-fn tray_tracks_active_network() {
-    let mut s = Status {
-        phase: Phase::Running,
-        ..Default::default()
-    };
-    for (mode, expected) in [
-        (network::Mode::Local, TrayColor::Neutral),
-        (network::Mode::System, TrayColor::System),
-        (network::Mode::Tun, TrayColor::Tun),
-        (network::Mode::Both, TrayColor::Tun),
-    ] {
-        s.network = mode;
-        assert_eq!(TrayColor::from_status(&s), expected);
+fn tray_has_on_and_off_states() {
+    let (on, off) = (tray_pixels(true), tray_pixels(false));
+    assert_eq!(on.len(), off.len());
+    // Off keeps the shape but drops colour and some opacity.
+    for (a, b) in on.chunks(4).zip(off.chunks(4)) {
+        assert_eq!(b[0], b[1]);
+        assert_eq!(b[1], b[2]);
+        assert_eq!(b[3], (u32::from(a[3]) * 3 / 4) as u8);
     }
-    s.phase = Phase::Idle;
-    assert_eq!(TrayColor::from_status(&s), TrayColor::Neutral);
-    assert_ne!(TrayColor::System.pixels(), TrayColor::Tun.pixels());
+    assert_ne!(on, off);
 }
