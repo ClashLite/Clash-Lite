@@ -4,7 +4,7 @@
 
 本文记录 Clash Lite 到 v1.0.0 的计划：每个模块现在做到哪、还缺什么、每个版本交付什么，以及怎样才算完成。计划会随实测调整，调整时同步改本文，不在别处另立清单。
 
-当前版本：**v0.5.0-alpha.1**（2026-12-18）。正式支持 Windows 和 Linux；macOS 暂停；Android 和 iOS 不在 1.0 范围内。
+当前版本：**v0.5.0-alpha.1**（2026-12-18）。正式支持 Windows 和 Linux；macOS 暂停；Android、iOS 和 OpenWrt 不在 1.0 范围内。
 
 ## 1.0 的定义
 
@@ -25,11 +25,11 @@
 | **0.5** | 稳定当前功能 | 修复 Alpha 反馈；修正节点卡片等处的文字截断；NSH 版性能复测并定基线；Windows 真机走查本轮新功能 | 无已知数据丢失或断网问题；性能基线写入 `docs/benchmarks/` |
 | **0.6** | 配置能力 | 链式代理；配置覆写（YAML 补丁）；订阅增强（筛选、重命名、合并）；二维码导入与分享 | 新配置项都有迁移和内核校验；覆写不会改坏订阅原文 |
 | **0.7** | 平台与分发 | TUN 在 Windows 和 Linux 转为正式功能；Windows 代码签名；Linux 软件源（AUR、Flathub 评估）；macOS 恢复可行性评估 | 安装、升级、卸载在各分发渠道实测；macOS 出结论 |
-| **0.8** | 体验与生态 | 首次引导；机场面板对接；备份与同步（WebDAV）；捐赠入口；设置项说明与恢复默认 | 新用户从安装到能上网不需要看文档 |
-| **0.9** | 冻结与加固 | 拆分 Rust workspace；数据格式定稿；测试覆盖补齐；安全审查；文档定稿；发布 RC | 连续两个 RC 无阻断问题 |
+| **0.8** | 体验与生态 | 首次引导；机场面板对接；备份与同步（WebDAV）；捐赠入口；设置项说明与恢复默认；Web 管理面板（只读，默认关闭） | 新用户从安装到能上网不需要看文档 |
+| **0.9** | 冻结与加固 | 拆分 Rust workspace；Web 管理面板可管理、可开放局域网；OpenWrt 可行性调研；数据格式定稿；测试覆盖补齐；安全审查；文档定稿；发布 RC | 连续两个 RC 无阻断问题 |
 | **1.0** | 稳定版 | 兼容承诺生效；长期维护分支 | — |
 
-1.0 之后的方向：Android、iOS（以 0.9 拆出的共享 crate 为基础）；macOS 视 0.7 评估结论决定。
+1.0 之后的方向：Android、iOS、OpenWrt 独立部署（以 0.9 拆出的共享 crate 为基础）；macOS 视 0.7 评估结论决定。
 
 ## 模块索引
 
@@ -37,8 +37,8 @@
 | --- | --- |
 | **Core** 底层核心与运行时 | [01 应用启动与生命周期](#app-bootstrap-and-lifecycle) · [02 内核进程与 TUN](#vpn-service-and-libclash) · [03 Clash API 与配置管理](#clash-api-and-config) · [04 核心守护进程](#core-watchdog) · [05 Rust Workspace](#rust-workspace) |
 | **Engine** 业务引擎与管理器 | [06 配置文件管理器](#profile-manager) · [07 配置覆写与分流管理](#profile-patch-and-diversion) · [08 链式代理管理器](#chain-proxy-manager) · [09 Clash 设置、DNS、Geo 与 TUN](#clash-setting-dns-geo-tun) · [10 设置备份与同步](#setting-backup-and-sync) · [11 自动更新与分发渠道](#auto-update-and-fdroid) · [12 机场面板对接](#board-provider) |
-| **Platforms** 操作系统原生实现 | [13 Android](#android-native)（1.0 后） · [14 iOS](#ios-native)（1.0 后） · [15 Windows](#windows-native)（正式） · [16 macOS](#macos-native)（暂停，0.7 评估） · [17 Linux](#linux-native)（正式） |
-| **UI** 界面、诊断测速与工程基建 | [18 主题、导航与首次引导](#theme-navigation-and-onboarding) · [19 首页仪表盘与流量统计](#home-dashboard-and-traffic) · [20 代理面板与节点管理](#proxy-board-and-nodes) · [21 连接、规则与日志](#connections-rules-and-logs) · [22 网络测速引擎](#speedtest-engine) · [23 网络检测与诊断](#netcheck-diagnostics) · [24 国际化、捐赠与 CI](#i18n-donate-and-ci) · [25 设置框架与二维码](#settings-framework-and-qrcode) · [26 开发工具与自动化脚本](#tooling-and-scripts) |
+| **Platforms** 操作系统原生实现 | [13 Android](#android-native)（1.0 后） · [14 iOS](#ios-native)（1.0 后） · [15 Windows](#windows-native)（正式） · [16 macOS](#macos-native)（暂停，0.7 评估） · [17 Linux](#linux-native)（正式） · [28 OpenWrt](#openwrt-standalone)（1.0 后） |
+| **UI** 界面、诊断测速与工程基建 | [18 主题、导航与首次引导](#theme-navigation-and-onboarding) · [19 首页仪表盘与流量统计](#home-dashboard-and-traffic) · [20 代理面板与节点管理](#proxy-board-and-nodes) · [21 连接、规则与日志](#connections-rules-and-logs) · [22 网络测速引擎](#speedtest-engine) · [23 网络检测与诊断](#netcheck-diagnostics) · [24 国际化、捐赠与 CI](#i18n-donate-and-ci) · [25 设置框架与二维码](#settings-framework-and-qrcode) · [26 开发工具与自动化脚本](#tooling-and-scripts) · [27 Web 管理面板](#web-dashboard) |
 
 每个模块按同一结构书写：**现状**（对应代码）、**1.0 目标**、**版本计划**（勾选项）、**验收标准**、**风险与边界**。
 
@@ -528,6 +528,29 @@
 
 **风险与边界**：桌面环境碎片化，实验性桌面只承诺尽力而为，并在界面说明影响范围。
 
+<a id="openwrt-standalone"></a>
+
+### 28 OpenWrt 独立部署 · 1.0 之后
+
+**现状**：没有 OpenWrt 版本。依赖 [27](#web-dashboard) 的 Web 管理面板和 [05](#rust-workspace) 拆出的、可脱离桌面运行的 Rust 后台。
+
+**1.0 之前只做调研**
+
+- 0.9
+  - [ ] 核实 Concord、Rust 依赖、系统库和 TUN 在 OpenWrt 上的支持情况，分别验证 x86_64 与 ARM64 目标设备
+  - [ ] 确认 `clashlite-core`、`clashlite-net`、`clashlite-store` 不依赖 NSH、托盘和桌面系统代理，能交叉编译
+  - [ ] 输出结论：支持的 OpenWrt 版本、设备架构、安装包格式（ipk 或 apk）和维护成本
+
+**1.0 之后的方向**
+
+- 拆掉 NSH、托盘和桌面系统代理依赖，提供无图形界面的服务、安装包和启动脚本（procd）
+- 支持开机启动、配置持久化、升级回滚和卸载清理，保留原有 DNS、防火墙和路由设置
+- 管理全部经 Web 面板完成
+
+**验收标准**：安装、升级、回滚、卸载在 x86_64 和 ARM64 设备上实测；卸载后 DNS、防火墙和路由与安装前一致；服务异常退出时路由器仍能上网或回到接管前状态。
+
+**风险与边界**：路由器存储和内存有限，内核和规则数据可能需要裁剪；只在一次性虚拟机或测试路由器上验证，不在用户正在使用的网关上试验。
+
 ## 4. UI：界面、诊断测速与工程基建
 
 <a id="theme-navigation-and-onboarding"></a>
@@ -739,3 +762,27 @@
 **验收标准**：脚本支持 Python 3.9+，在 Windows 和 Linux 运行；不读取用户配置，只用临时目录和合成数据。
 
 **风险与边界**：截图和基准脚本会启动应用实例，必须隔离数据目录和端口，不接管宿主网络。
+
+<a id="web-dashboard"></a>
+
+### 27 Web 管理面板 · 新功能
+
+**现状**：尚未实现。状态和操作都在桌面进程里，由 `src/session.rs` 连接 NSH 界面与 `src/service.rs`；内核控制接口只监听回环并带随机密钥，不对外。
+
+**1.0 目标**：可选的 Web 面板复用 Rust 后台的状态与操作接口，手机和电脑都能通过浏览器查看和管理；默认关闭，开启后也不暴露内核控制接口。
+
+**版本计划**
+
+- 0.6
+  - [ ] 整理服务消息，给出与界面无关的状态与操作接口（与 [01](#app-bootstrap-and-lifecycle) 的无头运行、[05](#rust-workspace) 的拆分共用）
+- 0.8
+  - [ ] 只读面板：流量、连接、日志和服务状态，敏感字段默认脱敏
+  - [ ] 默认关闭 Web 服务；启用后默认只监听本机，端口和访问令牌在设置里管理
+- 0.9
+  - [ ] 订阅管理、节点切换和规则编辑，操作走与桌面相同的服务消息和内核校验
+  - [ ] 局域网访问需显式开启，提供身份验证和加密传输（HTTPS）；登录失败限速
+  - [ ] 面板资源随应用打包，不从外部 CDN 加载
+
+**验收标准**：关闭时没有额外监听端口；未授权访问被拒绝；桌面与 Web 状态一致；关闭浏览器或桌面界面都不影响代理转发；不经面板直接访问内核控制接口时被拒绝。
+
+**风险与边界**：Web 面板扩大了攻击面，任何开启都由用户明确操作；不提供公网穿透，远程访问由用户自己的 VPN 等手段负责。
