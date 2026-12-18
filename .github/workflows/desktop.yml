@@ -61,8 +61,14 @@ jobs:
           else
             # Ubuntu may deny uid_map to unprivileged processes. Enter fresh
             # user, mount and network namespaces before running any test code.
+            sandbox="$(mktemp -d /tmp/lite-egress.XXXXXXXX)"
+            trap 'rm -f "$sandbox/test.py" "$sandbox/concord"; rmdir "$sandbox"' EXIT
+            install -m 644 scripts/test_linux_egress.py "$sandbox/test.py"
+            install -m 755 target/debug/concord "$sandbox/concord"
+            chmod 711 "$sandbox"
+            cd "$sandbox"
             sudo unshare -Urnm -- env ORIG_NET="$(readlink /proc/self/ns/net)" ORIG_MNT="$(readlink /proc/self/ns/mnt)" \
-              /usr/bin/python3 scripts/test_linux_egress.py --isolated target/debug/concord
+              /usr/bin/python3 -B test.py --isolated ./concord
           fi
       - name: Check Keychain across processes on a disposable Mac
         if: runner.os == 'macOS' && runner.environment == 'github-hosted'

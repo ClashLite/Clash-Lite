@@ -1419,9 +1419,12 @@ mod dashboard_test {
             }
             if page == "连接" {
                 app.wait_for("row-0.test").unwrap();
-                // Scrolling and the virtual list's render batch can arrive separately.
+                // macOS can retain row zero as a measurement row in the test tree.
+                // At this viewport the compact rows are 54 points tall.
+                assert!(!app.shows("row-62.test"));
                 app.scroll("text:row-0.test", px(3200.)).unwrap();
-                app.wait_for_gone("text:row-0.test", std::time::Duration::from_secs(5))
+                app.wait_for("row-62.test").unwrap();
+                app.wait_for_gone("text:row-3.test", std::time::Duration::from_secs(5))
                     .unwrap();
                 app.press("下载量").unwrap();
                 app.wait_for("row-4999.test").unwrap();
