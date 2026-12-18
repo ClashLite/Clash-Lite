@@ -20,6 +20,121 @@ const IO: &str = "无法读写配置，请检查文件路径与权限。";
 const FETCH: &str = "下载失败，请检查订阅链接、网络或订阅有效期。";
 const MAX: u64 = 8 * 1024 * 1024;
 
+/// Traffic reported by the provider's `subscription-userinfo` header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    #[serde(default)]
+    pub expire: Option<u64>,
+}
+impl Usage {
+    fn parse(header: &str) -> Option<Self> {
+        let mut usage = Usage::default();
+        let mut seen = false;
+        for part in header.split(';') {
+            let Some((key, value)) = part.split_once('=') else {
+                continue;
+            };
+            // Some providers send floats or scientific notation.
+            let Some(n) = value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.)
+                .map(|n| n as u64)
+            else {
+                continue;
+            };
+            match key.trim().to_ascii_lowercase().as_str() {
+                "upload" => usage.upload = n,
+                "download" => usage.download = n,
+                "total" => usage.total = n,
+                "expire" => usage.expire = (n > 0).then_some(n),
+                _ => continue,
+            }
+            seen = true;
+        }
+        seen.then_some(usage)
+    }
+    pub fn used(&self) -> u64 {
+        self.upload.saturating_add(self.download)
+    }
+}
+
+struct Fetched {
+    body: String,
+    usage: Option<Usage>,
+    title: Option<String>,
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.trim().bytes().filter(|c| *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn profile_title(header: &str) -> Option<String> {
+    let header = header.trim();
+    let title = match header.strip_prefix("base64:") {
+        Some(encoded) => String::from_utf8(decode_base64(encoded)?).ok()?,
+        None => header.to_owned(),
+    };
+    let title = title.trim();
+    (!title.is_empty() && title.chars().count() <= 64 && !title.chars().any(char::is_control))
+        .then(|| title.to_owned())
+}
+
+// Keep only the final response's headers, after any redirects.
+fn response_headers(dump: &str) -> (Option<Usage>, Option<String>) {
+    let last = dump
+        .split("\r\n\r\n")
+        .filter(|block| block.trim_start().starts_with("HTTP/"))
+        .last()
+        .unwrap_or_default();
+    let mut usage = None;
+    let mut title = None;
+    for line in last.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "subscription-userinfo" => usage = Usage::parse(value),
+            "profile-title" => title = profile_title(value),
+            _ => {}
+        }
+    }
+    (usage, title)
+}
+
+fn looks_like_html(body: &str) -> bool {
+    let head: String = body
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    head.starts_with("<!doctype html") || head.starts_with("<html") || head.starts_with("<head")
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub enum Source {
     Local(PathBuf),
@@ -81,6 +196,8 @@ struct Profile {
     path: PathBuf,
     updated: u64,
     nodes: Option<usize>,
+    #[serde(default)]
+    usage: Option<Usage>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Card {
@@ -97,6 +214,8 @@ pub struct Card {
     pub active: bool,
     pub updated: u64,
     pub nodes: Option<usize>,
+    #[serde(default)]
+    pub usage: Option<Usage>,
 }
 fn locked(url: &str) -> bool {
     url.starts_with("dpapi:") || url.starts_with("vault:")
@@ -147,12 +266,22 @@ impl Source {
                 .unwrap_or_else(|| "远程订阅".into()),
         }
     }
-    fn load(&self) -> Result<String> {
-        match self {
-            Self::Local(p) => read_snapshot(p),
-            Self::Remote(url) if locked(url) => Err("当前用户无法解密订阅，请重新填写链接。"),
-            Self::Remote(url) => download(url),
+    fn load(&self) -> Result<Fetched> {
+        let fetched = match self {
+            Self::Local(p) => Fetched {
+                body: read_snapshot(p)?,
+                usage: None,
+                title: None,
+            },
+            Self::Remote(url) if locked(url) => {
+                return Err("当前用户无法解密订阅，请重新填写链接。");
+            }
+            Self::Remote(url) => download(url)?,
+        };
+        if looks_like_html(&fetched.body) {
+            return Err("订阅返回的是网页而不是配置，请检查链接是否过期或需要登录。");
         }
+        Ok(fetched)
     }
 }
 pub fn file_hash(text: &str) -> String {
@@ -187,7 +316,10 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("curl");
     Ok(cmd)
 }
-fn download(url: &str) -> Result<String> {
+fn download(url: &str) -> Result<Fetched> {
+    // Headers go to a private file and only two of them are kept. Cookies are discarded.
+    let headers = tempfile::NamedTempFile::new().map_err(|_| IO)?;
+    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut cmd = curl()?;
     // Keep private URLs out of process listings, shell expansion and diagnostic logs.
     let mut child = cmd
@@ -229,8 +361,9 @@ fn download(url: &str) -> Result<String> {
         .map_err(|_| "无法启动系统 curl。")?;
     let written = writeln!(
         child.stdin.take().unwrap(),
-        "url = \"{}\"",
-        url.replace('\\', "\\\\").replace('"', "\\\"")
+        "url = \"{}\"\ndump-header = \"{}\"",
+        quote(url),
+        quote(&headers.path().to_string_lossy())
     )
     .map_err(|_| FETCH);
     // Close the config pipe before waiting for curl to produce output.
@@ -243,7 +376,11 @@ fn download(url: &str) -> Result<String> {
     if !status.success() {
         return Err(FETCH);
     }
-    Ok(body)
+    let mut dump = String::new();
+    let _ =
+        fs::File::open(headers.path()).and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
+    let (usage, title) = response_headers(&dump);
+    Ok(Fetched { body, usage, title })
 }
 pub fn now() -> u64 {
     SystemTime::now()
@@ -302,6 +439,7 @@ impl Catalog {
                 path: path.into(),
                 updated: 0,
                 nodes: None,
+                usage: None,
             });
             self.active = Some(1);
         }
@@ -329,6 +467,7 @@ impl Catalog {
                 active: self.active == Some(p.id),
                 updated: p.updated,
                 nodes: p.nodes,
+                usage: p.usage,
             })
             .collect()
     }
@@ -517,10 +656,15 @@ impl Catalog {
         {
             return Err("此来源已导入，请在原卡片上更新。");
         }
-        let (original, raw) = match draft {
-            Some((before, text)) => (Some(before), text),
-            None => (None, source.load()?),
+        let (original, raw, usage, title) = match draft {
+            Some((before, text)) => (Some(before), text, None, None),
+            None => {
+                let fetched = source.load()?;
+                (None, fetched.body, fetched.usage, fetched.title)
+            }
         };
+        // The provider's title only names a new import; user-chosen names are kept.
+        let name = name.or(title.filter(|_| id.is_none()));
         fs::create_dir_all(dir).map_err(|_| IO)?;
         crate::service::verify_core(exe)?;
         let mut routes = if let Some(id) = id {
@@ -548,6 +692,7 @@ impl Catalog {
                 old.source = source;
                 old.updated = now();
                 old.nodes = Some(nodes);
+                old.usage = usage;
                 if let Some(name) = name {
                     old.name = name
                 }
@@ -579,6 +724,7 @@ impl Catalog {
             path,
             updated: now(),
             nodes: Some(nodes),
+            usage,
         };
         if let Some(id) = id {
             let i = self.index(id)?;
@@ -607,6 +753,37 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_headers_from_the_final_response() {
+        use super::*;
+        let dump = "HTTP/1.1 302 Found\r\nLocation: /b\r\nprofile-title: Old\r\n\r\n\
+            HTTP/2 200\r\nSet-Cookie: session=private\r\n\
+            Subscription-Userinfo: upload=1024; download=2.5e3; total=1073741824; expire=0\r\n\
+            profile-title: base64:5py65Zy6IEE=\r\n\r\n";
+        let (usage, title) = response_headers(dump);
+        assert_eq!(
+            usage,
+            Some(Usage {
+                upload: 1024,
+                download: 2500,
+                total: 1073741824,
+                expire: None,
+            })
+        );
+        assert_eq!(usage.unwrap().used(), 3524);
+        assert_eq!(title.as_deref(), Some("机场 A"));
+        assert_eq!(
+            Usage::parse("expire=1767225600; total=x").unwrap().expire,
+            Some(1767225600)
+        );
+        assert!(Usage::parse("nothing here").is_none());
+        assert!(profile_title("bad\u{7}name").is_none());
+        assert!(profile_title(&"x".repeat(65)).is_none());
+        assert!(looks_like_html("\u{feff}  <!DOCTYPE html><html>"));
+        assert!(looks_like_html("<html lang=en>"));
+        assert!(!looks_like_html("proxies: []\n# <html>"));
+    }
+
     #[test]
     fn choices_survive_inflight_update_and_unpin() {
         use crate::proxy::Request;
@@ -753,6 +930,59 @@ mod tests {
             .apply(Operation::Update(1), root.path(), &exe)
             .unwrap();
         assert_eq!(updated.cards()[0].nodes, Some(99));
+        peer.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord and system curl"]
+    fn live_provider_headers_and_html_rejection() {
+        use std::io::{BufRead, BufReader};
+        let root = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            let body = "proxies: [{name: A, type: http, server: 127.0.0.1, port: 9}]\nrules: ['MATCH,DIRECT']\n";
+            let replies = [
+                "HTTP/1.1 302 Found\r\nLocation: /final\r\nprofile-title: Redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                format!("HTTP/1.1 200 OK\r\nSet-Cookie: private=1\r\nsubscription-userinfo: upload=10; download=20; total=1000; expire=1798761600\r\nprofile-title: base64:5py65Zy6IEE=\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 34\r\nConnection: close\r\n\r\n<!DOCTYPE html><html>login</html>\n".to_owned(),
+            ];
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Remote(url)), root.path(), &exe)
+            .unwrap();
+        let card = &catalog.cards()[0];
+        assert_eq!(card.name, "机场 A");
+        assert_eq!(
+            card.usage,
+            Some(Usage {
+                upload: 10,
+                download: 20,
+                total: 1000,
+                expire: Some(1798761600),
+            })
+        );
+        assert!(
+            !serde_json::to_string(&catalog)
+                .unwrap()
+                .contains("private=1")
+        );
+        let error = catalog
+            .clone()
+            .apply(Operation::Update(1), root.path(), &exe)
+            .err()
+            .unwrap();
+        assert!(error.contains("网页"));
         peer.join().unwrap();
     }
 

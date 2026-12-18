@@ -1298,6 +1298,7 @@ mod dashboard_test {
             updated: 0,
             remote: false,
             nodes: None,
+            usage: None,
             routes: Default::default(),
             interval: None,
         });

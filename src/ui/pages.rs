@@ -3,7 +3,7 @@ mod activity;
 mod library;
 mod probes;
 pub(super) use activity::{links, logs, rules};
-pub(super) use library::{Editor, age, files};
+pub(super) use library::{Editor, age, files, usage_line};
 pub(super) use probes::{Checks, SITES, tests};
 #[derive(Clone, Copy)]
 pub(super) struct Filter {

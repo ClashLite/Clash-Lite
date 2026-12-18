@@ -108,7 +108,7 @@ cargo run --locked --release
 
 打包命令输出到 target 目录，macOS 和 Linux 使用 python3。普通 cargo build 只构建客户端。Windows 请完整解压便携包，确保 clashlite.exe、concord.exe、GeoSite.dat 和 Country.mmdb 在同一目录。源码打包后也可直接运行 `target\release\clashlite.exe`。macOS 和 Linux 的构建输出为 `target/release/clashlite`。配色默认随系统切换。Linux 运行需要 GTK 4.14。
 
-1. 在「订阅」中选择本地文件或粘贴链接。需要 UTF-8 编码的 Clash YAML，最大 8 MiB。远程导入使用系统 curl，建议使用 HTTPS。启动时只运行客户端同目录、摘要匹配的内核，忽略旧版保存的内核路径。Unix 上内核需要执行权限。
+1. 在「订阅」中选择本地文件或粘贴链接。需要 UTF-8 编码的 Clash YAML，最大 8 MiB。远程导入使用系统 curl，建议使用 HTTPS。服务商提供 `subscription-userinfo` 时，订阅卡片和首页显示已用流量、总流量和到期日；首次导入时用 `profile-title` 作为默认名称。其他响应头（包括 Cookie）不会保存。返回网页（例如登录页或错误页）时直接提示，不会覆盖已有缓存。启动时只运行客户端同目录、摘要匹配的内核，忽略旧版保存的内核路径。Unix 上内核需要执行权限。
 2. 有可用订阅时，程序启动或首次导入订阅后自动运行内核。手动停止后可在首页或托盘「更多」中重新启动。Windows 版可在首页选择接入方式。没有采样时速率显示为横线。
 3. 关闭窗口只隐藏界面，托盘和内核继续运行。再次启动或单击托盘图标会打开窗口。托盘菜单可以切换出站模式、订阅、代理、系统代理、TUN，以及退出。切换或更新当前配置会重启本应用的内核，连接会短暂中断。若启动失败会尝试恢复旧配置。`--tray` 启动时不打开窗口，仍执行启动策略。
 

@@ -198,6 +198,39 @@ pub(in crate::ui) fn age(time: u64) -> String {
         v => format!("{} 天前更新", v / 86400),
     }
 }
+// Days since 1970-01-01 to a proleptic Gregorian date, in UTC.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+pub(in crate::ui) fn usage_line(u: &crate::subscriptions::Usage, now: u64) -> String {
+    let mut parts = Vec::new();
+    if u.total > 0 {
+        parts.push(format!(
+            "已用 {} / {}",
+            super::bytes(u.used()),
+            super::bytes(u.total)
+        ));
+    } else if u.used() > 0 {
+        parts.push(format!("已用 {}", super::bytes(u.used())));
+    }
+    if let Some(expire) = u.expire {
+        let (y, m, d) = civil((expire / 86400) as i64);
+        parts.push(if expire <= now {
+            format!("已于 {y}-{m:02}-{d:02} 到期")
+        } else {
+            format!("{y}-{m:02}-{d:02} 到期")
+        });
+    }
+    parts.join("  ·  ")
+}
 fn interval(s: &str) -> Result<Option<u32>, &'static str> {
     if s.trim().is_empty() {
         return Ok(None);
@@ -493,6 +526,10 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .text_color(rgb(accent())),
                         )
                     });
+                let usage = p
+                    .usage
+                    .map(|u| usage_line(&u, crate::subscriptions::now()))
+                    .filter(|line| !line.is_empty());
                 body = body
                     .when_some(minutes, |v, m| {
                         v.child(
@@ -501,6 +538,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .text_color(rgb(accent())),
                         )
                     })
+                    .when_some(usage, |v, line| v.child(subtle(line)))
                     .child(
                         view()
                             .flex_row()
@@ -535,6 +573,24 @@ fn profile_grid_tracks_content_width() {
         [300, 639, 640, 965, 966].map(profile_columns),
         [1, 1, 2, 2, 3]
     );
+}
+#[test]
+fn usage_and_expiry_text() {
+    use crate::subscriptions::Usage;
+    assert_eq!(civil(0), (1970, 1, 1));
+    assert_eq!(civil(19782), (2024, 2, 29));
+    let u = Usage {
+        upload: 512 * 1048576,
+        download: 512 * 1048576,
+        total: 10 * 1073741824,
+        expire: Some(1798761600),
+    };
+    assert_eq!(
+        usage_line(&u, 1798761599),
+        "已用 1.00 GiB / 10.00 GiB  ·  2027-01-01 到期"
+    );
+    assert!(usage_line(&u, 1798761600).ends_with("已于 2027-01-01 到期"));
+    assert_eq!(usage_line(&Usage::default(), 0), "");
 }
 #[test]
 fn interval_bounds() {

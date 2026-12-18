@@ -146,6 +146,13 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
         body = body
             .child(subtle(format!("{source}{nodes}")))
             .child(subtle(age(c.updated)));
+        if let Some(line) = c
+            .usage
+            .map(|u| usage_line(&u, crate::subscriptions::now()))
+            .filter(|line| !line.is_empty())
+        {
+            body = body.child(subtle(line));
+        }
     } else {
         body = body.child(subtle("前往订阅页管理链接和本地文件"));
     }
