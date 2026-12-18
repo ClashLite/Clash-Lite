@@ -8,7 +8,9 @@ pub(crate) fn can_start(s: &Status) -> bool {
 }
 
 pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
-    !s.tun_authorizing && crate::network::supported()
+    !s.tun_authorizing
+        && !s.proxy_authorizing
+        && crate::network::supported()
         && (active || (!s.recovery && (s.phase == "running" || can_start(s))))
 }
 
@@ -19,6 +21,7 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
         "stop" => Message::Run(Action::Stop),
         "restart" => Message::Run(Action::Restart),
         "quit" => Message::Quit,
+        "system" if s.proxy_authorizing => return None,
         "system" => Message::Network(s.network.with_system(!s.network.system())),
         "tun" if s.tun_authorizing => return None,
         "tun" => Message::Network(s.network.with_tun(!s.network.tun())),
@@ -78,10 +81,10 @@ pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
     if !cfg!(target_os = "macos") || !s.network.system() {
         return None;
     }
-    match &s.system_proxy {
-        None => Some("接管状态未知"),
-        Some(proxy) if !proxy.managed_by_us => Some("接管未生效"),
-        Some(_) => None,
+    match s.system_proxy.as_ref().map(|p| p.owner) {
+        None | Some(network::ProxyOwner::Unknown) => Some("接管状态未知"),
+        Some(network::ProxyOwner::Ours) => None,
+        Some(network::ProxyOwner::None | network::ProxyOwner::External) => Some("接管未生效"),
     }
 }
 
@@ -90,6 +93,7 @@ pub(crate) fn phase_label(s: &Status) -> String {
         "starting" => "校验中".into(),
         "idle" if s.library.busy => "正在处理订阅".into(),
         "idle" if s.yaml.is_empty() => "尚未导入订阅".into(),
+        "running" if s.proxy_authorizing => "运行中 · 等待系统代理授权".into(),
         "running" if s.tun_authorizing => "运行中 · 等待 TUN 授权".into(),
         "running" if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
         "running" if let Some(warning) = takeover_warning(s) => format!("运行中 · {warning}"),
@@ -120,9 +124,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(phase_label(&s), "运行中 · 接管状态未知");
-        for active in [true, false] {
+        s.system_proxy = Some(network::SystemProxy {
+            active: true,
+            owner: network::ProxyOwner::Unknown,
+            ..Default::default()
+        });
+        assert_eq!(phase_label(&s), "运行中 · 接管状态未知");
+        for (active, owner) in [
+            (false, network::ProxyOwner::None),
+            (true, network::ProxyOwner::External),
+        ] {
             s.system_proxy = Some(network::SystemProxy {
                 active,
+                owner,
                 ..Default::default()
             });
             assert_eq!(phase_label(&s), "运行中 · 接管未生效");
@@ -134,6 +148,7 @@ mod tests {
         s.system_proxy = Some(network::SystemProxy {
             active: true,
             managed_by_us: true,
+            owner: network::ProxyOwner::Ours,
             ..Default::default()
         });
         assert_eq!(phase_label(&s), "运行中 · 系统代理");
@@ -153,6 +168,7 @@ mod tests {
             status.system_proxy = Some(network::SystemProxy {
                 active: true,
                 managed_by_us: true,
+                owner: network::ProxyOwner::Ours,
                 ..Default::default()
             });
         } else {

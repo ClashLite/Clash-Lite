@@ -45,7 +45,7 @@ impl Drop for ProcessGroup {
 pub struct Process {
     pub child: Child,
     #[cfg(target_os = "macos")]
-    pub(super) session: Option<std::net::TcpStream>,
+    pub(super) session: Option<std::sync::Mutex<super::macos_tun::EmbeddedSession>>,
     _group: ProcessGroup,
 }
 pub fn executable(path: &Path) -> Result<(), &'static str> {

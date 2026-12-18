@@ -6,7 +6,7 @@ mod kde;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", test))]
-mod macos;
+pub(crate) mod macos;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::listens;
 #[cfg(windows)]
@@ -15,6 +15,23 @@ mod windows;
 pub(crate) use windows::ProxyWatch;
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListenerCheck {
+    Listening,
+    NotListening,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyOwner {
+    #[default]
+    None,
+    Ours,
+    External,
+    Unknown,
+}
+
 /// Effective system proxy status, kept separate from Clash Lite's takeover mode.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemProxy {
@@ -22,6 +39,8 @@ pub struct SystemProxy {
     pub active: bool,
     #[serde(default)]
     pub managed_by_us: bool,
+    #[serde(default)]
+    pub owner: ProxyOwner,
     #[serde(default)]
     pub endpoints: Vec<String>,
     #[serde(default)]
@@ -252,7 +271,7 @@ impl<'a> Session<'a> {
         {
             let listener = core
                 .filter(|_| self.mode.system())
-                .and_then(Core::proxy_listener);
+                .and_then(Core::verify_proxy_listener);
             macos::system(listener)
         }
         #[cfg(not(target_os = "macos"))]
@@ -429,6 +448,15 @@ impl<'a> Session<'a> {
         }
         self.mode = self.mode.with_system(true);
         if let Err(error) = b.replace(&backup.before, &ours) {
+            // If the failed write left system settings untouched (e.g. cancelled
+            // authorization), clean up locally without issuing a rollback write.
+            if b.read().as_ref() == Ok(&backup.before) {
+                self.mode = self.mode.with_system(false);
+                let _ = std::fs::remove_file(self.path());
+                #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+                drop(self.guard.take());
+                return Err(error);
+            }
             self.restore(b)?;
             return Err(error);
         }
@@ -794,6 +822,100 @@ mod tests {
     }
 
     #[test]
+    fn write_counts_skip_noop_and_denied_authorization_rollbacks() {
+        struct CountingBackend {
+            state: RefCell<Settings>,
+            writes: RefCell<usize>,
+            fail_write: RefCell<Option<&'static str>>,
+        }
+        impl Backend for CountingBackend {
+            fn read(&self) -> Result<Settings> {
+                Ok(self.state.borrow().clone())
+            }
+            fn replace(&self, _old: &Settings, value: &Settings) -> Result<()> {
+                *self.writes.borrow_mut() += 1;
+                if let Some(err) = *self.fail_write.borrow() {
+                    return Err(err);
+                }
+                self.state.replace(value.clone());
+                Ok(())
+            }
+            fn tun(&self, _enable: bool) -> Result<()> {
+                Ok(())
+            }
+            fn elevated(&self) -> bool {
+                true
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let before = Settings {
+            #[cfg(target_os = "macos")]
+            services: Some(macos::Services::from([(
+                "wifi".into(),
+                serde_json::json!({"active":true,"HTTPEnable":0}),
+            )])),
+            #[cfg(target_os = "linux")]
+            gnome: None,
+            #[cfg(target_os = "linux")]
+            kde: None,
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+        };
+        let b = CountingBackend {
+            state: RefCell::new(before.clone()),
+            writes: RefCell::new(0),
+            fail_write: RefCell::new(Some("denied")),
+        };
+        let mut s = Session::new(dir.path());
+
+        // Denied write: exactly 1 replace attempt, 0 rollback writes, original kept.
+        assert_eq!(s.switch(&b, Mode::System, Some(17891)), Err("denied"));
+        assert_eq!(*b.writes.borrow(), 1);
+        assert_eq!(s.mode, Mode::Local);
+        assert!(!s.pending());
+        assert_eq!(b.read().unwrap(), before);
+
+        // Toggle on/off three times: exactly 1 write per transition (6 total).
+        *b.fail_write.borrow_mut() = None;
+        *b.writes.borrow_mut() = 0;
+        for _ in 0..3 {
+            s.switch(&b, Mode::System, Some(17891)).unwrap();
+            s.switch(&b, Mode::Local, None).unwrap();
+        }
+        assert_eq!(*b.writes.borrow(), 6);
+        assert_eq!(b.read().unwrap(), before);
+
+        // No-op restore when external app already overwrote settings: 0 writes.
+        s.switch(&b, Mode::System, Some(17891)).unwrap();
+        *b.writes.borrow_mut() = 0;
+        let mut external = before.clone();
+        #[cfg(target_os = "macos")]
+        {
+            external.services.as_mut().unwrap().get_mut("wifi").unwrap()["HTTPEnable"] =
+                serde_json::json!(1);
+            external.services.as_mut().unwrap().get_mut("wifi").unwrap()["HTTPProxy"] =
+                serde_json::json!("127.0.0.1");
+            external.services.as_mut().unwrap().get_mut("wifi").unwrap()["HTTPPort"] =
+                serde_json::json!(9999);
+            external.services.as_mut().unwrap().get_mut("wifi").unwrap()["HTTPSEnable"] =
+                serde_json::json!(1);
+            external.services.as_mut().unwrap().get_mut("wifi").unwrap()["HTTPSProxy"] =
+                serde_json::json!("127.0.0.1");
+            external.services.as_mut().unwrap().get_mut("wifi").unwrap()["HTTPSPort"] =
+                serde_json::json!(9999);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            external = Settings::local(9999);
+        }
+        b.state.replace(external.clone());
+        assert_eq!(s.switch(&b, Mode::Local, None), Err(CHANGED));
+        assert_eq!(*b.writes.borrow(), 0);
+        assert_eq!(b.read().unwrap(), external);
+    }
+
+    #[test]
     fn shutdown_requires_a_readable_backup_before_stopping_the_listener() {
         let dir = tempfile::tempdir().unwrap();
         let mut session = Session::new(dir.path());
@@ -1101,6 +1223,8 @@ mod tests {
             }
         }
         let old = Settings {
+            #[cfg(target_os = "macos")]
+            services: None,
             flags: 1,
             server: vec![],
             bypass: vec![],
@@ -1110,7 +1234,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut s = Session::new(dir.path());
             let error = s.restore_mode(&b, Some(17891), desired).unwrap_err();
-            assert!(error.contains("管理员"));
+            assert!(error.contains(if cfg!(target_os = "macos") {
+                "授权"
+            } else {
+                "管理员"
+            }));
             assert_eq!(s.mode, desired.with_tun(false));
             if desired.system() {
                 assert_eq!(b.read().unwrap(), Settings::local(17891));

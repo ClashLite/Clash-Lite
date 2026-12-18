@@ -415,9 +415,22 @@ impl Core {
         self.process.embedded()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn proxy_listener(&self) -> Option<(u32, u16)> {
         Some((self.process.child.id(), self.http_port?))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn verify_proxy_listener(&self) -> Option<(u16, crate::network::ListenerCheck)> {
+        let port = self.http_port?;
+        let pid = self.process.child.id();
+        let check = match crate::network::macos::probe_listener((pid, port)) {
+            crate::network::ListenerCheck::Unknown if self.privileged_session() => {
+                self.process.verify_embedded_listener(port)
+            }
+            other => other,
+        };
+        Some((port, check))
     }
 
     pub fn start(files: &Files, dir: &Path) -> Result<Self> {

@@ -68,7 +68,19 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         return out.child(empty(page, "导入订阅后查看节点和代理组。"));
     }
     if let Some(e) = session::error() {
-        out = out.child(warning(e));
+        let banner = if session::groups_stale() {
+            format!("{e} 当前显示上次成功读取的旧快照，节点延迟可能已过期，请点击「刷新」重试。")
+        } else {
+            e
+        };
+        out = out.child(
+            view()
+                .px_3()
+                .py_2()
+                .rounded(px(10.))
+                .bg(rgba((danger_color() << 8) | 22))
+                .child(warning(banner)),
+        );
     }
     if !running {
         out = out.child(empty(page, "当前为配置预览，启动后可切换节点和测试延迟。"));

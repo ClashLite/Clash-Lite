@@ -786,19 +786,20 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
             continue;
         }
         let enabled = commands::can_toggle(&s, active);
-        let detail = if key == "tun" && s.tun_authorizing {
-            "等待授权"
-        } else if key == "system" && cfg!(target_os = "macos") {
-            if active {
-                warning.unwrap_or("接管已生效")
+        let detail =
+            if (key == "tun" && s.tun_authorizing) || (key == "system" && s.proxy_authorizing) {
+                "等待授权"
+            } else if key == "system" && cfg!(target_os = "macos") {
+                if active {
+                    warning.unwrap_or("接管已生效")
+                } else {
+                    "未启用接管"
+                }
+            } else if active {
+                "已开启"
             } else {
-                "未启用接管"
-            }
-        } else if active {
-            "已开启"
-        } else {
-            "已关闭"
-        };
+                "已关闭"
+            };
         switches = switches.child(switch_with_detail(
             label,
             detail,
@@ -838,21 +839,29 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
                 .child(mode_bar(&s.mode, running)),
         )
         .child(switches)
-        .when_some(s.system_proxy.clone(), |v, proxy| {
-            v.child(system_proxy_status(&proxy))
-        })
+        .when(
+            s.system_proxy.is_some() || (cfg!(target_os = "macos") && s.network.system()),
+            |v| {
+                v.child(system_proxy_status(
+                    s.system_proxy.as_ref(),
+                    s.network.system(),
+                ))
+            },
+        )
         .child(
             text(if s.recovery {
                 "恢复未完成，已暂停网络接管。下次启动时会再次检查。"
             } else if cfg!(target_os = "macos") {
-                if warning.is_some() {
-                    "无法确认 Clash Lite 正在接管网页代理。可关闭接管开关，保留其他程序的设置。"
+                if warning == Some("接管状态未知") {
+                    "无法核实系统代理归属，已保留当前设置。可稍后刷新或关闭接管开关。"
+                } else if warning.is_some() {
+                    "当前系统代理未由 Clash Lite 接管。关闭接管开关会保留其他程序的设置。"
                 } else if s.network.tun() {
                     "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。"
                 } else if s.network.system() {
                     "Clash Lite 正在接管网页代理。TUN 首次授权后可直接切换。"
                 } else {
-                    "首次开启 TUN 需管理员授权并重启一次内核。之后可直接切换，自动记住开关状态。"
+                    "首次开启系统代理或 TUN 需管理员授权。之后可直接切换，无需重复验证。"
                 }
             } else if !cfg!(windows) && crate::network::supported() {
                 "仅接管 GNOME 或 KDE 的 HTTP 和 HTTPS 代理，退出后恢复。"
@@ -891,37 +900,61 @@ fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
         parts.join(" · ")
     }
 }
-fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement {
-    let external = proxy.active && !proxy.managed_by_us;
-    let (color, label, detail) = if !proxy.active {
-        (
-            muted(),
-            "系统代理未开启",
-            "macOS 当前没有生效的系统代理。".to_string(),
-        )
-    } else if proxy.managed_by_us {
-        (
-            accent(),
-            "系统代理由 Clash Lite 管理",
-            system_proxy_detail(proxy),
-        )
-    } else {
-        (
+fn system_proxy_status(
+    proxy: Option<&crate::network::SystemProxy>,
+    takeover_on: bool,
+) -> impl IntoElement {
+    use crate::network::ProxyOwner;
+    let (warn, color, label, detail) = match proxy {
+        None => (
+            true,
             warn_color(),
-            "系统代理已开启，未确认由 Clash Lite 管理",
-            system_proxy_detail(proxy),
-        )
+            "系统代理状态未知",
+            "无法读取 macOS 当前生效的系统代理配置。".to_string(),
+        ),
+        Some(proxy) => match proxy.owner {
+            ProxyOwner::None if takeover_on => (
+                true,
+                warn_color(),
+                "系统代理未生效",
+                "已开启接管，但 macOS 当前没有生效的系统代理。".to_string(),
+            ),
+            ProxyOwner::None => (
+                false,
+                muted(),
+                "系统代理未开启",
+                "macOS 当前没有生效的系统代理。".to_string(),
+            ),
+            ProxyOwner::Ours => (
+                false,
+                accent(),
+                "系统代理由 Clash Lite 管理",
+                system_proxy_detail(proxy),
+            ),
+            ProxyOwner::Unknown => (
+                true,
+                warn_color(),
+                "系统代理归属未知",
+                format!("{} · 暂时无法核实监听进程归属", system_proxy_detail(proxy)),
+            ),
+            ProxyOwner::External => (
+                true,
+                warn_color(),
+                "系统代理由外部程序管理",
+                system_proxy_detail(proxy),
+            ),
+        },
     };
     view()
         .p_3()
         .rounded(px(12.))
-        .bg(rgb(if external {
+        .bg(rgb(if warn {
             tone(0x342f25, 0xfff7e5)
         } else {
             control()
         }))
         .border_1()
-        .border_color(rgb(if external {
+        .border_color(rgb(if warn {
             tone(0x6a5a2d, 0xf0d79c)
         } else {
             edge()
@@ -938,7 +971,7 @@ fn system_proxy_status(proxy: &crate::network::SystemProxy) -> impl IntoElement 
                     text(label)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(13.))
-                        .text_color(rgb(if external { warn_color() } else { ink() })),
+                        .text_color(rgb(if warn { warn_color() } else { ink() })),
                 )
                 .child(
                     text(detail)
@@ -1255,13 +1288,30 @@ mod dashboard_test {
 
     #[component]
     fn ProxyStatusPreview() -> impl IntoElement {
-        view().child(system_proxy_status(&crate::network::SystemProxy {
-            active: true,
-            managed_by_us: false,
-            endpoints: vec!["127.0.0.1:7893".into()],
-            automatic: false,
-            incomplete: false,
-        }))
+        view()
+            .gap_2()
+            .child(system_proxy_status(
+                Some(&crate::network::SystemProxy {
+                    active: true,
+                    managed_by_us: false,
+                    owner: crate::network::ProxyOwner::External,
+                    endpoints: vec!["127.0.0.1:7893".into()],
+                    automatic: false,
+                    incomplete: false,
+                }),
+                false,
+            ))
+            .child(system_proxy_status(
+                Some(&crate::network::SystemProxy {
+                    active: true,
+                    managed_by_us: false,
+                    owner: crate::network::ProxyOwner::Unknown,
+                    endpoints: vec!["127.0.0.1:7894".into()],
+                    automatic: false,
+                    incomplete: false,
+                }),
+                true,
+            ))
     }
 
     #[test]
@@ -1271,9 +1321,11 @@ mod dashboard_test {
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProxyStatusPreview>())
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("系统代理已开启，未确认由 Clash Lite 管理")
-            .unwrap();
+        app.wait_for("系统代理由外部程序管理").unwrap();
         app.wait_for("当前系统代理 127.0.0.1:7893").unwrap();
+        app.wait_for("系统代理归属未知").unwrap();
+        app.wait_for("当前系统代理 127.0.0.1:7894 · 暂时无法核实监听进程归属")
+            .unwrap();
     }
 
     #[test]

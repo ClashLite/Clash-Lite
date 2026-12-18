@@ -279,39 +279,48 @@ pub(crate) fn rules() -> Vec<crate::routing::Rule> {
 pub(crate) fn error() -> Option<String> {
     state().lock().unwrap().error.clone()
 }
-pub(crate) fn note_groups(reply: crate::proxy::Reply) {
-    let mut s = state().lock().unwrap();
-    match reply {
-        Ok(mut snap) => {
-            s.error = None;
-            if let Some(rules) = snap.rules.take() {
-                s.rules = rules;
-                // Only names declared in the profile pass routing::check_target.
-                let groups: std::collections::HashSet<_> =
-                    snap.groups.into_iter().map(|g| g.name).collect();
-                s.route_targets = snap
-                    .nodes
-                    .into_keys()
-                    .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
-                    .map(|n| {
-                        let kind = if groups.contains(&n) {
-                            "代理组"
-                        } else {
-                            "节点"
-                        };
-                        (n, kind)
-                    })
-                    .collect();
-                s.route_targets.sort_by_key(|(_, kind)| *kind == "节点");
-            } else {
-                s.groups = Some(snap);
+pub(crate) fn groups_stale() -> bool {
+    let s = state().lock().unwrap();
+    s.error.is_some() && s.groups.is_some()
+}
+impl State {
+    fn apply_groups(&mut self, reply: crate::proxy::Reply) {
+        match reply {
+            Ok(mut snap) => {
+                self.error = None;
+                if let Some(rules) = snap.rules.take() {
+                    self.rules = rules;
+                    // Only names declared in the profile pass routing::check_target.
+                    let groups: std::collections::HashSet<_> =
+                        snap.groups.into_iter().map(|g| g.name).collect();
+                    self.route_targets = snap
+                        .nodes
+                        .into_keys()
+                        .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
+                        .map(|n| {
+                            let kind = if groups.contains(&n) {
+                                "代理组"
+                            } else {
+                                "节点"
+                            };
+                            (n, kind)
+                        })
+                        .collect();
+                    self.route_targets.sort_by_key(|(_, kind)| *kind == "节点");
+                } else {
+                    self.groups = Some(snap);
+                }
+            }
+            Err(e) => {
+                self.log("WARN", e.clone());
+                self.error = Some(e);
             }
         }
-        Err(e) => {
-            s.log("WARN", e.clone());
-            s.error = Some(e);
-        }
     }
+}
+
+pub(crate) fn note_groups(reply: crate::proxy::Reply) {
+    state().lock().unwrap().apply_groups(reply);
     poke();
 }
 fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
@@ -377,6 +386,57 @@ pub(crate) fn note_flows(reply: crate::connections::Response) {
     FLOWS_DIRTY.store(true, Ordering::Release);
     let _ = wake_sender().try_send(());
 }
+#[test]
+fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
+    let mut s = State {
+        page: Default::default(),
+        tx: None,
+        pending: Vec::new(),
+        status: Status::default(),
+        groups: None,
+        rules: vec![],
+        route_targets: vec![],
+        error: None,
+        events: Default::default(),
+        quiet: 0,
+        last: None,
+        flows: Vec::new(),
+        flow_error: None,
+        awaiting_profile: false,
+        saw_running: false,
+        saw_prompt: false,
+        local_once: false,
+        dir: PathBuf::new(),
+    };
+    let mut initial = Snapshot {
+        mode: "rule".into(),
+        ..Default::default()
+    };
+    initial.nodes.insert(
+        "NodeA".into(),
+        crate::proxy::Node {
+            kind: "vmess".into(),
+            udp: true,
+            delay: Some(85),
+        },
+    );
+    // Initial successful snapshot.
+    s.apply_groups(Ok(initial.clone()));
+    assert!(s.error.is_none());
+    assert_eq!(s.groups.as_ref().unwrap().nodes["NodeA"].delay, Some(85));
+
+    // Group request failure keeps previous snapshot intact (NodeA stays 85 ms, not 0).
+    let err = "批量测速等待控制接口响应超时，请稍后重试。（op=delay stage=read_timeout elapsed=37500ms count=100）".to_owned();
+    s.apply_groups(Err(err));
+    assert!(s.error.is_some() && s.groups.is_some());
+    assert_eq!(s.groups.as_ref().unwrap().nodes["NodeA"].delay, Some(85));
+    assert_eq!(s.events.front().unwrap().1, "WARN");
+
+    // Subsequent successful refresh clears the warning and stale state.
+    s.apply_groups(Ok(initial));
+    assert!(s.error.is_none());
+}
+
 #[test]
 fn rate_by_connection() {
     let old = Flow {

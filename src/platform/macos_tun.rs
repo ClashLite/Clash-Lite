@@ -1,14 +1,16 @@
 //! Concord's privileged mode only accepts an authenticated embedded session.
 //! The bundled executable stays unprivileged for validation and local-only use.
 use super::Process;
+use crate::network::ListenerCheck;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -17,6 +19,134 @@ type Result<T> = std::result::Result<T, &'static str>;
 const IPC: &str = "无法建立 Concord 安全会话，请检查内核版本。";
 const AUTH: &str = "TUN 授权未完成，请使用管理员账户重试。";
 const WAIT: Duration = Duration::from_millis(50);
+
+enum RpcError {
+    Timeout,
+    Disconnected,
+    Protocol(&'static str),
+}
+
+pub(super) struct EmbeddedSession {
+    stream: TcpStream,
+    next_id: u32,
+    state_sub: Option<u64>,
+    engine_running: bool,
+    inbound_faults: Vec<String>,
+}
+
+impl EmbeddedSession {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            next_id: 1,
+            state_sub: None,
+            engine_running: false,
+            inbound_faults: Vec::new(),
+        }
+    }
+
+    fn apply_state_snapshot(&mut self, snapshot: &Value) {
+        if let Some(state) = snapshot["state"].as_str() {
+            self.engine_running = state == "running";
+        }
+        if let Some(faults) = snapshot.get("faults").and_then(Value::as_array) {
+            self.inbound_faults = faults
+                .iter()
+                .filter_map(|f| f["service"].as_str().map(str::to_owned))
+                .collect();
+        } else if snapshot.get("state").is_some() {
+            self.inbound_faults.clear();
+        }
+    }
+
+    fn rpc_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        read_timeout: Duration,
+    ) -> std::result::Result<Value, RpcError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        self.stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .map_err(|_| RpcError::Disconnected)?;
+        send_io(&mut self.stream, request.to_string().as_bytes())?;
+        self.stream
+            .set_read_timeout(Some(read_timeout))
+            .map_err(|_| RpcError::Disconnected)?;
+        // Drain asynchronous $/event state notifications while awaiting our reply.
+        for _ in 0..64 {
+            let bytes = read_io(&mut self.stream, 1024 * 1024)?;
+            let response: Value = serde_json::from_slice(&bytes)
+                .map_err(|_| RpcError::Protocol("无法解析 Concord 响应。"))?;
+            if response.get("id").is_none() && response["method"] == "$/event" {
+                let sub = response["params"]["sub"].as_u64();
+                if self.state_sub.is_some()
+                    && sub == self.state_sub
+                    && let Some(items) = response["params"]["data"].as_array()
+                {
+                    for item in items {
+                        self.apply_state_snapshot(item);
+                    }
+                }
+                continue;
+            }
+            if response["id"] != id || response["jsonrpc"] != "2.0" {
+                return Err(RpcError::Protocol(IPC));
+            }
+            return response
+                .get("result")
+                .cloned()
+                .ok_or(RpcError::Protocol("Concord 未能应用配置或启动内嵌服务。"));
+        }
+        Err(RpcError::Protocol(IPC))
+    }
+
+    fn rpc(&mut self, method: &str, params: Value, read_timeout: Duration) -> Result<Value> {
+        self.rpc_with_timeout(method, params, read_timeout)
+            .map_err(|e| match e {
+                RpcError::Timeout => "未收到 Concord 响应。",
+                RpcError::Disconnected => "未收到 Concord 响应。",
+                RpcError::Protocol(msg) => msg,
+            })
+    }
+
+    fn has_http_fault(&self) -> bool {
+        self.inbound_faults
+            .iter()
+            .any(|s| matches!(s.as_str(), "mixed" | "http"))
+    }
+}
+
+fn classify_io(err: &std::io::Error) -> RpcError {
+    match err.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => RpcError::Timeout,
+        _ => RpcError::Disconnected,
+    }
+}
+
+fn send_io(stream: &mut TcpStream, bytes: &[u8]) -> std::result::Result<(), RpcError> {
+    let len = u32::try_from(bytes.len()).map_err(|_| RpcError::Protocol(IPC))?;
+    stream
+        .write_all(&len.to_le_bytes())
+        .and_then(|_| stream.write_all(bytes))
+        .map_err(|e| classify_io(&e))
+}
+
+fn read_io(stream: &mut TcpStream, limit: usize) -> std::result::Result<Vec<u8>, RpcError> {
+    let mut header = [0; 4];
+    stream
+        .read_exact(&mut header)
+        .map_err(|e| classify_io(&e))?;
+    let len = u32::from_le_bytes(header) as usize;
+    if len > limit {
+        return Err(RpcError::Protocol(IPC));
+    }
+    let mut bytes = vec![0; len];
+    stream.read_exact(&mut bytes).map_err(|e| classify_io(&e))?;
+    Ok(bytes)
+}
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0; N];
@@ -66,20 +196,6 @@ fn authenticate(stream: &mut TcpStream, key: &[u8]) -> Result<()> {
     proof(1)?.verify_slice(&read(stream, 32)?).map_err(|_| IPC)
 }
 
-fn rpc(stream: &mut TcpStream, id: u32, method: &str, params: Value) -> Result<Value> {
-    let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-    send(stream, request.to_string().as_bytes())?;
-    let bytes = read(stream, 1024 * 1024).map_err(|_| "未收到 Concord 响应。")?;
-    let response: Value = serde_json::from_slice(&bytes).map_err(|_| "无法解析 Concord 响应。")?;
-    if response["id"] != id || response["jsonrpc"] != "2.0" {
-        return Err(IPC);
-    }
-    response
-        .get("result")
-        .cloned()
-        .ok_or("Concord 未能应用配置或启动内嵌服务。")
-}
-
 fn open_session(
     exe: &Path,
     home: &Path,
@@ -118,33 +234,35 @@ fn open_session(
     stream.set_read_timeout(timeout).map_err(|_| IPC)?;
     stream.set_write_timeout(timeout).map_err(|_| IPC)?;
     authenticate(&mut stream, key.as_bytes()).map_err(|_| "Concord 会话认证失败。")?;
-    process.session = Some(stream);
-    let stream = process.session.as_mut().ok_or(IPC)?;
-    let hello = rpc(
-        stream,
-        1,
+    let mut session = EmbeddedSession::new(stream);
+    let hello = session.rpc(
         "core.hello",
         json!({"protocol":{"min":1,"max":1},"client":{"name":"Clash Lite","version":env!("CARGO_PKG_VERSION")}}),
+        Duration::from_secs(5),
     )?;
     if require_root && hello["platform"]["privileged"] != true {
         return Err(AUTH);
     }
-    rpc(
-        stream,
-        2,
+    session.rpc(
         "core.init",
         json!({"home":home.to_str().ok_or(IPC)?}),
+        Duration::from_secs(5),
     )?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .map_err(|_| IPC)?;
-    rpc(
-        stream,
-        3,
+    session.rpc(
         "config.apply",
         json!({"host":{"externalController":api.to_string(),"secret":secret}}),
+        Duration::from_secs(30),
     )?;
-    rpc(stream, 4, "engine.start", json!({}))?;
+    session.rpc("engine.start", json!({}), Duration::from_secs(30))?;
+    // Subscribe once to engine.state so inbound bind faults and stops are observed
+    // directly from the authenticated core session without leaking subscriptions.
+    let state = session.rpc("engine.state", json!({}), Duration::from_secs(5))?;
+    session.state_sub = state["sub"].as_u64();
+    session.apply_state_snapshot(&state["snapshot"]);
+    if !session.engine_running || session.has_http_fault() {
+        return Err("没有可用的本地代理端口，请检查端口占用或配置。");
+    }
+    process.session = Some(Mutex::new(session));
     Ok(process)
 }
 
@@ -152,27 +270,22 @@ fn open_session(
 // Session serializes these calls on the service thread, including rollback.
 impl Process {
     pub(crate) fn set_tun(&self, enable: bool) -> Result<()> {
-        let mut stream = self
-            .session
-            .as_ref()
-            .ok_or(AUTH)?
-            .try_clone()
-            .map_err(|_| IPC)?;
+        let mut session = self.session.as_ref().ok_or(AUTH)?.lock().map_err(|_| IPC)?;
         let fail = if enable {
             "TUN 启动失败，请检查系统授权或其他 VPN。"
         } else {
             "无法确认 TUN 已关闭，请停止服务并检查网络。"
         };
-        let id = u32::from_le_bytes(random()?);
-        rpc(
-            &mut stream,
-            id,
-            "config.patch",
-            json!({"tun":{"enable":enable,"autoRoute":true,"device":"ClashLite"}}),
-        )
-        .map_err(|_| fail)?;
-        let state =
-            rpc(&mut stream, id.wrapping_add(1), "config.general", json!({})).map_err(|_| fail)?;
+        session
+            .rpc(
+                "config.patch",
+                json!({"tun":{"enable":enable,"autoRoute":true,"device":"ClashLite"}}),
+                Duration::from_secs(30),
+            )
+            .map_err(|_| fail)?;
+        let state = session
+            .rpc("config.general", json!({}), Duration::from_secs(10))
+            .map_err(|_| fail)?;
         let tun = &state["tun"];
         if tun["enable"] != enable
             || (enable
@@ -183,6 +296,40 @@ impl Process {
             return Err(fail);
         }
         Ok(())
+    }
+
+    // Verify listener ownership through the HMAC-authenticated embedded session
+    // when proc_pidinfo returns EPERM for a root-owned Concord process.
+    pub(crate) fn verify_embedded_listener(&self, port: u16) -> ListenerCheck {
+        let Some(mutex) = self.session.as_ref() else {
+            return ListenerCheck::Unknown;
+        };
+        let Ok(mut session) = mutex.lock() else {
+            return ListenerCheck::Unknown;
+        };
+        let general = match session.rpc_with_timeout(
+            "config.general",
+            json!({}),
+            Duration::from_millis(1500),
+        ) {
+            Ok(v) => v,
+            Err(RpcError::Timeout) => return ListenerCheck::Unknown,
+            Err(RpcError::Disconnected | RpcError::Protocol(_)) => {
+                return ListenerCheck::NotListening;
+            }
+        };
+        if !session.engine_running || session.has_http_fault() {
+            return ListenerCheck::NotListening;
+        }
+        let loopback = general["bindAddress"].as_str() == Some("127.0.0.1")
+            && general["allowLan"].as_bool() == Some(false);
+        let port_matches = general["mixedPort"].as_u64() == Some(u64::from(port))
+            || general["port"].as_u64() == Some(u64::from(port));
+        if loopback && port_matches {
+            ListenerCheck::Listening
+        } else {
+            ListenerCheck::NotListening
+        }
     }
 }
 
@@ -322,6 +469,110 @@ mod tests {
     }
 
     #[test]
+    fn embedded_session_verifies_listener_and_tracks_state_events() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reply = |extra: Option<Value>, result: Value| {
+                let req: Value = serde_json::from_slice(&read(&mut socket, 4096).unwrap()).unwrap();
+                assert_eq!(req["method"], "config.general");
+                if let Some(event) = extra {
+                    send(&mut socket, event.to_string().as_bytes()).unwrap();
+                }
+                send(
+                    &mut socket,
+                    json!({"jsonrpc":"2.0","id":req["id"],"result":result})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            };
+            // 1. Healthy loopback mixedPort match.
+            reply(
+                None,
+                json!({"bindAddress":"127.0.0.1","allowLan":false,"mixedPort":7894,"port":0}),
+            );
+            // 2. Port mismatch -> NotListening.
+            reply(
+                None,
+                json!({"bindAddress":"127.0.0.1","allowLan":false,"mixedPort":7895,"port":0}),
+            );
+            // 3. Non-loopback bindAddress -> NotListening.
+            reply(
+                None,
+                json!({"bindAddress":"0.0.0.0","allowLan":false,"mixedPort":7894,"port":0}),
+            );
+            // 4. Async $/event reports mixed service bind fault -> NotListening.
+            reply(
+                Some(json!({
+                    "jsonrpc":"2.0",
+                    "method":"$/event",
+                    "params":{"sub":1,"seq":1,"data":[{"state":"running","faults":[{"service":"mixed","reason":"address_in_use"}]}]}
+                })),
+                json!({"bindAddress":"127.0.0.1","allowLan":false,"mixedPort":7894,"port":0}),
+            );
+            // 5. Async $/event clears fault -> Listening again.
+            reply(
+                Some(json!({
+                    "jsonrpc":"2.0",
+                    "method":"$/event",
+                    "params":{"sub":1,"seq":2,"data":[{"state":"running"}]}
+                })),
+                json!({"bindAddress":"127.0.0.1","allowLan":false,"mixedPort":7894,"port":0}),
+            );
+            // 6. Async $/event reports engine stopped -> NotListening.
+            reply(
+                Some(json!({
+                    "jsonrpc":"2.0",
+                    "method":"$/event",
+                    "params":{"sub":1,"seq":3,"data":[{"state":"configured"}]}
+                })),
+                json!({"bindAddress":"127.0.0.1","allowLan":false,"mixedPort":7894,"port":0}),
+            );
+            // 7. Peer exits (EOF) -> NotListening.
+            drop(socket);
+        });
+        let client = TcpStream::connect(addr).unwrap();
+        let mut session = EmbeddedSession::new(client);
+        session.state_sub = Some(1);
+        session.engine_running = true;
+        let mut cmd = Command::new("/usr/bin/true");
+        let mut proc = Process::spawn(&mut cmd).unwrap();
+        proc.session = Some(Mutex::new(session));
+
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::Listening
+        );
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::NotListening
+        );
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::NotListening
+        );
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::NotListening
+        );
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::Listening
+        );
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::NotListening
+        );
+        peer.join().unwrap();
+        assert_eq!(
+            proc.verify_embedded_listener(7894),
+            ListenerCheck::NotListening
+        );
+    }
+
+    #[test]
     #[ignore = "requires pinned unprivileged Concord; never requests authorization or enables TUN"]
     fn embedded_loopback() {
         let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
@@ -336,7 +587,7 @@ mod tests {
         std::fs::write(
             home.path().join("config.yaml"),
             format!(
-                "mixed-port: {}\nmode: direct\nrules: ['MATCH,DIRECT']\n",
+                "mixed-port: {}\nbind-address: 127.0.0.1\nallow-lan: false\nmode: direct\nrules: ['MATCH,DIRECT']\n",
                 mixed.port()
             ),
         )
@@ -369,7 +620,9 @@ mod tests {
         let listener = bind();
         let fake = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         fake.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let real = process.session.replace(fake).unwrap();
+        let mut fake_session = EmbeddedSession::new(fake);
+        fake_session.engine_running = true;
+        let real = process.session.replace(Mutex::new(fake_session)).unwrap();
         let peer = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             for enabled in [true, false, true, false] {

@@ -44,6 +44,8 @@ pub struct Status {
     pub network: Mode,
     #[serde(skip)]
     pub tun_authorizing: bool,
+    #[serde(skip)]
+    pub proxy_authorizing: bool,
     #[serde(default)]
     pub system_proxy: Option<crate::network::SystemProxy>,
     #[serde(default)]
@@ -223,6 +225,26 @@ fn switch_macos_network(
     result
 }
 
+fn take_completed_delay(
+    slot: &mut Option<(u64, mpsc::Receiver<Result<(), String>>)>,
+    current_epoch: u64,
+) -> Option<Result<(), String>> {
+    let (epoch, rx) = slot.as_ref()?;
+    if *epoch != current_epoch {
+        *slot = None;
+        return None;
+    }
+    let completed = match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err("延迟测试中断。".into())),
+        Err(mpsc::TryRecvError::Empty) => None,
+    };
+    if completed.is_some() {
+        *slot = None;
+    }
+    completed
+}
+
 pub fn start(
     dir: PathBuf,
     publish: impl Fn(Status) + Send + 'static,
@@ -280,12 +302,15 @@ pub(crate) fn serve(
         };
         publish(&view, pending.is_some(), &updater);
         let mut core: Option<Core> = None;
+        let mut core_epoch: u64 = 0;
         #[cfg(target_os = "macos")]
         let mut authorization: Option<mpsc::Receiver<Result<Grant, &'static str>>> = None;
-        let mut fetching: Option<mpsc::Receiver<crate::connections::Response>> = None;
+        #[cfg(target_os = "macos")]
+        let mut proxy_authorization: Option<mpsc::Receiver<Result<(), &'static str>>> = None;
+        let mut fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)> = None;
         let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
-        let mut delay: Option<mpsc::Receiver<Result<(), String>>> = None;
+        let mut delay: Option<(u64, mpsc::Receiver<Result<(), String>>)> = None;
         loop {
             #[cfg(windows)]
             if proxy_watch.due(session.mode.system() && core.is_some())
@@ -305,6 +330,10 @@ pub(crate) fn serve(
             #[cfg(target_os = "macos")]
             if !view.tun_authorizing {
                 authorization = None;
+            }
+            #[cfg(target_os = "macos")]
+            if !view.proxy_authorizing {
+                proxy_authorization = None;
             }
             let refresh = SYSTEM_PROXY_REFRESH.filter(|_| {
                 session.mode.system()
@@ -337,36 +366,32 @@ pub(crate) fn serve(
             if updater.tick(files.prefs.auto_update_check) {
                 publish(&view, pending.is_some(), &updater);
             }
-            if let Some(rx) = &fetching {
-                match rx.try_recv() {
-                    Ok(response) => {
-                        fetching = None;
-                        flows(response);
+            if let Some((epoch, rx)) = &fetching {
+                if *epoch != core_epoch {
+                    fetching = None;
+                } else {
+                    match rx.try_recv() {
+                        Ok(response) => {
+                            fetching = None;
+                            flows(response);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => fetching = None,
+                        Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    Err(mpsc::TryRecvError::Disconnected) => fetching = None,
-                    Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
-            if let Some(rx) = &delay {
-                let completed = match rx.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Disconnected) => Some(Err("延迟测试中断。".into())),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                };
-                if let Some(result) = completed {
-                    delay = None;
-                    view.delay_group = None;
-                    view.delay_node = None;
-                    // Only the service thread may publish a proxy snapshot. A selector
-                    // or mode may have changed while the worker was measuring.
-                    if let Some(c) = core.as_mut() {
-                        groups(result.and_then(|()| {
-                            c.controller
-                                .apply(crate::proxy::Request::Refresh, &mut c.mode)
-                        }));
-                    }
-                    publish(&view, pending.is_some(), &updater);
+            if let Some(result) = take_completed_delay(&mut delay, core_epoch) {
+                view.delay_group = None;
+                view.delay_node = None;
+                // Only the service thread may publish a proxy snapshot. A selector
+                // or mode may have changed while the worker was measuring.
+                if let Some(c) = core.as_mut() {
+                    groups(result.and_then(|()| {
+                        c.controller
+                            .apply(crate::proxy::Request::Refresh, &mut c.mode)
+                    }));
                 }
+                publish(&view, pending.is_some(), &updater);
             }
             let completed = pending.as_ref().and_then(|r| match r.try_recv() {
                 Ok(value) => Some(value),
@@ -411,6 +436,36 @@ pub(crate) fn serve(
                 None
             };
             #[cfg(target_os = "macos")]
+            let proxy_granted = if completed.is_none()
+                && scheduled.is_none()
+                && approved.is_none()
+                && let Some(receiver) = &proxy_authorization
+            {
+                match receiver.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => false,
+                    Ok(Ok(())) => {
+                        view.proxy_authorizing = false;
+                        true
+                    }
+                    failure => {
+                        view.proxy_authorizing = false;
+                        view.network_error = Some(
+                            match failure {
+                                Ok(Err(e)) => e,
+                                _ => "系统代理授权中断，已保留原设置。",
+                            }
+                            .into(),
+                        );
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
+            } else {
+                false
+            };
+            #[cfg(not(target_os = "macos"))]
+            let proxy_granted = false;
+            #[cfg(target_os = "macos")]
             let granted = approved.is_some();
             #[cfg(not(target_os = "macos"))]
             let granted = false;
@@ -422,6 +477,8 @@ pub(crate) fn serve(
                 Message::Subscription(Operation::Update(id))
             } else if granted {
                 Message::Network(session.mode.with_tun(true))
+            } else if proxy_granted {
+                Message::Network(session.mode.with_system(true))
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
                 let busy = pending.is_some()
@@ -461,6 +518,7 @@ pub(crate) fn serve(
                             }
                             Ok(None) => {}
                             Err(e) => {
+                                core_epoch = core_epoch.wrapping_add(1);
                                 fetching = None;
                                 delay = None;
                                 let issue =
@@ -550,7 +608,7 @@ pub(crate) fn serve(
                     {
                         let api = c.controller.clone();
                         let (tx, rx) = mpsc::channel();
-                        fetching = Some(rx);
+                        fetching = Some((core_epoch, rx));
                         std::thread::spawn(move || {
                             let _ = tx.send((token, crate::connections::fetch(&api)));
                         });
@@ -608,7 +666,7 @@ pub(crate) fn serve(
                             }
                             let controller = c.controller.clone();
                             let (tx, rx) = mpsc::channel();
-                            delay = Some(rx);
+                            delay = Some((core_epoch, rx));
                             if single {
                                 view.delay_node = Some(group.clone());
                             } else {
@@ -750,6 +808,7 @@ pub(crate) fn serve(
                         view = Status::idle(&next);
                         view.phase = "starting".into();
                         publish(&view, subscription || pending.is_some(), &updater);
+                        core_epoch = core_epoch.wrapping_add(1);
                         fetching = None;
                         delay = None;
                         drop(core.take());
@@ -834,6 +893,7 @@ pub(crate) fn serve(
                     files.prefs.startup_running = false;
                     let issue = session.release(core.as_ref()).err().or(release_warning);
                     session.stopped();
+                    core_epoch = core_epoch.wrapping_add(1);
                     fetching = None;
                     delay = None;
                     core = None;
@@ -880,6 +940,7 @@ pub(crate) fn serve(
                     }
                     let startup_error = view.network_error.take();
                     resume = Some(active);
+                    core_epoch = core_epoch.wrapping_add(1);
                     fetching = None;
                     delay = None;
                     core = None;
@@ -971,6 +1032,40 @@ pub(crate) fn serve(
                 let tun_changed = next.tun() != session.mode.tun();
                 #[cfg(target_os = "macos")]
                 let change = {
+                    let enable_system = next.system() && !session.mode.system();
+                    if enable_system
+                        && !proxy_granted
+                        && !crate::network::macos::helper_installed()
+                        && crate::network::macos::can_install_helper()
+                    {
+                        if session.pending() {
+                            view.network_error =
+                                Some("系统代理备份尚未处理，已暂停网络接管。".into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        if core.as_ref().and_then(|c| c.http_port).is_none() {
+                            view.network_error = Some("请先在设置中指定混合端口。".into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        if let Err(e) = crate::network::macos::preflight_enable() {
+                            view.network_error = Some(e.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        if !view.proxy_authorizing {
+                            let (send, receive) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = send.send(crate::network::macos::request_helper());
+                            });
+                            proxy_authorization = Some(receive);
+                            view.proxy_authorizing = true;
+                            view.network_error = None;
+                        }
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
                     let restart = core
                         .as_ref()
                         .is_some_and(|c| next.tun() && !c.privileged_session());
@@ -992,6 +1087,7 @@ pub(crate) fn serve(
                         continue;
                     }
                     if restart {
+                        core_epoch = core_epoch.wrapping_add(1);
                         view.phase = "starting".into();
                         publish(&view, pending.is_some(), &updater);
                         job = None;
@@ -1267,6 +1363,23 @@ mod tests {
             svc.send(Message::Quit).unwrap();
             wait.recv_timeout(Duration::from_secs(10)).unwrap();
         }
+    }
+
+    #[test]
+    fn stale_delay_results_are_discarded_after_kernel_switch() {
+        let (tx, rx) = mpsc::channel();
+        let mut slot = Some((1u64, rx));
+        tx.send(Err("old-kernel-error".into())).unwrap();
+        // Kernel switched to epoch 2 before the old delay worker completed.
+        assert_eq!(take_completed_delay(&mut slot, 2), None);
+        assert!(slot.is_none());
+
+        // Same-epoch result is delivered cleanly.
+        let (tx, rx) = mpsc::channel();
+        let mut slot = Some((2u64, rx));
+        tx.send(Ok(())).unwrap();
+        assert_eq!(take_completed_delay(&mut slot, 2), Some(Ok(())));
+        assert!(slot.is_none());
     }
 
     #[test]
