@@ -312,6 +312,25 @@ fn switch_tun_network(
     result
 }
 
+/// Background work bound to one core instance. Replacing or stopping the core
+/// retires all of it, and late results from an older epoch are dropped.
+#[derive(Default)]
+struct CoreTasks {
+    epoch: u64,
+    fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)>,
+    delay: Option<(u64, mpsc::Receiver<Result<(), String>>)>,
+    providers: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)>,
+    bandwidth: Option<crate::bandwidth::Job>,
+}
+impl CoreTasks {
+    fn retire(&mut self) {
+        *self = Self {
+            epoch: self.epoch.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+}
+
 /// Takes a finished background result. Work started against an earlier core is
 /// dropped, and `Some(None)` means the worker exited without replying.
 fn take_current<T>(
@@ -412,16 +431,12 @@ pub(crate) fn serve(
         };
         publish(&view, pending.is_some(), &updater);
         let mut core: Option<Core> = None;
-        let mut core_epoch: u64 = 0;
+        let mut tasks = CoreTasks::default();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut authorization: Option<mpsc::Receiver<Result<Grant, &'static str>>> = None;
         #[cfg(target_os = "macos")]
         let mut proxy_authorization: Option<mpsc::Receiver<Result<(), &'static str>>> = None;
-        let mut fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)> = None;
-        let mut job: Option<crate::bandwidth::Job> = None;
         let mut check_at = std::time::Instant::now();
-        let mut delay: Option<(u64, mpsc::Receiver<Result<(), String>>)> = None;
-        let mut provider_job: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)> = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
         loop {
@@ -474,7 +489,7 @@ pub(crate) fn serve(
                     publish(&view, pending.is_some(), &updater);
                 }
             }
-            if let (Some(j), Some(c)) = (&job, core.as_mut())
+            if let (Some(j), Some(c)) = (&tasks.bandwidth, core.as_mut())
                 && j.tick(&mut view.bandwidth, c, &groups)
             {
                 if !view.bandwidth.running {
@@ -485,7 +500,7 @@ pub(crate) fn serve(
                     {
                         save_state(&path, &files, &mut view);
                     }
-                    job = None;
+                    tasks.bandwidth = None;
                 }
                 publish(&view, pending.is_some(), &updater);
             }
@@ -493,24 +508,24 @@ pub(crate) fn serve(
             if updater.tick(files.prefs.auto_update_check) {
                 publish(&view, pending.is_some(), &updater);
             }
-            if let Some((epoch, rx)) = &fetching {
-                if *epoch != core_epoch {
-                    fetching = None;
+            if let Some((epoch, rx)) = &tasks.fetching {
+                if *epoch != tasks.epoch {
+                    tasks.fetching = None;
                 } else {
                     match rx.try_recv() {
                         Ok(response) => {
-                            fetching = None;
+                            tasks.fetching = None;
                             flows(response);
                         }
-                        Err(mpsc::TryRecvError::Disconnected) => fetching = None,
+                        Err(mpsc::TryRecvError::Disconnected) => tasks.fetching = None,
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
                 }
             }
-            if let Some(Some(reply)) = take_current(&mut provider_job, core_epoch) {
+            if let Some(Some(reply)) = take_current(&mut tasks.providers, tasks.epoch) {
                 groups(reply);
             }
-            if let Some(result) = take_completed_delay(&mut delay, core_epoch) {
+            if let Some(result) = take_completed_delay(&mut tasks.delay, tasks.epoch) {
                 view.delay_group = None;
                 view.delay_node = None;
                 // Only the service thread may publish a proxy snapshot. A selector
@@ -530,7 +545,7 @@ pub(crate) fn serve(
             });
             let mut automatic = false;
             let scheduled = if pending.is_none()
-                && job.is_none()
+                && tasks.bandwidth.is_none()
                 && check_at.elapsed() >= Duration::from_secs(1)
             {
                 check_at = std::time::Instant::now();
@@ -612,10 +627,10 @@ pub(crate) fn serve(
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
                 let busy = pending.is_some()
-                    || fetching.is_some()
-                    || provider_job.is_some()
-                    || delay.is_some()
-                    || job.is_some()
+                    || tasks.fetching.is_some()
+                    || tasks.providers.is_some()
+                    || tasks.delay.is_some()
+                    || tasks.bandwidth.is_some()
                     || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
                 let interval = Duration::from_millis(if busy { 200 } else { 650 });
                 let wait = updater
@@ -649,9 +664,7 @@ pub(crate) fn serve(
                             }
                             Ok(None) => {}
                             Err(e) => {
-                                core_epoch = core_epoch.wrapping_add(1);
-                                fetching = None;
-                                delay = None;
+                                tasks.retire();
                                 let issue =
                                     session.core_failed(files.prefs.fail_closed, core.as_ref());
                                 core = None;
@@ -660,7 +673,6 @@ pub(crate) fn serve(
                                 } else {
                                     issue
                                 };
-                                job = None;
                                 view = Status::idle(&files);
                                 view.network = session.mode;
                                 view.error = Some(e.into());
@@ -734,11 +746,11 @@ pub(crate) fn serve(
             match msg {
                 Message::Connections(token) => {
                     if let Some(c) = &core
-                        && fetching.is_none()
+                        && tasks.fetching.is_none()
                     {
                         let api = c.controller.clone();
                         let (tx, rx) = mpsc::channel();
-                        fetching = Some((core_epoch, rx));
+                        tasks.fetching = Some((tasks.epoch, rx));
                         std::thread::spawn(move || {
                             let _ = tx.send((token, crate::connections::fetch(&api)));
                         });
@@ -792,7 +804,7 @@ pub(crate) fn serve(
                             session.mode.tun(),
                         ) {
                             Ok(j) => {
-                                job = Some(j);
+                                tasks.bandwidth = Some(j);
                                 view.bandwidth.running = true;
                                 view.bandwidth_auto = auto;
                                 view.bandwidth.message = t().service.speed_preparing.into();
@@ -802,7 +814,7 @@ pub(crate) fn serve(
                     }
                 }
                 Message::Bandwidth(None) => {
-                    if let Some(j) = &job {
+                    if let Some(j) = &tasks.bandwidth {
                         j.cancel();
                         view.bandwidth.message = t().service.speed_cancelling.into();
                     }
@@ -813,14 +825,14 @@ pub(crate) fn serve(
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
                     if let (Some(c), Request::UpdateProvider(kind, name)) = (core.as_ref(), &req) {
-                        if provider_job.is_some() {
+                        if tasks.providers.is_some() {
                             groups(Err(t().service.provider_busy.into()));
                             continue;
                         }
                         let controller = c.controller.clone();
                         let (kind, name) = (*kind, name.clone());
                         let (tx, rx) = mpsc::channel();
-                        provider_job = Some((core_epoch, rx));
+                        tasks.providers = Some((tasks.epoch, rx));
                         std::thread::spawn(move || {
                             let _ = tx.send(controller.update_provider(kind, &name));
                         });
@@ -836,7 +848,7 @@ pub(crate) fn serve(
                             let controller = c.controller.clone();
                             let probe = files.prefs.probe();
                             let (tx, rx) = mpsc::channel();
-                            delay = Some((core_epoch, rx));
+                            tasks.delay = Some((tasks.epoch, rx));
                             if single {
                                 view.delay_node = Some(group.clone());
                             } else {
@@ -1008,13 +1020,10 @@ pub(crate) fn serve(
                         }
                         resume = Some(active);
                         let previous_mode = view.mode;
-                        job = None;
                         view = Status::idle(&next);
                         view.phase = Phase::Starting;
                         publish(&view, subscription || pending.is_some(), &updater);
-                        core_epoch = core_epoch.wrapping_add(1);
-                        fetching = None;
-                        delay = None;
+                        tasks.retire();
                         drop(core.take());
                         let result =
                             Core::start_with_mode(&next, &dir, routing.then_some(previous_mode))
@@ -1030,7 +1039,6 @@ pub(crate) fn serve(
                                 core = Some(c);
                             }
                             Err(e) => {
-                                job = None;
                                 view = Status::idle(&files);
                                 match verify_core(&files.exe).and_then(|_| {
                                     Core::start_with_mode(&files, &dir, Some(previous_mode))
@@ -1099,11 +1107,8 @@ pub(crate) fn serve(
                     files.prefs.startup_running = false;
                     let issue = session.release(core.as_ref()).err().or(release_warning);
                     session.stopped();
-                    core_epoch = core_epoch.wrapping_add(1);
-                    fetching = None;
-                    delay = None;
+                    tasks.retire();
                     core = None;
-                    job = None;
                     view = Status::idle(&files);
                     view.network_error = issue.map(String::from);
                     save_state(&path, &files, &mut view);
@@ -1143,11 +1148,8 @@ pub(crate) fn serve(
                     }
                     let startup_error = view.network_error.take();
                     resume = Some(active);
-                    core_epoch = core_epoch.wrapping_add(1);
-                    fetching = None;
-                    delay = None;
+                    tasks.retire();
                     core = None;
-                    job = None;
                     view = Status::idle(&files);
                     view.phase = Phase::Starting;
                     publish(&view, pending.is_some(), &updater);
@@ -1291,12 +1293,9 @@ pub(crate) fn serve(
                         continue;
                     }
                     if restart {
-                        core_epoch = core_epoch.wrapping_add(1);
+                        tasks.retire();
                         view.phase = Phase::Starting;
                         publish(&view, pending.is_some(), &updater);
-                        job = None;
-                        delay = None;
-                        fetching = None;
                     }
                     let result = switch_tun_network(
                         &mut session,
