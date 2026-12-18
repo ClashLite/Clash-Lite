@@ -38,9 +38,13 @@ static NSDictionary *snapshot(SCPreferencesRef prefs, NSMutableDictionary *proto
         SCNetworkProtocolRef ref = (__bridge SCNetworkProtocolRef)proto;
         NSDictionary *config = (__bridge NSDictionary *)SCNetworkProtocolGetConfiguration(ref);
         NSMutableDictionary *row = [NSMutableDictionary dictionary];
-        row[@"active"] = @([ids containsObject:key] && SCNetworkProtocolGetEnabled(ref));
+        // NSNumber boxing of a C logical expression produces an integer, while
+        // the Rust side expects a JSON boolean. Serialize the flag explicitly.
+        row[@"active"] = [NSNumber numberWithBool:([ids containsObject:key] &&
+            SCNetworkProtocolGetEnabled(ref))];
         for (NSString *field in [editable() arrayByAddingObjectsFromArray:
-                @[@"ProxyAutoConfigEnable", @"ProxyAutoDiscoveryEnable", @"SOCKSEnable"]]) {
+                @[@"ProxyAutoConfigEnable", @"ProxyAutoDiscoveryEnable", @"SOCKSEnable",
+                  @"SOCKSProxy", @"SOCKSPort"]]) {
             if (config[field]) row[field] = config[field];
         }
         rows[key] = row;
@@ -57,6 +61,27 @@ char *lite_proxy_read(void) {
         CFRelease(prefs);
         if (!rows) return NULL;
         NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:NULL];
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        return text ? strdup(text.UTF8String) : NULL;
+    }
+}
+
+// Read the effective merged proxy settings, not just the per-service
+// preferences used for takeover and recovery. Keep this payload limited to
+// enable flags and proxy endpoints; never export PAC URLs, exception lists
+// or credentials.
+char *lite_proxy_effective(void) {
+    @autoreleasepool {
+        NSDictionary *proxies = CFBridgingRelease(SCDynamicStoreCopyProxies(NULL));
+        if (!proxies) return NULL;
+        NSMutableDictionary *row = [NSMutableDictionary dictionary];
+        for (NSString *field in @[@"HTTPEnable", @"HTTPProxy", @"HTTPPort",
+                @"HTTPSEnable", @"HTTPSProxy", @"HTTPSPort",
+                @"SOCKSEnable", @"SOCKSProxy", @"SOCKSPort",
+                @"ProxyAutoConfigEnable", @"ProxyAutoDiscoveryEnable"]) {
+            if (proxies[field]) row[field] = proxies[field];
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:row options:0 error:NULL];
         NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         return text ? strdup(text.UTF8String) : NULL;
     }

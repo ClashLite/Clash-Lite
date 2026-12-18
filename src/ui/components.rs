@@ -507,6 +507,21 @@ pub(super) fn switch(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    switch_with_detail(
+        label,
+        if active { "已开启" } else { "已关闭" },
+        active,
+        enabled,
+        press,
+    )
+}
+pub(super) fn switch_with_detail(
+    label: &'static str,
+    detail: &'static str,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     button()
         .disabled(!enabled)
         .when(enabled, interactive)
@@ -536,7 +551,7 @@ pub(super) fn switch(
                 .gap(px(2.))
                 .child(text(label).font_weight(FontWeight::SEMIBOLD))
                 .child(
-                    text(if active { "已开启" } else { "已关闭" })
+                    text(detail)
                         .text_color(rgb(if active { accent() } else { muted() }))
                         .text_size(px(12.)),
                 ),

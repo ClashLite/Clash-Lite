@@ -9,6 +9,21 @@ mod macos;
 mod windows;
 type Result<T> = std::result::Result<T, &'static str>;
 
+/// Effective system proxy status, kept separate from Clash Lite's takeover mode.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SystemProxy {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub managed_by_us: bool,
+    #[serde(default)]
+    pub endpoints: Vec<String>,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub incomplete: bool,
+}
+
 #[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
 pub enum Mode {
     #[default]
@@ -151,6 +166,20 @@ impl<'a> Session<'a> {
     }
     pub fn pending(&self) -> bool {
         !self.mode.system() && self.path().try_exists().unwrap_or(true)
+    }
+    /// Read the proxy currently in effect without changing our takeover mode.
+    /// The port is only treated as ours when it belongs to the running core.
+    pub fn system_proxy(&self, port: Option<u16>) -> Option<SystemProxy> {
+        #[cfg(target_os = "macos")]
+        {
+            let own_port = if self.mode.system() { port } else { None };
+            macos::system(own_port)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = port;
+            None
+        }
     }
     // Only the single-instance host runs this, before starting any core.
     pub fn recover_startup(&mut self) -> Result<()> {

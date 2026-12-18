@@ -8,6 +8,10 @@ use std::{
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
+#[cfg(target_os = "macos")]
+const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_PROXY_REFRESH: Option<Duration> = None;
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Library {
     pub cards: Vec<Card>,
@@ -30,6 +34,8 @@ pub struct Status {
     pub update_prompt: bool,
     #[serde(default)]
     pub network: Mode,
+    #[serde(default)]
+    pub system_proxy: Option<crate::network::SystemProxy>,
     #[serde(default)]
     pub recovery: bool,
     #[serde(default)]
@@ -169,6 +175,8 @@ pub(crate) fn serve(
         let mut session = Session::new(&dir);
         view.network_error = session.recover_startup().err().map(String::from);
         view.recovery = session.pending();
+        view.system_proxy = session.system_proxy(None);
+        let mut proxy_checked = std::time::Instant::now();
         let mut pending: Option<mpsc::Receiver<Result<Catalog, &'static str>>> = None;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
@@ -185,6 +193,14 @@ pub(crate) fn serve(
         let mut check_at = std::time::Instant::now();
         let mut delay: Option<mpsc::Receiver<crate::proxy::Reply>> = None;
         loop {
+            if SYSTEM_PROXY_REFRESH.is_some_and(|interval| proxy_checked.elapsed() >= interval) {
+                let next = session.system_proxy(core.as_ref().and_then(|c| c.http_port));
+                proxy_checked = std::time::Instant::now();
+                if view.system_proxy != next {
+                    view.system_proxy = next;
+                    publish(&view, pending.is_some(), &updater);
+                }
+            }
             if let (Some(j), Some(c)) = (&job, core.as_mut())
                 && j.tick(&mut view.bandwidth, c, &groups)
             {
@@ -298,6 +314,10 @@ pub(crate) fn serve(
                 .or_else(|| updater.wait())
                 .into_iter()
                 .chain(files.profiles.refresh_wait(crate::subscriptions::now()))
+                .chain(
+                    SYSTEM_PROXY_REFRESH
+                        .map(|interval| interval.saturating_sub(proxy_checked.elapsed())),
+                )
                 .min()
             {
                 match rx.recv_timeout(wait) {
@@ -712,6 +732,8 @@ pub(crate) fn serve(
             }
             view.network = session.mode;
             view.recovery = session.pending();
+            view.system_proxy = session.system_proxy(core.as_ref().and_then(|c| c.http_port));
+            proxy_checked = std::time::Instant::now();
             publish(&view, pending.is_some(), &updater)
         }
         let _ = session.release(core.as_ref());
