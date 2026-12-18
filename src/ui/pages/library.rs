@@ -260,7 +260,7 @@ pub(super) fn feedback() -> impl IntoElement {
 }
 pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let s = session::status();
-    let ready = !s.library.busy && s.phase != "starting";
+    let ready = !s.library.busy && s.phase != Phase::Starting;
     let e = i.files;
     let url = i.url;
     let out = view()

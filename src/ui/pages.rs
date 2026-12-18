@@ -260,7 +260,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
             .when(i.port_error.get(), |v| {
                 v.child(warning("请输入 1 到 65535，或留空跟随配置。"))
             })
-            .when(s.phase == "running", |v| {
+            .when(s.phase == Phase::Running, |v| {
                 v.child(subtle(format!(
                     "正在监听  {}",
                     s.endpoint.replace("127.0.0.1:", "")
@@ -378,7 +378,7 @@ fn lan_hint(s: &crate::service::Status) -> String {
         return "仅本机可用。开启后同一局域网的设备可通过本机端口上网，修改会重启服务。".into();
     }
     match (
-        s.phase == "running",
+        s.phase == Phase::Running,
         crate::core::lan_address(),
         s.http_port,
     ) {
@@ -423,7 +423,7 @@ fn labeled_field(
 }
 fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     let saved = s.dns.clone();
-    let running = s.phase == "running";
+    let running = s.phase == Phase::Running;
     let ready = !s.library.busy;
     let mut body = view().gap_3().child(title("DNS")).child(setting_switch(
         "自定义 DNS",

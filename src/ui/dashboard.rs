@@ -253,13 +253,13 @@ pub(super) fn layout(
         items.push(subscription(page, s));
     }
     if prefs.groups {
-        items.push(groups(page, s.phase == "running"));
+        items.push(groups(page, s.phase == Phase::Running));
     }
     if prefs.sites {
         items.push(sites(
             page,
             i,
-            s.phase == "running" && s.http_port.is_some(),
+            s.phase == Phase::Running && s.http_port.is_some(),
         ));
     }
     if prefs.protection {

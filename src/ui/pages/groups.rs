@@ -67,7 +67,7 @@ pub(in crate::ui) fn mode_bar(mode: &str, running: bool) -> impl IntoElement + u
 }
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
-    let running = s.phase == "running";
+    let running = s.phase == Phase::Running;
     let mut data = session::groups().unwrap_or_default();
     let mode = if running { &s.mode } else { &data.mode };
     let modes = mode_bar(mode, running);

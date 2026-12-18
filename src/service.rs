@@ -20,6 +20,17 @@ pub struct Library {
     pub automatic: bool,
     pub result: Option<Result<String, String>>,
 }
+/// Serialized in lowercase, as the earlier string values were.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// No status has arrived from the service yet.
+    #[default]
+    Connecting,
+    Idle,
+    Starting,
+    Running,
+}
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Status {
     #[serde(default)]
@@ -56,7 +67,7 @@ pub struct Status {
     pub save_failed: bool,
     pub available: bool,
     pub yaml: String,
-    pub phase: String,
+    pub phase: Phase,
     pub error: Option<String>,
     pub version: String,
     pub mode: String,
@@ -74,7 +85,7 @@ impl Status {
     fn running(files: &Files, c: &Core) -> Self {
         Self {
             started_at: crate::subscriptions::now(),
-            phase: "running".into(),
+            phase: Phase::Running,
             version: c.version.clone(),
             mode: c.mode.clone(),
             endpoint: c.endpoint.clone(),
@@ -104,7 +115,7 @@ impl Status {
                 cards,
                 ..Default::default()
             }),
-            phase: "idle".into(),
+            phase: Phase::Idle,
             ..Default::default()
         }
     }
@@ -153,6 +164,44 @@ pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn routing_changed(old: &Files, next: &Files) -> bool {
+    old.profiles.routes() != next.profiles.routes() && old.yaml == next.yaml
+}
+
+/// Names the change when it needs a running core to restart, for error messages.
+fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'static str> {
+    let dns = old.prefs.secure_dns != next.prefs.secure_dns || old.dns != next.dns;
+    let lan = old.prefs.allow_lan != next.prefs.allow_lan;
+    let port = old.prefs.mixed_port != next.prefs.mixed_port;
+    let yaml = old.yaml != next.yaml;
+    let routing = routing_changed(old, next);
+    if !(routing || yaml || dns || lan || port) {
+        return None;
+    }
+    Some(if routing {
+        "应用分流"
+    } else if subscription || yaml {
+        "订阅变更"
+    } else if dns {
+        "DNS 修改"
+    } else if lan {
+        "局域网设置"
+    } else {
+        "端口修改"
+    })
+}
+
+fn spawn_catalog(
+    pending: &mut Option<mpsc::Receiver<Result<Catalog, &'static str>>>,
+    job: impl FnOnce() -> Result<Catalog, &'static str> + Send + 'static,
+) {
+    let (send, receive) = mpsc::channel();
+    *pending = Some(receive);
+    std::thread::spawn(move || {
+        let _ = send.send(job());
+    });
+}
+
 fn save_state(path: &Path, files: &Files, view: &mut Status) {
     view.prefs = files.prefs;
     view.save_failed = persist(path, files).is_err();
@@ -673,16 +722,11 @@ pub(crate) fn serve(
                         Message::Subscription(op) => op,
                         _ => unreachable!(),
                     };
-                    let catalog = files.profiles.clone();
-                    let exe = files.exe.clone();
-                    let folder = dir.clone();
-                    let (send, receive) = mpsc::channel();
-                    pending = Some(receive);
+                    let (catalog, exe, folder) =
+                        (files.profiles.clone(), files.exe.clone(), dir.clone());
+                    spawn_catalog(&mut pending, move || catalog.apply(op, &folder, &exe));
                     view.library.automatic = automatic;
                     view.library.result = None;
-                    std::thread::spawn(move || {
-                        let _ = send.send(catalog.apply(op, &folder, &exe));
-                    });
                 }
                 Message::Backup { path, links } => {
                     let (bundle, skipped) = crate::backup::Bundle::new(&files, links);
@@ -710,16 +754,13 @@ pub(crate) fn serve(
                     };
                     let (prefs, dns) = bundle.settings(files.prefs);
                     restoring = Some((prefs, dns, bundle.profiles.len()));
-                    let catalog = files.profiles.clone();
-                    let exe = files.exe.clone();
-                    let folder = dir.clone();
-                    let (send, receive) = mpsc::channel();
-                    pending = Some(receive);
+                    let (catalog, exe, folder) =
+                        (files.profiles.clone(), files.exe.clone(), dir.clone());
+                    spawn_catalog(&mut pending, move || {
+                        catalog.restore(bundle.profiles, &folder, &exe)
+                    });
                     view.library.automatic = false;
                     view.library.result = None;
-                    std::thread::spawn(move || {
-                        let _ = send.send(catalog.restore(bundle.profiles, &folder, &exe));
-                    });
                 }
                 Message::Prepared(Err(e)) => {
                     restoring = None;
@@ -773,29 +814,9 @@ pub(crate) fn serve(
                     let old = files.profiles.clone();
                     let candidate = next.profiles.clone();
                     let mut saved = false;
-                    let routing = files.profiles.routes() != next.profiles.routes()
-                        && files.yaml == next.yaml;
-                    let action = if routing {
-                        "应用分流"
-                    } else if subscription {
-                        "订阅变更"
-                    } else {
-                        if files.prefs.secure_dns != next.prefs.secure_dns || files.dns != next.dns
-                        {
-                            "DNS 修改"
-                        } else if files.prefs.allow_lan != next.prefs.allow_lan {
-                            "局域网设置"
-                        } else {
-                            "端口修改"
-                        }
-                    };
-                    if core.is_some()
-                        && (files.prefs.mixed_port != next.prefs.mixed_port
-                            || files.prefs.allow_lan != next.prefs.allow_lan
-                            || files.prefs.secure_dns != next.prefs.secure_dns
-                            || files.dns != next.dns
-                            || files.yaml != next.yaml
-                            || routing)
+                    let routing = routing_changed(&files, &next);
+                    if let Some(action) = restart_reason(&files, &next, subscription)
+                        && core.is_some()
                     {
                         if let Err(e) = verify_core(&next.exe) {
                             if subscription {
@@ -823,7 +844,7 @@ pub(crate) fn serve(
                         let previous_mode = view.mode.clone();
                         job = None;
                         view = Status::idle(&next);
-                        view.phase = "starting".into();
+                        view.phase = Phase::Starting;
                         publish(&view, subscription || pending.is_some(), &updater);
                         fetching = None;
                         delay = None;
@@ -970,7 +991,7 @@ pub(crate) fn serve(
                     core = None;
                     job = None;
                     view = Status::idle(&files);
-                    view.phase = "starting".into();
+                    view.phase = Phase::Starting;
                     publish(&view, pending.is_some(), &updater);
                     match verify_core(&files.exe).and_then(|_| {
                         if protecting {
@@ -1020,7 +1041,7 @@ pub(crate) fn serve(
                                     .map(String::from)
                                     .or(startup_error);
                             }
-                            view.phase = "idle".into();
+                            view.phase = Phase::Idle;
                             view.error = Some(e.into())
                         }
                     }
@@ -1106,7 +1127,7 @@ mod tests {
                 move || done.send(()).unwrap(),
             );
             let recv = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(recv().phase, "idle");
+            assert_eq!(recv().phase, Phase::Idle);
             for msg in [
                 Message::Network(Mode::System),
                 Message::Network(Mode::Tun),
@@ -1114,10 +1135,10 @@ mod tests {
             ] {
                 svc.send(msg).unwrap();
                 let mut status = recv();
-                if status.phase == "starting" {
+                if status.phase == Phase::Starting {
                     status = recv();
                 }
-                assert_eq!(status.phase, "idle");
+                assert_eq!(status.phase, Phase::Idle);
                 assert!(status.error.unwrap().contains(reason));
                 assert_eq!(status.network, Mode::Local);
                 assert!(status.network_error.is_none());
@@ -1196,7 +1217,7 @@ mod tests {
         assert_eq!(result, Ok("已恢复设置和 1 份订阅".into()));
         assert_eq!(status.library.cards.len(), 1);
         assert!(!status.prefs.startup_running);
-        assert_eq!(status.phase, "idle");
+        assert_eq!(status.phase, Phase::Idle);
         svc.send(Message::Quit).unwrap();
         let (saved, _) = load_files(&new.path().join("files.json"));
         assert_eq!(saved.prefs.mixed_port, NonZeroU16::new(7999));
@@ -1245,12 +1266,12 @@ mod tests {
             svc.send(Message::Run(Action::Startup)).unwrap();
             if round == 2 {
                 svc.send(Message::Set(Change::Fallback(false))).unwrap();
-                assert_eq!(recv().phase, "idle");
+                assert_eq!(recv().phase, Phase::Idle);
                 svc.send(Message::Run(Action::Start)).unwrap();
             }
-            assert_eq!(recv().phase, "starting");
+            assert_eq!(recv().phase, Phase::Starting);
             let started = recv();
-            assert_eq!(started.phase, "running", "{:?}", started.error);
+            assert_eq!(started.phase, Phase::Running, "{:?}", started.error);
             assert_eq!(started.network, Mode::Local);
             if round == 0 {
                 request(Request::Select("Pick".into(), "REJECT".into()));
@@ -1269,6 +1290,30 @@ mod tests {
             svc.send(Message::Quit).unwrap();
             wait.recv_timeout(Duration::from_secs(10)).unwrap();
         }
+    }
+
+    #[test]
+    fn restart_reason_covers_every_core_setting() {
+        let old = Files::default();
+        let changed = |edit: &dyn Fn(&mut Files)| {
+            let mut next = old.clone();
+            edit(&mut next);
+            next
+        };
+        assert_eq!(restart_reason(&old, &old, false), None);
+        let startup = changed(&|f| f.prefs.startup_proxy = !f.prefs.startup_proxy);
+        assert_eq!(restart_reason(&old, &startup, false), None);
+        let port = changed(&|f| f.prefs.mixed_port = std::num::NonZeroU16::new(7999));
+        assert_eq!(restart_reason(&old, &port, false), Some("端口修改"));
+        assert_eq!(restart_reason(&old, &port, true), Some("订阅变更"));
+        let lan = changed(&|f| f.prefs.allow_lan = true);
+        assert_eq!(restart_reason(&old, &lan, false), Some("局域网设置"));
+        let secure = changed(&|f| f.prefs.secure_dns = true);
+        assert_eq!(restart_reason(&old, &secure, false), Some("DNS 修改"));
+        let dns = changed(&|f| f.dns.fake_ip = true);
+        assert_eq!(restart_reason(&old, &dns, false), Some("DNS 修改"));
+        let yaml = changed(&|f| f.yaml = "/profiles/next.yaml".into());
+        assert_eq!(restart_reason(&old, &yaml, true), Some("订阅变更"));
     }
 
     #[test]
@@ -1470,12 +1515,12 @@ mod tests {
         let recv = || rx.recv_timeout(Duration::from_secs(25)).unwrap();
         let change = |msg| {
             service.send(msg).unwrap();
-            while recv().phase != "starting" {}
+            while recv().phase != Phase::Starting {}
             let result = recv();
-            assert_eq!(result.phase, "running", "{:?}", result.error);
+            assert_eq!(result.phase, Phase::Running, "{:?}", result.error);
             result
         };
-        assert_eq!(recv().phase, "idle");
+        assert_eq!(recv().phase, Phase::Idle);
         drop(old);
         let started = change(Message::Run(Action::Startup));
         assert_eq!(started.network, Mode::Local);
@@ -1532,12 +1577,12 @@ mod tests {
             move || done.send(()).unwrap(),
         );
         let recv = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert_eq!(recv().phase, "idle");
+        assert_eq!(recv().phase, Phase::Idle);
         drop(listener);
         svc.send(Message::Run(Action::Start)).unwrap();
-        assert_eq!(recv().phase, "starting");
+        assert_eq!(recv().phase, Phase::Starting);
         let started = recv();
-        assert_eq!(started.phase, "running", "{:?}", started.error);
+        assert_eq!(started.phase, Phase::Running, "{:?}", started.error);
         svc.send(Message::Subscription(Operation::Route {
             id: 1,
             process: "demo.exe".into(),
@@ -1550,11 +1595,11 @@ mod tests {
             let status = rx
                 .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
                 .unwrap();
-            restarting |= status.phase == "starting";
+            restarting |= status.phase == Phase::Starting;
             if let Some(result) = status.library.result {
                 result.unwrap();
                 assert!(restarting);
-                assert_eq!(status.phase, "running");
+                assert_eq!(status.phase, Phase::Running);
                 assert_eq!(status.mode, started.mode);
                 assert_eq!(status.network, Mode::Local);
                 assert_eq!(status.http_port, Some(port));

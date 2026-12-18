@@ -1,7 +1,7 @@
 //! NSH window and tray. Closing the window hides it. Quit is explicit.
 use crate::commands::{self, can_start};
 use crate::preferences::{Change, Page};
-use crate::service::{Action, Message};
+use crate::service::{Action, Message, Phase};
 use crate::session;
 use crate::subscriptions::{Operation, Source};
 mod apps;
@@ -400,7 +400,7 @@ fn shell(
     let _ = open.get();
     let current = page.get();
     let status = session::status();
-    let running = status.phase == "running";
+    let running = status.phase == Phase::Running;
     let title = PAGES.iter().find(|p| p.0 == current).unwrap().1;
     let content = if current == Page::Home {
         home(page, inputs).into_element()
@@ -680,19 +680,19 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
 fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
     let width = inputs.layout.get();
     let s = session::status();
-    let running = s.phase == "running";
+    let running = s.phase == Phase::Running;
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
     let columns = width >= 900 && s.prefs.dashboard.traffic;
-    let phase = match s.phase.as_str() {
-        "running" => "运行中",
-        "starting" => "正在校验配置",
-        "idle" if s.library.busy => "正在处理订阅",
-        "idle" if empty => "尚未导入订阅",
-        "idle" if s.error.is_some() => "已停止",
-        "idle" if s.available && !empty => "准备就绪",
-        "idle" => "未启动",
-        _ => "正在连接后台",
+    let phase = match s.phase {
+        Phase::Running => "运行中",
+        Phase::Starting => "正在校验配置",
+        Phase::Idle if s.library.busy => "正在处理订阅",
+        Phase::Idle if empty => "尚未导入订阅",
+        Phase::Idle if s.error.is_some() => "已停止",
+        Phase::Idle if s.available && !empty => "准备就绪",
+        Phase::Idle => "未启动",
+        Phase::Connecting => "正在连接后台",
     };
     let hint = if running {
         format!(
@@ -705,7 +705,7 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
             },
             s.endpoint
         )
-    } else if s.phase == "starting" {
+    } else if s.phase == Phase::Starting {
         "正在检查版本、端口和规则".into()
     } else if s.library.busy {
         "订阅处理完成后即可启动。".into()
@@ -762,14 +762,18 @@ fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
         .child(
             (if running {
                 danger_action("停止", true, || session::send(Message::Run(Action::Stop)))
-            } else if empty && s.phase == "idle" {
+            } else if empty && s.phase == Phase::Idle {
                 task_action("导入订阅", true, s.library.busy, true, move || {
                     navigate(page, Page::Files)
                 })
             } else {
-                task_action("启动", can_start(&s), s.phase == "starting", true, || {
-                    session::send(Message::Run(Action::Start))
-                })
+                task_action(
+                    "启动",
+                    can_start(&s),
+                    s.phase == Phase::Starting,
+                    true,
+                    || session::send(Message::Run(Action::Start)),
+                )
             })
             .min_w(px(80.)),
         );
@@ -1001,19 +1005,19 @@ fn menu(
 ) -> nsh_core::element::desktop::Tray {
     let status = session::status();
     let label = commands::tray_label(&status);
-    let running = status.phase == "running";
+    let running = status.phase == Phase::Running;
     let show = move |id: Page| {
         page.set(id);
         show_panel(open, panel);
     };
-    let needs_profile = status.phase == "idle" && status.yaml.is_empty();
+    let needs_profile = status.phase == Phase::Idle && status.yaml.is_empty();
     let toggle = move |key: &str| {
         let s = session::status();
-        if s.phase == "idle" && s.yaml.is_empty() {
+        if s.phase == Phase::Idle && s.yaml.is_empty() {
             show(Page::Files);
             return;
         }
-        if s.phase == "idle" {
+        if s.phase == Phase::Idle {
             show(Page::Home);
         }
         if let Some(msg) = commands::command(key, &s) {
@@ -1146,7 +1150,7 @@ fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) ->
 
 fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
     let mut items = vec![MenuItem::new("管理代理").on_select(manage)];
-    if status.phase == "running"
+    if status.phase == Phase::Running
         && let Some(snapshot) = session::groups()
     {
         for group in snapshot
@@ -1300,7 +1304,7 @@ mod dashboard_test {
         std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
         session::install(dir.path().to_owned(), true, true);
         let mut state = session::status();
-        state.phase = "running".into();
+        state.phase = Phase::Running;
         state.yaml = "demo.yaml".into();
         state.library.cards.push(crate::subscriptions::Card {
             id: 1,
@@ -1337,7 +1341,7 @@ mod dashboard_test {
         app.wait_for("编辑文件").unwrap();
         let saved = session::status();
         session::note_status(crate::service::Status {
-            phase: "idle".into(),
+            phase: Phase::Idle,
             available: true,
             ..Default::default()
         });

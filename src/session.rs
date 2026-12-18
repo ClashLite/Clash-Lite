@@ -1,7 +1,7 @@
 //! Process-wide bridge between the service thread and the NSH window.
 use crate::connections::Flow;
 use crate::proxy::Snapshot;
-use crate::service::{Action, Message, Status};
+use crate::service::{Action, Message, Phase, Status};
 use std::{
     path::PathBuf,
     sync::{
@@ -202,7 +202,7 @@ pub(crate) fn note_status(status: Status) {
                 let _ = tx.send(Message::ReadRules);
             }
         }
-        if status.phase == "running"
+        if status.phase == Phase::Running
             && state.page == Page::Links
             && !PAUSED.load(Ordering::Relaxed)
             && state
@@ -214,7 +214,7 @@ pub(crate) fn note_status(status: Status) {
     }
     if state.awaiting_profile && !status.yaml.is_empty() {
         state.awaiting_profile = false;
-        if status.phase == "idle" && status.available && status.prefs.startup_running {
+        if status.phase == Phase::Idle && status.available && status.prefs.startup_running {
             let action = if state.local_once {
                 state.local_once = false;
                 Action::Start
@@ -228,7 +228,7 @@ pub(crate) fn note_status(status: Status) {
             }
         }
     }
-    if status.phase == "running" && !state.saw_running {
+    if status.phase == Phase::Running && !state.saw_running {
         state.saw_running = true;
         let refresh = Message::Proxy(crate::proxy::Request::Refresh);
         if let Some(tx) = state.tx.clone() {
@@ -237,7 +237,7 @@ pub(crate) fn note_status(status: Status) {
             state.pending.push(refresh);
         }
     }
-    if status.phase != "running" {
+    if status.phase != Phase::Running {
         state.saw_running = false;
     }
     if (status.update_prompt || status.update_confirm) && !state.saw_prompt {
@@ -358,7 +358,7 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
 /// The list is read once per running core; returns `None` until it arrives.
 pub(crate) fn providers() -> Option<Vec<crate::proxy::Provider>> {
     let mut s = state().lock().unwrap();
-    if s.providers.is_none() && !s.providers_requested && s.status.phase == "running" {
+    if s.providers.is_none() && !s.providers_requested && s.status.phase == Phase::Running {
         s.providers_requested = true;
         if let Some(tx) = s.tx.clone() {
             let _ = tx.send(Message::Proxy(crate::proxy::Request::Providers));
@@ -428,7 +428,7 @@ fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
 }
 pub(crate) fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
-    if s.status.phase != "running" || PAUSED.load(Ordering::Relaxed) {
+    if s.status.phase != Phase::Running || PAUSED.load(Ordering::Relaxed) {
         return;
     }
     let now = std::time::Instant::now();

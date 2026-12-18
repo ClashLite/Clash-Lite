@@ -919,7 +919,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::service::{self, Action, Message, Status};
+    use crate::service::{self, Action, Message, Phase, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};
     #[test]
     fn refresh_schedule_is_per_remote_and_cools_down_on_failure() {
@@ -1308,8 +1308,8 @@ mod tests {
         assert_eq!(s.yaml, "local.yaml");
         drop(free);
         svc.send(Message::Run(Action::Start)).unwrap();
-        assert_eq!(recv().phase, "starting");
-        assert_eq!(recv().phase, "running");
+        assert_eq!(recv().phase, Phase::Starting);
+        assert_eq!(recv().phase, Phase::Running);
         let rule = crate::routing::imported(&serde_yaml::from_str(&yaml).unwrap())[0].clone();
         let change = |target: Option<&str>| Operation::Retarget {
             id: 1,
@@ -1341,9 +1341,9 @@ mod tests {
         };
         let s = op(route(Some("DIRECT")), true);
         assert_eq!(s.library.cards[0].routes.apps["demo.exe"], "DIRECT");
-        assert_eq!(s.phase, "running");
+        assert_eq!(s.phase, Phase::Running);
         fs::write(&file, "invalid").unwrap();
-        assert_eq!(op(Operation::Update(1), false).phase, "running");
+        assert_eq!(op(Operation::Update(1), false).phase, Phase::Running);
         fs::write(&file, yaml.replace("direct", "rule")).unwrap();
         let save = |text: String| Operation::SaveLocal {
             id: 1,
@@ -1375,11 +1375,11 @@ mod tests {
         assert!(s.library.cards[1].routes.apps.is_empty());
         assert_eq!(s.mode, "rule");
         let s = op(Operation::Update(2), true);
-        assert_eq!(s.phase, "running");
+        assert_eq!(s.phase, Phase::Running);
         assert_eq!(s.mode, "global");
         let before = fs::read(root.join("files.json")).unwrap();
         let s = op(Operation::Update(2), false);
-        assert_eq!(s.phase, "running");
+        assert_eq!(s.phase, Phase::Running);
         assert_eq!(before, fs::read(root.join("files.json")).unwrap());
         let s = op(
             Operation::Edit {

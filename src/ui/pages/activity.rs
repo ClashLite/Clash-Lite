@@ -16,7 +16,7 @@ fn matches_flow(flow: &Flow, q: &str) -> bool {
 }
 pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let f = i.links;
-    let running = session::status().phase == "running";
+    let running = session::status().phase == Phase::Running;
     let paused = signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
     let width = i.layout.get();
     let wide = width >= 1010;
@@ -534,7 +534,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })),
         )
         .child(parents)
-        .child(subtle(if s.phase == "running" {
+        .child(subtle(if s.phase == Phase::Running {
             "应用规则优先于网站和订阅规则。修改后会自动重启内核，已有连接可能短暂中断。"
         } else {
             "应用规则优先于网站和订阅规则。保存后将在下次启动时生效。"
@@ -619,7 +619,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .border_color(rgb(edge()))
         .gap_3()
         .child(header)
-        .when(s.phase == "running" && s.mode != "rule", |v| {
+        .when(s.phase == Phase::Running && s.mode != "rule", |v| {
             v.child(
                 view()
                     .flex_row()
@@ -880,7 +880,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .flex_wrap()
                 .child(subtle("记录级别"))
                 .child(picker)
-                .child(subtle(if s.phase != "running" {
+                .child(subtle(if s.phase != Phase::Running {
                     "服务启动后开始记录，最多保留 1000 条。"
                 } else if chosen == crate::logs::Level::Off {
                     "已关闭内核日志。"

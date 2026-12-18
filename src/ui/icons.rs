@@ -10,7 +10,7 @@ enum TrayColor {
 
 impl TrayColor {
     fn from_status(s: &Status) -> Self {
-        if s.phase != "running" {
+        if s.phase != Phase::Running {
             return Self::Neutral;
         }
         match s.network {
@@ -172,7 +172,7 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
 #[test]
 fn tray_tracks_active_network() {
     let mut s = Status {
-        phase: "running".into(),
+        phase: Phase::Running,
         ..Default::default()
     };
     for (mode, expected) in [
@@ -184,7 +184,7 @@ fn tray_tracks_active_network() {
         s.network = mode;
         assert_eq!(TrayColor::from_status(&s), expected);
     }
-    s.phase = "idle".into();
+    s.phase = Phase::Idle;
     assert_eq!(TrayColor::from_status(&s), TrayColor::Neutral);
     assert_ne!(TrayColor::System.pixels(), TrayColor::Tun.pixels());
 }

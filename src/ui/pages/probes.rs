@@ -194,7 +194,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let checks = i.checks;
     let busy = checks.busy.get();
     let results = checks.result.get();
-    let ready = s.http_port.is_some() && s.phase == "running";
+    let ready = s.http_port.is_some() && s.phase == Phase::Running;
     let mut grid = view().flex_row().flex_wrap().gap_3();
     for (index, (name, host)) in SITES.iter().enumerate() {
         let (label, color) = if busy[index] {
@@ -307,7 +307,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 continue;
             }
             let name = group.name.clone();
-            let enabled = s.phase == "running" && !s.testing();
+            let enabled = s.phase == Phase::Running && !s.testing();
             let press = move || session::send(Message::Bandwidth(Some((name.clone(), auto))));
             buttons = buttons.child(task_action(
                 label,

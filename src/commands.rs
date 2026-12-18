@@ -1,15 +1,15 @@
 //! Tray and page actions. Names stay stable so the menu and the window send the same messages.
 use crate::network;
-use crate::service::{Action, Message, Status};
+use crate::service::{Action, Message, Phase, Status};
 use crate::subscriptions;
 
 pub(crate) fn can_start(s: &Status) -> bool {
-    s.phase == "idle" && s.available && !s.yaml.is_empty() && !s.library.busy
+    s.phase == Phase::Idle && s.available && !s.yaml.is_empty() && !s.library.busy
 }
 
 pub(crate) fn can_toggle(s: &Status, active: bool) -> bool {
     crate::network::supported()
-        && (active || (!s.recovery && (s.phase == "running" || can_start(s))))
+        && (active || (!s.recovery && (s.phase == Phase::Running || can_start(s))))
 }
 
 pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
@@ -63,7 +63,7 @@ pub(crate) fn open_url(url: &str) {
 // of “系统代理” without shortening the more detailed dashboard text.
 pub(crate) fn tray_label(s: &Status) -> String {
     if !cfg!(target_os = "macos")
-        && s.phase == "running"
+        && s.phase == Phase::Running
         && s.network_error.is_none()
         && s.network == network::Mode::Local
     {
@@ -85,14 +85,16 @@ pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
 }
 
 pub(crate) fn phase_label(s: &Status) -> String {
-    match s.phase.as_str() {
-        "starting" => "校验中".into(),
-        "idle" if s.library.busy => "正在处理订阅".into(),
-        "idle" if s.yaml.is_empty() => "尚未导入订阅".into(),
-        "running" if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
-        "running" if let Some(warning) = takeover_warning(s) => format!("运行中 · {warning}"),
-        "running" if cfg!(target_os = "macos") && !s.network.system() => "运行中 · 本地服务".into(),
-        "running" => match s.network {
+    match s.phase {
+        Phase::Starting => "校验中".into(),
+        Phase::Idle if s.library.busy => "正在处理订阅".into(),
+        Phase::Idle if s.yaml.is_empty() => "尚未导入订阅".into(),
+        Phase::Running if s.network_error.is_some() => "运行中 · 请检查网络接入".into(),
+        Phase::Running if let Some(warning) = takeover_warning(s) => format!("运行中 · {warning}"),
+        Phase::Running if cfg!(target_os = "macos") && !s.network.system() => {
+            "运行中 · 本地服务".into()
+        }
+        Phase::Running => match s.network {
             network::Mode::System => "运行中 · 系统代理".into(),
             network::Mode::Tun => "运行中 · TUN".into(),
             network::Mode::Local => "运行中 · 系统代理和 TUN 均未开启".into(),
@@ -111,7 +113,7 @@ mod tests {
     #[test]
     fn lost_takeover_stays_releasable_without_claiming_ownership() {
         let mut s = Status {
-            phase: "running".into(),
+            phase: Phase::Running,
             network: network::Mode::System,
             ..Default::default()
         };
@@ -140,7 +142,7 @@ mod tests {
     #[test]
     fn local_and_system_tray_labels_use_equal_width_cjk_text() {
         let mut status = Status {
-            phase: "running".into(),
+            phase: Phase::Running,
             ..Default::default()
         };
         let local = tray_label(&status);
