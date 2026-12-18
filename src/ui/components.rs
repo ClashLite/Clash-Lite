@@ -132,7 +132,6 @@ pub(super) fn animate_next(moves: bool) {
 }
 
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
-pub(super) const HORIZON: &str = include_str!("../../assets/horizon.svg");
 const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
@@ -944,8 +943,7 @@ mod tests {
         check_svg("logo", LOGO);
     }
     #[test]
-    fn home_art_and_traffic_grid_are_visible() {
-        check_svg("horizon", HORIZON);
+    fn traffic_grid_is_visible() {
         for samples in [vec![], vec![(0, 0)], vec![(45, 18); 61]] {
             check_svg(
                 "plot",

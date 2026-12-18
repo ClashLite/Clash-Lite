@@ -382,7 +382,6 @@
     "hint_empty": "无法启动代理，请先导入订阅链接或本地配置文件。",
     "profile_ports": "使用当前订阅的端口",
     "mixed_port": "混合 127.0.0.1:{port}",
-    "service": "代理服务",
     "takeover_active": "接管已生效",
     "takeover_off": "未启用接管",
     "note": {
@@ -784,7 +783,8 @@
     "history_title": "近 30 天流量",
     "history_total": "下载 {down}  ·  上传 {up}",
     "history_hint": "仅保存在本机，保留 90 天",
-    "history_empty": "暂无流量记录，代理运行时按天统计"
+    "history_empty": "暂无流量记录，代理运行时按天统计",
+    "exit_via": "经 {path}"
   },
   "groups": {
     "search": "搜索代理组或节点",

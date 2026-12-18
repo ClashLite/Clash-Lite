@@ -1,6 +1,5 @@
 use super::*;
 pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
-    let width = inputs.layout.get();
     let s = session::status();
     let running = s.phase == Phase::Running;
     let warning = commands::takeover_warning(&s);
@@ -36,6 +35,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     } else {
         muted()
     };
+    // One strip: state and uptime on the first line, mode and endpoint below, action on the right.
     let hero = view()
         .flex_row()
         .gap_3()
@@ -49,22 +49,24 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         .flex_row()
                         .gap_2()
                         .items_center()
-                        .child(status_dot(hero_color, 8.).when(busy_dot(&s), |d| d.animate_pulse()))
-                        .child(subtle(t().home.service))
+                        .child(
+                            status_dot(hero_color, 10.).when(busy_dot(&s), |d| d.animate_pulse()),
+                        )
+                        .child(
+                            text(phase)
+                                .number_of_lines(1)
+                                .text_size(px(TEXT_PAGE))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
                         .when(running && s.started_at != 0, |v| {
                             let t = crate::subscriptions::now().saturating_sub(s.started_at);
                             v.child(subtle(format!(
-                                "·  {:02}:{:02}:{:02}",
+                                "{:02}:{:02}:{:02}",
                                 t / 3600,
                                 t / 60 % 60,
                                 t % 60
                             )))
                         }),
-                )
-                .child(
-                    text(phase)
-                        .text_size(px(TEXT_DISPLAY))
-                        .font_weight(FontWeight::BOLD),
                 )
                 .child(
                     view()
@@ -93,13 +95,6 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         }),
                 ),
         )
-        .when(width >= 690, |v| {
-            v.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
-                    .w(px(156.))
-                    .h(px(84.)),
-            )
-        })
         .child(
             (if running {
                 danger_action(t().common.stop, true, || {
@@ -175,7 +170,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         ));
     }
     let status = view()
-        .gap_4()
+        .gap_3()
         .child(hero)
         .when_some(
             s.error.clone().or_else(|| s.network_error.clone()),
@@ -242,6 +237,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     n.neither
                 }
             })
+            .number_of_lines(2)
             .text_color(rgb(muted()))
             .text_size(px(TEXT_CAPTION)),
         );

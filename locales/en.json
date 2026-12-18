@@ -382,7 +382,6 @@
     "hint_empty": "Unable to start the proxy. Import a subscription link or a local configuration file first.",
     "profile_ports": "Using the current subscription's ports",
     "mixed_port": "Mixed 127.0.0.1:{port}",
-    "service": "Proxy service",
     "takeover_active": "Takeover active",
     "takeover_off": "Takeover off",
     "note": {
@@ -784,7 +783,8 @@
     "history_title": "Last 30 days",
     "history_total": "Down {down}  ·  Up {up}",
     "history_hint": "Stored on this device only, kept for 90 days",
-    "history_empty": "No traffic yet. Usage is counted per day while the proxy runs."
+    "history_empty": "No traffic yet. Usage is counted per day while the proxy runs.",
+    "exit_via": "Via {path}"
   },
   "groups": {
     "search": "Search proxy groups or nodes",

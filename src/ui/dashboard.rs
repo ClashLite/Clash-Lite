@@ -81,7 +81,7 @@ fn traffic(s: &Status) -> AnyElement {
         ));
     let chart = if s.samples.is_empty() {
         view()
-            .h(px(CHART_HEIGHT))
+            .h(px(CHART_WAITING_HEIGHT))
             .rounded(px(SUBCARD_RADIUS))
             .bg(rgb(surface_alt()))
             .items_center()
@@ -105,7 +105,7 @@ fn traffic(s: &Status) -> AnyElement {
         .child(total(d.month, s.traffic.month));
     card(
         view()
-            .gap_4()
+            .gap_3()
             .child(section_header(
                 d.traffic,
                 (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
@@ -120,6 +120,10 @@ fn traffic(s: &Status) -> AnyElement {
 }
 
 const CHART_HEIGHT: f32 = 112.;
+const CHART_WAITING_HEIGHT: f32 = 72.;
+/// Content width from which the side cards move into a column beside the traffic card.
+const TWO_COLUMNS: usize = 820;
+const SIDE_COLUMN: f32 = 320.;
 
 /// The current rate of one direction in large type, with the peak of the chart window.
 fn live_rate(
@@ -273,7 +277,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
         s.yaml.clone()
     };
     let mut body = view()
-        .gap_3()
+        .gap_2()
         .child(heading(page, Page::Files, d.subscription))
         .child(
             text(name)
@@ -284,9 +288,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     if let Some(c) = current {
         let source = if c.remote { d.remote } else { d.local };
         let nodes = c.nodes.map_or(String::new(), |n| d.nodes(n));
-        body = body
-            .child(subtle(format!("{source}{nodes}")))
-            .child(subtle(age(c.updated)));
+        body = body.child(subtle(format!("{source}{nodes}  ·  {}", age(c.updated))));
         if let Some(line) = c
             .usage
             .map(|u| usage_line(&u, crate::subscriptions::now()))
@@ -300,9 +302,75 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     card(body).into_element()
 }
 
-fn groups(page: Signal<Page>, running: bool) -> AnyElement {
+/// Follows the selection from the first visible group down to the server that carries traffic.
+fn exit_node(
+    snapshot: &crate::proxy::Snapshot,
+    mode: crate::proxy::ProxyMode,
+) -> Option<(Vec<String>, String)> {
+    let first = snapshot.groups.iter().find(|g| g.shown(mode))?;
+    let mut path = vec![first.name.clone()];
+    let mut now = first.now.clone();
+    while let Some(next) = snapshot.groups.iter().find(|g| g.name == now) {
+        if path.len() > 8 || path.contains(&next.name) {
+            break;
+        }
+        path.push(next.name.clone());
+        now = next.now.clone();
+    }
+    (!now.is_empty()).then_some((path, now))
+}
+
+fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
+    let snapshot = session::groups().filter(|_| running)?;
+    let (path, name) = exit_node(&snapshot, mode)?;
+    let node = snapshot.nodes.get(&name);
+    let flag = regions::node_flag(&name, node.map(|n| n.kind.as_str()));
+    let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
+    Some(
+        view()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded(px(SUBCARD_RADIUS))
+            .bg(rgb(surface_alt()))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .when_some(flag, |v, f| v.child(emoji(f, TEXT_TITLE)))
+                    .child(
+                        text(regions::without_flag(&name).to_owned())
+                            .flex_1()
+                            .number_of_lines(1)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(TEXT_TITLE)),
+                    )
+                    .when_some(delay, |v, ms| {
+                        v.child(
+                            text(format!("{ms} ms"))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(rgb(pages::latency(ms))),
+                        )
+                    }),
+            )
+            .child(
+                text(t().dashboard.exit_via(path.join(" → ")))
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(rgb(muted())),
+            )
+            .into_element(),
+    )
+}
+
+fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> AnyElement {
     let d = &t().dashboard;
-    let mut body = view().gap_3().child(heading(page, Page::Proxy, d.groups));
+    let mut body = view()
+        .gap_3()
+        .child(heading(page, Page::Proxy, d.groups))
+        .when_some(exit(running, mode), |v, e| v.child(e));
     let groups = if running {
         session::group_preview()
     } else {
@@ -368,16 +436,12 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
 
 pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
     let prefs = s.prefs.dashboard;
-    let mut grid = view().gap_4().child(card(status));
-    if prefs.traffic {
-        grid = grid.child(traffic(s));
-    }
     let mut items = Vec::new();
     if prefs.subscription {
         items.push(subscription(page, s));
     }
     if prefs.groups {
-        items.push(groups(page, s.phase == Phase::Running));
+        items.push(groups(page, s.phase == Phase::Running, s.mode));
     }
     if prefs.sites {
         items.push(sites(
@@ -406,10 +470,44 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
             .into_element(),
         );
     }
-    let count = if i.layout.get() >= 570 { 2 } else { 1 };
+    let grid = view().gap_3().child(card(status));
+    let width = i.layout.get();
+    // Wide windows put traffic on the left and the summaries in a column on the right,
+    // so the first screen holds every card instead of a long single column.
+    if width >= TWO_COLUMNS {
+        // Summaries go right; the rest follows traffic on the left so both columns end close.
+        let summaries = usize::from(prefs.subscription) + usize::from(prefs.groups);
+        let rest = items.split_off(summaries.min(items.len()));
+        let mut side = view().w(px(SIDE_COLUMN)).gap_3();
+        for item in items {
+            side = side.child(item);
+        }
+        let mut main = view()
+            .flex_1()
+            .min_w(px(0.))
+            .gap_3()
+            .when(prefs.traffic, |v| v.child(traffic(s)));
+        let mut row = view().flex_row().items_start().gap_3();
+        for item in rest {
+            row = row.child(view().flex_1().min_w(px(0.)).child(item));
+        }
+        main = main.child(row);
+        return grid
+            .child(
+                view()
+                    .flex_row()
+                    .items_start()
+                    .gap_3()
+                    .child(main)
+                    .child(side),
+            )
+            .into_element();
+    }
+    let mut grid = grid.when(prefs.traffic, |v| v.child(traffic(s)));
+    let count = if width >= 570 { 2 } else { 1 };
     let mut iter = items.into_iter();
     while iter.len() > 0 {
-        let mut row = view().flex_row().gap_4();
+        let mut row = view().flex_row().gap_3();
         let mut placed = 0;
         for item in iter.by_ref().take(count) {
             row = row.child(view().flex_1().child(item));
@@ -422,4 +520,37 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
         grid = grid.child(row);
     }
     grid.into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_node;
+    use crate::proxy::{Group, ProxyMode, Snapshot};
+
+    fn group(name: &str, now: &str) -> Group {
+        Group {
+            name: name.into(),
+            kind: "Selector".into(),
+            now: now.into(),
+            ..Group::default()
+        }
+    }
+
+    #[test]
+    fn exit_node_follows_nested_groups_and_stops_on_loops() {
+        let mut s = Snapshot {
+            groups: vec![group("Proxy", "Auto"), group("Auto", "HK 01")],
+            ..Snapshot::default()
+        };
+        let (path, node) = exit_node(&s, ProxyMode::Rule).unwrap();
+        assert_eq!(path, ["Proxy", "Auto"]);
+        assert_eq!(node, "HK 01");
+
+        s.groups = vec![group("A", "B"), group("B", "A")];
+        let (path, _) = exit_node(&s, ProxyMode::Rule).unwrap();
+        assert_eq!(path, ["A", "B"]);
+
+        s.groups = vec![group("Empty", "")];
+        assert!(exit_node(&s, ProxyMode::Rule).is_none());
+    }
 }
