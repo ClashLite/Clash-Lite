@@ -31,8 +31,8 @@ pub(super) fn tray_image(status: &Status) -> ImageSrc {
                 #[cfg(target_os = "macos")]
                 {
                     // AppKit treats SVGs as templates and replaces their colors.
-                    let sail = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z"/></svg>"#;
-                    site_icons::raster(sail, Some(tray_color(on))).expect("bundled sail")
+                    let pixels = mac_tray_pixels(on);
+                    ImageSrc::rgba(pixels.width(), pixels.height(), pixels.into_raw())
                 }
                 #[cfg(not(target_os = "macos"))]
                 ImageSrc::rgba(64, 64, tray_pixels(on))
@@ -177,15 +177,33 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
     .into_element()
 }
 #[cfg(target_os = "macos")]
-fn tray_color(on: bool) -> u32 {
-    if on { 0xffffff } else { 0x909090 }
+fn mac_tray_pixels(on: bool) -> image::RgbaImage {
+    const SAIL: &str = "M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z";
+    // Keep the cutout transparent so the menu bar shows through on any wallpaper.
+    let shape = if on {
+        format!(r#"<path d="{SAIL}"/>"#)
+    } else {
+        format!(
+            r#"<path fill-rule="evenodd" opacity="0.5" transform="translate(3.6 3.6) scale(.7)" d="M12 -4a16 16 0 1 0 0 32a16 16 0 1 0 0 -32Z {SAIL}"/>"#
+        )
+    };
+    let svg =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{shape}</svg>"#);
+    site_icons::raster_pixels(svg.as_bytes(), Some(0xffffff)).expect("bundled sail")
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn mac_tray_colors_follow_service_state() {
-    assert_eq!(tray_color(true), 0xffffff);
-    assert_eq!(tray_color(false), 0x909090);
+fn stopped_tray_has_a_translucent_disc_and_a_sail_cutout() {
+    let on = mac_tray_pixels(true);
+    let off = mac_tray_pixels(false);
+    assert_eq!(on.get_pixel(17, 23).0, [255; 4]);
+    assert_eq!(off.get_pixel(17, 23).0[3], 0);
+    assert_eq!(off.get_pixel(0, 0).0[3], 0);
+    assert_eq!(on.get_pixel(24, 5).0[3], 0);
+    let [r, g, b, a] = off.get_pixel(24, 5).0;
+    assert_eq!([r, g, b], [255; 3]);
+    assert!((127..=128).contains(&a));
 }
 
 #[cfg(not(target_os = "macos"))]
