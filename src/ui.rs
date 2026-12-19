@@ -100,19 +100,12 @@ use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttribut
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
 
-/// The app draws the title bar on every platform: page title, actions and window buttons
-/// share one row. macOS needs the extra height to center its traffic lights.
+/// The app draws the full-width top bar on every platform.
+const TITLE_BAR_HEIGHT: f32 = 40.;
 #[cfg(target_os = "macos")]
-const TITLE_BAR_HEIGHT: f32 = 52.;
-#[cfg(not(target_os = "macos"))]
-const TITLE_BAR_HEIGHT: f32 = 48.;
+const MAC_TRAFFIC_LIGHTS_X: f32 = 14.;
 #[cfg(target_os = "macos")]
-const MAC_TRAFFIC_LIGHTS_X: f32 = 16.;
-#[cfg(target_os = "macos")]
-const MAC_TRAFFIC_LIGHTS_Y: f32 = 18.;
-#[cfg(target_os = "macos")]
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 84.;
-#[cfg(not(target_os = "macos"))]
+const MAC_TRAFFIC_LIGHTS_Y: f32 = 14.;
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.

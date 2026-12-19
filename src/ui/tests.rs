@@ -140,17 +140,12 @@ fn edit_local_and_navigate() {
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
         .unwrap();
-    #[cfg(target_os = "macos")]
-    {
-        app.wait_for("id:sidebar-title-bar").unwrap();
-        app.wait_for("id:content-title-bar").unwrap();
-        app.wait_for("Clash Lite").unwrap();
-        app.press(t().nav.collapse).unwrap();
-        app.wait_for(t().nav.expand).unwrap();
-        assert!(!app.shows("Clash Lite"));
-        app.press(t().nav.expand).unwrap();
-        app.wait_for("Clash Lite").unwrap();
-    }
+    app.wait_for("id:content-title-bar").unwrap();
+    app.wait_for("Clash Lite").unwrap();
+    app.press(t().nav.collapse).unwrap();
+    app.wait_for(t().nav.expand).unwrap();
+    app.press(t().nav.expand).unwrap();
+    app.wait_for(t().nav.collapse).unwrap();
     let tr = t();
     app.wait_for(tr.files.edit_file).unwrap();
     let saved = session::status();

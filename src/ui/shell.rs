@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy)]
 struct SidebarAnim {
     width: Signal<f32>,
@@ -11,7 +10,6 @@ struct SidebarAnim {
     owner: Owner,
 }
 
-#[cfg(not(target_os = "macos"))]
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
         Self {
@@ -83,7 +81,6 @@ impl SidebarAnim {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn header_actions(current: Page, inputs: Inputs, status: &crate::service::Status) -> AnyElement {
     let dash = status.prefs.dashboard;
     match current {
@@ -100,7 +97,6 @@ fn header_actions(current: Page, inputs: Inputs, status: &crate::service::Status
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> impl IntoElement {
     dynamic(move || {
         let _ = rev.get();
@@ -156,9 +152,7 @@ pub(super) fn shell(
     inputs: Inputs,
 ) -> impl IntoElement {
     let _ = &open;
-    #[cfg(not(target_os = "macos"))]
     let laid_out = signal(false);
-    #[cfg(not(target_os = "macos"))]
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
     let make_body_frame = move || {
         view().flex_1().items_center().child(
@@ -210,14 +204,34 @@ pub(super) fn shell(
                 })),
         )
     };
-    #[cfg(not(target_os = "macos"))]
     let root = {
-        // Continuous full-width lightweight top bar: brand mark + sidebar toggle
-        // on the left, window controls on the right. The rounded content pane
-        // and 20px page header sit cleanly underneath it.
+        // Continuous full-width lightweight top bar. On macOS the traffic lights
+        // sit at the left with the sidebar toggle right beside them, while the
+        // brand row sits underneath in the sidebar aligned with the nav items.
+        let toggle = view().window_drag(false).child(dynamic(move || {
+            let _ = rev.get();
+            let is_narrow = inputs.narrow.get();
+            let small = collapsed.get() || is_narrow;
+            top_sidebar_toggle(small, !is_narrow, move || {
+                let next = !collapsed.get_untracked();
+                collapsed.set(next);
+                sidebar_anim.set_small(next || inputs.narrow.get_untracked(), true);
+            })
+        }));
+        #[cfg(target_os = "macos")]
         let top_bar = title_bar()
             .test_id("content-title-bar")
-            .h(px(40.))
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_row()
+            .items_center()
+            .bg(rgb(rail()))
+            .pl(px(86.))
+            .child(toggle)
+            .child(view().flex_1());
+        #[cfg(not(target_os = "macos"))]
+        let top_bar = title_bar()
+            .test_id("content-title-bar")
+            .h(px(TITLE_BAR_HEIGHT))
             .flex_row()
             .items_center()
             .bg(rgb(rail()))
@@ -241,16 +255,7 @@ pub(super) fn shell(
                             .text_color(rgb(ink())),
                     ),
             )
-            .child(view().pl_2().window_drag(false).child(dynamic(move || {
-                let _ = rev.get();
-                let is_narrow = inputs.narrow.get();
-                let small = collapsed.get() || is_narrow;
-                top_sidebar_toggle(small, !is_narrow, move || {
-                    let next = !collapsed.get_untracked();
-                    collapsed.set(next);
-                    sidebar_anim.set_small(next || inputs.narrow.get_untracked(), true);
-                })
-            })))
+            .child(view().pl_2().child(toggle))
             .child(view().flex_1())
             .child(dynamic(move || {
                 let _ = rev.get();
@@ -310,117 +315,6 @@ pub(super) fn shell(
                     .child(sidebar_overlay(page, rev, sidebar_anim))
                     .child(pane),
             )
-    };
-    #[cfg(target_os = "macos")]
-    let page_header = dynamic(move || {
-        let _ = rev.get();
-        let current = page.get();
-        let status = session::status();
-        let title = pages().iter().find(|p| p.0 == current).unwrap().1;
-        let subtitle = match current {
-            Page::Home | Page::Logs | Page::Settings => None,
-            Page::Files => Some(t().shell.profile_count(status.library.cards.len())),
-            _ if status.yaml.is_empty() => Some(t().dashboard.not_imported.to_owned()),
-            _ => Some(status.yaml.clone()),
-        };
-        // The subtitle sits beside the title so every page starts its content at the same height.
-        view()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .min_h(px(BTN_H))
-            .child(
-                text(title)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_PAGE)),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .flex_row()
-                    .min_w(px(0.))
-                    .when_some(subtitle, |v, s| {
-                        v.child(
-                            text(s)
-                                .number_of_lines(1)
-                                .px_2()
-                                .py(px(2.))
-                                .rounded(px(CHIP_RADIUS))
-                                .bg(rgb(control()))
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(rgb(muted())),
-                        )
-                    }),
-            )
-            .when(current == Page::Settings, |v| {
-                v.child(
-                    view()
-                        .w(px(240.))
-                        .flex_row()
-                        .child(field(inputs.settings_query, t().shell.search_settings)),
-                )
-            })
-            .when(current == Page::Home, |v| {
-                v.child(compact(t().shell.edit_cards, true, move || {
-                    inputs.dashboard.set(Some(status.prefs.dashboard))
-                }))
-            })
-    });
-    #[cfg(target_os = "macos")]
-    let root = {
-        let page_header = view().items_center().child(
-            view()
-                .w_full()
-                .max_w(px(CONTENT_MAX_WIDTH))
-                .child(page_header),
-        );
-        let bar = title_bar()
-            .test_id("content-title-bar")
-            .h(px(TITLE_BAR_HEIGHT))
-            .items_center()
-            .child(page_header.flex_1().px_5());
-        let pane = view()
-            .flex_1()
-            .bg(rgb(backdrop()))
-            .border_l_1()
-            .border_color(rgb(edge()))
-            .rounded_tl(px(22.))
-            .rounded_bl(px(22.))
-            .child(bar)
-            .child(
-                view()
-                    .flex_1()
-                    .px_5()
-                    .pb_5()
-                    .pt_1()
-                    .child(make_body_frame()),
-            );
-        let laid_out = signal(false);
-        view()
-            .flex_1()
-            .flex_row()
-            .bg(rgb(rail()))
-            .text_color(rgb(ink()))
-            .text_size(px(TEXT_BODY))
-            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                if frame.size.width.0 <= 0. {
-                    return;
-                }
-                let first = !laid_out.get_untracked();
-                if first {
-                    laid_out.set(true);
-                }
-                let narrow = frame.size.width.0 < NARROW_WINDOW;
-                if narrow != inputs.narrow.get_untracked() {
-                    if !first {
-                        animate_resize();
-                    }
-                    inputs.narrow.set(narrow);
-                }
-            })
-            .child(sidebar(page, rev, collapsed, inputs.narrow))
-            .child(pane)
     };
     root.child(dynamic(move || {
         let _ = rev.get();
@@ -558,7 +452,6 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
             )
         })
 }
-#[cfg(not(target_os = "macos"))]
 fn sidebar_overlay(page: Signal<Page>, rev: Signal<u64>, anim: SidebarAnim) -> impl IntoElement {
     let nav_items = move |small: bool| {
         dynamic(move || {
@@ -610,7 +503,7 @@ fn sidebar_overlay(page: Signal<Page>, rev: Signal<u64>, anim: SidebarAnim) -> i
         .bg(rgb(rail()))
         .child(dynamic(move || {
             let small = anim.shown_small.get();
-            view()
+            let body = view()
                 .w(px(if small {
                     SIDEBAR_COLLAPSED_WIDTH
                 } else {
@@ -621,167 +514,47 @@ fn sidebar_overlay(page: Signal<Page>, rev: Signal<u64>, anim: SidebarAnim) -> i
                 .pt_1()
                 .pb_3()
                 .gap_3()
-                .bg(rgb(rail()))
-                .child(scroll().flex_1().child(nav_items(small)))
+                .bg(rgb(rail()));
+            #[cfg(target_os = "macos")]
+            let body = body.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .when(small, |v| v.justify_center())
+                    .when(!small, |v| v.px_3())
+                    .h(px(36.))
+                    .child(
+                        view()
+                            .w(px(18.))
+                            .h(px(18.))
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(accent()))
+                            .child(
+                                svg(nsh_core::element::ImageSrc::svg_markup(LOGO_MARK))
+                                    .w(px(18.))
+                                    .h(px(18.)),
+                            ),
+                    )
+                    .when(!small, |v| {
+                        v.child(
+                            text("Clash Lite")
+                                .number_of_lines(1)
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(ink()))
+                                .flex_1(),
+                        )
+                    }),
+            );
+            body.child(scroll().flex_1().child(nav_items(small)))
                 .child(footer_status(small))
                 .child(divider())
                 .child(settings_item(small))
         }))
 }
 
-#[cfg(target_os = "macos")]
-fn sidebar(
-    page: Signal<Page>,
-    rev: Signal<u64>,
-    collapsed: Signal<bool>,
-    narrow: Signal<bool>,
-) -> impl IntoElement {
-    // Only width/collapse changes rebuild the sidebar frame and header; page
-    // switches and service ticks update only their own fine-grained slots below.
-    dynamic(move || {
-        let is_narrow = narrow.get();
-        let small = collapsed.get() || is_narrow;
-        let nav_items = dynamic(move || {
-            let _ = rev.get();
-            let nav = move |id, label: &'static str| {
-                nav_button(id, label, page.get() == id, small, move || {
-                    navigate(page, id)
-                })
-            };
-            let mut items = view().gap_1();
-            for (id, label) in pages() {
-                if id == Page::Settings {
-                    continue;
-                }
-                if id == Page::Links {
-                    items = items.child(view().my_2().child(divider()));
-                }
-                items = items.child(nav(id, label));
-            }
-            items
-        });
-        let footer_status = dynamic(move || {
-            let _ = rev.get();
-            service_status(page, small)
-        });
-        let settings_item = dynamic(move || {
-            let _ = rev.get();
-            nav_button(
-                Page::Settings,
-                t().pages.settings,
-                page.get() == Page::Settings,
-                small,
-                move || navigate(page, Page::Settings),
-            )
-        });
-        #[cfg(target_os = "macos")]
-        {
-            let brand_row = if small {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .h(px(40.))
-                    .child(sidebar_toggle(collapsed))
-            } else {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .h(px(40.))
-                    .px_1()
-                    .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                            .w(px(30.))
-                            .h(px(30.)),
-                    )
-                    .child(
-                        text("Clash Lite")
-                            .text_size(px(TEXT_TITLE))
-                            .font_weight(FontWeight::BOLD)
-                            .flex_1(),
-                    )
-            };
-            let top_bar = title_bar()
-                .test_id("sidebar-title-bar")
-                .h(px(TITLE_BAR_HEIGHT))
-                .when(!small, |bar| {
-                    bar.child(
-                        view()
-                            .flex_1()
-                            .flex_row()
-                            .items_center()
-                            .justify_end()
-                            .pr_3()
-                            .child(sidebar_toggle(collapsed)),
-                    )
-                });
-            view()
-                .w(px(if small {
-                    SIDEBAR_COLLAPSED_WIDTH
-                } else {
-                    SIDEBAR_WIDTH
-                }))
-                .bg(rgb(rail()))
-                .child(top_bar)
-                .child(
-                    view()
-                        .flex_1()
-                        .px_3()
-                        .pb_4()
-                        .gap_4()
-                        .child(brand_row)
-                        .child(scroll().flex_1().child(nav_items))
-                        .child(footer_status)
-                        .child(divider())
-                        .child(settings_item),
-                )
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            // Keep the logo permanently in the header (no conflict with the
-            // collapse button) and align logo, nav icons, status dot, settings,
-            // and the bottom toggle on the same axis (cx = 33px).
-            let header = title_bar()
-                .test_id("sidebar-title-bar")
-                .flex_row()
-                .items_center()
-                .when(small, |v| v.justify_center())
-                .when(!small, |v| v.pl(px(9.)).gap_2())
-                .h(px(TITLE_BAR_HEIGHT))
-                .child(
-                    svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                        .w(px(24.))
-                        .h(px(24.)),
-                )
-                .when(!small, |v| {
-                    v.child(
-                        text("Clash Lite")
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_TITLE))
-                            .font_weight(FontWeight::BOLD)
-                            .flex_1(),
-                    )
-                });
-            view()
-                .w(px(if small {
-                    SIDEBAR_COLLAPSED_WIDTH
-                } else {
-                    SIDEBAR_WIDTH
-                }))
-                .px_3()
-                .pb_3()
-                .gap_3()
-                .bg(rgb(rail()))
-                .child(header)
-                .child(scroll().flex_1().child(nav_items))
-                .child(footer_status)
-                .child(divider())
-                .child(settings_item)
-                .child(sidebar_toggle_row(collapsed, small, !is_narrow))
-        }
-    })
-}
 fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
     match page.get() {
         Page::Home => unreachable!(),

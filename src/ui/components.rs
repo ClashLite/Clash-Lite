@@ -129,25 +129,8 @@ pub(super) fn animate_next(moves: bool) {
     });
 }
 
-/// Ease only frame/size changes on the next commit, without fading newly
-/// inserted nodes in (used for sidebar collapse/expand and narrow transitions).
-#[cfg(target_os = "macos")]
-pub(super) fn animate_resize() {
-    if reduce_motion() {
-        return;
-    }
-    use nsh_core::element::{LayoutAnimation, LayoutCurve, LayoutTransition};
-    let ease = LayoutTransition::new(LayoutCurve::EaseOut, MOTION_ENTER);
-    animate_layout(LayoutAnimation {
-        create: None,
-        update: Some(ease),
-        delete: None,
-    });
-}
-
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 /// Transparent sail mark for title bars so light themes don't carry a heavy dark square.
-#[cfg(not(target_os = "macos"))]
 pub(super) const LOGO_MARK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 280"><g transform="translate(140, 142)" fill="currentColor"><path d="M -116,46 L -14,-118 L -14,22 L -74,88 Z"/><path d="M 116,46 L 14,-118 L 14,22 L 74,88 Z" opacity="0.72"/><rect x="-88" y="88" width="176" height="28" rx="14"/></g></svg>"#;
 const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");
@@ -589,31 +572,6 @@ pub(super) fn segment_button(
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn sidebar_toggle(collapsed: Signal<bool>) -> impl IntoElement {
-    let hint = if collapsed.get() {
-        crate::i18n::t().nav.expand
-    } else {
-        crate::i18n::t().nav.collapse
-    };
-    interactive(button())
-        .accessibility_label(hint)
-        .on_press(move || {
-            animate_resize();
-            collapsed.set(!collapsed.get_untracked())
-        })
-        .rounded(px(CONTROL_RADIUS))
-        .p_1()
-        .bg(rgb(rail()))
-        .text_color(rgb(muted()))
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(TOGGLE))
-                .w(px(18.))
-                .h(px(18.)),
-        )
-}
-
-#[cfg(not(target_os = "macos"))]
 pub(super) fn top_sidebar_toggle(
     small: bool,
     enabled: bool,
