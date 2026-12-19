@@ -15,6 +15,46 @@ unsafe extern "C" {
         out_h: *mut u32,
     ) -> i32;
     fn lite_ui_free(ptr: *mut c_void);
+    fn lite_set_dock_visible(visible: i32, activate: i32);
+    fn lite_set_tray_speed(
+        icon_rgba: *const u8,
+        icon_w: u32,
+        icon_h: u32,
+        up_line: *const c_char,
+        down_line: *const c_char,
+    );
+}
+
+pub(super) fn set_dock_visible(visible: bool, activate: bool) {
+    if cfg!(test) {
+        return;
+    }
+    // SAFETY: scalar flags only; Objective-C side dispatches onto the main queue.
+    unsafe { lite_set_dock_visible(i32::from(visible), i32::from(activate)) };
+}
+
+pub(super) fn set_tray_speed(
+    icon_rgba: &[u8],
+    icon_w: u32,
+    icon_h: u32,
+    lines: Option<(&str, &str)>,
+) {
+    if cfg!(test) {
+        return;
+    }
+    let ptr = icon_rgba.as_ptr();
+    match lines {
+        Some((up, down)) => {
+            let Ok(up) = CString::new(up) else { return };
+            let Ok(down) = CString::new(down) else { return };
+            // SAFETY: pointers and lengths are valid for the synchronous FFI copy.
+            unsafe { lite_set_tray_speed(ptr, icon_w, icon_h, up.as_ptr(), down.as_ptr()) };
+        }
+        None => {
+            // SAFETY: NULL strings restore the plain status bar icon.
+            unsafe { lite_set_tray_speed(ptr, icon_w, icon_h, std::ptr::null(), std::ptr::null()) };
+        }
+    }
 }
 
 // Collapse nested helper executables (e.g. Chrome/Electron Helpers inside

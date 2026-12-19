@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,4 +119,177 @@ int lite_app_icon(const char *path, uint32_t size, uint8_t **out_rgba, uint32_t 
 
 void lite_ui_free(void *ptr) {
     free(ptr);
+}
+
+// Toggle macOS Dock icon visibility by switching NSApplicationActivationPolicy
+// on the main thread. When showing the window again, activate the app so the
+// newly opened window is brought to the front.
+void lite_set_dock_visible(int visible, int activate) {
+    dispatch_block_t apply = ^{
+        @autoreleasepool {
+            NSApplication *app = [NSApplication sharedApplication];
+            if (!app) {
+                return;
+            }
+            NSApplicationActivationPolicy policy = visible
+                ? NSApplicationActivationPolicyRegular
+                : NSApplicationActivationPolicyAccessory;
+            if (app.activationPolicy != policy) {
+                [app setActivationPolicy:policy];
+            }
+            if (visible && activate) {
+                [app activateIgnoringOtherApps:YES];
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
+}
+
+__weak static NSStatusItem *g_status_item = nil;
+
+@interface NSStatusBar (ClashLiteTrack)
+@end
+
+@implementation NSStatusBar (ClashLiteTrack)
++ (void)load {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Method orig = class_getInstanceMethod(self, @selector(statusItemWithLength:));
+        Method swizzled = class_getInstanceMethod(self, @selector(clashlite_statusItemWithLength:));
+        if (orig && swizzled) {
+            method_exchangeImplementations(orig, swizzled);
+        }
+    });
+}
+
+- (NSStatusItem *)clashlite_statusItemWithLength:(CGFloat)length {
+    NSStatusItem *item = [self clashlite_statusItemWithLength:length];
+    g_status_item = item;
+    return item;
+}
+@end
+
+static NSImage *g_tray_speed_image = nil;
+
+static CGImageRef lite_cgimage_from_rgba(NSData *rgba, uint32_t width, uint32_t height) {
+    if (!rgba || width == 0 || height == 0) {
+        return NULL;
+    }
+    size_t expected = (size_t)width * (size_t)height * 4;
+    if (rgba.length < expected) {
+        return NULL;
+    }
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)rgba);
+    if (!provider) {
+        return NULL;
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!cs) {
+        CGDataProviderRelease(provider);
+        return NULL;
+    }
+    CGImageRef cg = CGImageCreate(
+        width,
+        height,
+        8,
+        32,
+        (size_t)width * 4,
+        cs,
+        kCGBitmapByteOrder32Big | kCGImageAlphaLast,
+        provider,
+        NULL,
+        true,
+        kCGRenderingIntentDefault
+    );
+    CGColorSpaceRelease(cs);
+    CGDataProviderRelease(provider);
+    return cg;
+}
+
+static void lite_apply_tray_speed(void) {
+    @autoreleasepool {
+        NSStatusItem *item = g_status_item;
+        NSStatusBarButton *button = item.button;
+        if (!button || !g_tray_speed_image) {
+            return;
+        }
+        button.title = @"";
+        button.imagePosition = NSImageOnly;
+        button.image = g_tray_speed_image;
+    }
+}
+
+// Render the status bar icon, optionally paired with a Shadowrocket-style
+// two-line monospaced speed readout ("0.0K/s↑" / "0.6K/s↓") on the right.
+void lite_set_tray_speed(
+    const uint8_t *icon_rgba,
+    uint32_t icon_w,
+    uint32_t icon_h,
+    const char *up_line,
+    const char *down_line
+) {
+    NSData *iconData = nil;
+    if (icon_rgba && icon_w > 0 && icon_h > 0) {
+        iconData = [NSData dataWithBytes:icon_rgba length:(NSUInteger)icon_w * (NSUInteger)icon_h * 4];
+    }
+    NSString *up = up_line ? [NSString stringWithUTF8String:up_line] : nil;
+    NSString *down = down_line ? [NSString stringWithUTF8String:down_line] : nil;
+
+    dispatch_block_t apply = ^{
+        @autoreleasepool {
+            BOOL showSpeed = (up != nil && down != nil);
+            NSSize canvas = showSpeed ? NSMakeSize(74.0, 22.0) : NSMakeSize(18.0, 18.0);
+            NSImage *img = [NSImage imageWithSize:canvas
+                                          flipped:NO
+                                   drawingHandler:^BOOL(NSRect dstRect) {
+                (void)dstRect;
+                CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+                if (iconData && ctx) {
+                    CGImageRef cg = lite_cgimage_from_rgba(iconData, icon_w, icon_h);
+                    if (cg) {
+                        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                        CGRect iconRect = showSpeed
+                            ? CGRectMake(0.0, 2.0, 18.0, 18.0)
+                            : CGRectMake(0.0, 0.0, 18.0, 18.0);
+                        CGContextDrawImage(ctx, iconRect, cg);
+                        CGImageRelease(cg);
+                    }
+                }
+                if (showSpeed) {
+                    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+                    style.alignment = NSTextAlignmentRight;
+                    style.lineBreakMode = NSLineBreakByClipping;
+                    NSFont *font = [NSFont monospacedSystemFontOfSize:9.5 weight:NSFontWeightMedium];
+                    NSDictionary *attrs = @{
+                        NSFontAttributeName: font,
+                        NSParagraphStyleAttributeName: style,
+                        NSForegroundColorAttributeName: [NSColor whiteColor],
+                    };
+                    [up drawInRect:NSMakeRect(22.0, 10.5, 50.0, 11.0) withAttributes:attrs];
+                    [down drawInRect:NSMakeRect(22.0, 0.5, 50.0, 11.0) withAttributes:attrs];
+                }
+                return YES;
+            }];
+            img.template = YES;
+            g_tray_speed_image = img;
+            lite_apply_tray_speed();
+            // Re-apply once after NSH's queued SetTray command drains on the main queue.
+            dispatch_after(
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)),
+                dispatch_get_main_queue(),
+                ^{
+                    lite_apply_tray_speed();
+                }
+            );
+        }
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
 }

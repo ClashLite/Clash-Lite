@@ -55,6 +55,8 @@ pub struct Preferences {
     pub auto_restart: bool,
     /// Start with only the tray icon; opening the app again shows the window.
     pub silent_start: bool,
+    /// macOS: keep the Dock icon visible after the window is closed to the menu bar.
+    pub keep_in_dock: bool,
     /// `false` blocks IPv6 connections and AAAA lookups whatever the subscription says.
     pub ipv6: bool,
 }
@@ -124,6 +126,7 @@ impl Default for Preferences {
             global_shortcuts: false,
             auto_restart: true,
             silent_start: false,
+            keep_in_dock: false,
             ipv6: true,
         }
     }
@@ -150,6 +153,7 @@ pub enum Change {
     GlobalShortcuts(bool),
     AutoRestart(bool),
     SilentStart(bool),
+    KeepInDock(bool),
     Ipv6(bool),
     /// Every choice on the settings page back to its default.
     Reset,
@@ -179,6 +183,7 @@ impl Preferences {
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::AutoRestart(v) => self.auto_restart = v,
             Change::SilentStart(v) => self.silent_start = v,
+            Change::KeepInDock(v) => self.keep_in_dock = v,
             Change::Ipv6(v) => self.ipv6 = v,
             Change::Reset => *self = self.reset(),
             Change::Probe(target, ms) => {
@@ -239,6 +244,7 @@ fn reset_keeps_recorded_state_and_vault() {
         mixed_port: NonZeroU16::new(8001),
         allow_lan: true,
         silent_start: true,
+        keep_in_dock: true,
         ipv6: false,
         vault: Some([7; 16]),
         startup_proxy: true,
@@ -258,5 +264,5 @@ fn reset_keeps_recorded_state_and_vault() {
         }
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
-    assert!(old.ipv6 && !old.silent_start);
+    assert!(old.ipv6 && !old.silent_start && !old.keep_in_dock);
 }

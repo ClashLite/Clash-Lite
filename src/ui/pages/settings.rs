@@ -36,6 +36,8 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 t().language.title,
                 t().language.follow_system,
                 st.basic.shortcuts,
+                st.basic.dock_icon,
+                st.basic.dock_icon_hint,
             ]),
             build: state(general),
         },
@@ -219,58 +221,70 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
             .find(|(id, _)| *id == page)
             .map_or("", |(_, label)| *label)
     };
-    setting_group(
-        st.basic.title,
-        vec![
-            setting_row(t().language.title, None, language_control(s.prefs.language))
-                .into_element(),
-            setting_row(
-                st.basic.theme,
-                None,
-                segmented_bar(vec![
-                    theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
-                    theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
-                    theme_button(st.basic.system, None, s.prefs.dark).into_element(),
-                ]),
-            )
-            .into_element(),
-            setting_row(
-                st.basic.start_page,
-                None,
-                dropdown(move || current().to_owned())
-                    .items(
-                        pages()
-                            .iter()
-                            .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
-                            .collect::<Vec<_>>(),
-                    )
-                    .value(Some(SharedString::from(current())))
-                    .on_change(|value: &Option<SharedString>| {
-                        if let Some((id, _)) = pages()
-                            .iter()
-                            .find(|(_, name)| value.as_deref() == Some(*name))
-                        {
-                            session::send(Message::Set(Change::Open(*id)));
-                        }
-                    })
-                    .w(px(SETTING_CHOICE_WIDTH)),
-            )
-            .into_element(),
-            setting_toggle(
-                st.basic.shortcuts,
-                hint(st.basic.shortcuts_hint),
-                s.prefs.global_shortcuts,
-                true,
-                || {
-                    session::send(Message::Set(Change::GlobalShortcuts(
-                        !session::status().prefs.global_shortcuts,
-                    )))
-                },
-            )
-            .into_element(),
-        ],
-    )
-    .into_element()
+    let mut rows = Vec::new();
+    #[cfg(target_os = "macos")]
+    rows.push(
+        setting_toggle(
+            st.basic.dock_icon,
+            hint(st.basic.dock_icon_hint),
+            s.prefs.keep_in_dock,
+            true,
+            || {
+                session::send(Message::Set(Change::KeepInDock(
+                    !session::status().prefs.keep_in_dock,
+                )))
+            },
+        )
+        .into_element(),
+    );
+    rows.extend([
+        setting_row(t().language.title, None, language_control(s.prefs.language)).into_element(),
+        setting_row(
+            st.basic.theme,
+            None,
+            segmented_bar(vec![
+                theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
+                theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
+                theme_button(st.basic.system, None, s.prefs.dark).into_element(),
+            ]),
+        )
+        .into_element(),
+        setting_row(
+            st.basic.start_page,
+            None,
+            dropdown(move || current().to_owned())
+                .items(
+                    pages()
+                        .iter()
+                        .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
+                        .collect::<Vec<_>>(),
+                )
+                .value(Some(SharedString::from(current())))
+                .on_change(|value: &Option<SharedString>| {
+                    if let Some((id, _)) = pages()
+                        .iter()
+                        .find(|(_, name)| value.as_deref() == Some(*name))
+                    {
+                        session::send(Message::Set(Change::Open(*id)));
+                    }
+                })
+                .w(px(SETTING_CHOICE_WIDTH)),
+        )
+        .into_element(),
+        setting_toggle(
+            st.basic.shortcuts,
+            hint(st.basic.shortcuts_hint),
+            s.prefs.global_shortcuts,
+            true,
+            || {
+                session::send(Message::Set(Change::GlobalShortcuts(
+                    !session::status().prefs.global_shortcuts,
+                )))
+            },
+        )
+        .into_element(),
+    ]);
+    setting_group(st.basic.title, rows).into_element()
 }
 fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings.system;

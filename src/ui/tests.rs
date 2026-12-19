@@ -493,3 +493,35 @@ fn history_bars_skip_empty_days_and_scale_to_peak() {
     assert_eq!(plot.matches("<rect").count(), 3);
     assert!(plot.contains(r#"y="5.0" width="70.0" height="90.0""#));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_dock_policy_hides_on_close_by_default_and_respects_toggle() {
+    assert!(!crate::preferences::Preferences::default().keep_in_dock);
+    assert!(should_show_in_dock(true, false));
+    assert!(should_show_in_dock(true, true));
+    assert!(!should_show_in_dock(false, false));
+    assert!(should_show_in_dock(false, true));
+}
+
+#[cfg(target_os = "macos")]
+#[component]
+fn SettingsPreview() -> impl IntoElement {
+    let i = Inputs::new();
+    let visible = signal(true);
+    let page = signal(Page::Settings);
+    let rev = signal(0);
+    let collapsed = signal(false);
+    shell(visible, page, rev, collapsed, i)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_settings_shows_dock_toggle_on_default_general_tab() {
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().settings.basic.dock_icon).unwrap();
+}

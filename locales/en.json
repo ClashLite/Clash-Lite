@@ -351,7 +351,7 @@
   },
   "pages": {
     "home": "Home",
-    "proxy": "Proxies",
+    "proxy": "Server Nodes",
     "files": "Subscriptions",
     "links": "Connections",
     "rules": "Rules",
@@ -441,7 +441,7 @@
     "routing": "Routing: {mode}",
     "server": "Server: {node}",
     "connectivity": "Connectivity test",
-    "show_speed": "Show speed in menu bar",
+    "show_speed": "Toggle Speed View",
     "quit_app": "Quit Clash Lite",
     "dashboard": "Dashboard",
     "mode": "Outbound mode ({mode})",
@@ -521,7 +521,9 @@
     },
     "basic": {
       "title": "General",
-      "keywords": "interface",
+      "keywords": "interface dock tray close",
+      "dock_icon": "Keep icon in Dock when closed",
+      "dock_icon_hint": "Closing the window keeps the app running in the menu bar; use Quit from the menu bar to exit. Turn off to hide the Dock icon when the window is closed.",
       "start_page": "Start page",
       "theme": "Theme",
       "light": "Light",

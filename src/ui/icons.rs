@@ -177,7 +177,7 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
     .into_element()
 }
 #[cfg(target_os = "macos")]
-fn mac_tray_pixels(on: bool) -> image::RgbaImage {
+pub(super) fn mac_tray_pixels(on: bool) -> image::RgbaImage {
     const SAIL: &str = "M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z";
     // Keep the cutout transparent so the menu bar shows through on any wallpaper.
     let shape = if on {

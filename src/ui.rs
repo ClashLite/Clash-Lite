@@ -167,6 +167,8 @@ pub fn App() -> impl IntoElement {
     let collapsed = signal(false);
     let inputs = Inputs::new();
     let language = signal(session::status().prefs.language);
+    #[cfg(target_os = "macos")]
+    let keep_in_dock = signal(session::status().prefs.keep_in_dock);
     effect(move || {
         let system: Vec<String> = locale_settings()
             .languages
@@ -200,6 +202,12 @@ pub fn App() -> impl IntoElement {
     });
     #[cfg(any(windows, target_os = "macos"))]
     icons::init(inputs.icon_rev);
+    #[cfg(target_os = "macos")]
+    effect(move || {
+        let visible = open.get();
+        let show_dock = should_show_in_dock(visible, keep_in_dock.get());
+        macos_icon::set_dock_visible(show_dock, visible);
+    });
     effect(move || {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
@@ -276,6 +284,9 @@ pub fn App() -> impl IntoElement {
                         .set(inputs.home_tick.get_untracked().wrapping_add(1));
                 }
                 if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
+                    #[cfg(target_os = "macos")]
+                    tray::sync_speed(&session::status());
+                    #[cfg(not(target_os = "macos"))]
                     set_tray(menu(open_task, page_task, show_panel, inputs));
                 }
                 continue;
@@ -311,6 +322,10 @@ pub fn App() -> impl IntoElement {
             }
             if started && status.prefs.language != language.get_untracked() {
                 language.set(status.prefs.language);
+            }
+            #[cfg(target_os = "macos")]
+            if started && status.prefs.keep_in_dock != keep_in_dock.get_untracked() {
+                keep_in_dock.set(status.prefs.keep_in_dock);
             }
             if started && status.dns != last_dns {
                 inputs.reset_dns(&status.dns);
@@ -412,6 +427,11 @@ fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
     owner.run(|| {
         spawn(task);
     });
+}
+
+#[cfg(target_os = "macos")]
+fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
+    window_open || keep_in_dock
 }
 impl Inputs {
     fn notify(self, msg: &str) {

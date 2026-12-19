@@ -152,25 +152,60 @@ pub(super) fn menu(
             session::poke();
         }),
     ];
-    let mut item = item;
-    if speed && running {
-        let (down, up) = status.rate.map_or((0, 0), |r| (r.down, r.up));
-        let down = format!("↓ {}", dashboard::rate(down));
-        let up = format!("↑ {}", dashboard::rate(up));
-        item = item.title([nsh_core::desktop::TrayTitleRun::new(format!(
-            "{down}  {up}"
-        ))]);
-        items.extend([
-            MenuItem::new(down).disabled(true),
-            MenuItem::new(up).disabled(true),
-        ]);
-    }
+    #[cfg(target_os = "macos")]
+    sync_speed(&status);
     items.extend([
         MenuItem::submenu(tr.more, [profiles, lite, folders].into_iter().chain(extra)),
         MenuItem::separator(),
         MenuItem::new(tr.quit_app).on_select(|| session::send(Message::Quit)),
     ]);
     item.menu(items)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn sync_speed(status: &crate::service::Status) {
+    let on = status.phase == Phase::Running;
+    let pixels = icons::mac_tray_pixels(on);
+    let (w, h) = (pixels.width(), pixels.height());
+    let enabled = session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed);
+    if !enabled {
+        macos_icon::set_tray_speed(pixels.as_raw(), w, h, None);
+        return;
+    }
+    let (down, up) = if on {
+        status.rate.map_or((0, 0), |r| (r.down, r.up))
+    } else {
+        (0, 0)
+    };
+    let up_line = compact_speed(up, '↑');
+    let down_line = compact_speed(down, '↓');
+    macos_icon::set_tray_speed(pixels.as_raw(), w, h, Some((&up_line, &down_line)));
+}
+
+#[cfg(target_os = "macos")]
+fn compact_speed(bytes_per_sec: u64, arrow: char) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let value = bytes_per_sec as f64;
+    if value < MIB {
+        let kb = value / KIB;
+        if kb < 100.0 {
+            format!("{kb:.1}K/s{arrow}")
+        } else {
+            format!("{kb:.0}K/s{arrow}")
+        }
+    } else if value < GIB {
+        let mb = value / MIB;
+        if mb < 100.0 {
+            format!("{mb:.1}M/s{arrow}")
+        } else {
+            format!("{mb:.0}M/s{arrow}")
+        }
+    } else {
+        let gb = value / GIB;
+        format!("{gb:.1}G/s{arrow}")
+    }
 }
 
 fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
@@ -255,4 +290,16 @@ fn tray_toggles_preserve_the_other_takeover() {
         };
         assert_eq!(next, to);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compact_speed_matches_shadowrocket_format() {
+    assert_eq!(compact_speed(0, '↑'), "0.0K/s↑");
+    assert_eq!(compact_speed(614, '↓'), "0.6K/s↓");
+    assert_eq!(compact_speed(15 * 1024, '↑'), "15.0K/s↑");
+    assert_eq!(compact_speed(256 * 1024, '↓'), "256K/s↓");
+    assert_eq!(compact_speed(1536 * 1024, '↓'), "1.5M/s↓");
+    assert_eq!(compact_speed(128 * 1024 * 1024, '↓'), "128M/s↓");
+    assert_eq!(compact_speed(2 * 1024 * 1024 * 1024, '↓'), "2.0G/s↓");
 }
