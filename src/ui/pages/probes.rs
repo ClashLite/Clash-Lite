@@ -203,6 +203,15 @@ impl Checks {
             Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
         })
     }
+    pub(in crate::ui) fn run_all(self) {
+        if self.busy.get_untracked().contains(&true) || session::status().http_port.is_none() {
+            return;
+        }
+        self.all.set(true);
+        for k in 0..SITES.len() {
+            self.run(k);
+        }
+    }
     pub(in crate::ui) fn run(self, index: usize) {
         let Some(port) = session::status().http_port else {
             return;
@@ -344,12 +353,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     ready && !busy.contains(&true),
                     checks.all.get() && busy.contains(&true),
                     true,
-                    move || {
-                        checks.all.set(true);
-                        for k in 0..SITES.len() {
-                            checks.run(k);
-                        }
-                    },
+                    move || checks.run_all(),
                 )
                 .into_element(),
             ),

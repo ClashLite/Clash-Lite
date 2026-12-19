@@ -435,6 +435,12 @@
     "ready": "{version} downloaded"
   },
   "tray": {
+    "open_app": "Open Clash Lite",
+    "routing": "Routing: {mode}",
+    "server": "Server: {node}",
+    "connectivity": "Connectivity test",
+    "show_speed": "Show speed in menu bar",
+    "quit_app": "Quit Clash Lite",
     "dashboard": "Dashboard",
     "mode": "Outbound mode ({mode})",
     "system_needs_profile": "System proxy (import a subscription first)",
