@@ -1,5 +1,15 @@
 use super::*;
 #[derive(Clone, Copy)]
+struct SidebarMotion {
+    id: u64,
+    from: f32,
+    target: f32,
+    small: bool,
+    start: std::time::Instant,
+    duration_ms: f32,
+}
+
+#[derive(Clone, Copy)]
 struct SidebarAnim {
     width: Signal<f32>,
     /// Visual collapsed state kept in sync with the curtain glide so labels
@@ -49,35 +59,45 @@ impl SidebarAnim {
         if !small {
             self.shown_small.set(false);
         }
-        let start = std::time::Instant::now();
-        let duration_ms = MOTION_ENTER;
-        let step = std::rc::Rc::new(std::cell::RefCell::new(None::<Box<dyn Fn()>>));
-        let step_ref = step.clone();
-        *step.borrow_mut() = Some(Box::new(move || {
-            let step_inner = step_ref.clone();
-            self.owner.run(|| {
-                request_animation_frame(move |now| {
-                    if self.generation.get_untracked() != id {
-                        return;
-                    }
-                    let t = (now.saturating_duration_since(start).as_secs_f32() * 1000.
-                        / duration_ms)
-                        .min(1.);
-                    let eased = 1. - (1. - t).powi(3);
-                    self.width.set(from + (target - from) * eased);
-                    if t < 1. {
-                        if let Some(next) = step_inner.borrow().as_ref() {
-                            next();
-                        }
-                    } else if small {
-                        self.shown_small.set(true);
-                    }
-                });
+        self.schedule_frame(SidebarMotion {
+            id,
+            from,
+            target,
+            small,
+            start: std::time::Instant::now(),
+            duration_ms: MOTION_ENTER,
+        });
+    }
+
+    /// Drives one vsync step without a self-referential Rc closure so both
+    /// completion and generation cancellation drop the callback immediately.
+    fn schedule_frame(self, motion: SidebarMotion) {
+        self.owner.run(|| {
+            request_animation_frame(move |now| {
+                if self.advance_frame(motion, now) {
+                    self.schedule_frame(motion);
+                }
             });
-        }));
-        if let Some(first) = step.borrow().as_ref() {
-            first();
+        });
+    }
+
+    fn advance_frame(self, motion: SidebarMotion, now: std::time::Instant) -> bool {
+        if self.generation.get_untracked() != motion.id {
+            return false;
         }
+        let t = (now.saturating_duration_since(motion.start).as_secs_f32() * 1000.
+            / motion.duration_ms)
+            .min(1.);
+        let eased = 1. - (1. - t).powi(3);
+        self.width
+            .set(motion.from + (motion.target - motion.from) * eased);
+        if t < 1. {
+            return true;
+        }
+        if motion.small {
+            self.shown_small.set(true);
+        }
+        false
     }
 }
 
@@ -653,4 +673,66 @@ fn window_buttons() -> impl IntoElement {
         );
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[component]
+    fn SidebarAnimProbe() -> impl IntoElement {
+        let anim = SidebarAnim::new(false);
+        let start = Instant::now();
+        anim.generation.set(1);
+
+        let first = SidebarMotion {
+            id: 1,
+            from: SIDEBAR_WIDTH,
+            target: SIDEBAR_COLLAPSED_WIDTH,
+            small: true,
+            start,
+            duration_ms: MOTION_ENTER,
+        };
+
+        // Mid-collapse: continues scheduling while keeping labels visible.
+        assert!(anim.advance_frame(
+            first,
+            start + Duration::from_millis((MOTION_ENTER / 2.) as u64),
+        ));
+        let mid = anim.width.get_untracked();
+        assert!(mid < SIDEBAR_WIDTH && mid > SIDEBAR_COLLAPSED_WIDTH);
+        assert!(!anim.shown_small.get_untracked());
+
+        // Stale generation (cancelled mid-flight): stops without mutating state.
+        anim.generation.set(2);
+        assert!(!anim.advance_frame(first, start + Duration::from_millis(MOTION_ENTER as u64)));
+        assert_eq!(anim.width.get_untracked(), mid);
+        assert!(!anim.shown_small.get_untracked());
+
+        // Completion on active generation: snaps to target, hides labels, stops.
+        let second = SidebarMotion {
+            id: 2,
+            from: mid,
+            ..first
+        };
+        assert!(!anim.advance_frame(
+            second,
+            start + Duration::from_millis(MOTION_ENTER as u64 + 10),
+        ));
+        assert_eq!(anim.width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
+        assert!(anim.shown_small.get_untracked());
+
+        text("sidebar-anim-ok")
+    }
+
+    #[test]
+    fn sidebar_anim_advances_to_completion_and_stops_on_cancellation() {
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SidebarAnimProbe>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("sidebar-anim-ok").unwrap();
+    }
 }
