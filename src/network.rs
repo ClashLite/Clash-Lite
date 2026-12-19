@@ -240,6 +240,17 @@ fn externally_changed() -> &'static str {
 fn retry() -> &'static str {
     crate::i18n::t().network.retry
 }
+// A just-stopped core can leave accepted connections in TIME_WAIT. A listening
+// reservation may bind over those sockets, but must still fail while another
+// process is listening on the port.
+fn reserve_local_listener(port: u16) -> std::io::Result<socket2::Socket> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())?;
+    socket.listen(1)?;
+    Ok(socket)
+}
 pub struct Session<'a> {
     pub mode: Mode,
     dir: &'a Path,
@@ -362,11 +373,7 @@ impl<'a> Session<'a> {
         self.recover_orphan(&None)
     }
     fn recover_orphan(&mut self, b: &impl Backend) -> Result<()> {
-        use std::{
-            fs,
-            io::ErrorKind,
-            net::{Ipv4Addr, TcpListener},
-        };
+        use std::{fs, io::ErrorKind, net::Ipv4Addr};
         let path = self.path();
         let data = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -384,7 +391,7 @@ impl<'a> Session<'a> {
         // Keep the endpoint reserved through the final WinINet read and write.
         // Even an identical proxy tuple may now belong to a different client.
         let reservation = if b.read()?.owns_any(&backup) {
-            match TcpListener::bind((Ipv4Addr::LOCALHOST, backup.port)) {
+            match reserve_local_listener(backup.port) {
                 Ok(socket) => Some(socket),
                 // Bind can also fail for a reserved port or TIME_WAIT. Only
                 // retire the backup if a live listener actually answers.
@@ -823,24 +830,37 @@ pub fn guard_main(dir: &Path) {
         {
             // Terminating the host and releasing its core's sockets are asynchronous.
             // Do not restore over another application that has already taken the port.
+            let mut reservation = None;
             for _ in 0..25 {
                 if std::fs::read(s.path()).as_ref().ok() != Some(&data) {
                     return;
                 }
-                if let Ok(_held) =
-                    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, backup.port))
-                {
-                    if std::fs::read(s.path()).as_ref().ok() == Some(&data) {
-                        #[cfg(target_os = "macos")]
-                        if !macos::helper_installed() {
-                            return;
-                        }
-                        let _ = s.restore_snapshot(&None, backup);
-                    }
-                    return;
+                if let Ok(held) = reserve_local_listener(backup.port) {
+                    reservation = Some(held);
+                    break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(80));
             }
+            // Some macOS TIME_WAIT sets still reject bind(). They have no accepting
+            // socket, unlike a live process that legitimately owns the port now.
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], backup.port));
+            let only_time_wait = reservation.is_some()
+                || matches!(
+                    std::net::TcpStream::connect_timeout(
+                        &addr,
+                        std::time::Duration::from_millis(120),
+                    ),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+                );
+            if !only_time_wait || std::fs::read(s.path()).as_ref().ok() != Some(&data) {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            if !macos::helper_installed() {
+                return;
+            }
+            let _ = s.restore_snapshot(&None, backup);
+            drop(reservation);
         }
     }
 }
@@ -1163,6 +1183,38 @@ mod tests {
         assert_eq!(b.read().unwrap(), Settings::local(port));
         assert_eq!(s.mode, Mode::Local);
         assert!(!s.pending());
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listener_reservation_rebinds_time_wait_without_stealing_live_port() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        drop(listener);
+        drop(server);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(client);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let plain =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        assert!(
+            plain.bind(&addr.into()).is_err(),
+            "setup must leave TIME_WAIT"
+        );
+        drop(plain);
+        let probe = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(120));
+        assert!(
+            matches!(probe, Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionRefused),
+            "TIME_WAIT must refuse a connection: {probe:?}"
+        );
+        let held = reserve_local_listener(addr.port()).expect("our TIME_WAIT port is reusable");
+        assert!(
+            TcpListener::bind(addr).is_err(),
+            "reservation must block a live competing bind"
+        );
+        drop(held);
     }
     #[test]
     fn system_restore_and_external_owner() {

@@ -316,6 +316,11 @@ pub(crate) fn serve(
                 let next = session.system_proxy(core.as_ref());
                 proxy_checked = std::time::Instant::now();
                 if relinquished {
+                    #[cfg(target_os = "macos")]
+                    {
+                        remember_tun_network(&mut files.prefs, session.mode, false);
+                        save_state(&path, &files, &mut view);
+                    }
                     view.network = session.mode;
                     view.recovery = session.pending();
                     view.system_proxy = next;
