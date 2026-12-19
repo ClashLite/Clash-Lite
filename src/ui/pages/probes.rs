@@ -1,11 +1,13 @@
 use super::*;
-pub(in crate::ui) const SITES: [(&str, &str); 6] = [
+pub(in crate::ui) const SITES: [(&str, &str); 8] = [
     ("Apple", "www.apple.com"),
     ("Microsoft", "www.microsoft.com"),
     ("Google", "www.google.com"),
     ("GitHub", "github.com"),
     ("YouTube", "www.youtube.com"),
     ("X", "x.com"),
+    ("ChatGPT", "chatgpt.com"),
+    ("Gemini", "gemini.google.com"),
 ];
 #[derive(Debug, Clone, PartialEq)]
 struct Measurement {
@@ -99,8 +101,8 @@ fn site_locale(host: &str, raw: &str) -> Option<String> {
 pub(in crate::ui) struct Checks {
     streams: Signal<[String; 2]>,
     owner: Owner,
-    result: Signal<[Option<Result<Measurement, String>>; 6]>,
-    busy: Signal<[bool; 6]>,
+    result: Signal<[Option<Result<Measurement, String>>; SITES.len()]>,
+    busy: Signal<[bool; SITES.len()]>,
     all: Signal<bool>,
     generation: Signal<u64>,
     diagnosis: Signal<Option<Vec<crate::diagnose::Check>>>,
@@ -112,7 +114,7 @@ impl Checks {
             streams: signal(Default::default()),
             owner: Owner::current(),
             result: signal(Default::default()),
-            busy: signal([false; 6]),
+            busy: signal([false; SITES.len()]),
             all: signal(false),
             generation: signal(0),
             diagnosis: signal(None),
@@ -122,7 +124,7 @@ impl Checks {
     pub(in crate::ui) fn reset(self) {
         self.streams.set(Default::default());
         self.result.set(Default::default());
-        self.busy.set([false; 6]);
+        self.busy.set([false; SITES.len()]);
         self.all.set(false);
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));

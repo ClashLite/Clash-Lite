@@ -6,7 +6,7 @@ use resvg::{
 
 // Marks only for the fixed connectivity targets. Connections and rules show no
 // brand icons, so visited hosts and process names are never matched here.
-const MARKS: [(&str, &[u8], Option<u32>); 6] = [
+const MARKS: [(&str, &[u8], Option<u32>); 8] = [
     (
         "www.apple.com",
         include_bytes!("../../assets/marks/apple.svg"),
@@ -37,10 +37,20 @@ const MARKS: [(&str, &[u8], Option<u32>); 6] = [
         include_bytes!("../../assets/marks/x.svg"),
         Some(0x101114),
     ),
+    (
+        "chatgpt.com",
+        include_bytes!("../../assets/marks/chatgpt.svg"),
+        Some(0x10a37f),
+    ),
+    (
+        "gemini.google.com",
+        include_bytes!("../../assets/marks/gemini.svg"),
+        None,
+    ),
 ];
 
 thread_local! {
-    static CACHE: [std::cell::OnceCell<Option<ImageSrc>>; 6] = Default::default();
+    static CACHE: [std::cell::OnceCell<Option<ImageSrc>>; MARKS.len()] = Default::default();
 }
 
 pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
