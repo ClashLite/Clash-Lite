@@ -6,7 +6,7 @@ fn Preview() -> impl IntoElement {
     let page = signal(Page::Files);
     let rev = signal(0);
     let collapsed = signal(false);
-    dynamic(move || shell(visible, page, rev, collapsed, i))
+    shell(visible, page, rev, collapsed, i)
 }
 
 #[component]

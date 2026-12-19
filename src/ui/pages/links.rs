@@ -18,9 +18,9 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let f = i.links;
     let running = session::status().phase == Phase::Running;
     let paused = signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
-    let width = i.layout.get();
-    let wide = width >= 1010;
-    let process_width = if width < 670 { 100. } else { 138. };
+    let tier = i.links_tier.get();
+    let wide = tier & 1 != 0;
+    let process_width = if tier & 2 != 0 { 100. } else { 138. };
     let metric_width = if wide { 88. } else { 82. };
     let counts = signal((0usize, 0usize));
     let closing_all = signal(false);

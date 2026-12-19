@@ -64,7 +64,14 @@ struct Inputs {
     flips: Signal<std::collections::HashSet<String>>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
-    layout: Signal<usize>,
+    /// Discrete layout breakpoints updated only when a threshold is crossed,
+    /// so pages never rebuild on every pixel of a resize or sidebar glide.
+    home_two_col: Signal<bool>,
+    probe_cols: Signal<usize>,
+    profile_cols: Signal<usize>,
+    links_tier: Signal<u8>,
+    rules_wide: Signal<bool>,
+    settings_wide: Signal<bool>,
     narrow: Signal<bool>,
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
     settings_query: Signal<String>,
@@ -106,7 +113,7 @@ const MAC_TRAFFIC_LIGHTS_Y: f32 = 18.;
 #[cfg(target_os = "macos")]
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 84.;
 #[cfg(not(target_os = "macos"))]
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.
 const NARROW_WINDOW: f32 = 860.;
@@ -346,7 +353,7 @@ pub fn App() -> impl IntoElement {
                     }
                 });
             }
-            dynamic(move || shell(shown, current, rev, collapsed, inputs))
+            shell(shown, current, rev, collapsed, inputs)
         })
 }
 
@@ -446,7 +453,12 @@ impl Inputs {
             flips: signal(Default::default()),
             more: signal(Default::default()),
             columns: signal(4),
-            layout: signal(830),
+            home_two_col: signal(true),
+            probe_cols: signal(3),
+            profile_cols: signal(2),
+            links_tier: signal(0),
+            rules_wide: signal(false),
+            settings_wide: signal(false),
             narrow: signal(false),
             dashboard: signal(None),
             settings_query: signal(String::new()),
@@ -494,9 +506,8 @@ impl Inputs {
     }
 }
 fn navigate(page: Signal<Page>, id: Page) {
-    if page.get_untracked() != id {
-        animate_next(false);
-    }
+    // Avoid a global layout fade-in on page switches; otherwise rebuilt header
+    // text and sidebar elements blink instead of swapping cleanly.
     page.set(id);
 }
 fn refresh(id: Page) {

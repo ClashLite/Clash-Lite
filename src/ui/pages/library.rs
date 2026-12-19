@@ -326,7 +326,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             ))
             .child(view().pt_4().child(backup(i, ready)));
     }
-    let columns = profile_columns(i.layout.get());
+    let columns = i.profile_cols.get();
     let open_document = e.loading.get() || e.hash.get().is_some();
     // Backup takes the free cell beside the last cards, unless the editor opens between them.
     let mut backup_card = (!open_document && !s.library.cards.len().is_multiple_of(columns))
@@ -570,7 +570,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             v.child(view().pt_4().child(backup(i, ready)))
         })
 }
-fn profile_columns(width: usize) -> usize {
+pub(in crate::ui) fn profile_columns(width: usize) -> usize {
     ((width + 12) / 326).max(1)
 }
 #[test]

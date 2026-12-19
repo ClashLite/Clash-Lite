@@ -225,6 +225,17 @@ impl Checks {
         });
     }
 }
+pub(in crate::ui) fn site_columns(width: usize) -> usize {
+    // Keep the 3-column switch above the 860px auto-collapse width band
+    // (644px expanded <-> 754px collapsed) so cards don't jump mid-collapse.
+    if width >= 780 {
+        3
+    } else if width >= 480 {
+        2
+    } else {
+        1
+    }
+}
 pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let checks = i.checks;
@@ -232,14 +243,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let results = checks.result.get();
     let ready = s.http_port.is_some() && s.phase == Phase::Running;
     let p = &t().probes;
-    let width = i.layout.get();
-    let columns = if width >= 720 {
-        3
-    } else if width >= 460 {
-        2
-    } else {
-        1
-    };
+    let columns = i.probe_cols.get();
     let mut tiles = Vec::new();
     for (index, (name, host)) in SITES.iter().enumerate() {
         let (label, color) = if busy[index] {

@@ -129,7 +129,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         i.target.set(v.as_deref().unwrap_or_default().to_string())
     });
     let editing = i.retarget.get();
-    let wide = i.layout.get() >= 980;
+    let wide = i.rules_wide.get();
     let mut parents = view().flex_row().items_center().flex_wrap().gap_2();
     if i.route_open.get()
         && editing.is_none()

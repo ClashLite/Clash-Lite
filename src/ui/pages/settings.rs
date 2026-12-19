@@ -430,7 +430,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
     ];
     let any = sections.iter().any(|(_, shown, _)| *shown);
     // Wide windows show one section at a time beside a section list; a search shows every match.
-    let wide = i.layout.get() >= 860;
+    let wide = i.settings_wide.get();
     let searching = !query.is_empty();
     let tab = i.settings_tab.get().min(sections.len() - 1);
     let mut nav = view().w(px(168.)).gap_1();

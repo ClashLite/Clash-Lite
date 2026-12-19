@@ -150,7 +150,14 @@ const CHART_HEIGHT: f32 = 112.;
 /// The chart keeps 61 one-second samples.
 const CHART_SECONDS: usize = 60;
 /// Content width at which the summary grid gets two columns.
-const TWO_COLUMNS: usize = 640;
+// Keep the 2-column switch below the 860px auto-collapse width band
+// (~630px expanded <-> ~753px collapsed) so the four bottom cards don't jump
+// between 1 column and 2x2 mid-collapse.
+pub(super) const TWO_COLUMNS: usize = 520;
+
+pub(super) fn is_two_columns(width: usize) -> bool {
+    width >= TWO_COLUMNS
+}
 
 /// A lighter panel inside a card that holds one block of data.
 pub(super) fn inset(content: impl IntoElement) -> View {
@@ -582,7 +589,7 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
         .child(card(status))
         .when(prefs.traffic, |v| v.child(traffic(s)));
     // Cards share a row and its height, so the grid reads as one block.
-    let count = if i.layout.get() >= TWO_COLUMNS { 2 } else { 1 };
+    let count = if i.home_two_col.get() { 2 } else { 1 };
     let mut iter = items.into_iter();
     while iter.len() > 0 {
         let mut row = view().flex_row().gap_3();
