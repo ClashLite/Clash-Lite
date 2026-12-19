@@ -53,6 +53,8 @@ pub struct Status {
     #[serde(default)]
     pub dns: crate::dns::Settings,
     #[serde(default)]
+    pub bypass: Vec<String>,
+    #[serde(default)]
     pub notice: Option<String>,
     pub prefs: Preferences,
     pub save_failed: bool,
@@ -102,6 +104,7 @@ impl Status {
         Self {
             prefs: files.prefs,
             dns: files.dns.clone(),
+            bypass: files.bypass.clone(),
             available: files.exe.is_file(),
             version: env!("CONCORD_VERSION").into(),
             error: (!files.exe.is_file()).then(|| t().service.core_missing.into()),
@@ -149,6 +152,8 @@ pub enum Message {
     Pick(PathBuf),
     Set(Change),
     Dns(crate::dns::Settings),
+    /// Extra hosts that skip the system proxy, already split by [`crate::network::parse_bypass`].
+    Bypass(Vec<String>),
     FlushDns,
     Backup {
         path: PathBuf,

@@ -94,6 +94,8 @@ struct Inputs {
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
+    bypass: Signal<String>,
+    bypass_error: Signal<bool>,
     process: Signal<String>,
     target: Signal<String>,
     port: Signal<String>,
@@ -233,6 +235,7 @@ pub fn App() -> impl IntoElement {
         let mut last_check = (String::new(), None);
         let mut last_dns = crate::dns::Settings::default();
         let mut last_port = None;
+        let mut last_bypass = None;
         let mut last_dark = None;
         loop {
             if wake.recv().await.is_err() {
@@ -286,6 +289,11 @@ pub fn App() -> impl IntoElement {
                         .unwrap_or_default(),
                 );
                 inputs.port_error.set(false);
+            }
+            if started && last_bypass.as_ref() != Some(&status.bypass) {
+                last_bypass = Some(status.bypass.clone());
+                inputs.bypass.set(status.bypass.join(", "));
+                inputs.bypass_error.set(false);
             }
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);
@@ -493,6 +501,8 @@ impl Inputs {
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),
+            bypass: signal(String::new()),
+            bypass_error: signal(false),
             process: signal(String::new()),
             target: signal(String::new()),
             port: signal(

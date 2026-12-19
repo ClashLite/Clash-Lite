@@ -598,6 +598,49 @@ fn reset_clears_choices_and_custom_dns() {
     service.send(Message::Quit).unwrap();
 }
 #[test]
+fn bypass_list_is_validated_and_kept_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = || {
+        let (tx, rx) = mpsc::channel();
+        let service = start(
+            dir.path().into(),
+            move |s| tx.send(s).unwrap(),
+            |_| {},
+            |_| {},
+            |_| {},
+            || {},
+        );
+        (service, rx)
+    };
+    let until = |rx: &mpsc::Receiver<Status>, ok: &dyn Fn(&Status) -> bool| loop {
+        let s = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        if ok(&s) {
+            break s;
+        }
+    };
+    let (service, rx) = launch();
+    let list = vec!["*.corp.example".to_string(), "10.0.0.0/8".to_string()];
+    service.send(Message::Bypass(list.clone())).unwrap();
+    let saved = until(&rx, &|s| !s.bypass.is_empty());
+    assert_eq!(saved.bypass, list);
+    assert_eq!(saved.network_error, None);
+    service.send(Message::Bypass(vec!["a'b".into()])).unwrap();
+    let rejected = until(&rx, &|s| s.network_error.is_some());
+    assert_eq!(rejected.bypass, list);
+    assert_eq!(
+        rejected.network_error.as_deref(),
+        Some(t().settings.network.bypass_invalid)
+    );
+    service.send(Message::Quit).unwrap();
+    drop(rx);
+    let (service, rx) = launch();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap().bypass,
+        list
+    );
+    service.send(Message::Quit).unwrap();
+}
+#[test]
 fn reject_missing_and_replaced_core() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("concord");

@@ -61,6 +61,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 st.network.follow_profile,
                 st.network.fallback,
                 st.network.allow_lan,
+                st.network.bypass,
                 st.system.tun,
                 t().common.system_proxy,
                 t().common.tun_mode,
@@ -384,6 +385,9 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
             .into_element(),
         );
     }
+    if cfg!(not(target_os = "macos")) && crate::network::supported() {
+        takeover.push(bypass_row(i, s));
+    }
     let port = i.port;
     let saved = s
         .prefs
@@ -482,6 +486,55 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 .into_element(),
             ],
         ))
+        .into_element()
+}
+/// Hosts that skip the system proxy; saving re-applies a system proxy that is on.
+fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
+    let n = &t().settings.network;
+    let value = i.bypass;
+    let saved = s.bypass.join(", ");
+    let ready =
+        s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
+    view()
+        .child(setting_row(
+            n.bypass,
+            hint(if cfg!(windows) {
+                n.bypass_hint_windows
+            } else {
+                n.bypass_hint_linux
+            }),
+            view()
+                .w(px(240.))
+                .flex_row()
+                .child(field(value, n.bypass_placeholder)),
+        ))
+        .child(dynamic(move || {
+            view().when(value.get() != saved, |v| {
+                v.pb_2().child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .justify_end()
+                        .child(action(t().common.cancel, true, {
+                            let original = saved.clone();
+                            move || {
+                                value.set(original.clone());
+                                i.bypass_error.set(false);
+                            }
+                        }))
+                        .child(primary_action(t().common.save, ready, move || {
+                            match crate::network::parse_bypass(&value.get_untracked()) {
+                                Ok(list) => {
+                                    i.bypass_error.set(false);
+                                    session::send(Message::Bypass(list));
+                                }
+                                Err(_) => i.bypass_error.set(true),
+                            }
+                        })),
+                )
+            })
+        }))
+        .when(i.bypass_error.get(), |v| v.child(warning(n.bypass_invalid)))
         .into_element()
 }
 /// A destructive change waits under its row for a second, explicit press.
@@ -623,6 +676,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
                     i.confirm_reset.set(false);
                     i.port.set(String::new());
                     session::send(Message::Set(Change::Reset));
+                    session::send(Message::Bypass(Vec::new()));
                     i.notify(t().settings.advanced.reset_done);
                 },
             ))

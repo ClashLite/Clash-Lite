@@ -62,6 +62,9 @@ pub struct Files {
     pub prefs: Preferences,
     #[serde(default)]
     pub dns: crate::dns::Settings,
+    /// Extra hosts that skip the system proxy.
+    #[serde(default)]
+    pub bypass: Vec<String>,
 }
 
 fn check(path: &Path, ext: &[&str]) -> Result<()> {

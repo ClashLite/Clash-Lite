@@ -41,6 +41,13 @@ fn set((schema, key): (&str, &str), value: &str) -> Result<()> {
 fn fields() -> Result<[String; 4]> {
     Ok([get(KEYS[0])?, get(KEYS[1])?, get(KEYS[2])?, get(KEYS[3])?])
 }
+const IGNORE: (&str, &str) = ("org.gnome.system.proxy", "ignore-hosts");
+pub(super) fn exceptions() -> Result<super::Exceptions> {
+    get(IGNORE).map(super::Exceptions::Gnome)
+}
+pub(super) fn set_exceptions(list: &str) -> Result<()> {
+    set(IGNORE, list)
+}
 pub fn read() -> Result<Settings> {
     if !super::supported() {
         return Err(error());

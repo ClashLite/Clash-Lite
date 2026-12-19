@@ -197,7 +197,8 @@
     "start_first": "Start the proxy service first.",
     "hold_port": "Unable to hold the original proxy port, so fail-closed protection may not work. Check which program uses the port.",
     "fail_closed": "Fail-closed protection is on and the system proxy was kept. Restart the service, or turn off the system proxy to restore the network.",
-    "tun_authorize": "TUN needs authorization and a restart of Concord."
+    "tun_authorize": "TUN needs authorization and a restart of Concord.",
+    "bypass_failed": "Could not write the bypass list. The previous system proxy was restored."
   },
   "core": {
     "no_port": "No local proxy port is available. Check port usage or the configuration.",
@@ -490,7 +491,7 @@
       "port_hint": "Save an empty value to use the profile's port. Changing it briefly interrupts connections.",
       "port_invalid": "Enter a number from 1 to 65535, or leave it empty to use the profile's port.",
       "listening": "Listening on  {ports}",
-      "keywords": "listen ipv6",
+      "keywords": "listen ipv6 bypass exceptions",
       "fallback": "Use the next port if busy",
       "allow_lan": "Allow LAN connections",
       "takeover": "Takeover",
@@ -504,7 +505,12 @@
       "tun_mac": "Routes traffic from every app (experimental). Asks for permission the first time.",
       "tun_linux": "Routes traffic from every app (experimental). Authorized once through pkexec.",
       "ipv6": "IPv6",
-      "ipv6_hint": "Off blocks IPv6 connections and IPv6 address lookups. On keeps the subscription’s setting. Changing it restarts the service."
+      "ipv6_hint": "Off blocks IPv6 connections and IPv6 address lookups. On keeps the subscription’s setting. Changing it restarts the service.",
+      "bypass": "Bypass proxy for",
+      "bypass_hint_windows": "Separate with commas or spaces, such as *.corp.example or 192.168.*. Local addresses always skip the proxy. A change applies right away while the system proxy is on.",
+      "bypass_hint_linux": "Separate with commas or spaces, such as *.corp.example or 192.168.0.0/16. Added to the desktop’s exception list while the system proxy is on and removed when it turns off. A change applies right away while the system proxy is on.",
+      "bypass_placeholder": "*.corp.example, 192.168.*",
+      "bypass_invalid": "Use only letters, digits and . - * : / [ ] _, with at most 64 entries."
     },
     "lan": {
       "mac": "Not supported on macOS yet. System proxy detection requires the port to listen on this computer only.",

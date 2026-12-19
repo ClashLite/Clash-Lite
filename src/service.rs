@@ -218,6 +218,7 @@ pub(crate) fn serve(
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
         files.profiles.migrate(&files.yaml);
+        session.bypass = files.bypass.clone();
         let mut view = Status::idle(&files);
         if view.error.is_none() {
             view.error = load_error;
@@ -665,6 +666,24 @@ pub(crate) fn serve(
                         });
                     }
                     continue;
+                }
+                Message::Bypass(list) => {
+                    let joined = list.join(",");
+                    if crate::network::parse_bypass(&joined).as_ref() != Ok(&list) {
+                        view.network_error = Some(t().settings.network.bypass_invalid.into());
+                    } else {
+                        view.network_error = session
+                            .set_bypass(core.as_ref(), list)
+                            .err()
+                            .map(String::from);
+                        files.bypass = session.bypass.clone();
+                        view.bypass = files.bypass.clone();
+                        save_state(&path, &files, &mut view);
+                    }
+                    view.network = session.mode;
+                    view.recovery = session.pending();
+                    view.system_proxy = session.system_proxy(core.as_ref());
+                    publish(&view, pending.is_some(), &updater);
                 }
                 Message::FlushDns => {
                     let Some(c) = &core else {

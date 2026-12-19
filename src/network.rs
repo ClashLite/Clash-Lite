@@ -101,23 +101,41 @@ impl Settings {
         if let (Some(before), Some(now)) = (&backup.before.services, &self.services) {
             return macos::restore(before, now, backup.port).0 != *now;
         }
-        self.matches_local(backup.port)
+        self.matches_with(backup.port, &backup.extra)
     }
 
+    #[cfg(test)]
+    fn matches_local(&self, port: u16) -> bool {
+        self.matches_with(port, &[])
+    }
     // Some clients append an explicit IPv4 loopback before <local>.
     // It is already covered by 127.*. Accept only this exact redundant entry.
-    fn matches_local(&self, port: u16) -> bool {
-        let expected = Self::local(port);
+    fn matches_with(&self, port: u16, extra: &[String]) -> bool {
+        let expected = Self::local_with(port, extra);
         self.flags == expected.flags
             && self.server == expected.server
             && (self.bypass == expected.bypass
-                || self
-                    .bypass
-                    .iter()
-                    .copied()
-                    .eq("localhost;127.*;[::1];127.0.0.1;<local>".encode_utf16()))
+                || extra.is_empty()
+                    && self
+                        .bypass
+                        .iter()
+                        .copied()
+                        .eq("localhost;127.*;[::1];127.0.0.1;<local>".encode_utf16()))
     }
     fn local(port: u16) -> Self {
+        Self::local_with(port, &[])
+    }
+    /// WinINet carries the extra hosts in the value we own. Linux desktops keep
+    /// their own list, which [`Exceptions`] extends separately.
+    fn local_with(port: u16, extra: &[String]) -> Self {
+        let mut bypass = String::from("localhost;127.*;[::1];");
+        if cfg!(windows) {
+            for host in extra {
+                bypass.push_str(host);
+                bypass.push(';');
+            }
+        }
+        bypass.push_str("<local>");
         Self {
             #[cfg(target_os = "macos")]
             services: None,
@@ -127,7 +145,7 @@ impl Settings {
             kde: None,
             flags: 3, // PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
             server: format!("127.0.0.1:{port}").encode_utf16().collect(),
-            bypass: "localhost;127.*;[::1];<local>".encode_utf16().collect(),
+            bypass: bypass.encode_utf16().collect(),
         }
     }
 }
@@ -135,12 +153,94 @@ impl Settings {
 struct Backup {
     before: Settings,
     port: u16,
+    /// The extra hosts that skip the proxy while we own it. Older backups have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra: Vec<String>,
+    /// The desktop's own exception list before we appended to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exceptions: Option<Exceptions>,
+}
+
+/// A Linux desktop's own list of hosts that skip the proxy. It is not part of
+/// the ownership check, so it is only ever extended and restored as a whole.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Exceptions {
+    /// GNOME `ignore-hosts`, as `gsettings` prints the string array.
+    Gnome(String),
+    /// KDE `NoProxyFor`, comma separated; `None` when the key is missing.
+    Kde(Option<String>),
+}
+impl Exceptions {
+    /// The list with `extra` appended, or `None` when it already has them all.
+    fn with_extra(&self, extra: &[String]) -> Option<Self> {
+        match self {
+            Self::Gnome(list) => {
+                let items = match list.as_str() {
+                    "@as []" | "[]" => "",
+                    _ => list.strip_prefix('[')?.strip_suffix(']')?,
+                };
+                let added: Vec<_> = extra
+                    .iter()
+                    .filter(|h| !items.contains(&format!("'{h}'")))
+                    .map(|h| format!("'{h}'"))
+                    .collect();
+                (!added.is_empty()).then(|| {
+                    let sep = if items.is_empty() { "" } else { ", " };
+                    Self::Gnome(format!("[{items}{sep}{}]", added.join(", ")))
+                })
+            }
+            Self::Kde(list) => {
+                let items = list.as_deref().unwrap_or("");
+                let added: Vec<_> = extra
+                    .iter()
+                    .filter(|h| !items.split(',').any(|i| i.trim() == h.as_str()))
+                    .map(String::as_str)
+                    .collect();
+                (!added.is_empty()).then(|| {
+                    let sep = if items.is_empty() { "" } else { "," };
+                    Self::Kde(Some(format!("{items}{sep}{}", added.join(","))))
+                })
+            }
+        }
+    }
+}
+
+/// Splits a typed list of hosts on commas, semicolons and spaces. Entries are
+/// written into system settings, so only host, wildcard and address characters pass.
+pub fn parse_bypass(text: &str) -> Result<Vec<String>> {
+    let mut list: Vec<String> = Vec::new();
+    for host in text
+        .split([',', ';', ' ', '\t', '\n', '\r'])
+        .filter(|h| !h.is_empty())
+    {
+        if host.len() > 253
+            || !host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-*:/[]_".contains(&c))
+        {
+            return Err(crate::i18n::t().settings.network.bypass_invalid);
+        }
+        if !list.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            list.push(host.to_owned());
+        }
+    }
+    if list.len() > 64 {
+        return Err(crate::i18n::t().settings.network.bypass_invalid);
+    }
+    Ok(list)
 }
 trait Backend {
     fn read(&self) -> Result<Settings>;
     fn replace(&self, old: &Settings, value: &Settings) -> Result<()>;
     fn tun(&self, enable: bool) -> Result<()>;
     fn elevated(&self) -> bool;
+    /// The desktop's own exception list, where it keeps one apart from the proxy.
+    fn exceptions(&self) -> Result<Option<Exceptions>> {
+        Ok(None)
+    }
+    fn set_exceptions(&self, _value: &Exceptions) -> Result<()> {
+        Err(crate::i18n::t().network.unsupported)
+    }
 }
 impl Backend for Option<&Core> {
     fn read(&self) -> Result<Settings> {
@@ -193,6 +293,22 @@ impl Backend for Option<&Core> {
         return self.is_some_and(Core::privileged_session);
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         false
+    }
+    #[cfg(target_os = "linux")]
+    fn exceptions(&self) -> Result<Option<Exceptions>> {
+        if kde::active() {
+            kde::exceptions().map(Some)
+        } else {
+            linux::exceptions().map(Some)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn set_exceptions(&self, value: &Exceptions) -> Result<()> {
+        match value {
+            Exceptions::Kde(list) if kde::active() => kde::set_exceptions(list),
+            Exceptions::Gnome(list) if !kde::active() => linux::set_exceptions(list),
+            _ => Err(externally_changed()),
+        }
     }
 }
 pub fn supported() -> bool {
@@ -253,6 +369,8 @@ fn reserve_local_listener(port: u16) -> std::io::Result<socket2::Socket> {
 }
 pub struct Session<'a> {
     pub mode: Mode,
+    /// Extra hosts that skip the system proxy the next time we take it over.
+    pub bypass: Vec<String>,
     dir: &'a Path,
     released: Option<Settings>,
     blocked: Option<socket2::Socket>,
@@ -263,6 +381,7 @@ impl<'a> Session<'a> {
     pub fn new(dir: &'a Path) -> Self {
         Self {
             mode: Mode::Local,
+            bypass: Vec::new(),
             dir,
             released: None,
             blocked: None,
@@ -451,6 +570,14 @@ impl<'a> Session<'a> {
             };
         #[cfg(not(target_os = "macos"))]
         let changed = Self::restore_single(b, &current, &backup)?;
+        // Only undo our own append. An edit made since then stays.
+        if let Some(before) = &backup.exceptions
+            && before
+                .with_extra(&backup.extra)
+                .is_some_and(|ours| b.exceptions().ok().flatten() == Some(ours))
+        {
+            let _ = b.set_exceptions(before);
+        }
         self.blocked = None;
         self.released = Some(backup.before);
         self.mode = self.mode.with_system(false);
@@ -467,7 +594,7 @@ impl<'a> Session<'a> {
         if backup.before.kde.is_some() != current.kde.is_some() {
             return Err(retry());
         }
-        let ours = current.matches_local(backup.port);
+        let ours = current.matches_with(backup.port, &backup.extra);
         let changed = !ours && current != &backup.before;
         if ours {
             b.replace(current, &backup.before).map_err(|_| retry())?;
@@ -488,7 +615,7 @@ impl<'a> Session<'a> {
         {
             return Err(externally_changed());
         }
-        let ours = Settings::local(port);
+        let ours = Settings::local_with(port, &self.bypass);
         #[cfg(target_os = "macos")]
         let ours = if let Some(rows) = &before.services {
             Settings {
@@ -502,7 +629,18 @@ impl<'a> Session<'a> {
         if before.flags & 2 != 0 && before.server == ours.server {
             return Err(crate::i18n::t().network.address_taken);
         }
-        let backup = Backup { before, port };
+        let exceptions = if self.bypass.is_empty() {
+            None
+        } else {
+            b.exceptions()?
+                .filter(|list| list.with_extra(&self.bypass).is_some())
+        };
+        let backup = Backup {
+            before,
+            port,
+            extra: self.bypass.clone(),
+            exceptions,
+        };
         let mut file = tempfile::NamedTempFile::new_in(self.dir).map_err(|_| io())?;
         serde_json::to_writer(&mut file, &backup).map_err(|_| io())?;
         file.as_file().sync_all().map_err(|_| io())?;
@@ -551,11 +689,41 @@ impl<'a> Session<'a> {
             self.restore(b)?;
             return Err(error);
         }
-        if !b.read().is_ok_and(|s| s == ours || s.matches_local(port)) {
+        if !b
+            .read()
+            .is_ok_and(|s| s == ours || s.matches_with(port, &self.bypass))
+        {
             self.restore(b)?;
             return Err(crate::i18n::t().network.not_applied);
         }
+        if let Some(before) = &backup.exceptions
+            && let Some(list) = before.with_extra(&self.bypass)
+            && b.set_exceptions(&list).is_err()
+        {
+            self.restore(b)?;
+            return Err(crate::i18n::t().network.bypass_failed);
+        }
         Ok(())
+    }
+    /// A new list reaches a proxy we already own by handing it back and taking it again.
+    fn change_bypass(
+        &mut self,
+        b: &impl Backend,
+        port: Option<u16>,
+        list: Vec<String>,
+    ) -> Result<()> {
+        let mode = self.mode;
+        if list == self.bypass || !mode.system() || port.is_none() {
+            self.bypass = list;
+            return Ok(());
+        }
+        self.switch(b, mode.with_system(false), port)?;
+        self.bypass = list;
+        self.switch(b, mode, port)
+    }
+    pub fn set_bypass(&mut self, core: Option<&Core>, list: Vec<String>) -> Result<()> {
+        self.released = None;
+        self.change_bypass(&core, core.and_then(|c| c.http_port), list)
     }
     fn switch(&mut self, b: &impl Backend, next: Mode, port: Option<u16>) -> Result<()> {
         if next == self.mode {
@@ -892,6 +1060,193 @@ mod tests {
         }
         fn elevated(&self) -> bool {
             true
+        }
+    }
+    /// A desktop that keeps its own exception list next to the proxy.
+    struct Listed(Fake, RefCell<Exceptions>, bool);
+    impl Backend for Listed {
+        fn read(&self) -> Result<Settings> {
+            self.0.read()
+        }
+        fn replace(&self, old: &Settings, value: &Settings) -> Result<()> {
+            self.0.replace(old, value)
+        }
+        fn tun(&self, enable: bool) -> Result<()> {
+            self.0.tun(enable)
+        }
+        fn elevated(&self) -> bool {
+            true
+        }
+        fn exceptions(&self) -> Result<Option<Exceptions>> {
+            Ok(Some(self.1.borrow().clone()))
+        }
+        fn set_exceptions(&self, value: &Exceptions) -> Result<()> {
+            if self.2 {
+                return Err("test");
+            }
+            self.1.replace(value.clone());
+            Ok(())
+        }
+    }
+    fn direct() -> Settings {
+        Settings {
+            #[cfg(target_os = "macos")]
+            services: None,
+            #[cfg(target_os = "linux")]
+            gnome: None,
+            #[cfg(target_os = "linux")]
+            kde: None,
+            flags: 1,
+            server: vec![],
+            bypass: vec![],
+        }
+    }
+    fn hosts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|h| h.to_string()).collect()
+    }
+    #[test]
+    fn bypass_input_splits_dedupes_and_rejects_unsafe_text() {
+        assert_eq!(parse_bypass(" \n"), Ok(vec![]));
+        assert_eq!(
+            parse_bypass("*.corp.example, 192.168.*;10.0.0.0/8\t[fd00::1]  *.CORP.example"),
+            Ok(hosts(&[
+                "*.corp.example",
+                "192.168.*",
+                "10.0.0.0/8",
+                "[fd00::1]"
+            ]))
+        );
+        for bad in ["a'b", "<local>", "a\"b", "host@x", &"a".repeat(254)] {
+            assert!(parse_bypass(bad).is_err(), "{bad}");
+        }
+        let many: Vec<_> = (0..65).map(|i| format!("h{i}")).collect();
+        assert!(parse_bypass(&many.join(",")).is_err());
+        assert_eq!(parse_bypass(&many[..64].join(",")).map(|l| l.len()), Ok(64));
+    }
+    #[test]
+    fn desktop_exceptions_append_only_missing_hosts() {
+        let extra = hosts(&["*.corp", "10.*"]);
+        for empty in ["@as []", "[]"] {
+            assert_eq!(
+                Exceptions::Gnome(empty.into()).with_extra(&extra),
+                Some(Exceptions::Gnome("['*.corp', '10.*']".into()))
+            );
+        }
+        assert_eq!(
+            Exceptions::Gnome("['localhost', '10.*']".into()).with_extra(&extra),
+            Some(Exceptions::Gnome("['localhost', '10.*', '*.corp']".into()))
+        );
+        assert_eq!(
+            Exceptions::Gnome("['*.corp', '10.*']".into()).with_extra(&extra),
+            None
+        );
+        assert_eq!(Exceptions::Gnome("garbage".into()).with_extra(&extra), None);
+        assert_eq!(
+            Exceptions::Kde(None).with_extra(&extra),
+            Some(Exceptions::Kde(Some("*.corp,10.*".into())))
+        );
+        assert_eq!(
+            Exceptions::Kde(Some("localhost, 10.*".into())).with_extra(&extra),
+            Some(Exceptions::Kde(Some("localhost, 10.*,*.corp".into())))
+        );
+    }
+    #[test]
+    fn older_backups_without_bypass_still_load() {
+        let old = serde_json::json!({"before": direct(), "port": 7890});
+        let backup: Backup = serde_json::from_value(old).unwrap();
+        assert!(backup.extra.is_empty() && backup.exceptions.is_none());
+        let text = serde_json::to_string(&backup).unwrap();
+        assert!(!text.contains("extra") && !text.contains("exceptions"));
+    }
+    #[test]
+    fn bypass_extends_and_restores_the_desktop_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::new(dir.path());
+        s.bypass = hosts(&["*.corp"]);
+        let original = Exceptions::Kde(Some("localhost".into()));
+        let b = Listed(
+            Fake(RefCell::new(direct()), Default::default(), false),
+            RefCell::new(original.clone()),
+            false,
+        );
+        s.switch(&b, Mode::System, Some(7891)).unwrap();
+        assert_eq!(
+            *b.1.borrow(),
+            Exceptions::Kde(Some("localhost,*.corp".into()))
+        );
+        assert!(b.read().unwrap().matches_with(7891, &s.bypass));
+        s.switch(&b, Mode::Local, None).unwrap();
+        assert_eq!(*b.1.borrow(), original);
+        assert_eq!(b.read().unwrap(), direct());
+
+        // An edit made while we owned the proxy is the user's and stays.
+        s.switch(&b, Mode::System, Some(7891)).unwrap();
+        let edited = Exceptions::Kde(Some("localhost,*.corp,*.lan".into()));
+        b.1.replace(edited.clone());
+        s.switch(&b, Mode::Local, None).unwrap();
+        assert_eq!(*b.1.borrow(), edited);
+    }
+    #[test]
+    fn bypass_write_failure_hands_the_proxy_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::new(dir.path());
+        s.bypass = hosts(&["*.corp"]);
+        let original = Exceptions::Gnome("@as []".into());
+        let b = Listed(
+            Fake(RefCell::new(direct()), Default::default(), false),
+            RefCell::new(original.clone()),
+            true,
+        );
+        assert_eq!(
+            s.switch(&b, Mode::System, Some(7891)),
+            Err(crate::i18n::t().network.bypass_failed)
+        );
+        assert_eq!(s.mode, Mode::Local);
+        assert_eq!(b.read().unwrap(), direct());
+        assert_eq!(*b.1.borrow(), original);
+    }
+    #[test]
+    fn changing_bypass_retakes_an_owned_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::new(dir.path());
+        let b = Listed(
+            Fake(RefCell::new(direct()), Default::default(), false),
+            RefCell::new(Exceptions::Kde(None)),
+            false,
+        );
+        s.change_bypass(&b, Some(7891), hosts(&["*.a"])).unwrap();
+        assert_eq!(*b.1.borrow(), Exceptions::Kde(None));
+        s.switch(&b, Mode::System, Some(7891)).unwrap();
+        assert_eq!(*b.1.borrow(), Exceptions::Kde(Some("*.a".into())));
+        s.change_bypass(&b, Some(7891), hosts(&["*.b"])).unwrap();
+        assert_eq!(s.mode, Mode::System);
+        assert_eq!(*b.1.borrow(), Exceptions::Kde(Some("*.b".into())));
+        assert!(b.read().unwrap().matches_with(7891, &s.bypass));
+        s.change_bypass(&b, Some(7891), vec![]).unwrap();
+        assert_eq!(*b.1.borrow(), Exceptions::Kde(None));
+        assert_eq!(b.read().unwrap(), Settings::local(7891));
+        s.switch(&b, Mode::Local, None).unwrap();
+        assert_eq!(b.read().unwrap(), direct());
+    }
+    #[test]
+    fn windows_bypass_lives_in_the_owned_value() {
+        let extra = hosts(&["*.corp", "10.*"]);
+        let ours = Settings::local_with(7891, &extra);
+        assert!(ours.matches_with(7891, &extra));
+        if cfg!(windows) {
+            assert_eq!(
+                String::from_utf16(&ours.bypass).unwrap(),
+                "localhost;127.*;[::1];*.corp;10.*;<local>"
+            );
+            assert!(!ours.matches_local(7891));
+            let mut redundant = Settings::local(7891);
+            redundant.bypass = "localhost;127.*;[::1];127.0.0.1;<local>"
+                .encode_utf16()
+                .collect();
+            assert!(redundant.matches_local(7891));
+            assert!(!redundant.matches_with(7891, &extra));
+        } else {
+            assert_eq!(ours, Settings::local(7891));
         }
     }
     #[cfg(target_os = "macos")]

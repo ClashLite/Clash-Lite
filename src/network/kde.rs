@@ -94,6 +94,16 @@ fn state(values: Values) -> Settings {
     s.kde = Some(values);
     s
 }
+pub(super) fn exceptions() -> Result<super::Exceptions> {
+    config("NoProxyFor", None).map(super::Exceptions::Kde)
+}
+pub(super) fn set_exceptions(list: &Option<String>) -> Result<()> {
+    config("NoProxyFor", Some(list))?;
+    if config("NoProxyFor", None)? != *list {
+        return Err(error());
+    }
+    notify()
+}
 pub fn read() -> Result<Settings> {
     snapshot().map(state)
 }

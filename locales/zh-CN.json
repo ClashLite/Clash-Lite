@@ -197,7 +197,8 @@
     "start_first": "请先启动代理服务。",
     "hold_port": "无法保留原代理端口，断网保护可能失效，请检查端口占用。",
     "fail_closed": "断网保护生效，已保留系统代理。请重新启动服务，或关闭系统代理恢复网络。",
-    "tun_authorize": "TUN 需要授权并重新启动 Concord。"
+    "tun_authorize": "TUN 需要授权并重新启动 Concord。",
+    "bypass_failed": "无法写入不走代理的地址，已恢复原来的系统代理。"
   },
   "core": {
     "no_port": "没有可用的本地代理端口，请检查端口占用或配置。",
@@ -490,7 +491,7 @@
       "port_hint": "清空后保存可跟随配置，修改会短暂中断连接。",
       "port_invalid": "请输入 1 到 65535，或留空跟随配置。",
       "listening": "正在监听  {ports}",
-      "keywords": "监听 ipv6",
+      "keywords": "监听 ipv6 绕过 例外 bypass",
       "fallback": "端口占用时顺延",
       "allow_lan": "允许局域网连接",
       "takeover": "接管方式",
@@ -504,7 +505,12 @@
       "tun_mac": "接管所有应用的流量（实验性），首次开启需授权。",
       "tun_linux": "接管所有应用的流量（实验性），首次开启通过 pkexec 授权。",
       "ipv6": "IPv6",
-      "ipv6_hint": "关闭后阻断 IPv6 连接，也不再解析 IPv6 地址；开启时沿用订阅的设置。修改会重启服务。"
+      "ipv6_hint": "关闭后阻断 IPv6 连接，也不再解析 IPv6 地址；开启时沿用订阅的设置。修改会重启服务。",
+      "bypass": "不走代理的地址",
+      "bypass_hint_windows": "用逗号或空格分隔，例如 *.corp.example、192.168.*。本机地址始终不走代理；系统代理开着时修改会立即重新接管。",
+      "bypass_hint_linux": "用逗号或空格分隔，例如 *.corp.example、192.168.0.0/16。开启系统代理时追加到桌面的例外列表，关闭时恢复；系统代理开着时修改会立即重新接管。",
+      "bypass_placeholder": "*.corp.example, 192.168.*",
+      "bypass_invalid": "地址只能包含字母、数字和 . - * : / [ ] _，最多 64 项。"
     },
     "lan": {
       "mac": "macOS 暂不支持。系统代理检测要求端口只监听本机。",
