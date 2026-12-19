@@ -67,10 +67,22 @@ fn matching(system: &str) -> Option<usize> {
     let mut parts = system.split('-');
     let language = parts.next()?.to_ascii_lowercase();
     let rest: Vec<_> = parts.collect();
-    let traditional = rest.iter().any(|p| {
-        p.eq_ignore_ascii_case("hant")
-            || ["tw", "hk", "mo"].iter().any(|r| p.eq_ignore_ascii_case(r))
-    });
+    // An explicit script takes precedence over the region (e.g. zh-Hans-TW).
+    let traditional = rest
+        .iter()
+        .find_map(|p| {
+            if p.eq_ignore_ascii_case("hans") {
+                Some(false)
+            } else if p.eq_ignore_ascii_case("hant") {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            rest.iter()
+                .any(|p| ["tw", "hk", "mo"].iter().any(|r| p.eq_ignore_ascii_case(r)))
+        });
     let candidates = LOCALES.iter().enumerate().filter(|(_, (tag, _))| {
         tag.split('-')
             .next()
@@ -164,6 +176,8 @@ mod tests {
     fn system_languages_resolve_to_the_closest_locale() {
         let pick = |tags: &[&str]| LOCALES[resolve(Language::SYSTEM, tags.iter().copied())].0;
         assert_eq!(pick(&["zh-Hans-CN", "en-US"]), "zh-CN");
+        assert_eq!(pick(&["zh-Hans-TW", "en"]), "zh-CN");
+        assert_eq!(pick(&["zh-Hant-CN", "en"]), "en");
         assert_eq!(pick(&["zh_CN.UTF-8"]), "zh-CN");
         assert_eq!(pick(&["en-GB"]), "en");
         assert_eq!(pick(&["fr-FR", "zh-CN"]), "zh-CN");

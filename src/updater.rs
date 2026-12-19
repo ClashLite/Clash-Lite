@@ -357,35 +357,50 @@ fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> 
     }))
 }
 
+fn list_candidate<'a>(
+    releases: &'a [Release],
+    current: &Version,
+    beta: bool,
+) -> Option<(&'a Release, Version)> {
+    releases
+        .iter()
+        .filter_map(|r| {
+            if r.draft || (!beta && r.prerelease) {
+                return None;
+            }
+            let tag = if cfg!(target_os = "macos") && beta && r.prerelease {
+                r.tag_name
+                    .strip_prefix("mac-")
+                    .filter(|tag| tag.starts_with('v'))
+                    .unwrap_or(&r.tag_name)
+            } else {
+                &r.tag_name
+            };
+            let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
+            if !v.cmp_precedence(current).is_gt() || (!beta && !v.pre.is_empty()) {
+                return None;
+            }
+            Some((r, v))
+        })
+        .max_by_key(|(r, v)| {
+            // Desktop-only releases can precede an experimental Mac build in the same feed.
+            let compatible = !cfg!(target_os = "macos")
+                || [true, false].into_iter().any(|native| {
+                    filename(&v.to_string(), native)
+                        .is_ok_and(|name| r.assets.iter().any(|a| a.name == name))
+                });
+            (compatible, r.prerelease, v.clone())
+        })
+}
+
 /// Beta uses the newest pre-release that is newer than the running build.
 /// Otherwise it uses the newest stable release, same as the stable channel.
 fn select_list(body: &[u8], current: &str, beta: bool) -> Result<State> {
     let releases: Vec<Release> =
         serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
     let current = Version::parse(current).map_err(|_| t().updater.invalid_version)?;
-    let version_of = |r: &Release| Version::parse(r.tag_name.trim_start_matches('v')).ok();
-    let newer = |r: &Release| version_of(r).is_some_and(|v| v > current);
-    let chosen = if beta {
-        releases
-            .iter()
-            .find(|r| !r.draft && r.prerelease && newer(r))
-            .or_else(|| {
-                releases
-                    .iter()
-                    .find(|r| !r.draft && !r.prerelease && newer(r))
-            })
-    } else {
-        releases.iter().find(|r| {
-            !r.draft && !r.prerelease && newer(r) && version_of(r).is_some_and(|v| v.pre.is_empty())
-        })
-    };
-    match chosen {
-        Some(release) => {
-            let version = version_of(release)
-                .ok_or(t().updater.invalid_version)?
-                .to_string();
-            package_from(release.clone(), version)
-        }
+    match list_candidate(&releases, &current, beta) {
+        Some((release, version)) => package_from(release.clone(), version.to_string()),
         None if releases.iter().any(|r| !r.draft) => Ok(State::Current),
         None => Ok(State::Empty),
     }
@@ -672,17 +687,25 @@ impl Worker {
         let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
             return body.to_vec();
         };
-        let tag = value
-            .get("tag_name")
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                value
-                    .as_array()?
-                    .iter()
-                    .find_map(|r| r.get("tag_name")?.as_str())
-            })
-            .unwrap_or_default()
-            .to_owned();
+        // Fetch hashes for the chosen tag only, even if it isn't first in the list.
+        let tag = if value.is_array() {
+            let Ok(releases) = serde_json::from_slice::<Vec<Release>>(body) else {
+                return body.to_vec();
+            };
+            let Ok(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+                return body.to_vec();
+            };
+            let Some((release, _)) = list_candidate(&releases, &current, self.beta) else {
+                return body.to_vec();
+            };
+            release.tag_name.clone()
+        } else {
+            value
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
         let Some(sums) = self.checksums(dir, &tag) else {
             return body.to_vec();
         };
@@ -706,7 +729,7 @@ impl Worker {
         if let Some(assets) = value.get_mut("assets").and_then(|a| a.as_array_mut()) {
             fill(assets);
         } else if let Some(list) = value.as_array_mut() {
-            for release in list {
+            for release in list.iter_mut().filter(|r| r["tag_name"] == tag) {
                 if let Some(assets) = release.get_mut("assets").and_then(|a| a.as_array_mut()) {
                     fill(assets);
                 }
@@ -779,7 +802,10 @@ impl Worker {
     }
 
     fn check(&self, dir: &Path, api: &str) -> Result<State> {
-        if let Some(state) = self.read_manifest(dir) {
+        // Experimental mac-v builds are published separately from the desktop manifest.
+        if let Some(state) = self.read_manifest(dir)
+            && !(cfg!(target_os = "macos") && self.beta && matches!(state, State::Current))
+        {
             return self.resume(dir, state);
         }
         let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;

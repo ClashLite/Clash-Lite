@@ -210,6 +210,54 @@ fn preview_channel_prefers_a_newer_prerelease() {
     ));
 }
 
+#[test]
+fn mac_preview_tag_is_platform_and_channel_specific() {
+    let body = serde_json::to_vec(&serde_json::json!([
+        {"tag_name":"v3.0.0-beta.1","draft":false,"prerelease":true,"assets":[]},
+        {"tag_name":"mac-v2.0.0-alpha.4","draft":false,"prerelease":true,
+        "assets":[{"name":filename("2.0.0-alpha.4", true).unwrap(),"size":64,"digest":format!("sha256:{}", "ab".repeat(32))}]}
+    ])).unwrap();
+    assert!(matches!(
+        select_list(&body, "1.0.0", false),
+        Ok(State::Current)
+    ));
+    let result = select_list(&body, "1.0.0", true).unwrap();
+    if cfg!(target_os = "macos") {
+        let State::Available(pkg) = result else {
+            panic!("missing Mac preview")
+        };
+        assert_eq!(pkg.tag, "mac-v2.0.0-alpha.4");
+        assert_eq!(pkg.version, "2.0.0-alpha.4");
+    } else {
+        assert!(matches!(result, State::Missing(_)));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_preview_uses_selected_tags_checksums() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = filename("9.0.0-alpha.4", true).unwrap();
+    let body = serde_json::json!([
+        {"tag_name":"v10.0.0","draft":false,"prerelease":false,"assets":[]},
+        {"tag_name":"mac-v9.0.0-alpha.4","draft":false,"prerelease":true,
+        "assets":[{"name":name,"size":64}]}
+    ]);
+    let hash = "ab".repeat(32);
+    let (mut worker, _, server) = mock(vec![
+        full(body.to_string().into_bytes()),
+        full(format!("{hash}  {name}\n").into_bytes()),
+    ]);
+    worker.beta = true;
+    let State::Available(pkg) = worker.check(dir.path(), &worker.repository).unwrap() else {
+        panic!("missing preview")
+    };
+    assert_eq!(pkg.sha256, hash);
+    assert!(
+        server.join().unwrap()[1].contains("/releases/download/mac-v9.0.0-alpha.4/sha256sums.txt")
+    );
+}
+
 fn manifest_entry(version: &str, installer: bool, channels: &[&str]) -> serde_json::Value {
     let name = filename(version, installer).unwrap();
     serde_json::json!({

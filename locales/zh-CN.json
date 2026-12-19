@@ -466,6 +466,8 @@
       "login": "开机自启",
       "login_hint": "当前用户登录后以普通权限启动，TUN 需单独授权。",
       "fail_closed": "断网保护",
+      "fail_closed_confirm": "关闭后，如果服务异常退出，应用可能绕过代理直接联网。确定关闭断网保护吗？",
+      "fail_closed_disable": "关闭断网保护",
       "fail_closed_hint": "服务异常时保留系统代理，仅影响遵循该设置的应用。主动退出仍恢复。",
       "secure_dns": "加密 DNS",
       "secure_dns_hint": "使用 Cloudflare DoH / DoT，保留订阅域名策略。修改会重启服务。",

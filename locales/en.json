@@ -466,6 +466,8 @@
       "login": "Launch at login",
       "login_hint": "Starts with normal permissions after the current user signs in. TUN needs separate authorization.",
       "fail_closed": "Kill switch",
+      "fail_closed_confirm": "If the service fails, apps may connect directly without the proxy. Turn off the kill switch?",
+      "fail_closed_disable": "Turn off kill switch",
       "fail_closed_hint": "Keeps the system proxy when the service fails. Only affects apps that follow this setting. Quitting still restores it.",
       "secure_dns": "Encrypted DNS",
       "secure_dns_hint": "Uses Cloudflare DoH / DoT and keeps the subscription's domain policies. Changing it restarts the service.",

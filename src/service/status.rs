@@ -129,6 +129,9 @@ pub enum Action {
 }
 #[derive(Serialize, Deserialize)]
 pub enum Message {
+    #[cfg(all(test, unix))]
+    #[serde(skip)]
+    CrashTestCore,
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
     Network(Mode),

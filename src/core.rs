@@ -474,6 +474,11 @@ impl Core {
         self.privileged
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn crash_for_test(&mut self) {
+        self.process.child.kill().unwrap();
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn proxy_listener(&self) -> Option<(u32, u16)> {
         Some((self.process.child.id(), self.http_port?))
