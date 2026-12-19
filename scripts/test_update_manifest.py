@@ -31,6 +31,7 @@ class ManifestTests(unittest.TestCase):
         fresh = self.release("v1.2.0")
         urls = [e["url"] for e in fresh]
         self.assertFalse(any(u.endswith((".pkg", ".tar.gz")) for u in urls))
+        self.assertTrue(any(u.endswith("-macos-arm64.dmg") for u in urls))
         self.assertTrue(any(u.endswith("-linux-arm64.AppImage") for u in urls))
         self.assertTrue(any(u.endswith("-windows-x64-setup.exe") for u in urls))
         for entry in fresh:
@@ -40,6 +41,10 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(entry["size"], (self.dir / name).stat().st_size)
             self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
             self.assertEqual(entry["version_channel"], ["stable", "beta"])
+
+    def test_numeric_preview_order(self):
+        self.assertGreater(update_manifest.version_key({"version": "1.0.0-beta.10"}),
+                           update_manifest.version_key({"version": "1.0.0-beta.9"}))
 
     def test_missing_checksum_is_an_error(self):
         self.release("v1.2.0")

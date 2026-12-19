@@ -4,7 +4,7 @@
 
 本文记录 Clash Lite 到 v1.0.0 的计划：每个模块现在做到哪、还缺什么、每个版本交付什么，以及怎样才算完成。计划会随实测调整，调整时同步改本文，不在别处另立清单。
 
-当前版本：**v0.5.0-alpha.3**（2026-12-19）。正式支持 Windows 和 Linux；macOS 暂停；Android、iOS 和 OpenWrt 不在 1.0 范围内。
+当前版本：**v0.5.0-alpha.3**（2026-12-19）。正式支持 Windows 和 Linux；macOS 提供 Apple Silicon 实验版；Android、iOS 和 OpenWrt 不在 1.0 范围内。
 
 ## 1.0 的定义
 
@@ -37,7 +37,7 @@
 | --- | --- |
 | **Core** 底层核心与运行时 | [01 应用启动与生命周期](#app-bootstrap-and-lifecycle) · [02 内核进程与 TUN](#vpn-service-and-libclash) · [03 Clash API 与配置管理](#clash-api-and-config) · [04 核心守护进程](#core-watchdog) · [05 Rust Workspace](#rust-workspace) |
 | **Engine** 业务引擎与管理器 | [06 配置文件管理器](#profile-manager) · [07 配置覆写与分流管理](#profile-patch-and-diversion) · [08 链式代理管理器](#chain-proxy-manager) · [09 Clash 设置、DNS、Geo 与 TUN](#clash-setting-dns-geo-tun) · [10 设置备份与同步](#setting-backup-and-sync) · [11 自动更新与分发渠道](#auto-update-and-fdroid) · [12 机场面板对接](#board-provider) |
-| **Platforms** 操作系统原生实现 | [13 Android](#android-native)（1.0 后） · [14 iOS](#ios-native)（1.0 后） · [15 Windows](#windows-native)（正式） · [16 macOS](#macos-native)（暂停，0.7 评估） · [17 Linux](#linux-native)（正式） · [28 OpenWrt](#openwrt-standalone)（1.0 后） |
+| **Platforms** 操作系统原生实现 | [13 Android](#android-native)（1.0 后） · [14 iOS](#ios-native)（1.0 后） · [15 Windows](#windows-native)（正式） · [16 macOS](#macos-native)（实验性，0.7 评估） · [17 Linux](#linux-native)（正式） · [28 OpenWrt](#openwrt-standalone)（1.0 后） |
 | **UI** 界面、诊断测速与工程基建 | [18 主题、导航与首次引导](#theme-navigation-and-onboarding) · [19 首页仪表盘与流量统计](#home-dashboard-and-traffic) · [20 代理面板与节点管理](#proxy-board-and-nodes) · [21 连接、规则与日志](#connections-rules-and-logs) · [22 网络测速引擎](#speedtest-engine) · [23 网络检测与诊断](#netcheck-diagnostics) · [24 国际化、捐赠与 CI](#i18n-donate-and-ci) · [25 设置框架与二维码](#settings-framework-and-qrcode) · [26 开发工具与自动化脚本](#tooling-and-scripts) · [27 Web 管理面板](#web-dashboard) |
 
 每个模块按同一结构书写：**现状**（对应代码）、**1.0 目标**、**版本计划**（勾选项）、**验收标准**、**风险与边界**。
@@ -55,11 +55,9 @@
 
 ### 发布流程
 
-1. 每项用户可见的变化随代码提交 `docs/releases/pending/` 下的一行记录。
-2. 发版前运行 `python3 scripts/changelog.py check`，逐条核对遗漏。
-3. 预发布运行 `changelog.py release vX.Y.Z-alpha.N`：生成说明但保留待发布记录；正式版再统一汇总并清空。
-4. 推送标签后由 GitHub Actions 构建、校验并发布；成功后用 `scripts/update_manifest.py` 更新官网清单。预发布只进 beta 通道。
-5. 发布后在本文对应模块里勾掉已完成项，写上版本号。
+1. [更新日志](../ChangeLog.md) 的 Unreleased 记录用户可见的变化。发布前核对增量和正式版汇总。
+2. 仅从 [Desktop release](../.github/workflows/release.yml) 手动发布三端。预发布允许其他分支，正式版只从 main 发布。详见[手动发布](../CONTRIBUTING.md#手动发布)。
+3. 发布后合并官网更新清单，在本文对应模块里勾掉已完成项，写上版本号。
 
 ### 兼容与弃用
 
@@ -479,9 +477,9 @@
 
 <a id="macos-native"></a>
 
-### 16 macOS 原生实现 · 暂停，0.7 评估
+### 16 macOS 原生实现 · 实验性，0.7 评估
 
-**现状**：代码仍在（`src/platform/macos_tun.rs`、`src/network/macos.rs` 和 Objective-C 辅助程序），构建脚本支持 DMG、PKG、ZIP；从 v0.4.1 起发布不含 macOS 安装包；应用未经公证。
+**现状**：代码仍在（`src/platform/macos_tun.rs`、`src/network/macos.rs` 和 Objective-C 辅助程序），构建脚本支持 DMG、PKG、ZIP；统一发版流程包含 Apple Silicon 实验版；应用未经公证。
 
 **1.0 目标**：0.7 得出结论；恢复则 1.0 前达到与 Windows、Linux 相同的验证标准，不恢复则写清状态并移除无人维护的部分。
 

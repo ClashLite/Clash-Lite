@@ -1,82 +1,165 @@
-"""Exercise changelog commands in a disposable local repository."""
+"""Exercise version planning, release boundaries and publication in local Git repositories."""
+from contextlib import contextmanager
+import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import changelog
+import publish
+from release import git, next_version, plan, prepare
+
+MAIN = "refs/heads/main"
+FEATURE = "refs/heads/feature"
+LOG = Path("ChangeLog.md")
+BASE = "# 更新日志\n\n## Unreleased\n\n"
+DAY = "2026-12-19"
 
 
-class ChangelogTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.pending = self.root / "docs/releases/pending"
-        self.pending.mkdir(parents=True)
-        (self.root / "scripts").mkdir()
-        shutil.copy(Path(__file__).with_name("changelog.py"), self.root / "scripts")
-        self.git("init", "-q")
-        self.git("config", "user.name", "Tester")
-        self.git("config", "user.email", "tester@example.invalid")
-        self.git("config", "commit.gpgsign", "false")
-        self.commit("base")
-        self.git("tag", "v1.0.0")
-        self.note = self.pending / "a.md"
-        self.note.write_text("**A**：说明", encoding="utf-8")
+@contextmanager
+def repository():
+    before = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.chdir(tmp)
+            git("init", "--bare", "-q", "remote.git")
+            git("init", "-q", "-b", "main", "work")
+            os.chdir("work")
+            git("config", "user.name", "Local Test")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "commit.gpgsign", "false")
+            git("config", "tag.gpgsign", "false")
+            git("config", "core.hooksPath", "unused-hooks")
+            git("remote", "add", "origin", "../remote.git")
+            LOG.write_text(BASE + "- **A**：one\n", encoding="utf-8")
+            for filename in ("Cargo.toml", "Cargo.lock"):
+                Path(filename).write_text('name = "clashlite"\nversion = "1.0.0"\n')
+            git("add", ".")
+            git("commit", "-qm", "Start")
+            git("tag", "v1.0.0")
+            yield
+        finally:
+            os.chdir(before)
 
-    def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.root)
 
-    def commit(self, message):
-        self.git("add", ".")
-        self.git("commit", "-qm", message)
+class ReleaseTests(unittest.TestCase):
+    def test_versions(self):
+        for old, bump, channel, expected in [
+            ("1.2.3", "major", "alpha", "2.0.0-alpha.1"),
+            ("1.2.3", "minor", "beta", "1.3.0-beta.1"),
+            ("1.2.3", "patch", "stable", "1.2.4"),
+            ("1.2.3-alpha.9", "continue", "alpha", "1.2.3-alpha.10"),
+            ("1.2.3-alpha.10", "continue", "beta", "1.2.3-beta.1"),
+            ("1.2.3-beta.9", "continue", "beta", "1.2.3-beta.10"),
+            ("1.2.3-beta.10", "continue", "stable", "1.2.3"),
+        ]:
+            self.assertEqual(next_version(old, bump, channel), expected)
+        with self.assertRaises(ValueError):
+            next_version("1.2.3-beta.1", "continue", "alpha")
+        with self.assertRaises(ValueError):
+            next_version("1.2.3", "continue", "stable")
 
-    def cli(self, *args, ok=True):
-        result = subprocess.run(
-            [sys.executable, "scripts/changelog.py", *args], cwd=self.root,
-            capture_output=True, encoding="utf-8",
-        )
-        self.assertEqual(result.returncode == 0, ok, result.stderr)
-        return result.stdout
+    def test_incremental_previews_and_stable_reset(self):
+        with repository():
+            LOG.write_text(BASE + "- **A**：one\n- **B**：two\n- **C**：three\n", encoding="utf-8")
+            changelog.archive("v1.1.0-alpha.1", DAY)
+            history = LOG.read_text(encoding="utf-8")[len(BASE):]
+            LOG.write_text(BASE + "- **A**：revised\n- **撤销·B**：removed\n\n" + history, encoding="utf-8")
+            changelog.archive("v1.1.0-beta.1", DAY)
+            with self.assertRaises(ValueError):
+                changelog.archive("v1.1.0-beta.2", DAY)
+            changelog.archive("v1.1.0", DAY)
+            log = changelog.read_log()
+            self.assertNotIn("C", log["v1.1.0-beta.1"])
+            self.assertEqual(log["v1.1.0"], {"A": (False, "revised"), "C": (False, "three")})
+            self.assertEqual(changelog.changes(log, True), {})
+            self.assertIn("B", log["v1.1.0-alpha.1"])
 
-    def test_audit_and_collect(self):
-        (self.pending / "b.md").write_text("**B**：说明", encoding="utf-8")
-        self.commit("feature")
-        (self.root / "code").touch()
-        self.commit("unrecorded")
-        report = self.cli("check")
-        self.assertIn("Tester · a.md", report)
-        self.assertRegex(report, r"请核对\] .*unrecorded")
-        self.assertRegex(report, r"随附记录\] .*feature")
-        self.cli("release", "v1.1.0")
-        output = self.pending.parent / "v1.1.0.md"
-        self.assertEqual(output.read_text(encoding="utf-8"), "1. **A**：说明\n2. **B**：说明\n")
-        self.assertFalse(list(self.pending.iterdir()))
-        self.assertFalse(self.git("diff", "--cached"))
+    def test_bad_records(self):
+        with repository():
+            for invalid in ["no title", "- **A**：a\n- **A**：b", "## Unreleased", "## v2.0.0 - bad"]:
+                LOG.write_text(BASE + invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    changelog.read_log()
 
-    def test_pre_releases_keep_pending_notes(self):
-        self.commit("feature")
-        self.cli("release", "v1.1.0-alpha.1")
-        output = self.pending.parent / "v1.1.0-alpha.1.md"
-        self.assertEqual(output.read_text(encoding="utf-8"), "1. **A**：说明\n")
-        self.assertTrue(self.note.exists())
-        for tag in ("v1.1.0-", "v1.1.0-alpha..1", "v1.1.0-alpha/1"):
-            with self.subTest(tag=tag):
-                self.cli("release", tag, ok=False)
+    def test_global_tags_local_history(self):
+        with repository():
+            git("switch", "-qc", "feature")
+            LOG.write_text(BASE + "- **Experimental**：feature\n", encoding="utf-8")
+            git("commit", "-qam", "Feature")
+            git("tag", "v1.1.0-alpha.10")
+            git("tag", "v1.1.0-alpha.9")
+            git("switch", "-q", "main")
+            data, notes = plan(MAIN, "all", "publish", "continue", "stable")
+            self.assertNotIn("Experimental", notes)
+            self.assertEqual(data["tag"], "v1.1.0")
+            self.assertEqual(plan(FEATURE, "all", "publish", "continue", "alpha")[0]["tag"],
+                             "v1.1.0-alpha.11")
+            self.assertEqual(len(plan(FEATURE, "macos", "build", "patch", "stable")[0]["matrix"]["include"]), 1)
+            for ref, platform, mode, channel in [
+                (FEATURE, "all", "publish", "stable"), (FEATURE, "all", "draft", "stable"),
+                (MAIN, "linux", "draft", "alpha"), (MAIN, "windows", "publish", "beta"),
+                ("refs/tags/v1.0.0", "all", "publish", "alpha"),
+            ]:
+                with self.assertRaises(ValueError):
+                    plan(ref, platform, mode, "continue", channel)
 
-    def test_protect_inputs_and_existing_notes(self):
-        self.cli("release", "v1.1.0", ok=False)
-        self.commit("feature")
-        self.cli("release", "../bad", ok=False)
-        output = self.pending.parent / "v1.1.0.md"
-        output.write_bytes(b"original")
-        self.cli("release", "v1.1.0", ok=False)
-        self.assertEqual(output.read_bytes(), b"original")
-        self.assertTrue(self.note.exists())
+    @patch("publish.gh")
+    def test_stable_from_main_and_stale_checkout(self, gh):
+        with repository():
+            git("push", "-q", "origin", "main")
+            original = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", original)
+            prepare("1.0.1")
+            changelog.archive("v1.0.1", DAY)
+            gh.side_effect = ["[]", "", "", ""]
+            publish.publish(MAIN, original, "v1.0.1", "publish", "")
+            self.assertIn("--latest=true", gh.call_args.args)
+            self.assertIn("--prerelease=false", gh.call_args.args)
+            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 18)
+            self.assertEqual(git("rev-parse", "v1.0.1"), git("rev-parse", "HEAD"))
+            with self.assertRaises(ValueError):
+                plan(MAIN, "all", "publish", "patch", "stable")
+            with self.assertRaisesRegex(ValueError, "Branch changed"):
+                publish.publish(MAIN, original, "v1.0.2", "publish", "")
 
-    def test_reject_duplicate_and_invalid_entries(self):
-        for line in ("**A**：说明", "plain", "**B**：first\nsecond", ""):
-            with self.subTest(line=line):
-                (self.pending / "b.md").write_text(line, encoding="utf-8")
-                self.cli("preview", ok=False)
+    @patch("publish.gh")
+    def test_interrupted_release_and_resume(self, gh):
+        with repository():
+            git("switch", "-qc", "feature")
+            git("push", "-q", "origin", "feature")
+            original = git("rev-parse", "HEAD")
+            tag = "v1.1.0-alpha.1"
+            prepare(tag[1:])
+            changelog.archive(tag, DAY)
+            gh.side_effect = ["[]", "", subprocess.CalledProcessError(1, "gh")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish.publish(FEATURE, original, tag, "publish", "")
+            released = git("rev-parse", "HEAD")
+            self.assertEqual(git("ls-remote", "origin", FEATURE).split()[0], released)
+            self.assertEqual(git("ls-remote", "origin", "refs/tags/" + tag).split()[0], released)
+            self.assertIn(tag[1:], Path("Cargo.lock").read_text())
+            with self.assertRaises(ValueError):
+                plan(MAIN, "all", "publish", "continue", "alpha", tag)
+            git("commit", "-q", "--allow-empty", "-m", "Later work")
+            git("push", "-q", "origin", "feature")
+            data, notes = plan(FEATURE, "all", "publish", "continue", "alpha", tag)
+            self.assertEqual(data["source"], released)
+            git("checkout", "-q", "--detach", data["source"])
+            self.assertEqual(data["tag"], tag)
+            self.assertIn("one", notes)
+            gh.side_effect = ['[{"tagName":"v1.1.0-alpha.1","isDraft":true}]', "", ""]
+            publish.publish(FEATURE, released, tag, "publish", tag)
+            self.assertIn("--latest=false", gh.call_args.args)
+            self.assertEqual(git("rev-parse", "HEAD"), released)
+            gh.side_effect = ['[{"tagName":"v1.1.0-alpha.1","isDraft":false}]']
+            with self.assertRaises(ValueError):
+                publish.publish(FEATURE, released, tag, "publish", tag)
+
+
+if __name__ == "__main__":
+    unittest.main()

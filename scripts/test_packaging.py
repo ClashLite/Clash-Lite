@@ -267,15 +267,14 @@ class ReleaseMatrixTests(unittest.TestCase):
             exe = ".exe" if target["platform"] == "windows" else ""
             version = (package.ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()[0]
             built.append(f"concord-{version.replace('+', '.')}-{target['rust']}{exe}")
-        # The lock still pins macOS cores for local packaging while releases skip macOS.
         self.assertLessEqual(set(built), set(assets))
-        self.assertEqual(len(release_matrix.expected_suffixes()), 14)
+        self.assertEqual(len(release_matrix.expected_suffixes()), 17)
         table = release_matrix.download_table("https://example/ClashLite-1.0.0")
         self.assertIn("linux-x64.AppImage", table)
         self.assertIn("linux-arm64.AppImage", table)
-        self.assertEqual(sum(target["title"] in table for target in release_matrix.TARGETS), 4)
+        self.assertEqual(sum(target["title"] in table for target in release_matrix.TARGETS), 5)
         self.assertIn("windows-arm64-setup.exe", table)
-        self.assertNotIn("macos", table)
+        self.assertIn("macos-arm64.dmg", table)
         self.assertIn("linux-arm64.deb", table)
 
 
@@ -307,10 +306,10 @@ class ReleaseVerificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             root = tmp_path / "repo"
-            notes = root / "docs/releases"
-            notes.mkdir(parents=True)
+            notes = root / "ChangeLog.md"
+            root.mkdir()
             (root / "Cargo.toml").write_text(f'version = "{version}"\n', encoding="utf-8")
-            (notes / f"{tag}.md").write_text("notes\n", encoding="utf-8")
+            notes.write_text(f"# 更新日志\n\n## Unreleased\n\n## {tag} - 2026-01-01\n\n1. **A**：说明\n", encoding="utf-8")
             artifacts = tmp_path / "artifacts"
             artifacts.mkdir()
             self._populate_release_dir(artifacts, version)

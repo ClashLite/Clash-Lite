@@ -59,7 +59,7 @@
 - 安装包内含 Concord 内核和地理规则数据，ZIP 请完整解压后运行。可用发布页的 `SHA256SUMS.txt` 校验文件。
 - Linux 需要 GTK 4.14+ 和 glibc 2.38+。
 - Windows 安装包未签名，首次运行可能出现 SmartScreen 提示。
-- macOS 版暂停更新，新版本不提供 macOS 安装包。
+- macOS 实验版面向 Apple Silicon，提供 DMG、PKG 和 ZIP，未经 Apple 公证。
 - 升级前先从托盘「退出」旧版。订阅、规则和设置保存在独立的数据目录，升级后继续使用。
 
 ## 系统支持

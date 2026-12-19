@@ -12,9 +12,16 @@ FORMATS = {
 }
 
 # Concord publishes one binary per target. The Rust triple selects both the
-# client build and the pinned core. macOS is paused: its formats stay above
-# for local packaging, but releases no longer build or publish it.
+# client build and the pinned core. macOS packages target Apple Silicon.
 TARGETS = (
+    {
+        "name": "macos-arm64",
+        "platform": "macos",
+        "arch": "arm64",
+        "runner": "macos-15",
+        "rust": "aarch64-apple-darwin",
+        "title": "macOS · Apple Silicon（实验性）",
+    },
     {
         "name": "windows-x64",
         "platform": "windows",
