@@ -323,6 +323,35 @@ class PackageVerificationTests(unittest.TestCase):
             self.assertEqual(recorded["env_sha"], signed_sha)
             self.assertEqual(recorded["bundle_signed_sha"], signed_sha)
 
+    def test_detach_dmg_volume_normalizes_slice_and_retries_force(self):
+        calls = []
+        sleeps = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if len(calls) < 7:
+                return mock.Mock(returncode=16, stdout=b"", stderr=b"Resource busy")
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        installer.detach_dmg_volume("/dev/disk2s1", sleep=sleeps.append, run_cmd=fake_run)
+        self.assertEqual(calls[0], ["hdiutil", "detach", "/dev/disk2"])
+        self.assertEqual(calls[5], ["hdiutil", "detach", "-force", "/dev/disk2"])
+        self.assertEqual(calls[6], ["hdiutil", "detach", "-force", "/dev/disk2"])
+        self.assertEqual(sleeps, [1, 2, 2, 3, 4, 2])
+
+    def test_detach_dmg_volume_raises_after_exhausting_retries(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(returncode=16, stdout=b"", stderr=b"Resource busy")
+
+        with self.assertRaises(installer.subprocess.CalledProcessError) as ctx:
+            installer.detach_dmg_volume("/dev/disk3s1", sleep=lambda _: None, run_cmd=fake_run)
+        self.assertEqual(ctx.exception.returncode, 16)
+        self.assertEqual(ctx.exception.cmd, ["hdiutil", "detach", "-force", "/dev/disk3"])
+        self.assertEqual(len(calls), 10)
+
 
 class InstallerBuilderTests(unittest.TestCase):
     def test_resolve_formats(self):

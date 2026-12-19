@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -321,6 +322,29 @@ def stage_macos_dmg_root(stage, dmg_root):
     return dmg_root
 
 
+def detach_dmg_volume(device, *, sleep=time.sleep, run_cmd=subprocess.run):
+    """Detach a mounted DMG whole disk reliably when Finder or Spotlight lags."""
+    target = re.sub(r"^(/dev/disk\d+)s\d+$", r"\1", device)
+    for delay in (1, 2, 2, 3, 4):
+        result = run_cmd(["hdiutil", "detach", target], capture_output=True)
+        if result.returncode == 0:
+            return
+        sleep(delay)
+    last = None
+    for delay in (2, 3, 4, 5, 0):
+        last = run_cmd(["hdiutil", "detach", "-force", target], capture_output=True)
+        if last.returncode == 0:
+            return
+        if delay:
+            sleep(delay)
+    raise subprocess.CalledProcessError(
+        last.returncode,
+        ["hdiutil", "detach", "-force", target],
+        output=getattr(last, "stdout", None),
+        stderr=getattr(last, "stderr", None),
+    )
+
+
 def macos_dmg(stage, stem, out_dir, **_kwargs):
     output = out_dir / f"{stem}.dmg"
     run("codesign", "--verify", "--deep", "--strict", stage / "Clash Lite.app")
@@ -365,15 +389,9 @@ def macos_dmg(stage, stem, out_dir, **_kwargs):
             script = render_macos_dmg_applescript(mount_point.name, bg_name)
             subprocess.run(["osascript", "-e", script], check=True)
             run("sync")
-            time.sleep(0.5)
+            time.sleep(1.0)
         finally:
-            for attempt in range(3):
-                detach = subprocess.run(["hdiutil", "detach", device], capture_output=True)
-                if detach.returncode == 0:
-                    break
-                time.sleep(1)
-            else:
-                run("hdiutil", "detach", "-force", device)
+            detach_dmg_volume(device)
         output.unlink(missing_ok=True)
         run(
             "hdiutil",
