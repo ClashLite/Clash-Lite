@@ -267,6 +267,62 @@ class PackageVerificationTests(unittest.TestCase):
             self.assertIn(f"SHA-256: {upstream_sha}", notice)
             self.assertNotIn("Bundled SHA-256:", notice)
 
+    def test_package_signs_unsigned_mac_core_before_cargo_build(self):
+        unsigned_bytes = b"macho-concord-unsigned"
+        signed_bytes = b"macho-concord-signed"
+        upstream_sha = hashlib.sha256(unsigned_bytes).hexdigest()
+        signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            target_dir = tmp_path / "target"
+            release_dir = target_dir / "release"
+            release_dir.mkdir(parents=True)
+            core = release_dir / "concord"
+            core.write_bytes(unsigned_bytes)
+            recorded = {}
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ["cargo", "build"]:
+                    recorded["env_sha"] = kwargs["env"].get("CLASHLITE_CONCORD_SHA256")
+                    recorded["core_before_build"] = core.read_bytes()
+                    (release_dir / "clashlite").write_bytes(b"app")
+                return mock.Mock(returncode=0)
+
+            def fake_sign(path):
+                Path(path).write_bytes(signed_bytes)
+                return signed_sha
+
+            def fake_bundle(folder, bundled_core, bundle_tmp, *, core_signed_sha=None):
+                recorded["bundle_signed_sha"] = core_signed_sha
+                app = Path(bundle_tmp) / "Clash Lite.app"
+                app.mkdir(parents=True)
+                return app, core_signed_sha
+
+            def fake_ditto(cmd, **kwargs):
+                zipfile.ZipFile(cmd[-1], "w").close()
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(package, "SYSTEM", "darwin"),
+                mock.patch.object(package, "REQUESTED", ""),
+                mock.patch.object(package, "TARGET", target_dir),
+                mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "prepare", return_value=core),
+                mock.patch.object(package, "sign_mac_core_if_needed", side_effect=fake_sign),
+                mock.patch.object(package, "mac_bundle", side_effect=fake_bundle),
+                mock.patch.object(package, "verify_archive"),
+                mock.patch.object(
+                    package.subprocess,
+                    "run",
+                    side_effect=lambda cmd, **kw: fake_ditto(cmd, **kw) if cmd[0] == "ditto" else fake_run(cmd, **kw),
+                ),
+            ):
+                package.package(output_dir=target_dir)
+
+            self.assertEqual(recorded["core_before_build"], signed_bytes)
+            self.assertEqual(recorded["env_sha"], signed_sha)
+            self.assertEqual(recorded["bundle_signed_sha"], signed_sha)
+
 
 class InstallerBuilderTests(unittest.TestCase):
     def test_resolve_formats(self):

@@ -109,6 +109,15 @@ jobs:
             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
           chmod +x /tmp/appimagetool
           sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+      - name: Ensure Rust toolchain is healthy
+        shell: bash
+        run: |
+          if ! rustc -vV >/dev/null 2>&1; then
+            channel="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)"
+            rustup toolchain uninstall "$channel" || true
+            rm -rf "${RUSTUP_HOME:-$HOME/.rustup}/toolchains/${channel}"*
+            rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
+          fi
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -121,6 +130,9 @@ jobs:
           rustup target add "$CLASHLITE_TARGET"
           python scripts/package.py
           python scripts/package.py --verify target/ClashLite-*.zip
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            python -c 'import glob, zipfile; [print("CLASHLITE_CONCORD_SHA256=" + l.split(": ", 1)[1].strip()) for l in zipfile.ZipFile(glob.glob("target/ClashLite-*.zip")[0]).read("Concord-NOTICE.txt").decode().splitlines() if l.startswith("Bundled SHA-256: ")]' >> "$GITHUB_ENV"
+          fi
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --release --locked

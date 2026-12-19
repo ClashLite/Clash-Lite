@@ -95,6 +95,15 @@ def is_codesigned(path):
     return result.returncode == 0
 
 
+def sign_mac_core_if_needed(path):
+    """Ad-hoc sign an unsigned macOS Concord binary and return its new SHA-256."""
+    path = Path(path)
+    if is_codesigned(path):
+        return None
+    subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+    return sha256_file(path)
+
+
 def sha256_file(path):
     sha = hashlib.sha256()
     with Path(path).open("rb") as f:
@@ -190,7 +199,7 @@ def build_mac_icns(src_png, dest_icns):
         )
 
 
-def mac_bundle(folder, core, tmp):
+def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     app = Path(tmp) / "Clash Lite.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
@@ -199,15 +208,14 @@ def mac_bundle(folder, core, tmp):
         dest = binaries / file.name
         shutil.copy2(file, dest)
         dest.chmod(0o755)
-    if not matches(binaries / "concord", BINARY_SHA):
+    expected_input_sha = core_signed_sha or BINARY_SHA
+    if not matches(binaries / "concord", expected_input_sha):
         raise ValueError("Concord executable SHA-256 mismatch")
     # Upstream macOS builds (e.g. x86_64) may ship unsigned; codesign rejects
     # signing an .app bundle containing an unsigned Mach-O helper unless we
     # ad-hoc sign the helper first. Keep signed upstream cores untouched.
-    core_signed_sha = None
-    if not is_codesigned(binaries / "concord"):
-        subprocess.run(["codesign", "--force", "--sign", "-", str(binaries / "concord")], check=True)
-        core_signed_sha = sha256_file(binaries / "concord")
+    if core_signed_sha is None:
+        core_signed_sha = sign_mac_core_if_needed(binaries / "concord")
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
@@ -321,14 +329,21 @@ def package(output_dir=None, skip_build=False):
     if REQUESTED:
         args.extend(["--target", RUST_TARGET])
         folder = TARGET / RUST_TARGET / "release"
-    if not skip_build:
-        subprocess.run(args, cwd=ROOT, check=True)
-    core = prepare(folder)
-    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
     core_signed_sha = None
     if SYSTEM == "darwin":
+        core = prepare(folder)
+        core_signed_sha = sign_mac_core_if_needed(core)
+    build_env = os.environ.copy()
+    if core_signed_sha:
+        build_env["CLASHLITE_CONCORD_SHA256"] = core_signed_sha
+    if not skip_build:
+        subprocess.run(args, cwd=ROOT, env=build_env, check=True)
+    if SYSTEM != "darwin":
+        core = prepare(folder)
+    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
+    if SYSTEM == "darwin":
         with tempfile.TemporaryDirectory() as tmp:
-            app, core_signed_sha = mac_bundle(folder, core, tmp)
+            app, core_signed_sha = mac_bundle(folder, core, tmp, core_signed_sha=core_signed_sha)
             output.unlink(missing_ok=True)
             subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", str(app), str(output)], check=True)
     mode = "a" if SYSTEM == "darwin" else "w"
