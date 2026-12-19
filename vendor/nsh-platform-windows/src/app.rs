@@ -744,11 +744,12 @@ pub(crate) fn request_restart() -> bool {
 }
 
 /// Gives the standalone app's memory back to Windows once none of its windows
-/// can be seen ([`crate::gfx::trim`]): the process heaps release their free
-/// blocks, and the working set is emptied, so a minimized or hidden app holds
-/// little physical memory. What the app touches again comes back from the
-/// standby list without disk reads. A view embedded in another app leaves the
-/// process to that app.
+/// can be seen ([`crate::gfx::trim`]) and again once the idle period dropped
+/// the graphics device: the process heaps release their free blocks, and the
+/// working set is emptied, so a minimized or hidden app holds little physical
+/// memory. What the app touches again comes back from the standby list
+/// without disk reads. A view embedded in another app leaves the process to
+/// that app.
 pub(crate) fn release_process_memory() {
     use windows::Win32::{
         Foundation::HANDLE,
@@ -757,6 +758,8 @@ pub(crate) fn release_process_memory() {
             Threading::{GetCurrentProcess, SetProcessWorkingSetSize},
         },
     };
+    #[cfg(test)]
+    RELEASE_REQUESTS.with(|count| count.set(count.get() + 1));
     if !STANDALONE.get() {
         return;
     }
@@ -772,6 +775,17 @@ pub(crate) fn release_process_memory() {
             log::debug!("could not empty the working set: {error}");
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked for the process's memory back.
+    static RELEASE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn release_requests_for_test() -> usize {
+    RELEASE_REQUESTS.with(std::cell::Cell::get)
 }
 
 /// Waits, at most [`nsh_core::restart::WAIT_LIMIT`], for the process this

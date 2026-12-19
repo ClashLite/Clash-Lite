@@ -3800,6 +3800,7 @@ mod tests {
         let (owner, id) = crate::gfx::idle_timer_for_test().unwrap();
         assert_eq!(owner, hwnd);
         assert_ne!(id, old_id, "a rearmed timer gets a fresh event id");
+        let releases = crate::app::release_requests_for_test();
         assert!(
             pump_until(std::time::Duration::from_secs(2), || {
                 crate::gfx::is_idle_released()
@@ -3809,6 +3810,11 @@ mod tests {
         assert!(!crate::gfx::is_cached());
         assert!(crate::gfx::idle_timer_for_test().is_none());
         assert!(crate::gfx::is_trimmed());
+        assert_eq!(
+            crate::app::release_requests_for_test(),
+            releases + 1,
+            "dropping the device must hand back what it freed, not only the hide-time trim"
+        );
 
         // SAFETY: the test's own window.
         unsafe {

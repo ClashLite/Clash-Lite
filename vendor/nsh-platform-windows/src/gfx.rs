@@ -281,6 +281,10 @@ fn release_idle_graphics() {
     crate::native::clear_thread_cache();
     let _ = GFX.try_with(|gfx| gfx.borrow_mut().take());
     let _ = GENERATION.try_with(|generation| generation.set(generation.get() + 1));
+    // What the device, its caches and the driver freed is still committed and
+    // resident: the heaps and the working set were last trimmed when the window
+    // hid, before any of it went.
+    crate::app::release_process_memory();
 }
 
 fn clear_device_caches() {
