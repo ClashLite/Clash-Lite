@@ -202,7 +202,7 @@ pub(super) fn shell(
                 })),
         )
     };
-    let root = {
+    let make_root = move || {
         // Continuous full-width lightweight top bar. On macOS the traffic lights
         // sit at the left with the sidebar toggle right beside them, while the
         // brand row sits underneath in the sidebar aligned with the nav items.
@@ -307,6 +307,16 @@ pub(super) fn shell(
                     .child(pane.my_2()),
             )
     };
+    // Colors are read when an element is built. The frame is kept out of the
+    // page rebuilds for the sidebar glide, so rebuild it when the theme flips,
+    // including the dark preference applied right after the first build.
+    view().flex_1().child(dynamic(move || {
+        let _ = dark();
+        with_overlays(make_root(), page, rev, inputs)
+    }))
+}
+
+fn with_overlays(root: View, page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> View {
     root.child(dynamic(move || {
         let _ = rev.get();
         let current = page.get();
@@ -348,6 +358,7 @@ pub(super) fn shell(
         })
     }))
 }
+
 fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyElement {
     let banner = |v: View| {
         v.when(save_failed, |v| {
