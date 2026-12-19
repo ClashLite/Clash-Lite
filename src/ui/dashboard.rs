@@ -301,7 +301,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
 }
 
 /// Follows the selection from the first visible group down to the server that carries traffic.
-fn exit_node(
+pub(super) fn exit_node(
     snapshot: &crate::proxy::Snapshot,
     mode: crate::proxy::ProxyMode,
 ) -> Option<(Vec<String>, String)> {

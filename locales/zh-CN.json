@@ -435,6 +435,12 @@
     "ready": "{version} 已下载"
   },
   "tray": {
+    "open_app": "打开 Clash Lite",
+    "routing": "全局路由：{mode}",
+    "server": "服务器节点：{node}",
+    "connectivity": "连通性测试",
+    "show_speed": "显示菜单栏网速",
+    "quit_app": "退出 Clash Lite",
     "dashboard": "仪表板",
     "mode": "出站模式（{mode}）",
     "system_needs_profile": "系统代理（请先导入订阅）",

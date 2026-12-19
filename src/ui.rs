@@ -169,7 +169,7 @@ pub fn App() -> impl IntoElement {
             .collect();
         if crate::i18n::apply(language.get(), system.iter().map(String::as_str)) {
             rev.set(rev.get_untracked().wrapping_add(1));
-            set_tray(menu(open, page, show_panel));
+            set_tray(menu(open, page, show_panel, inputs));
         }
     });
     let shortcuts = signal(session::status().prefs.global_shortcuts);
@@ -204,7 +204,7 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
-        set_tray(menu(open, page, show_panel));
+        set_tray(menu(open, page, show_panel, inputs));
         if visible {
             if page.get() == Page::Links {
                 inputs.link_rate.set(session::rate());
@@ -261,6 +261,9 @@ pub fn App() -> impl IntoElement {
                 inputs.link_rate.set(session::rate());
             }
             if !session::take_shell_change() {
+                if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
+                    set_tray(menu(open_task, page_task, show_panel, inputs));
+                }
                 continue;
             }
             let status = session::status();
@@ -317,7 +320,7 @@ pub fn App() -> impl IntoElement {
                 last_check = key;
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            set_tray(menu(open_task, page_task, show_panel));
+            set_tray(menu(open_task, page_task, show_panel, inputs));
         }
     });
     let shown = open;

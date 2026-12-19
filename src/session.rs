@@ -254,10 +254,11 @@ pub(crate) fn note_status(status: Status) {
         && (state.page != Page::Home || !VISIBLE.load(Ordering::Relaxed))
         && !SHOW.load(Ordering::Relaxed)
     {
-        if state.page == Page::Links
-            && VISIBLE.load(Ordering::Relaxed)
-            && previous.rate != state.status.rate
-            && !PAUSED.load(Ordering::Relaxed)
+        if previous.rate != state.status.rate
+            && (TRAY_SPEED.load(Ordering::Relaxed)
+                || (state.page == Page::Links
+                    && VISIBLE.load(Ordering::Relaxed)
+                    && !PAUSED.load(Ordering::Relaxed)))
         {
             let _ = wake_sender().try_send(());
         }
@@ -272,6 +273,7 @@ pub(crate) fn note_status(status: Status) {
     poke();
 }
 
+pub(crate) static TRAY_SPEED: AtomicBool = AtomicBool::new(false);
 pub(crate) static PAUSED: AtomicBool = AtomicBool::new(false);
 pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
 impl State {
