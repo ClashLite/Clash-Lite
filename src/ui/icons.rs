@@ -112,17 +112,36 @@ mod native {
 }
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use native::init;
-pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> impl IntoElement {
+pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> AnyElement {
     let site = site_icons::lookup(host);
+    // Fixed offline site marks never change after startup; skipping `dynamic`
+    // avoids recreating their image nodes during parent layout rebuilds.
+    if name.is_empty() {
+        let container = view()
+            .w(px(size))
+            .h(px(size))
+            .items_center()
+            .justify_center();
+        return if let Some(src) = site {
+            container
+                .bg(rgb(0xffffff))
+                .rounded(px(size * 0.28))
+                .child(image(src).w(px(size * 0.76)).h(px(size * 0.76)))
+                .into_element()
+        } else {
+            container
+                .text_color(rgb(muted()))
+                .child(glyph(Page::Links))
+                .into_element()
+        };
+    }
     let name = name.to_owned();
     let path = path.to_owned();
     dynamic(move || {
         #[cfg(any(windows, target_os = "macos"))]
-        let native = if !name.is_empty() {
+        let native = {
             let _ = i.icon_rev.get();
             native::get(&name, &path)
-        } else {
-            None
         };
         #[cfg(not(any(windows, target_os = "macos")))]
         let native = {
@@ -145,6 +164,7 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
             container.text_color(rgb(muted())).child(glyph(Page::Links))
         }
     })
+    .into_element()
 }
 #[test]
 fn tray_has_on_and_off_states() {
