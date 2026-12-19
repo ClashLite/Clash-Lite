@@ -351,7 +351,7 @@
   },
   "pages": {
     "home": "首页",
-    "proxy": "服务器节点",
+    "proxy": "节点",
     "files": "订阅",
     "links": "连接",
     "rules": "规则",
@@ -439,7 +439,7 @@
   "tray": {
     "open_app": "打开 Clash Lite",
     "routing": "全局路由：{mode}",
-    "server": "服务器节点：{node}",
+    "server": "节点：{node}",
     "connectivity": "连通性测试",
     "show_speed": "切换速度视图",
     "quit_app": "退出 Clash Lite",
