@@ -247,19 +247,16 @@ impl Checks {
         });
     }
 }
-const SITE_TILE_MAX_WIDTH: f32 = 280.;
-
 fn site_tile_slot() -> View {
-    view().flex_1().min_w(px(0.)).max_w(px(SITE_TILE_MAX_WIDTH))
+    view().flex_1().min_w(px(0.))
 }
 
 pub(in crate::ui) fn site_columns(width: usize) -> usize {
-    // Keep the 3-column switch above the 860px auto-collapse width band
-    // (644px expanded <-> 754px collapsed) so cards don't jump mid-collapse.
-    if width >= 1050 {
+    // 8 probe targets divide evenly into 1, 2, or 4 columns; skipping 3 avoids
+    // leaving an empty trailing slot on the last row, while staying clear of the
+    // 860px auto-collapse band (~630px <-> ~753px).
+    if width >= 1020 {
         4
-    } else if width >= 780 {
-        3
     } else if width >= 480 {
         2
     } else {
