@@ -135,7 +135,27 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .region
         .get()
         .filter(|r| regions.iter().any(|(code, _)| code == r));
-    let mut chips = view()
+    // A subscription can span dozens of regions, so they scroll sideways in one row
+    // instead of wrapping into rows that push the nodes off screen.
+    let mut places = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(chip(region.is_none(), move || i.region.set(None)).child(text(gt.all(servers))));
+    if regions.len() > 1 {
+        for (code, n) in regions {
+            let active = region.as_deref() == Some(code.as_str());
+            let flag = region_flag(&code);
+            places = places.child(
+                chip(active, move || {
+                    i.region.set((!active).then(|| code.clone()))
+                })
+                .child(emoji(flag, TEXT_SMALL))
+                .child(text(n.to_string())),
+            );
+        }
+    }
+    let chips = view()
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -146,20 +166,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         )
         .child(chip(hide, move || i.hide_timeouts.set(!hide)).child(text(gt.hide_timeouts)))
         .child(view().w(px(1.)).h(px(16.)).bg(rgb(edge())))
-        .child(chip(region.is_none(), move || i.region.set(None)).child(text(gt.all(servers))));
-    if regions.len() > 1 {
-        for (code, n) in regions {
-            let active = region.as_deref() == Some(code.as_str());
-            let flag = region_flag(&code);
-            chips = chips.child(
-                chip(active, move || {
-                    i.region.set((!active).then(|| code.clone()))
-                })
-                .child(emoji(flag, TEXT_SMALL))
-                .child(text(n.to_string())),
-            );
-        }
-    }
+        .child(scroll().horizontal().flex_1().min_w(px(220.)).child(places));
     let mut out = view().gap_4().child(toolbar(
         view()
             .gap_3()
