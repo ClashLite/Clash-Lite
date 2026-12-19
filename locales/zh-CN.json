@@ -303,7 +303,8 @@
       "subscription": "订阅变更",
       "dns": "DNS 修改",
       "lan": "局域网设置",
-      "port": "端口修改"
+      "port": "端口修改",
+      "ipv6": "IPv6 设置"
     },
     "settings_moved": "设置文件无法读取，已另存为 {file}，本次使用默认设置。",
     "settings_stuck": "设置文件无法读取，也无法另存，请检查数据目录权限。",
@@ -489,11 +490,11 @@
       "port_hint": "清空后保存可跟随配置，修改会短暂中断连接。",
       "port_invalid": "请输入 1 到 65535，或留空跟随配置。",
       "listening": "正在监听  {ports}",
-      "keywords": "监听",
+      "keywords": "监听 ipv6",
       "fallback": "端口占用时顺延",
       "allow_lan": "允许局域网连接",
       "takeover": "接管方式",
-      "ports": "本地端口",
+      "ports": "端口与连接",
       "proxy_windows": "修改 Windows 代理设置，浏览器和大多数应用会遵循。",
       "proxy_mac": "修改当前网络服务的代理设置，首次开启需授权。",
       "proxy_linux": "写入 GNOME 或 KDE 的代理设置，读取该设置的应用会遵循。",
@@ -501,7 +502,9 @@
       "proxy_unsupported": "当前桌面不支持系统代理，可让应用直接使用本机混合端口，或开启 TUN。",
       "tun_windows": "接管所有应用的流量，需要以管理员身份运行 Clash Lite。",
       "tun_mac": "接管所有应用的流量（实验性），首次开启需授权。",
-      "tun_linux": "接管所有应用的流量（实验性），首次开启通过 pkexec 授权。"
+      "tun_linux": "接管所有应用的流量（实验性），首次开启通过 pkexec 授权。",
+      "ipv6": "IPv6",
+      "ipv6_hint": "关闭后阻断 IPv6 连接，也不再解析 IPv6 地址；开启时沿用订阅的设置。修改会重启服务。"
     },
     "lan": {
       "mac": "macOS 暂不支持。系统代理检测要求端口只监听本机。",
@@ -523,7 +526,10 @@
     },
     "startup": {
       "title": "启动",
-      "keywords": "开机 自启 登录 启动 恢复 重启 崩溃"
+      "keywords": "开机 自启 登录 启动 恢复 重启 崩溃 静默 托盘",
+      "silent": "静默启动",
+      "silent_hint": "启动时只显示托盘图标，不打开窗口。再次打开 Clash Lite 可显示窗口。",
+      "silent_hint_linux": "启动时只显示托盘图标，不打开窗口。再次打开 Clash Lite 可显示窗口；GNOME 需安装 AppIndicator 扩展才能看到托盘图标。"
     },
     "security": {
       "title": "安全",
@@ -549,9 +555,22 @@
     },
     "advanced": {
       "title": "高级",
-      "keywords": "日志 级别 测速 地址 超时 log",
+      "keywords": "日志 级别 测速 地址 超时 log 重置 默认 uwp 回环 loopback",
       "core_log_hint": "内核写入日志的详细程度，在「日志」页查看。",
-      "probe_hint": "代理页测试节点延迟时使用的地址和超时。"
+      "probe_hint": "代理页测试节点延迟时使用的地址和超时。",
+      "reset": "恢复默认设置",
+      "reset_hint": "设置页中的选项（含自定义 DNS）恢复为默认值。订阅、规则、流量记录和开机自启不受影响。",
+      "reset_action": "恢复默认",
+      "reset_confirm": "确定恢复默认设置？当前的选择和自定义 DNS 会被清除，服务可能会重启。",
+      "reset_done": "已恢复默认设置",
+      "uwp": "UWP 应用回环豁免",
+      "uwp_hint": "让 Microsoft Store 等 UWP 应用可以连接本机代理。需要管理员授权；之后新安装的应用需再执行一次。",
+      "uwp_action": "添加豁免",
+      "uwp_done": "已为所有 UWP 应用添加回环豁免",
+      "uwp_none": "没有找到 UWP 应用",
+      "uwp_cancelled": "已取消管理员授权",
+      "uwp_partial": "部分应用未能添加回环豁免",
+      "uwp_failed": "无法运行回环豁免命令"
     },
     "about": {
       "title": "关于",

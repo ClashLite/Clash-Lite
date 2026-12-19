@@ -156,3 +156,66 @@ pub fn primary(
     });
     Ok(true)
 }
+
+/// What the elevated loopback exemption ended with.
+pub enum Loopback {
+    Exempted,
+    NoApps,
+    Cancelled,
+    Partial,
+}
+
+/// Exempts every UWP app of this user from the loopback block, so they can
+/// reach the local proxy. The app containers are listed without elevation:
+/// an administrator who approves the prompt with other credentials has a
+/// different `HKCU`. The list goes through a file because hundreds of
+/// package SIDs outgrow a command line.
+pub fn exempt_loopback() -> Result<Loopback, &'static str> {
+    let fail = crate::i18n::t().settings.advanced.uwp_failed;
+    let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(fail)?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let out = Command::new(exe)
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-Command", LOOPBACK_SCRIPT])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| fail)?;
+    let count = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<usize>()
+        .ok();
+    match (out.status.code(), count) {
+        (Some(0), Some(_)) => Ok(Loopback::Exempted),
+        (Some(LOOPBACK_NONE), _) => Ok(Loopback::NoApps),
+        (Some(LOOPBACK_CANCELLED), _) => Ok(Loopback::Cancelled),
+        (Some(code), Some(_)) if code > 0 && code < LOOPBACK_NONE => Ok(Loopback::Partial),
+        _ => Err(fail),
+    }
+}
+const LOOPBACK_NONE: i32 = 10_000;
+const LOOPBACK_CANCELLED: i32 = 1223; // ERROR_CANCELLED
+// Prints the number of apps and exits with the number of failures, or one of the codes above.
+const LOOPBACK_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$map = 'Registry::HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+$sids = @(Get-ChildItem -LiteralPath $map -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+if ($sids.Count -eq 0) { exit 10000 }
+$list = [IO.Path]::GetTempFileName()
+try {
+    Set-Content -LiteralPath $list -Value $sids -Encoding ASCII
+    $quoted = $list.Replace("'", "''")
+    $inner = "`$f = 0; Get-Content -LiteralPath '$quoted' | ForEach-Object { & `"`$env:SystemRoot\System32\CheckNetIsolation.exe`" LoopbackExempt -a `"-p=`$_`" | Out-Null; if (`$LASTEXITCODE -ne 0) { `$f++ } }; exit `$f"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))
+    try {
+        $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded
+    } catch {
+        exit 1223
+    }
+    $failed = [Math]::Min([int]$p.ExitCode, 9999)
+    $sids.Count
+    exit $failed
+} finally {
+    Remove-Item -LiteralPath $list -ErrorAction SilentlyContinue
+}
+"#;

@@ -53,6 +53,10 @@ pub struct Preferences {
     pub global_shortcuts: bool,
     /// Restart a core that exits on its own.
     pub auto_restart: bool,
+    /// Start with only the tray icon; opening the app again shows the window.
+    pub silent_start: bool,
+    /// `false` blocks IPv6 connections and AAAA lookups whatever the subscription says.
+    pub ipv6: bool,
 }
 
 impl Preferences {
@@ -74,6 +78,21 @@ impl Preferences {
             self.tun_authorized = false;
         }
         self
+    }
+    /// Defaults for the user's choices. Keeps what the service recorded on its
+    /// own and the vault key, which still seals the saved subscription links.
+    fn reset(self) -> Self {
+        Self {
+            vault: self.vault,
+            #[cfg(unix)]
+            previous_vault: self.previous_vault,
+            startup_proxy: self.startup_proxy,
+            startup_tun: self.startup_tun,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            tun_authorized: self.tun_authorized,
+            startup_running: self.startup_running,
+            ..Self::default()
+        }
     }
 }
 
@@ -104,6 +123,8 @@ impl Default for Preferences {
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
             auto_restart: true,
+            silent_start: false,
+            ipv6: true,
         }
     }
 }
@@ -128,6 +149,10 @@ pub enum Change {
     Language(crate::i18n::Language),
     GlobalShortcuts(bool),
     AutoRestart(bool),
+    SilentStart(bool),
+    Ipv6(bool),
+    /// Every choice on the settings page back to its default.
+    Reset,
 }
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
@@ -153,6 +178,9 @@ impl Preferences {
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::AutoRestart(v) => self.auto_restart = v,
+            Change::SilentStart(v) => self.silent_start = v,
+            Change::Ipv6(v) => self.ipv6 = v,
+            Change::Reset => *self = self.reset(),
             Change::Probe(target, ms) => {
                 self.probe_target = target;
                 // Backups may carry any value; the picker only offers the presets.
@@ -201,4 +229,34 @@ fn dashboard_defaults_and_roundtrip() {
     prefs.apply(Change::Dashboard(layout));
     let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
     assert_eq!(loaded.dashboard, layout);
+}
+
+#[cfg(test)]
+#[test]
+fn reset_keeps_recorded_state_and_vault() {
+    let mut prefs = Preferences {
+        dark: Some(true),
+        mixed_port: NonZeroU16::new(8001),
+        allow_lan: true,
+        silent_start: true,
+        ipv6: false,
+        vault: Some([7; 16]),
+        startup_proxy: true,
+        startup_tun: true,
+        startup_running: false,
+        ..Default::default()
+    };
+    prefs.apply(Change::Reset);
+    assert_eq!(
+        prefs,
+        Preferences {
+            vault: Some([7; 16]),
+            startup_proxy: true,
+            startup_tun: true,
+            startup_running: false,
+            ..Default::default()
+        }
+    );
+    let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
+    assert!(old.ipv6 && !old.silent_start);
 }

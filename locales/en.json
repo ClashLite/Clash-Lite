@@ -303,7 +303,8 @@
       "subscription": "Changing the subscription",
       "dns": "Changing DNS",
       "lan": "Changing LAN access",
-      "port": "Changing the port"
+      "port": "Changing the port",
+      "ipv6": "IPv6 setting"
     },
     "settings_moved": "The settings file could not be read. It was saved as {file} and default settings are used for now.",
     "settings_stuck": "The settings file could not be read or moved aside. Check permissions for the data folder.",
@@ -489,11 +490,11 @@
       "port_hint": "Save an empty value to use the profile's port. Changing it briefly interrupts connections.",
       "port_invalid": "Enter a number from 1 to 65535, or leave it empty to use the profile's port.",
       "listening": "Listening on  {ports}",
-      "keywords": "listen",
+      "keywords": "listen ipv6",
       "fallback": "Use the next port if busy",
       "allow_lan": "Allow LAN connections",
       "takeover": "Takeover",
-      "ports": "Local port",
+      "ports": "Ports & connections",
       "proxy_windows": "Changes the Windows proxy settings. Browsers and most apps follow them.",
       "proxy_mac": "Changes the proxy settings of the active network service. Asks for permission the first time.",
       "proxy_linux": "Writes the GNOME or KDE proxy settings. Apps that read them follow.",
@@ -501,7 +502,9 @@
       "proxy_unsupported": "This desktop has no system proxy setting. Point apps at the local mixed port, or turn on TUN.",
       "tun_windows": "Routes traffic from every app. Run Clash Lite as administrator.",
       "tun_mac": "Routes traffic from every app (experimental). Asks for permission the first time.",
-      "tun_linux": "Routes traffic from every app (experimental). Authorized once through pkexec."
+      "tun_linux": "Routes traffic from every app (experimental). Authorized once through pkexec.",
+      "ipv6": "IPv6",
+      "ipv6_hint": "Off blocks IPv6 connections and IPv6 address lookups. On keeps the subscription’s setting. Changing it restarts the service."
     },
     "lan": {
       "mac": "Not supported on macOS yet. System proxy detection requires the port to listen on this computer only.",
@@ -523,7 +526,10 @@
     },
     "startup": {
       "title": "Startup",
-      "keywords": "login launch start restore restart crash"
+      "keywords": "login autostart launch startup restore restart crash silent tray",
+      "silent": "Silent start",
+      "silent_hint": "Start with only the tray icon and no window. Open Clash Lite again to show the window.",
+      "silent_hint_linux": "Start with only the tray icon and no window. Open Clash Lite again to show the window. GNOME needs the AppIndicator extension to show the tray icon."
     },
     "security": {
       "title": "Security",
@@ -549,9 +555,22 @@
     },
     "advanced": {
       "title": "Advanced",
-      "keywords": "log level latency test url timeout",
+      "keywords": "log level probe url timeout reset default uwp loopback",
       "core_log_hint": "How much detail the core writes to its log. View it on the Logs page.",
-      "probe_hint": "The URL and timeout for latency tests on the Proxies page."
+      "probe_hint": "The URL and timeout for latency tests on the Proxies page.",
+      "reset": "Reset settings",
+      "reset_hint": "Puts the options on this page, including custom DNS, back to their defaults. Subscriptions, rules, traffic history and launch at login stay as they are.",
+      "reset_action": "Reset",
+      "reset_confirm": "Reset all settings? Your choices and custom DNS will be cleared, and the service may restart.",
+      "reset_done": "Settings reset to defaults",
+      "uwp": "UWP loopback exemption",
+      "uwp_hint": "Lets Microsoft Store and other UWP apps reach the local proxy. Needs administrator approval; run it again for apps installed later.",
+      "uwp_action": "Add exemptions",
+      "uwp_done": "Loopback exemption added for all UWP apps",
+      "uwp_none": "No UWP apps found",
+      "uwp_cancelled": "Administrator approval was cancelled",
+      "uwp_partial": "Some apps could not be exempted",
+      "uwp_failed": "Could not run the loopback exemption"
     },
     "about": {
       "title": "About",

@@ -296,6 +296,12 @@ fn prepare(
         v["tun"]["enable"] = false.into();
         v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
     }
+    if !prefs.ipv6 {
+        v["ipv6"] = false.into();
+        if let Some(dns) = v.get_mut("dns").and_then(Value::as_mapping_mut) {
+            dns.insert("ipv6".into(), false.into());
+        }
+    }
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
     }
@@ -737,6 +743,32 @@ mod tests {
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
         assert_eq!(v["tun"]["dns-hijack"][0], "any:53");
+    }
+    #[test]
+    fn ipv6_off_overrides_the_profile_and_on_keeps_it() {
+        let raw = "mode: direct\nipv6: true\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.1]}}";
+        let off = Preferences {
+            ipv6: false,
+            ..Default::default()
+        };
+        let (v, _) = prepare(raw, 1, "test", off, &Default::default()).unwrap();
+        assert_eq!(v["ipv6"], false);
+        assert_eq!(v["dns"]["ipv6"], false);
+        let (v, _) = prepare("mode: direct", 1, "test", off, &Default::default()).unwrap();
+        assert_eq!(v["ipv6"], false);
+        assert!(v.get("dns").is_none());
+        let (v, _) = prepare(raw, 1, "test", Preferences::default(), &Default::default()).unwrap();
+        assert_eq!(v["ipv6"], true);
+        assert!(v["dns"].get("ipv6").is_none());
+        let (v, _) = prepare(
+            "mode: direct",
+            1,
+            "test",
+            Preferences::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(v.get("ipv6").is_none());
     }
     #[test]
     fn split_dns_keeps_domain_policy_without_exposing_a_listener() {

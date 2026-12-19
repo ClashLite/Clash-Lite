@@ -37,9 +37,10 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
         || old.dns.effective() != next.dns.effective();
     let lan = old.prefs.allow_lan != next.prefs.allow_lan;
     let port = old.prefs.mixed_port != next.prefs.mixed_port;
+    let ipv6 = old.prefs.ipv6 != next.prefs.ipv6;
     let yaml = old.yaml != next.yaml;
     let routing = routing_changed(old, next);
-    if !(routing || yaml || dns || lan || port) {
+    if !(routing || yaml || dns || lan || port || ipv6) {
         return None;
     }
     Some(if routing {
@@ -50,6 +51,8 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
         t().service.restart.dns
     } else if lan {
         t().service.restart.lan
+    } else if ipv6 {
+        t().service.restart.ipv6
     } else {
         t().service.restart.port
     })
@@ -183,13 +186,16 @@ pub fn start(
         .with_file_name(format!("concord{}", std::env::consts::EXE_SUFFIX));
     // Messages from loading settings appear before the window can report the
     // system's languages, so start from the saved choice and the environment.
-    let saved = std::fs::read(dir.join("files.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Files>(&b).ok())
-        .map(|f| f.prefs.language)
-        .unwrap_or_default();
+    let saved = saved_prefs(&dir).map(|p| p.language).unwrap_or_default();
     crate::i18n::apply(saved, crate::i18n::environment().iter().map(String::as_str));
     serve(dir, exe, publish, groups, flows, logs, finished)
+}
+/// The saved choices, read before the service loads and repairs its files.
+pub(crate) fn saved_prefs(dir: &Path) -> Option<Preferences> {
+    std::fs::read(dir.join("files.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Files>(&b).ok())
+        .map(|f| f.prefs)
 }
 pub(crate) fn serve(
     dir: PathBuf,
@@ -921,6 +927,10 @@ pub(crate) fn serve(
                             view.error = Some(t().service.unlock_first.into());
                             publish(&view, pending.is_some(), &updater);
                             continue;
+                        }
+                        Message::Set(Change::Reset) => {
+                            next.prefs.apply(Change::Reset);
+                            next.dns = Default::default();
                         }
                         Message::Set(change) => next.prefs.apply(change),
                         Message::Dns(settings) => next.dns = settings,

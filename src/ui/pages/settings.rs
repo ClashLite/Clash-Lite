@@ -286,6 +286,22 @@ fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
             )
             .into_element(),
             setting_toggle(
+                t().settings.startup.silent,
+                hint(if cfg!(target_os = "linux") {
+                    t().settings.startup.silent_hint_linux
+                } else {
+                    t().settings.startup.silent_hint
+                }),
+                s.prefs.silent_start,
+                true,
+                || {
+                    session::send(Message::Set(Change::SilentStart(
+                        !session::status().prefs.silent_start,
+                    )))
+                },
+            )
+            .into_element(),
+            setting_toggle(
                 st.startup_proxy,
                 hint(st.startup_proxy_hint),
                 s.prefs.startup_proxy,
@@ -456,6 +472,14 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
                     },
                 )
                 .into_element(),
+                setting_toggle(
+                    st.network.ipv6,
+                    hint(st.network.ipv6_hint),
+                    s.prefs.ipv6,
+                    !s.library.busy && s.phase != Phase::Starting,
+                    || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
+                )
+                .into_element(),
             ],
         ))
         .into_element()
@@ -578,56 +602,104 @@ fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
     }
     setting_group(t().settings.security.title, rows).into_element()
 }
-fn advanced(_: Inputs, s: &crate::service::Status) -> AnyElement {
+fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let gt = &t().groups;
+    let at = &t().settings.advanced;
     let prefs = s.prefs;
     let idle = !s.testing();
-    setting_group(
-        t().settings.advanced.title,
-        vec![
-            setting_row(
-                t().logs.record_level,
-                hint(t().settings.advanced.core_log_hint),
-                options_bar(
-                    crate::logs::Level::ALL.map(|level| (level.label().to_owned(), level)),
-                    prefs.core_log,
-                    true,
-                    |level| session::send(Message::Set(Change::CoreLog(level))),
-                ),
-            )
-            .into_element(),
-            setting_row(
-                gt.probe_target,
-                hint(t().settings.advanced.probe_hint),
-                options_bar(
-                    crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
-                    prefs.probe_target,
-                    idle,
-                    |target| {
-                        let ms = session::status().prefs.probe_timeout_ms;
-                        session::send(Message::Set(Change::Probe(target, ms)))
-                    },
-                ),
-            )
-            .into_element(),
-            setting_row(
-                gt.timeout,
-                None,
-                options_bar(
-                    crate::proxy::PROBE_TIMEOUTS
-                        .map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
-                    prefs.probe_timeout_ms,
-                    idle,
-                    |ms| {
-                        let target = session::status().prefs.probe_target;
-                        session::send(Message::Set(Change::Probe(target, ms)))
-                    },
-                ),
-            )
-            .into_element(),
-        ],
-    )
-    .into_element()
+    let settled = !s.library.busy && s.phase != Phase::Starting;
+    let reset = view()
+        .child(setting_row(
+            at.reset,
+            hint(at.reset_hint),
+            danger_action(at.reset_action, settled, move || i.confirm_reset.set(true)),
+        ))
+        .when(i.confirm_reset.get() && settled, |v| {
+            v.child(confirm(
+                at.reset_confirm,
+                at.reset_action,
+                move || i.confirm_reset.set(false),
+                move || {
+                    i.confirm_reset.set(false);
+                    i.port.set(String::new());
+                    session::send(Message::Set(Change::Reset));
+                    i.notify(t().settings.advanced.reset_done);
+                },
+            ))
+        });
+    let mut rows = vec![
+        setting_row(
+            t().logs.record_level,
+            hint(t().settings.advanced.core_log_hint),
+            options_bar(
+                crate::logs::Level::ALL.map(|level| (level.label().to_owned(), level)),
+                prefs.core_log,
+                true,
+                |level| session::send(Message::Set(Change::CoreLog(level))),
+            ),
+        )
+        .into_element(),
+        setting_row(
+            gt.probe_target,
+            hint(t().settings.advanced.probe_hint),
+            options_bar(
+                crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
+                prefs.probe_target,
+                idle,
+                |target| {
+                    let ms = session::status().prefs.probe_timeout_ms;
+                    session::send(Message::Set(Change::Probe(target, ms)))
+                },
+            ),
+        )
+        .into_element(),
+        setting_row(
+            gt.timeout,
+            None,
+            options_bar(
+                crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
+                prefs.probe_timeout_ms,
+                idle,
+                |ms| {
+                    let target = session::status().prefs.probe_target;
+                    session::send(Message::Set(Change::Probe(target, ms)))
+                },
+            ),
+        )
+        .into_element(),
+    ];
+    #[cfg(windows)]
+    rows.push(
+        setting_row(
+            at.uwp,
+            hint(at.uwp_hint),
+            action(at.uwp_action, !i.loopback_busy.get(), move || {
+                i.loopback_busy.set(true);
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send_blocking(crate::platform::exempt_loopback());
+                });
+                run_task(i.owner, async move {
+                    let result = rx.recv().await;
+                    i.loopback_busy.set(false);
+                    let at = &t().settings.advanced;
+                    use crate::platform::Loopback;
+                    let msg = match result {
+                        Ok(Ok(Loopback::Exempted)) => at.uwp_done.into(),
+                        Ok(Ok(Loopback::NoApps)) => at.uwp_none.into(),
+                        Ok(Ok(Loopback::Cancelled)) => at.uwp_cancelled.into(),
+                        Ok(Ok(Loopback::Partial)) => at.uwp_partial.into(),
+                        Ok(Err(e)) => e.into(),
+                        Err(_) => at.uwp_failed.into(),
+                    };
+                    i.notify(&msg);
+                });
+            }),
+        )
+        .into_element(),
+    );
+    rows.push(reset.into_element());
+    setting_group(at.title, rows).into_element()
 }
 fn storage() -> impl IntoElement {
     let rows = [

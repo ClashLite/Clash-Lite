@@ -88,6 +88,9 @@ struct Inputs {
     #[cfg(unix)]
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
+    confirm_reset: Signal<bool>,
+    #[cfg(windows)]
+    loopback_busy: Signal<bool>,
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
@@ -200,6 +203,7 @@ pub fn App() -> impl IntoElement {
         session::set_page(page.get());
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
+            inputs.confirm_reset.set(false);
         }
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
@@ -483,6 +487,9 @@ impl Inputs {
             #[cfg(unix)]
             vault_off: signal(false),
             confirm_fail_open: signal(false),
+            confirm_reset: signal(false),
+            #[cfg(windows)]
+            loopback_busy: signal(false),
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),

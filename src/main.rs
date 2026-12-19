@@ -54,7 +54,7 @@ fn main() {
     let visible = if reloading {
         std::fs::read(dir.join("dev-visible")).map_or(!silent, |state| state == b"1")
     } else {
-        !silent
+        !silent && !service::saved_prefs(&dir).is_some_and(|p| p.silent_start)
     };
     // A watched reload resumes saved controls after the initial local-only launch.
     session::install(dir.clone(), local_once && !reloading, visible);

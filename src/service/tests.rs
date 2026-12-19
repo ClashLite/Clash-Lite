@@ -561,6 +561,43 @@ fn settings_survive_service_restart() {
     tx.send(Message::Quit).unwrap();
 }
 #[test]
+fn reset_clears_choices_and_custom_dns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let service = start(
+        dir.path().into(),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        || {},
+    );
+    let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let initial = next().prefs;
+    for change in [
+        Change::Theme(Some(true)),
+        Change::SilentStart(true),
+        Change::Ipv6(false),
+    ] {
+        service.send(Message::Set(change)).unwrap();
+        next();
+    }
+    let dns = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["192.0.2.53".into()],
+        ..Default::default()
+    };
+    service.send(Message::Dns(dns.clone())).unwrap();
+    assert_eq!(next().dns, dns);
+    assert!(saved_prefs(dir.path()).unwrap().silent_start);
+    service.send(Message::Set(Change::Reset)).unwrap();
+    let reset = next();
+    assert_eq!(reset.prefs, initial);
+    assert_eq!(reset.dns, crate::dns::Settings::default());
+    assert_eq!(saved_prefs(dir.path()).unwrap(), initial);
+    service.send(Message::Quit).unwrap();
+}
+#[test]
 fn reject_missing_and_replaced_core() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("concord");
