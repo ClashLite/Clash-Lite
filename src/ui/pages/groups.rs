@@ -19,7 +19,7 @@ fn sort_members(
         });
     }
 }
-fn options_bar<T: Copy + PartialEq + 'static>(
+pub(super) fn options_bar<T: Copy + PartialEq + 'static>(
     items: impl IntoIterator<Item = (String, T)>,
     current: T,
     enabled: bool,

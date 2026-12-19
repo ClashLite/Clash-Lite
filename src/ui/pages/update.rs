@@ -4,10 +4,11 @@ use crate::updater::{Action as Update, Package, State};
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
-    use super::settings::{first_setting_item, setting_item, settings_card};
-    let options = view()
-        .child(first_setting_item(setting_switch(
+    let mut update = view()
+        .gap_3()
+        .child(setting_toggle(
             u.auto_check,
+            None,
             s.prefs.auto_update_check,
             true,
             || {
@@ -15,17 +16,16 @@ pub(super) fn update_controls() -> impl IntoElement {
                     !session::status().prefs.auto_update_check,
                 )))
             },
-        )))
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(update_channel(s.prefs.update_channel))
-                .child(subtle(u.channel_hint)),
-        ));
-    let mut update = view().gap_2().when(
-        matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
-        |v| v.child(subtle(update_label(&s.update))),
-    );
+        ))
+        .child(setting_row(
+            u.channel,
+            Some(u.channel_hint.to_owned()),
+            update_channel(s.prefs.update_channel),
+        ))
+        .when(
+            matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
+            |v| v.child(subtle(update_label(&s.update))),
+        );
     update = match s.update.as_ref() {
         State::Available(pkg) => update
             .child(subtle(u.available(&pkg.version, bytes(pkg.size))))
@@ -112,7 +112,7 @@ pub(super) fn update_controls() -> impl IntoElement {
                 }),
         );
     }
-    let body = options.child(setting_item(update)).child(setting_item(
+    update.child(
         view()
             .flex_row()
             .gap_2()
@@ -122,8 +122,7 @@ pub(super) fn update_controls() -> impl IntoElement {
             .child(action(u.repository, true, || {
                 crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
             })),
-    ));
-    settings_card(section_header(u.title, None, None), body)
+    )
 }
 fn package(state: &State) -> Option<&Package> {
     match state {
@@ -199,30 +198,24 @@ fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElemen
         }
         .to_owned()
     };
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(text(u.channel))
-        .child(view().flex_1())
-        .child(
-            dropdown(label)
-                .items(vec![
-                    nsh_base::SelectItem::new("stable", u.stable),
-                    nsh_base::SelectItem::new("beta", u.beta),
-                ])
-                .value(Some(SharedString::from(match channel {
-                    UpdateChannel::Beta => "beta",
-                    UpdateChannel::Stable => "stable",
-                })))
-                .on_change(|value: &Option<SharedString>| {
-                    let next = match value.as_deref() {
-                        Some("beta") => UpdateChannel::Beta,
-                        _ => UpdateChannel::Stable,
-                    };
-                    session::send(Message::Set(Change::UpdateChannel(next)));
-                }),
-        )
+    view().flex_row().child(
+        dropdown(label)
+            .items(vec![
+                nsh_base::SelectItem::new("stable", u.stable),
+                nsh_base::SelectItem::new("beta", u.beta),
+            ])
+            .value(Some(SharedString::from(match channel {
+                UpdateChannel::Beta => "beta",
+                UpdateChannel::Stable => "stable",
+            })))
+            .on_change(|value: &Option<SharedString>| {
+                let next = match value.as_deref() {
+                    Some("beta") => UpdateChannel::Beta,
+                    _ => UpdateChannel::Stable,
+                };
+                session::send(Message::Set(Change::UpdateChannel(next)));
+            }),
+    )
 }
 /// Our release notes end almost every item with this; only platform-specific notes keep theirs.
 const EVERY_PLATFORM: [&str; 2] = ["适用于 Windows 和 Linux。", "Applies to Windows and Linux."]; // l10n: data

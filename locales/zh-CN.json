@@ -459,7 +459,6 @@
   "settings": {
     "no_match": "没有匹配的设置",
     "system": {
-      "title": "系统设置",
       "tun": "虚拟网卡模式（TUN）",
       "vault": "保护订阅链接",
       "vault_unavailable": "系统密钥服务不可用，未修改订阅",
@@ -482,7 +481,7 @@
       "auto_restart_hint": "内核意外退出时，5 分钟内最多自动重启 3 次，并恢复原来的系统代理或 TUN。"
     },
     "network": {
-      "title": "本地代理",
+      "title": "代理与网络",
       "port": "混合端口",
       "follow_profile": "跟随配置",
       "save_port": "保存端口",
@@ -492,7 +491,17 @@
       "listening": "正在监听  {ports}",
       "keywords": "监听",
       "fallback": "端口占用时顺延",
-      "allow_lan": "允许局域网连接"
+      "allow_lan": "允许局域网连接",
+      "takeover": "接管方式",
+      "ports": "本地端口",
+      "proxy_windows": "修改 Windows 代理设置，浏览器和大多数应用会遵循。",
+      "proxy_mac": "修改当前网络服务的代理设置，首次开启需授权。",
+      "proxy_linux": "写入 GNOME 或 KDE 的代理设置，读取该设置的应用会遵循。",
+      "proxy_experimental": "当前桌面通过 GNOME 代理设置接管，只影响 Firefox、GTK 等读取该设置的应用（实验性）。",
+      "proxy_unsupported": "当前桌面不支持系统代理，可让应用直接使用本机混合端口，或开启 TUN。",
+      "tun_windows": "接管所有应用的流量，需要以管理员身份运行 Clash Lite。",
+      "tun_mac": "接管所有应用的流量（实验性），首次开启需授权。",
+      "tun_linux": "接管所有应用的流量（实验性），首次开启通过 pkexec 授权。"
     },
     "lan": {
       "mac": "macOS 暂不支持。系统代理检测要求端口只监听本机。",
@@ -502,7 +511,7 @@
       "private_only": "仅接受私有网段地址。"
     },
     "basic": {
-      "title": "基础设置",
+      "title": "通用",
       "keywords": "界面",
       "start_page": "启动页面",
       "theme": "主题模式",
@@ -512,8 +521,16 @@
       "shortcuts": "全局快捷键",
       "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
     },
+    "startup": {
+      "title": "启动",
+      "keywords": "开机 自启 登录 启动 恢复 重启 崩溃"
+    },
+    "security": {
+      "title": "安全",
+      "keywords": "断网 保护 加密 doh dot 密钥 钥匙串 订阅链接"
+    },
     "folders": {
-      "title": "目录"
+      "title": "数据与存储"
     },
     "dns": {
       "custom": "自定义 DNS",
@@ -529,6 +546,12 @@
       "fake_ip_hint": "仅在 TUN 模式下生效，修改会重启服务。关闭 TUN 后部分应用可能需要重新连接。",
       "save": "保存 DNS",
       "flush": "清除 DNS 缓存"
+    },
+    "advanced": {
+      "title": "高级",
+      "keywords": "日志 级别 测速 地址 超时 log",
+      "core_log_hint": "内核写入日志的详细程度，在「日志」页查看。",
+      "probe_hint": "代理页测试节点延迟时使用的地址和超时。"
     },
     "about": {
       "title": "关于",

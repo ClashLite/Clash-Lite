@@ -2,144 +2,546 @@ use super::*;
 pub(in crate::ui) fn settings(i: Inputs) -> impl IntoElement {
     dynamic(move || settings_content(i))
 }
-// Hints and inline actions stay in the same row as their setting.
-pub(super) fn setting_item(content: impl IntoElement) -> View {
-    view()
-        .border_t_1()
-        .border_color(rgb(edge()))
-        .py_2()
-        .child(content)
+type Build = Box<dyn FnOnce() -> AnyElement>;
+struct Section {
+    label: &'static str,
+    icon: &'static str,
+    shown: bool,
+    build: Build,
 }
-
-pub(super) fn first_setting_item(content: impl IntoElement) -> View {
-    view().py_2().child(content)
+fn hint(text: &str) -> Option<String> {
+    Some(text.to_owned())
 }
-
-pub(super) fn settings_card(header: impl IntoElement, body: impl IntoElement) -> View {
-    view()
-        .test_id("settings-section-card")
-        .rounded(px(CARD_RADIUS))
-        .bg(rgb(surface()))
-        .border_1()
-        .border_color(rgb(edge()))
-        .child(view().px_4().pt_4().pb_2().child(header))
-        .child(view().test_id("settings-header-divider").child(divider()))
-        .child(view().px_4().pb_4().child(body))
-}
-
 fn settings_content(i: Inputs) -> impl IntoElement {
     let s = session::status();
-    let port = i.port;
-
     let query = i.settings_query.get().trim().to_lowercase();
     let show = |words: &[&str]| words.join(" ").to_lowercase().contains(&query);
     let st = &t().settings;
-    let sys = show(&[
-        st.system.title,
-        st.system.keywords,
-        st.system.tun,
-        t().common.system_proxy,
-        t().common.tun_mode,
-        st.system.vault,
-        st.system.login,
-        st.system.fail_closed,
-        st.system.auto_restart,
-        st.system.secure_dns,
-        st.system.startup_proxy,
-    ]);
-    let net = show(&[
-        st.network.title,
-        st.network.keywords,
-        st.network.port,
-        st.network.follow_profile,
-        st.network.fallback,
-        st.network.allow_lan,
-    ]);
-    let dns = show(&[
-        "dns",
-        st.dns.keywords,
-        st.dns.custom,
-        st.dns.main,
-        st.dns.fallback,
-        st.dns.policy,
-        st.dns.flush,
-    ]);
-    let geo = show(&[
-        t().geo.title,
-        "geoip geosite mmdb",
-        t().geo.update,
-        t().geo.reset,
-    ]);
-    let basic = show(&[
+    let state = |f: fn(Inputs, &crate::service::Status) -> AnyElement| -> Build {
+        let s = s.clone();
+        Box::new(move || f(i, &s))
+    };
+    let sections = [
+        Section {
+            label: st.basic.title,
+            icon: ICON_GENERAL,
+            shown: show(&[
+                st.basic.title,
+                st.basic.keywords,
+                st.basic.start_page,
+                st.basic.theme,
+                st.basic.light,
+                st.basic.dark,
+                st.basic.system,
+                t().language.title,
+                t().language.follow_system,
+                st.basic.shortcuts,
+            ]),
+            build: state(general),
+        },
+        Section {
+            label: st.startup.title,
+            icon: ICON_STARTUP,
+            shown: show(&[
+                st.startup.title,
+                st.startup.keywords,
+                st.system.login,
+                st.system.startup_proxy,
+                st.system.auto_restart,
+            ]),
+            build: state(startup),
+        },
+        Section {
+            label: st.network.title,
+            icon: ICON_NETWORK,
+            shown: show(&[
+                st.network.title,
+                st.network.keywords,
+                st.network.port,
+                st.network.follow_profile,
+                st.network.fallback,
+                st.network.allow_lan,
+                st.system.tun,
+                t().common.system_proxy,
+                t().common.tun_mode,
+                st.system.keywords,
+            ]),
+            build: state(network),
+        },
+        Section {
+            label: st.security.title,
+            icon: ICON_SECURITY,
+            shown: show(&[
+                st.security.title,
+                st.security.keywords,
+                st.system.fail_closed,
+                st.system.secure_dns,
+                st.system.vault,
+            ]),
+            build: state(security),
+        },
+        Section {
+            label: st.dns.title,
+            icon: ICON_DNS,
+            shown: show(&[
+                "dns",
+                st.dns.keywords,
+                st.dns.custom,
+                st.dns.main,
+                st.dns.fallback,
+                st.dns.policy,
+                st.dns.flush,
+            ]),
+            build: state(|i, s| {
+                section_card(t().settings.dns.title, dns_card(i, s)).into_element()
+            }),
+        },
+        Section {
+            label: t().geo.title,
+            icon: ICON_GEO,
+            shown: show(&[
+                t().geo.title,
+                "geoip geosite mmdb",
+                t().geo.update,
+                t().geo.reset,
+            ]),
+            build: state(|i, s| section_card(t().geo.title, geo_card(i, s)).into_element()),
+        },
+        Section {
+            label: st.advanced.title,
+            icon: ICON_ADVANCED,
+            shown: show(&[
+                st.advanced.title,
+                st.advanced.keywords,
+                t().logs.record_level,
+                t().groups.probe_target,
+                t().groups.timeout,
+            ]),
+            build: state(advanced),
+        },
+        Section {
+            label: st.folders.title,
+            icon: ICON_STORAGE,
+            shown: show(&[
+                st.folders.title,
+                t().tray.data_folder,
+                t().tray.profiles_folder,
+                t().tray.app_folder,
+            ]),
+            build: state(|_, _| storage().into_element()),
+        },
+        Section {
+            label: t().update.title,
+            icon: ICON_UPDATE,
+            shown: show(&[
+                t().update.title,
+                t().update.keywords,
+                t().update.auto_check,
+                t().update.channel,
+                t().update.stable,
+                t().update.beta,
+            ]),
+            build: Box::new(|| section_card(t().update.title, update_controls()).into_element()),
+        },
+        Section {
+            label: st.about.title,
+            icon: ICON_ABOUT,
+            shown: show(&[
+                st.about.title,
+                st.about.keywords,
+                st.about.license,
+                st.about.notices,
+                st.about.community,
+            ]),
+            build: {
+                let core = s.version.clone();
+                Box::new(move || about_card(&core).into_element())
+            },
+        },
+    ];
+    let any = sections.iter().any(|section| section.shown);
+    // Wide windows list the sections beside the content; narrow ones put them in a row of tabs above it.
+    let wide = i.settings_wide.get();
+    let searching = !query.is_empty();
+    let tab = i.settings_tab.get().min(sections.len() - 1);
+    let mut nav = view().w(px(176.)).gap(px(2.));
+    let mut tabs = view().flex_row().gap_1();
+    // Rows stop growing past a comfortable reading width, so a label and its control stay close.
+    let mut body = view().gap_5().max_w(px(760.)).when(wide, |v| v.flex_1());
+    for (k, section) in sections.into_iter().enumerate() {
+        if !section.shown {
+            continue;
+        }
+        let selected = !searching && k == tab;
+        let pick = move || {
+            i.settings_query.set(String::new());
+            animate_next(false);
+            i.settings_tab.set(k);
+        };
+        if wide {
+            nav = nav.child(section_tab(section.label, section.icon, selected, pick));
+        } else {
+            tabs = tabs.child(section_chip(section.label, section.icon, selected, pick));
+        }
+        if searching || selected {
+            body = body.child((section.build)());
+        }
+    }
+    // The header badge is replaced by search here, so restart and rollback failures need their own line.
+    let failure = s.error.clone().or_else(|| s.network_error.clone());
+    let columns = view()
+        .gap_4()
+        .when(wide, |v| v.flex_row().items_start())
+        .when(wide && any, |v| v.child(nav))
+        .when(!wide && any && !searching, |v| {
+            v.child(scroll().horizontal().child(tabs))
+        })
+        .when(any, |v| v.child(body))
+        .when(!any, |v| v.child(card(subtle(st.no_match))));
+    view()
+        .gap_4()
+        .when_some(failure, |v, e| {
+            v.child(card(
+                text(e)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(rgb(danger_color())),
+            ))
+        })
+        .child(columns)
+}
+fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
+    let st = &t().settings;
+    let page = s.prefs.page;
+    let current = move || {
+        pages()
+            .iter()
+            .find(|(id, _)| *id == page)
+            .map_or("", |(_, label)| *label)
+    };
+    setting_group(
         st.basic.title,
-        st.basic.keywords,
-        st.basic.start_page,
-        st.basic.theme,
-        st.basic.light,
-        st.basic.dark,
-        st.basic.system,
-        t().language.title,
-        t().language.follow_system,
-        st.basic.shortcuts,
-    ]);
-    let paths = show(&[
-        st.folders.title,
-        t().tray.data_folder,
-        t().tray.profiles_folder,
-        t().tray.app_folder,
-    ]);
-    let updates = show(&[
-        t().update.title,
-        t().update.keywords,
-        t().update.auto_check,
-        t().update.channel,
-        t().update.stable,
-        t().update.beta,
-    ]);
-    let about = show(&[
-        st.about.title,
-        st.about.keywords,
-        st.about.license,
-        st.about.notices,
-        st.about.community,
-    ]);
-    let core_version = s.version.clone();
-    let mut system = view();
-    let mut first = true;
-    for (key, label, active) in [
-        ("tun", st.system.tun, s.network.tun()),
-        ("system", t().common.system_proxy, s.network.system()),
+        vec![
+            setting_row(t().language.title, None, language_control(s.prefs.language))
+                .into_element(),
+            setting_row(
+                st.basic.theme,
+                None,
+                segmented_bar(vec![
+                    theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
+                    theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
+                    theme_button(st.basic.system, None, s.prefs.dark).into_element(),
+                ]),
+            )
+            .into_element(),
+            setting_row(
+                st.basic.start_page,
+                None,
+                dropdown(move || current().to_owned())
+                    .items(
+                        pages()
+                            .iter()
+                            .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
+                            .collect::<Vec<_>>(),
+                    )
+                    .value(Some(SharedString::from(current())))
+                    .on_change(|value: &Option<SharedString>| {
+                        if let Some((id, _)) = pages()
+                            .iter()
+                            .find(|(_, name)| value.as_deref() == Some(*name))
+                        {
+                            session::send(Message::Set(Change::Open(*id)));
+                        }
+                    })
+                    .w(px(SETTING_CHOICE_WIDTH)),
+            )
+            .into_element(),
+            setting_toggle(
+                st.basic.shortcuts,
+                hint(st.basic.shortcuts_hint),
+                s.prefs.global_shortcuts,
+                true,
+                || {
+                    session::send(Message::Set(Change::GlobalShortcuts(
+                        !session::status().prefs.global_shortcuts,
+                    )))
+                },
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
+    let st = &t().settings.system;
+    let login = i.login.get();
+    setting_group(
+        t().settings.startup.title,
+        vec![
+            setting_toggle(
+                st.login,
+                hint(st.login_hint),
+                login.unwrap_or(false),
+                login.is_some(),
+                move || i.toggle_login(),
+            )
+            .into_element(),
+            setting_toggle(
+                st.startup_proxy,
+                hint(st.startup_proxy_hint),
+                s.prefs.startup_proxy,
+                crate::network::supported(),
+                || {
+                    session::send(Message::Set(Change::StartupProxy(
+                        !session::status().prefs.startup_proxy,
+                    )))
+                },
+            )
+            .into_element(),
+            setting_toggle(
+                st.auto_restart,
+                hint(st.auto_restart_hint),
+                s.prefs.auto_restart,
+                true,
+                || {
+                    session::send(Message::Set(Change::AutoRestart(
+                        !session::status().prefs.auto_restart,
+                    )))
+                },
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+/// What the system proxy switch changes on this platform and desktop.
+fn proxy_hint() -> &'static str {
+    let n = &t().settings.network;
+    if cfg!(windows) {
+        n.proxy_windows
+    } else if cfg!(target_os = "macos") {
+        n.proxy_mac
+    } else if crate::network::experimental() {
+        n.proxy_experimental
+    } else if crate::network::supported() {
+        n.proxy_linux
+    } else {
+        n.proxy_unsupported
+    }
+}
+fn tun_hint() -> &'static str {
+    let n = &t().settings.network;
+    if cfg!(windows) {
+        n.tun_windows
+    } else if cfg!(target_os = "macos") {
+        n.tun_mac
+    } else {
+        n.tun_linux
+    }
+}
+fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
+    let st = &t().settings;
+    let mut takeover = Vec::new();
+    for (key, label, active, detail) in [
+        (
+            "system",
+            t().common.system_proxy,
+            s.network.system(),
+            proxy_hint(),
+        ),
+        ("tun", st.system.tun, s.network.tun(), tun_hint()),
     ] {
         if key == "tun" && !crate::network::tun_supported() {
             continue;
         }
-        let item = setting_switch(
-            label,
-            active,
-            commands::can_toggle(&s, key, active),
-            move || {
-                if let Some(msg) = commands::command(key, &session::status()) {
-                    session::send(msg);
-                }
-            },
+        takeover.push(
+            setting_toggle(
+                label,
+                hint(detail),
+                active,
+                commands::can_toggle(s, key, active),
+                move || {
+                    if let Some(msg) = commands::command(key, &session::status()) {
+                        session::send(msg);
+                    }
+                },
+            )
+            .into_element(),
         );
-        system = if std::mem::take(&mut first) {
-            system.child(first_setting_item(item))
-        } else {
-            system.child(setting_item(item))
-        };
     }
+    let port = i.port;
+    let saved = s
+        .prefs
+        .mixed_port
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let settled = s.phase != Phase::Starting;
+    let listening = (s.phase == Phase::Running)
+        .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
+    let port_row = view()
+        .child(setting_row(
+            st.network.port,
+            listening,
+            view()
+                .w(px(150.))
+                .flex_row()
+                .child(field(port, st.network.follow_profile)),
+        ))
+        .child(dynamic(move || {
+            view().gap_2().when(port.get() != saved, |v| {
+                v.pb_2()
+                    .child(subtle(t().settings.network.port_hint))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .justify_end()
+                            .child(action(t().common.cancel, true, {
+                                let original = saved.clone();
+                                move || {
+                                    port.set(original.clone());
+                                    i.port_error.set(false);
+                                }
+                            }))
+                            .child(primary_action(
+                                t().settings.network.save_port,
+                                settled,
+                                move || {
+                                    let raw = port.get_untracked();
+                                    let raw = raw.trim();
+                                    let parsed = (raw.len() <= 5
+                                        && raw.bytes().all(|c| c.is_ascii_digit()))
+                                    .then(|| raw.parse().ok())
+                                    .flatten();
+                                    let err = !raw.is_empty() && parsed.is_none();
+                                    i.port_error.set(err);
+                                    if !err {
+                                        session::send(Message::Set(Change::MixedPort(parsed)));
+                                    }
+                                },
+                            )),
+                    )
+            })
+        }))
+        .when(i.port_error.get(), |v| {
+            v.child(warning(st.network.port_invalid))
+        });
+    view()
+        .gap_3()
+        .child(setting_group(st.network.takeover, takeover))
+        .child(setting_group(
+            st.network.ports,
+            vec![
+                port_row.into_element(),
+                setting_toggle(
+                    st.network.fallback,
+                    hint(st.network.fallback_hint),
+                    s.prefs.fallback,
+                    true,
+                    || {
+                        session::send(Message::Set(Change::Fallback(
+                            !session::status().prefs.fallback,
+                        )))
+                    },
+                )
+                .into_element(),
+                setting_toggle(
+                    st.network.allow_lan,
+                    Some(lan_hint(s)),
+                    s.prefs.allow_lan,
+                    cfg!(not(target_os = "macos")) && !s.library.busy && s.phase != Phase::Starting,
+                    || {
+                        session::send(Message::Set(Change::AllowLan(
+                            !session::status().prefs.allow_lan,
+                        )))
+                    },
+                )
+                .into_element(),
+            ],
+        ))
+        .into_element()
+}
+/// A destructive change waits under its row for a second, explicit press.
+fn confirm(
+    message: &'static str,
+    apply: &'static str,
+    cancel: impl Fn() + 'static,
+    ok: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .gap_2()
+        .pb_2()
+        .child(
+            text(message)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(rgb(warn_color())),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .justify_end()
+                .child(action(t().common.cancel, true, cancel))
+                .child(danger_action(apply, true, ok)),
+        )
+}
+fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
+    let st = &t().settings.system;
+    let mut rows = vec![
+        view()
+            .child(setting_toggle(
+                st.fail_closed,
+                hint(st.fail_closed_hint),
+                s.prefs.fail_closed,
+                crate::network::supported(),
+                move || {
+                    if session::status().prefs.fail_closed {
+                        i.confirm_fail_open.set(true);
+                    } else {
+                        session::send(Message::Set(Change::FailClosed(true)));
+                    }
+                },
+            ))
+            .when(s.prefs.fail_closed && i.confirm_fail_open.get(), |v| {
+                v.child(confirm(
+                    st.fail_closed_confirm,
+                    st.fail_closed_disable,
+                    move || i.confirm_fail_open.set(false),
+                    move || {
+                        i.confirm_fail_open.set(false);
+                        session::send(Message::Set(Change::FailClosed(false)));
+                    },
+                ))
+            })
+            .into_element(),
+        setting_toggle(
+            st.secure_dns,
+            hint(st.secure_dns_hint),
+            s.prefs.secure_dns,
+            !s.library.busy && s.phase != Phase::Starting && !s.dns.custom,
+            || {
+                session::send(Message::Set(Change::SecureDns(
+                    !session::status().prefs.secure_dns,
+                )))
+            },
+        )
+        .into_element(),
+    ];
     #[cfg(unix)]
     {
         let enabled = s.prefs.vault.is_some();
         let previous = s.prefs.previous_vault;
-        system = system.child(setting_item(
+        let busy = s.library.busy;
+        rows.push(
             view()
-                .gap_1()
-                .child(setting_switch(
-                    st.system.vault,
+                .child(setting_toggle(
+                    st.vault,
+                    hint(if cfg!(target_os = "macos") {
+                        st.vault_mac
+                    } else {
+                        st.vault_linux
+                    }),
                     enabled,
-                    !s.library.busy && !i.vault_busy.get(),
+                    !busy && !i.vault_busy.get(),
                     move || {
                         if enabled {
                             i.vault_off.set(true);
@@ -160,423 +562,107 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                         });
                     },
                 ))
-                .child(subtle(if cfg!(target_os = "macos") {
-                    st.system.vault_mac
-                } else {
-                    st.system.vault_linux
-                }))
-                .when(enabled && i.vault_off.get(), |v| {
-                    v.child(
-                        text(st.system.vault_off_confirm)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(warn_color())),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .child(action(t().common.cancel, true, move || {
-                                i.vault_off.set(false)
-                            }))
-                            .child(danger_action(
-                                st.system.vault_off_apply,
-                                !s.library.busy,
-                                move || {
-                                    i.vault_off.set(false);
-                                    session::send(Message::Set(Change::Vault(None)));
-                                },
-                            )),
-                    )
-                }),
-        ));
+                .when(enabled && i.vault_off.get() && !busy, |v| {
+                    v.child(confirm(
+                        st.vault_off_confirm,
+                        st.vault_off_apply,
+                        move || i.vault_off.set(false),
+                        move || {
+                            i.vault_off.set(false);
+                            session::send(Message::Set(Change::Vault(None)));
+                        },
+                    ))
+                })
+                .into_element(),
+        );
     }
-    let login = i.login.get();
-    let system = system
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(setting_switch(
-                    st.system.login,
-                    login.unwrap_or(false),
-                    login.is_some(),
-                    move || i.toggle_login(),
-                ))
-                .child(subtle(st.system.login_hint)),
-        ))
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(setting_switch(
-                    st.system.fail_closed,
-                    s.prefs.fail_closed,
-                    crate::network::supported(),
-                    move || {
-                        if session::status().prefs.fail_closed {
-                            i.confirm_fail_open.set(true);
-                        } else {
-                            session::send(Message::Set(Change::FailClosed(true)));
-                        }
-                    },
-                ))
-                .child(subtle(st.system.fail_closed_hint))
-                .when(s.prefs.fail_closed && i.confirm_fail_open.get(), |v| {
-                    v.child(
-                        text(st.system.fail_closed_confirm)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(warn_color())),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .child(view().flex_1())
-                            .child(action(t().common.cancel, true, move || {
-                                i.confirm_fail_open.set(false)
-                            }))
-                            .child(danger_action(
-                                st.system.fail_closed_disable,
-                                true,
-                                move || {
-                                    i.confirm_fail_open.set(false);
-                                    session::send(Message::Set(Change::FailClosed(false)));
-                                },
-                            )),
-                    )
-                }),
-        ))
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(setting_switch(
-                    st.system.auto_restart,
-                    s.prefs.auto_restart,
+    setting_group(t().settings.security.title, rows).into_element()
+}
+fn advanced(_: Inputs, s: &crate::service::Status) -> AnyElement {
+    let gt = &t().groups;
+    let prefs = s.prefs;
+    let idle = !s.testing();
+    setting_group(
+        t().settings.advanced.title,
+        vec![
+            setting_row(
+                t().logs.record_level,
+                hint(t().settings.advanced.core_log_hint),
+                options_bar(
+                    crate::logs::Level::ALL.map(|level| (level.label().to_owned(), level)),
+                    prefs.core_log,
                     true,
-                    || {
-                        session::send(Message::Set(Change::AutoRestart(
-                            !session::status().prefs.auto_restart,
-                        )))
-                    },
-                ))
-                .child(subtle(st.system.auto_restart_hint)),
-        ))
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(setting_switch(
-                    st.system.secure_dns,
-                    s.prefs.secure_dns,
-                    !s.library.busy && s.phase != Phase::Starting && !s.dns.custom,
-                    || {
-                        session::send(Message::Set(Change::SecureDns(
-                            !session::status().prefs.secure_dns,
-                        )))
-                    },
-                ))
-                .child(subtle(st.system.secure_dns_hint)),
-        ))
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(setting_switch(
-                    st.system.startup_proxy,
-                    s.prefs.startup_proxy,
-                    crate::network::supported(),
-                    || {
-                        session::send(Message::Set(Change::StartupProxy(
-                            !session::status().prefs.startup_proxy,
-                        )))
-                    },
-                ))
-                .child(subtle(st.system.startup_proxy_hint)),
-        ));
-    let saved = s
-        .prefs
-        .mixed_port
-        .map(|p| p.to_string())
-        .unwrap_or_default();
-    let settled = s.phase != Phase::Starting;
-    let network = settings_card(
-        title(st.network.title),
-        view()
-            .child(first_setting_item(
-                view()
-                    .gap_1()
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .flex_wrap()
-                            .child(text(st.network.port))
-                            .child(view().flex_1())
-                            .child(
-                                view()
-                                    .w(px(150.))
-                                    .flex_row()
-                                    .child(field(port, st.network.follow_profile)),
-                            ),
-                    )
-                    .child(dynamic(move || {
-                        view().gap_2().when(port.get() != saved, |v| {
-                            v.child(
-                                view()
-                                    .flex_row()
-                                    .gap_2()
-                                    .justify_end()
-                                    .child(action(t().common.cancel, true, {
-                                        let original = saved.clone();
-                                        move || {
-                                            port.set(original.clone());
-                                            i.port_error.set(false);
-                                        }
-                                    }))
-                                    .child(primary_action(
-                                        t().settings.network.save_port,
-                                        settled,
-                                        move || {
-                                            let raw = port.get_untracked();
-                                            let raw = raw.trim();
-                                            let parsed = (raw.len() <= 5
-                                                && raw.bytes().all(|c| c.is_ascii_digit()))
-                                            .then(|| raw.parse().ok())
-                                            .flatten();
-                                            let err = !raw.is_empty() && parsed.is_none();
-                                            i.port_error.set(err);
-                                            if !err {
-                                                session::send(Message::Set(Change::MixedPort(
-                                                    parsed,
-                                                )));
-                                            }
-                                        },
-                                    )),
-                            )
-                            .child(subtle(t().settings.network.port_hint))
-                        })
-                    }))
-                    .when(i.port_error.get(), |v| {
-                        v.child(warning(st.network.port_invalid))
-                    })
-                    .when(s.phase == Phase::Running, |v| {
-                        v.child(subtle(
-                            st.network.listening(s.endpoint.replace("127.0.0.1:", "")),
-                        ))
-                    }),
-            ))
-            .child(setting_item(
-                view()
-                    .gap_1()
-                    .child(setting_switch(
-                        st.network.fallback,
-                        s.prefs.fallback,
-                        true,
-                        || {
-                            session::send(Message::Set(Change::Fallback(
-                                !session::status().prefs.fallback,
-                            )))
-                        },
-                    ))
-                    .child(subtle(st.network.fallback_hint)),
-            ))
-            .child(setting_item(
-                view()
-                    .gap_1()
-                    .child(setting_switch(
-                        st.network.allow_lan,
-                        s.prefs.allow_lan,
-                        cfg!(not(target_os = "macos"))
-                            && !s.library.busy
-                            && s.phase != Phase::Starting,
-                        || {
-                            session::send(Message::Set(Change::AllowLan(
-                                !session::status().prefs.allow_lan,
-                            )))
-                        },
-                    ))
-                    .child(subtle(lan_hint(&s))),
-            )),
-    );
-    let appearance = settings_card(
-        title(st.basic.title),
-        view()
-            .child(first_setting_item(
-                view().gap_1().child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(text(st.basic.start_page))
-                        .child(view().flex_1())
-                        .child(
-                            dropdown(move || {
-                                pages()
-                                    .iter()
-                                    .find(|(id, _)| *id == s.prefs.page)
-                                    .unwrap()
-                                    .1
-                                    .to_owned()
-                            })
-                            .items(
-                                pages()
-                                    .iter()
-                                    .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
-                                    .collect::<Vec<_>>(),
-                            )
-                            .value(Some(SharedString::from(
-                                pages()
-                                    .iter()
-                                    .find(|(id, _)| *id == s.prefs.page)
-                                    .unwrap()
-                                    .1,
-                            )))
-                            .on_change(|value: &Option<SharedString>| {
-                                if let Some((id, _)) = pages()
-                                    .iter()
-                                    .find(|(_, name)| value.as_deref() == Some(*name))
-                                {
-                                    session::send(Message::Set(Change::Open(*id)));
-                                }
-                            })
-                            .w(px(SETTING_CHOICE_WIDTH)),
-                        ),
+                    |level| session::send(Message::Set(Change::CoreLog(level))),
                 ),
-            ))
-            .child(setting_item(language_row(s.prefs.language)))
-            .child(setting_item(
-                view().child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(text(st.basic.theme))
-                        .child(view().flex_1())
-                        .child(segmented_bar(vec![
-                            theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
-                            theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
-                            theme_button(st.basic.system, None, s.prefs.dark).into_element(),
-                        ])),
+            )
+            .into_element(),
+            setting_row(
+                gt.probe_target,
+                hint(t().settings.advanced.probe_hint),
+                options_bar(
+                    crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
+                    prefs.probe_target,
+                    idle,
+                    |target| {
+                        let ms = session::status().prefs.probe_timeout_ms;
+                        session::send(Message::Set(Change::Probe(target, ms)))
+                    },
                 ),
-            ))
-            .child(setting_item(
-                view()
-                    .gap_1()
-                    .child(setting_switch(
-                        st.basic.shortcuts,
-                        s.prefs.global_shortcuts,
-                        true,
-                        || {
-                            session::send(Message::Set(Change::GlobalShortcuts(
-                                !session::status().prefs.global_shortcuts,
-                            )))
-                        },
-                    ))
-                    .child(subtle(st.basic.shortcuts_hint)),
-            )),
-    );
-    let mut folders = view();
-    for (index, (label, key)) in [
+            )
+            .into_element(),
+            setting_row(
+                gt.timeout,
+                None,
+                options_bar(
+                    crate::proxy::PROBE_TIMEOUTS
+                        .map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
+                    prefs.probe_timeout_ms,
+                    idle,
+                    |ms| {
+                        let target = session::status().prefs.probe_target;
+                        session::send(Message::Set(Change::Probe(target, ms)))
+                    },
+                ),
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+fn storage() -> impl IntoElement {
+    let rows = [
         (t().tray.data_folder, "data"),
         (t().tray.profiles_folder, "profiles"),
         (t().tray.app_folder, "bin"),
     ]
     .into_iter()
-    .enumerate()
-    {
-        let item = setting_nav(label, move || reveal(key));
-        folders = if index == 0 {
-            folders.child(first_setting_item(item))
-        } else {
-            folders.child(setting_item(item))
-        };
-    }
-    let dns_status = s.clone();
-    type Build = Box<dyn FnOnce() -> AnyElement>;
-    let geo_status = s.clone();
-    let sections: [(&'static str, bool, Build); 8] = [
-        (
-            st.basic.title,
-            basic,
-            Box::new(move || appearance.into_element()),
-        ),
-        (
-            st.system.title,
-            sys,
-            Box::new(move || settings_card(title(st.system.title), system).into_element()),
-        ),
-        (
-            st.network.title,
-            net,
-            Box::new(move || network.into_element()),
-        ),
-        (
-            st.dns.title,
-            dns,
-            Box::new(move || dns_card(i, &dns_status).into_element()),
-        ),
-        (
-            t().geo.title,
-            geo,
-            Box::new(move || geo_card(i, &geo_status).into_element()),
-        ),
-        (
-            st.folders.title,
-            paths,
-            Box::new(move || settings_card(title(st.folders.title), folders).into_element()),
-        ),
-        (
-            t().update.title,
-            updates,
-            Box::new(|| update_controls().into_element()),
-        ),
-        (
-            st.about.title,
-            about,
-            Box::new(move || about_card(&core_version).into_element()),
-        ),
-    ];
-    let any = sections.iter().any(|(_, shown, _)| *shown);
-    // Wide windows show one section at a time beside a section list; a search shows every match.
-    let wide = i.settings_wide.get();
-    let searching = !query.is_empty();
-    let tab = i.settings_tab.get().min(sections.len() - 1);
-    let mut nav = view().w(px(168.)).gap_1();
-    // Rows stop growing past a comfortable reading width, so a label and its control stay close.
-    let mut body = view().gap_4().max_w(px(760.)).when(wide, |v| v.flex_1());
-    for (k, (label, shown, build)) in sections.into_iter().enumerate() {
-        if !shown {
-            continue;
-        }
-        let selected = !searching && k == tab;
-        nav = nav.child(section_tab(label, selected, move || {
-            i.settings_query.set(String::new());
-            animate_next(false);
-            i.settings_tab.set(k);
-        }));
-        if !wide || searching || selected {
-            body = body.child(build());
-        }
-    }
-    // The header badge is replaced by search here, so restart and rollback failures need their own line.
-    let failure = s.error.clone().or_else(|| s.network_error.clone());
-    let columns = view()
-        .gap_4()
-        .when(wide, |v| v.flex_row().items_start())
-        .when(wide && any, |v| v.child(nav))
-        .when(any, |v| v.child(body))
-        .when(!any, |v| v.child(card(subtle(st.no_match))));
-    view()
-        .gap_4()
-        .when_some(failure, |v, e| {
-            v.child(card(
-                text(e)
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(danger_color())),
-            ))
-        })
-        .child(columns)
+    .map(|(label, key)| setting_nav(label, move || reveal(key)).into_element())
+    .collect();
+    setting_group(t().settings.folders.title, rows)
+}
+const ICON_GENERAL: &str =
+    "M4 21V14M4 10V3M12 21V12M12 8V3M20 21V16M20 12V3M1 14H7M9 8H15M17 16H23";
+const ICON_STARTUP: &str = "M12 2V12M18.4 6.6A9 9 0 1 1 5.6 6.6";
+const ICON_NETWORK: &str =
+    "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2ZM2 12H22M12 2A15 15 0 0 1 12 22A15 15 0 0 1 12 2Z";
+const ICON_SECURITY: &str = "M12 22S20 18 20 12V5L12 2L4 5V12C4 18 12 22 12 22Z";
+const ICON_DNS: &str = "M3 4H21V10H3ZM3 14H21V20H3ZM7 7H7.01M7 17H7.01";
+const ICON_GEO: &str = "M12 22S19 15 19 9A7 7 0 0 0 5 9C5 15 12 22 12 22ZM12 11.5A2.5 2.5 0 1 0 12 6.5A2.5 2.5 0 1 0 12 11.5Z";
+const ICON_ADVANCED: &str = "M16 18L22 12L16 6M8 6L2 12L8 18";
+const ICON_STORAGE: &str = "M12 8C16.97 8 21 6.66 21 5S16.97 2 12 2S3 3.34 3 5S7.03 8 12 8ZM3 5V19C3 20.66 7.03 22 12 22S21 20.66 21 19V5M3 12C3 13.66 7.03 15 12 15S21 13.66 21 12";
+const ICON_UPDATE: &str =
+    "M21 12A9 9 0 0 1 5.6 18.4L3 16M3 12A9 9 0 0 1 18.4 5.6L21 8M21 3V8H16M3 21V16H8";
+const ICON_ABOUT: &str = "M12 22A10 10 0 1 0 12 2A10 10 0 1 0 12 22ZM12 16V12M12 8H12.01";
+fn section_icon(path: &str) -> impl IntoElement {
+    svg(nsh_core::element::ImageSrc::svg_markup(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    )))
+    .w(px(16.))
+    .h(px(16.))
 }
 fn section_tab(
     label: &'static str,
+    icon: &'static str,
     selected: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -586,24 +672,50 @@ fn section_tab(
         .cursor_pointer()
         .flex_row()
         .items_center()
+        .gap_2()
         .h(px(36.))
         .px_3()
         .rounded(px(CONTROL_RADIUS))
+        .text_color(rgb(if selected { accent() } else { ink() }))
         .when(selected, |b| b.bg(rgb(selected_fill())))
         .when(!selected, |b| {
             b.hover(|v| v.bg(rgb(hover_fill())))
                 .active(|v| v.opacity(PRESSED_OPACITY))
         })
-        .child(
-            text(label)
-                .number_of_lines(1)
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if selected { accent() } else { ink() })),
-        )
+        .child(section_icon(icon))
+        .child(text(label).number_of_lines(1).font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        }))
+}
+fn section_chip(
+    label: &'static str,
+    icon: &'static str,
+    selected: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(press)
+        .accessibility_label(label)
+        .cursor_pointer()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .h(px(30.))
+        .px_3()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(if selected { selected_edge() } else { edge() }))
+        .bg(rgb(if selected { selected_fill() } else { control() }))
+        .text_color(rgb(if selected { accent() } else { ink() }))
+        .text_size(px(TEXT_SMALL))
+        .when(!selected, |b| {
+            b.hover(|v| v.bg(rgb(hover_fill())))
+                .active(|v| v.opacity(PRESSED_OPACITY))
+        })
+        .child(section_icon(icon))
+        .child(text(label).number_of_lines(1))
 }
 /// Wide enough for the longest page and language names in every locale.
 const SETTING_CHOICE_WIDTH: f32 = 168.;
@@ -614,7 +726,7 @@ const COMMUNITY_URL: &str = "https://t.me/+aDylVteIMMJhZGU1";
 /// Bundled programs and assets whose licenses ask to be credited where users can see them.
 const NOTICES: [(&str, &str); 5] = [
     ("Concord", "GPL-3.0-or-later"),
-    ("Hugeicons", "MIT"),
+    ("Lucide", "ISC"),
     ("Twemoji", "CC-BY 4.0"),
     ("Devicon", "MIT"),
     ("Simple Icons", "CC0 1.0"),
@@ -624,70 +736,67 @@ fn about_card(core_version: &str) -> impl IntoElement {
     let link = |label: &'static str, url: &'static str| {
         action(label, true, move || commands::open_url(url))
     };
-    let header = view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                .w(px(44.))
-                .h(px(44.)),
-        )
-        .child(
-            view()
-                .flex_1()
-                .gap(px(2.))
-                .child(
-                    text("Clash Lite")
-                        .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(subtle(a.tagline)),
-        )
-        .child(status_badge(
-            a.version(env!("CARGO_PKG_VERSION")),
-            accent(),
-            false,
-        ));
-    let mut body = view()
-        .child(first_setting_item(info_row(
-            a.core,
-            if core_version.is_empty() {
-                "—".to_owned()
-            } else {
-                format!("Concord {core_version}")
-            },
-            false,
-        )))
-        .child(setting_item(
-            view()
-                .gap_1()
-                .child(info_row(a.license, "PolyForm Noncommercial 1.0.0", false))
-                .child(subtle(a.license_note)),
-        ))
-        .child(setting_item(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .child(link(a.source, SOURCE_URL))
-                .child(link(a.website, WEBSITE_URL))
-                .child(link(a.community, COMMUNITY_URL))
-                .child(link(t().update.releases, RELEASES_URL)),
-        ))
-        .child(setting_item(title(a.notices)))
-        .child(view().mx(px(-16.)).child(divider()));
-    for (index, (name, license)) in NOTICES.into_iter().enumerate() {
-        let item = info_row(name, license, false);
-        body = if index == 0 {
-            body.child(first_setting_item(item))
-        } else {
-            body.child(setting_item(item))
-        };
+    let mut notices = view().gap_1().child(title(a.notices));
+    for (name, license) in NOTICES {
+        notices = notices.child(info_row(name, license, true));
     }
-    settings_card(header, body)
+    section_card(
+        a.title,
+        view()
+            .gap_3()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                            .w(px(44.))
+                            .h(px(44.)),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(
+                                text("Clash Lite")
+                                    .text_size(px(TEXT_TITLE))
+                                    .font_weight(FontWeight::BOLD),
+                            )
+                            .child(subtle(a.tagline)),
+                    )
+                    .child(status_badge(
+                        a.version(env!("CARGO_PKG_VERSION")),
+                        accent(),
+                        false,
+                    )),
+            )
+            .child(info_row(
+                a.core,
+                if core_version.is_empty() {
+                    "—".to_owned()
+                } else {
+                    format!("Concord {core_version}")
+                },
+                true,
+            ))
+            .child(info_row(a.license, "PolyForm Noncommercial 1.0.0", true))
+            .child(subtle(a.license_note))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(link(a.source, SOURCE_URL))
+                    .child(link(a.website, WEBSITE_URL))
+                    .child(link(a.community, COMMUNITY_URL))
+                    .child(link(t().update.releases, RELEASES_URL)),
+            )
+            .child(divider())
+            .child(notices),
+    )
 }
-fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
+fn language_control(choice: crate::i18n::Language) -> impl IntoElement {
     use crate::i18n::{Language, languages};
     let mut options = vec![(Language::SYSTEM, t().language.follow_system)];
     options.extend(languages().map(|(tag, name)| (Language::fixed(tag), name)));
@@ -699,8 +808,6 @@ fn language_row(choice: crate::i18n::Language) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_2()
-        .child(text(t().language.title))
-        .child(view().flex_1())
         .child(emoji(language_flag(choice.tag()), 18.))
         .child(
             dropdown(move || current.to_owned())
@@ -786,79 +893,71 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     let running = s.phase == Phase::Running;
     let ready = !s.library.busy && s.phase != Phase::Starting;
     let d = &t().settings.dns;
-    let mut body = view().child(first_setting_item(
-        view()
-            .gap_1()
-            .child(setting_switch(d.custom, saved.custom, ready, {
-                let saved = saved.clone();
-                move || {
-                    if saved.custom {
-                        session::send(Message::Dns(crate::dns::Settings {
-                            custom: false,
-                            ..saved.clone()
-                        }));
-                        return;
-                    }
-                    match i.edited_dns(&crate::dns::Settings {
-                        custom: true,
+    let mut body = view().gap_3().child(setting_toggle(
+        d.custom,
+        hint(if saved.custom {
+            d.custom_on
+        } else {
+            d.custom_off
+        }),
+        saved.custom,
+        ready,
+        {
+            let saved = saved.clone();
+            move || {
+                if saved.custom {
+                    session::send(Message::Dns(crate::dns::Settings {
+                        custom: false,
                         ..saved.clone()
-                    }) {
-                        Ok(next) => {
-                            i.dns_error.set(String::new());
-                            session::send(Message::Dns(next));
-                        }
-                        Err(e) => i.dns_error.set(e.into()),
-                    }
+                    }));
+                    return;
                 }
-            }))
-            .child(subtle(if saved.custom {
-                d.custom_on
-            } else {
-                d.custom_off
-            })),
+                match i.edited_dns(&crate::dns::Settings {
+                    custom: true,
+                    ..saved.clone()
+                }) {
+                    Ok(next) => {
+                        i.dns_error.set(String::new());
+                        session::send(Message::Dns(next));
+                    }
+                    Err(e) => i.dns_error.set(e.into()),
+                }
+            }
+        },
     ));
     body = body
-        .child(setting_item(labeled_field(
+        .child(labeled_field(
             d.main,
             i.dns_main,
             "223.5.5.5, https://dns.example/dns-query",
-        )))
-        .child(setting_item(labeled_field(
-            d.fallback,
-            i.dns_fallback,
-            d.optional,
-        )))
-        .child(setting_item(labeled_field(
+        ))
+        .child(labeled_field(d.fallback, i.dns_fallback, d.optional))
+        .child(labeled_field(
             d.policy,
             i.dns_policy,
             "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
-        )));
+        ));
     if crate::dns::FAKE_IP_SUPPORTED {
         let fake = saved.fake_ip;
         let base = saved.clone();
-        body = body.child(setting_item(
-            view()
-                .gap_1()
-                .child(setting_switch(
-                    d.fake_ip,
-                    fake,
-                    ready && saved.custom,
-                    move || {
-                        session::send(Message::Dns(crate::dns::Settings {
-                            fake_ip: !fake,
-                            ..base.clone()
-                        }))
-                    },
-                ))
-                .child(subtle(d.fake_ip_hint)),
+        body = body.child(setting_toggle(
+            d.fake_ip,
+            hint(d.fake_ip_hint),
+            fake,
+            ready && saved.custom,
+            move || {
+                session::send(Message::Dns(crate::dns::Settings {
+                    fake_ip: !fake,
+                    ..base.clone()
+                }))
+            },
         ));
     }
     let edited = i.dns_main.get() != crate::dns::format_servers(&saved.nameserver)
         || i.dns_fallback.get() != crate::dns::format_servers(&saved.fallback)
         || i.dns_policy.get() != crate::dns::format_policy(&saved.policy);
     let error = i.dns_error.get();
-    let body = body
-        .when(!error.is_empty(), |v| v.child(warning(error)))
+    body.when(!error.is_empty(), |v| v.child(warning(error)))
         .child(
             view()
                 .flex_row()
@@ -884,8 +983,7 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                     session::send(Message::FlushDns)
                 })),
         )
-        .when_some(s.notice.clone(), |v, n| v.child(subtle(n)));
-    settings_card(title(d.title), body)
+        .when_some(s.notice.clone(), |v, n| v.child(subtle(n)))
 }
 #[test]
 fn every_language_flag_is_in_the_bundled_font() {
@@ -929,25 +1027,18 @@ fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
             typed
         }
     };
-    let header = view()
-        .gap_1()
+    view()
+        .gap_3()
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .child(title(g.title))
-                .child(view().flex_1())
+                .gap_3()
+                .child(view().flex_1().child(subtle(g.hint)))
                 .child(status_badge(status, muted(), false)),
         )
-        .child(subtle(g.hint));
-    let body = view()
-        .child(first_setting_item(
-            view().flex_row().child(field(i.geo_site, g.site_url)),
-        ))
-        .child(setting_item(
-            view().flex_row().child(field(i.geo_mmdb, g.mmdb_url)),
-        ))
+        .child(view().flex_row().child(field(i.geo_site, g.site_url)))
+        .child(view().flex_row().child(field(i.geo_mmdb, g.mmdb_url)))
         .when(!custom.is_empty(), |v| {
             v.child(subtle(custom.join("  ·  ")))
         })
@@ -974,6 +1065,5 @@ fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 Ok(text) => subtle(text).into_element(),
                 Err(e) => warning(e).into_element(),
             })
-        });
-    settings_card(header, body)
+        })
 }

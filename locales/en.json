@@ -459,7 +459,6 @@
   "settings": {
     "no_match": "No matching settings",
     "system": {
-      "title": "System",
       "tun": "Virtual network adapter (TUN)",
       "vault": "Protect subscription links",
       "vault_unavailable": "The system keyring is unavailable. Subscriptions were not changed",
@@ -482,7 +481,7 @@
       "auto_restart_hint": "When the core exits unexpectedly, restart it up to 3 times in 5 minutes and restore the previous system proxy or TUN."
     },
     "network": {
-      "title": "Local proxy",
+      "title": "Proxy & network",
       "port": "Mixed port",
       "follow_profile": "From profile",
       "save_port": "Save port",
@@ -492,7 +491,17 @@
       "listening": "Listening on  {ports}",
       "keywords": "listen",
       "fallback": "Use the next port if busy",
-      "allow_lan": "Allow LAN connections"
+      "allow_lan": "Allow LAN connections",
+      "takeover": "Takeover",
+      "ports": "Local port",
+      "proxy_windows": "Changes the Windows proxy settings. Browsers and most apps follow them.",
+      "proxy_mac": "Changes the proxy settings of the active network service. Asks for permission the first time.",
+      "proxy_linux": "Writes the GNOME or KDE proxy settings. Apps that read them follow.",
+      "proxy_experimental": "This desktop goes through the GNOME proxy settings, which only apps such as Firefox and GTK apps read (experimental).",
+      "proxy_unsupported": "This desktop has no system proxy setting. Point apps at the local mixed port, or turn on TUN.",
+      "tun_windows": "Routes traffic from every app. Run Clash Lite as administrator.",
+      "tun_mac": "Routes traffic from every app (experimental). Asks for permission the first time.",
+      "tun_linux": "Routes traffic from every app (experimental). Authorized once through pkexec."
     },
     "lan": {
       "mac": "Not supported on macOS yet. System proxy detection requires the port to listen on this computer only.",
@@ -512,8 +521,16 @@
       "shortcuts": "Global shortcuts",
       "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
     },
+    "startup": {
+      "title": "Startup",
+      "keywords": "login launch start restore restart crash"
+    },
+    "security": {
+      "title": "Security",
+      "keywords": "kill switch protection encrypted doh dot keyring keychain subscription link"
+    },
     "folders": {
-      "title": "Folders"
+      "title": "Data & storage"
     },
     "dns": {
       "custom": "Custom DNS",
@@ -529,6 +546,12 @@
       "fake_ip_hint": "Only takes effect in TUN mode. Changing it restarts the service. Some apps may need to reconnect after TUN is turned off.",
       "save": "Save DNS",
       "flush": "Clear DNS cache"
+    },
+    "advanced": {
+      "title": "Advanced",
+      "keywords": "log level latency test url timeout",
+      "core_log_hint": "How much detail the core writes to its log. View it on the Logs page.",
+      "probe_hint": "The URL and timeout for latency tests on the Proxies page."
     },
     "about": {
       "title": "About",

@@ -236,13 +236,14 @@ fn edit_local_and_navigate() {
         }
         if page == p.settings {
             assert!(!app.shows(tr.settings.system.login));
-            app.press(tr.settings.system.title).unwrap();
+            app.press(tr.settings.startup.title).unwrap();
             app.wait_for(tr.settings.system.login).unwrap();
             let bounds = |label: &str| app.screen().layout(label).unwrap().unwrap().bounds;
             let card = bounds("id:settings-section-card");
             let divider = bounds("id:settings-header-divider");
             assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
             assert!((divider.origin.x.0 - card.origin.x.0 - 1.).abs() <= 1.);
+            app.press(tr.settings.security.title).unwrap();
             app.wait_for(tr.settings.system.fail_closed).unwrap();
             if crate::network::supported() {
                 app.press(tr.settings.system.fail_closed).unwrap();

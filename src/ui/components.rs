@@ -812,6 +812,96 @@ pub(super) fn setting_switch(
         .child(toggle_track(active))
 }
 
+/// The label of a settings row with its explanation underneath, so a hint never takes a row of its own.
+fn setting_label(label: &str, hint: Option<String>) -> View {
+    view()
+        .flex_1()
+        .gap(px(2.))
+        .child(text(label.to_owned()))
+        .when_some(hint.filter(|h| !h.is_empty()), |v, h| {
+            v.child(text(h).text_size(px(TEXT_CAPTION)).text_color(rgb(muted())))
+        })
+}
+
+pub(super) fn setting_row(
+    label: &str,
+    hint: Option<String>,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .py(px(10.))
+        .child(setting_label(label, hint).min_w(px(200.)))
+        .child(control)
+}
+
+/// A whole-row switch: pressing the label toggles it too.
+pub(super) fn setting_toggle(
+    label: &'static str,
+    hint: Option<String>,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let hover = hover_fill();
+    button()
+        .flex_row()
+        .items_center()
+        .gap_4()
+        .py(px(10.))
+        .mx(px(-10.))
+        .px(px(10.))
+        .rounded(px(CONTROL_RADIUS))
+        .disabled(!enabled)
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover)))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .on_press(press)
+        .child(setting_label(label, hint))
+        .child(toggle_track(active))
+}
+
+/// One card of related settings rows, split by hairlines.
+/// A settings card: its heading above a divider that runs to both edges.
+fn heading_card(heading: &str, body: View) -> View {
+    view()
+        .test_id("settings-section-card")
+        .rounded(px(CARD_RADIUS))
+        .bg(rgb(surface()))
+        .border_1()
+        .border_color(rgb(edge()))
+        .child(
+            view().px_4().pt_3().pb_2().child(
+                text(heading.to_owned())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(TEXT_TITLE)),
+            ),
+        )
+        .child(view().test_id("settings-header-divider").child(divider()))
+        .child(body.px_4())
+}
+pub(super) fn section_card(heading: &str, body: impl IntoElement) -> View {
+    heading_card(heading, view().pt_3().pb_4().child(body))
+}
+pub(super) fn setting_group(heading: &str, rows: Vec<AnyElement>) -> View {
+    let mut body = view().py_1();
+    for (n, row) in rows.into_iter().enumerate() {
+        if n > 0 {
+            body = body.child(divider());
+        }
+        body = body.child(row);
+    }
+    heading_card(heading, body)
+}
+
 pub(super) fn setting_nav(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
     row_button(true)
         .on_press(press)
