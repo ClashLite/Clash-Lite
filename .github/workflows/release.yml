@@ -304,3 +304,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ needs.validate.outputs.source }}
         run: python scripts/publish.py
+      - name: Check website sync token
+        if: inputs.mode == 'publish'
+        env:
+          WEB_SYNC_TOKEN: ${{ secrets.WEB_SYNC_TOKEN }}
+        run: |
+          if [ -z "$WEB_SYNC_TOKEN" ]; then
+            echo "::error::Missing WEB_SYNC_TOKEN secret (Contents: Read and write on ClashLite/ClashLite-web)."
+            exit 1
+          fi
+      - name: Checkout ClashLite-web
+        if: inputs.mode == 'publish'
+        uses: actions/checkout@v4
+        with:
+          repository: ClashLite/ClashLite-web
+          ref: main
+          path: clashlite-web
+          token: ${{ secrets.WEB_SYNC_TOKEN }}
+      - name: Sync website update.json
+        if: inputs.mode == 'publish'
+        run: |
+          python3 scripts/update_manifest.py \
+            --tag "$TAG" \
+            --dir artifacts \
+            --notes changes.md \
+            --merge clashlite-web/update.json \
+            --output clashlite-web/update.json \
+            --prune-dead
+          if ! git -C clashlite-web diff --quiet -- update.json; then
+            git -C clashlite-web config user.name "github-actions[bot]"
+            git -C clashlite-web config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C clashlite-web add -- update.json
+            git -C clashlite-web commit -m "chore: sync update.json for $TAG"
+            git -C clashlite-web push origin HEAD:main
+          fi
+      - name: Verify live website update.json
+        if: inputs.mode == 'publish'
+        run: |
+          python3 scripts/update_manifest.py \
+            --verify-live https://clashlite.github.io/ClashLite-web/update.json \
+            --expected clashlite-web/update.json \
+            --tag "$TAG" \
+            --verify-timeout 300 \
+            --verify-interval 10
