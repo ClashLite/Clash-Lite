@@ -207,7 +207,6 @@ pub(super) fn shell(
                         inputs.links_tier.set(links_tier);
                     }
                     set_bool(inputs.rules_wide, width >= 980);
-                    set_bool(inputs.settings_wide, width >= 860);
                 })
                 .child(dynamic(move || {
                     let _ = rev.get();

@@ -95,9 +95,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 st.dns.policy,
                 st.dns.flush,
             ]),
-            build: state(|i, s| {
-                section_card(t().settings.dns.title, dns_card(i, s)).into_element()
-            }),
+            build: state(|i, s| view().pt_3().pb_4().child(dns_card(i, s)).into_element()),
         },
         Section {
             label: t().geo.title,
@@ -108,7 +106,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 t().geo.update,
                 t().geo.reset,
             ]),
-            build: state(|i, s| section_card(t().geo.title, geo_card(i, s)).into_element()),
+            build: state(|i, s| view().pt_3().pb_4().child(geo_card(i, s)).into_element()),
         },
         Section {
             label: st.advanced.title,
@@ -144,7 +142,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 t().update.stable,
                 t().update.beta,
             ]),
-            build: Box::new(|| section_card(t().update.title, update_controls()).into_element()),
+            build: Box::new(|| view().pt_3().pb_4().child(update_controls()).into_element()),
         },
         Section {
             label: st.about.title,
@@ -163,44 +161,71 @@ fn settings_content(i: Inputs) -> impl IntoElement {
         },
     ];
     let any = sections.iter().any(|section| section.shown);
-    // Wide windows list the sections beside the content; narrow ones put them in a row of tabs above it.
-    let wide = i.settings_wide.get();
     let searching = !query.is_empty();
-    let tab = i.settings_tab.get().min(sections.len() - 1);
-    let mut nav = view().w(px(176.)).gap(px(2.));
-    let mut tabs = view().flex_row().gap_1();
-    // Rows stop growing past a comfortable reading width, so a label and its control stay close.
-    let mut body = view().gap_5().max_w(px(760.)).when(wide, |v| v.flex_1());
+    let open_mask = i.settings_open.get();
+    // Render each settings section as its own collapsible card; search auto-expands matches.
+    let mut panel = view().w_full().max_w(px(760.)).gap_3();
+    let mut marked_card = false;
+    let mut marked_divider = false;
     for (k, section) in sections.into_iter().enumerate() {
         if !section.shown {
             continue;
         }
-        let selected = !searching && k == tab;
-        let pick = move || {
-            i.settings_query.set(String::new());
+        let expanded = searching || (open_mask & (1 << k)) != 0;
+        let toggle = move || {
             animate_next(false);
-            i.settings_tab.set(k);
+            let current = i.settings_open.get_untracked();
+            i.settings_open.set(current ^ (1 << k));
         };
-        if wide {
-            nav = nav.child(section_tab(section.label, section.icon, selected, pick));
-        } else {
-            tabs = tabs.child(section_chip(section.label, section.icon, selected, pick));
+        let header = button()
+            .on_press(toggle)
+            .accessibility_label(section.label)
+            .cursor_pointer()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(48.))
+            .px_4()
+            .text_color(rgb(ink()))
+            .hover(|v| v.bg(rgb(hover_fill())))
+            .active(|v| v.opacity(PRESSED_OPACITY))
+            .child(
+                view()
+                    .text_color(rgb(if expanded { accent() } else { muted() }))
+                    .child(section_icon(section.icon)),
+            )
+            .child(
+                text(section.label)
+                    .flex_1()
+                    .number_of_lines(1)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(TEXT_TITLE)),
+            )
+            .child(chevron(expanded));
+        let mut section_card = view()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(rgb(edge()))
+            .bg(rgb(surface()))
+            .overflow_hidden()
+            .child(header);
+        if expanded {
+            let line = view()
+                .when(!marked_divider, |v| v.test_id("settings-header-divider"))
+                .child(divider());
+            if !marked_card {
+                section_card = section_card.test_id("settings-section-card");
+                marked_card = true;
+            }
+            marked_divider = true;
+            section_card = section_card
+                .child(line)
+                .child(view().px_4().child((section.build)()));
         }
-        if searching || selected {
-            body = body.child((section.build)());
-        }
+        panel = panel.child(section_card);
     }
     // The header badge is replaced by search here, so restart and rollback failures need their own line.
     let failure = s.error.clone().or_else(|| s.network_error.clone());
-    let columns = view()
-        .gap_4()
-        .when(wide, |v| v.flex_row().items_start())
-        .when(wide && any, |v| v.child(nav))
-        .when(!wide && any && !searching, |v| {
-            v.child(scroll().horizontal().child(tabs))
-        })
-        .when(any, |v| v.child(body))
-        .when(!any, |v| v.child(card(subtle(st.no_match))));
     view()
         .gap_4()
         .when_some(failure, |v, e| {
@@ -210,7 +235,30 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                     .text_color(rgb(danger_color())),
             ))
         })
-        .child(columns)
+        .when(any, |v| v.child(panel))
+        .when(!any, |v| v.child(card(subtle(st.no_match))))
+}
+fn rows_body(rows: Vec<AnyElement>) -> View {
+    let mut body = view().py_1();
+    for (n, row) in rows.into_iter().enumerate() {
+        if n > 0 {
+            body = body.child(divider());
+        }
+        body = body.child(row);
+    }
+    body
+}
+fn sub_group(heading: &'static str, rows: Vec<AnyElement>) -> View {
+    view()
+        .pt_3()
+        .child(
+            text(heading)
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(TEXT_SMALL))
+                .text_color(rgb(muted())),
+        )
+        .child(rows_body(rows))
 }
 fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings;
@@ -284,64 +332,61 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
         )
         .into_element(),
     ]);
-    setting_group(st.basic.title, rows).into_element()
+    rows_body(rows).into_element()
 }
 fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings.system;
     let login = i.login.get();
-    setting_group(
-        t().settings.startup.title,
-        vec![
-            setting_toggle(
-                st.login,
-                hint(st.login_hint),
-                login.unwrap_or(false),
-                login.is_some(),
-                move || i.toggle_login(),
-            )
-            .into_element(),
-            setting_toggle(
-                t().settings.startup.silent,
-                hint(if cfg!(target_os = "linux") {
-                    t().settings.startup.silent_hint_linux
-                } else {
-                    t().settings.startup.silent_hint
-                }),
-                s.prefs.silent_start,
-                true,
-                || {
-                    session::send(Message::Set(Change::SilentStart(
-                        !session::status().prefs.silent_start,
-                    )))
-                },
-            )
-            .into_element(),
-            setting_toggle(
-                st.startup_proxy,
-                hint(st.startup_proxy_hint),
-                s.prefs.startup_proxy,
-                crate::network::supported(),
-                || {
-                    session::send(Message::Set(Change::StartupProxy(
-                        !session::status().prefs.startup_proxy,
-                    )))
-                },
-            )
-            .into_element(),
-            setting_toggle(
-                st.auto_restart,
-                hint(st.auto_restart_hint),
-                s.prefs.auto_restart,
-                true,
-                || {
-                    session::send(Message::Set(Change::AutoRestart(
-                        !session::status().prefs.auto_restart,
-                    )))
-                },
-            )
-            .into_element(),
-        ],
-    )
+    rows_body(vec![
+        setting_toggle(
+            st.login,
+            hint(st.login_hint),
+            login.unwrap_or(false),
+            login.is_some(),
+            move || i.toggle_login(),
+        )
+        .into_element(),
+        setting_toggle(
+            t().settings.startup.silent,
+            hint(if cfg!(target_os = "linux") {
+                t().settings.startup.silent_hint_linux
+            } else {
+                t().settings.startup.silent_hint
+            }),
+            s.prefs.silent_start,
+            true,
+            || {
+                session::send(Message::Set(Change::SilentStart(
+                    !session::status().prefs.silent_start,
+                )))
+            },
+        )
+        .into_element(),
+        setting_toggle(
+            st.startup_proxy,
+            hint(st.startup_proxy_hint),
+            s.prefs.startup_proxy,
+            crate::network::supported(),
+            || {
+                session::send(Message::Set(Change::StartupProxy(
+                    !session::status().prefs.startup_proxy,
+                )))
+            },
+        )
+        .into_element(),
+        setting_toggle(
+            st.auto_restart,
+            hint(st.auto_restart_hint),
+            s.prefs.auto_restart,
+            true,
+            || {
+                session::send(Message::Set(Change::AutoRestart(
+                    !session::status().prefs.auto_restart,
+                )))
+            },
+        )
+        .into_element(),
+    ])
     .into_element()
 }
 /// What the system proxy switch changes on this platform and desktop.
@@ -460,9 +505,10 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
             v.child(warning(st.network.port_invalid))
         });
     view()
-        .gap_3()
-        .child(setting_group(st.network.takeover, takeover))
-        .child(setting_group(
+        .pb_1()
+        .child(sub_group(st.network.takeover, takeover))
+        .child(divider())
+        .child(sub_group(
             st.network.ports,
             vec![
                 port_row.into_element(),
@@ -668,7 +714,7 @@ fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 .into_element(),
         );
     }
-    setting_group(t().settings.security.title, rows).into_element()
+    rows_body(rows).into_element()
 }
 fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let gt = &t().groups;
@@ -768,7 +814,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         .into_element(),
     );
     rows.push(reset.into_element());
-    setting_group(at.title, rows).into_element()
+    rows_body(rows).into_element()
 }
 fn storage() -> impl IntoElement {
     let rows = [
@@ -779,7 +825,7 @@ fn storage() -> impl IntoElement {
     .into_iter()
     .map(|(label, key)| setting_nav(label, move || reveal(key)).into_element())
     .collect();
-    setting_group(t().settings.folders.title, rows)
+    rows_body(rows)
 }
 const ICON_GENERAL: &str =
     "M4 21V14M4 10V3M12 21V12M12 8V3M20 21V16M20 12V3M1 14H7M9 8H15M17 16H23";
@@ -800,63 +846,6 @@ fn section_icon(path: &str) -> impl IntoElement {
     )))
     .w(px(16.))
     .h(px(16.))
-}
-fn section_tab(
-    label: &'static str,
-    icon: &'static str,
-    selected: bool,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(press)
-        .accessibility_label(label)
-        .cursor_pointer()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(px(36.))
-        .px_3()
-        .rounded(px(CONTROL_RADIUS))
-        .text_color(rgb(if selected { accent() } else { ink() }))
-        .when(selected, |b| b.bg(rgb(selected_fill())))
-        .when(!selected, |b| {
-            b.hover(|v| v.bg(rgb(hover_fill())))
-                .active(|v| v.opacity(PRESSED_OPACITY))
-        })
-        .child(section_icon(icon))
-        .child(text(label).number_of_lines(1).font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        }))
-}
-fn section_chip(
-    label: &'static str,
-    icon: &'static str,
-    selected: bool,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(press)
-        .accessibility_label(label)
-        .cursor_pointer()
-        .flex_row()
-        .items_center()
-        .gap(px(6.))
-        .h(px(30.))
-        .px_3()
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(rgb(if selected { selected_edge() } else { edge() }))
-        .bg(rgb(if selected { selected_fill() } else { control() }))
-        .text_color(rgb(if selected { accent() } else { ink() }))
-        .text_size(px(TEXT_SMALL))
-        .when(!selected, |b| {
-            b.hover(|v| v.bg(rgb(hover_fill())))
-                .active(|v| v.opacity(PRESSED_OPACITY))
-        })
-        .child(section_icon(icon))
-        .child(text(label).number_of_lines(1))
 }
 /// Wide enough for the longest page and language names in every locale.
 const SETTING_CHOICE_WIDTH: f32 = 168.;
@@ -881,61 +870,60 @@ fn about_card(core_version: &str) -> impl IntoElement {
     for (name, license) in NOTICES {
         notices = notices.child(info_row(name, license, true));
     }
-    section_card(
-        a.title,
-        view()
-            .gap_3()
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                            .w(px(44.))
-                            .h(px(44.)),
-                    )
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(
-                                text("Clash Lite")
-                                    .text_size(px(TEXT_TITLE))
-                                    .font_weight(FontWeight::BOLD),
-                            )
-                            .child(subtle(a.tagline)),
-                    )
-                    .child(status_badge(
-                        a.version(env!("CARGO_PKG_VERSION")),
-                        accent(),
-                        false,
-                    )),
-            )
-            .child(info_row(
-                a.core,
-                if core_version.is_empty() {
-                    "—".to_owned()
-                } else {
-                    format!("Concord {core_version}")
-                },
-                true,
-            ))
-            .child(info_row(a.license, "PolyForm Noncommercial 1.0.0", true))
-            .child(subtle(a.license_note))
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(link(a.source, SOURCE_URL))
-                    .child(link(a.website, WEBSITE_URL))
-                    .child(link(a.community, COMMUNITY_URL))
-                    .child(link(t().update.releases, RELEASES_URL)),
-            )
-            .child(divider())
-            .child(notices),
-    )
+    view()
+        .pt_3()
+        .pb_4()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                        .w(px(44.))
+                        .h(px(44.)),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(
+                            text("Clash Lite")
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(FontWeight::BOLD),
+                        )
+                        .child(subtle(a.tagline)),
+                )
+                .child(status_badge(
+                    a.version(env!("CARGO_PKG_VERSION")),
+                    accent(),
+                    false,
+                )),
+        )
+        .child(info_row(
+            a.core,
+            if core_version.is_empty() {
+                "—".to_owned()
+            } else {
+                format!("Concord {core_version}")
+            },
+            true,
+        ))
+        .child(info_row(a.license, "PolyForm Noncommercial 1.0.0", true))
+        .child(subtle(a.license_note))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .child(link(a.source, SOURCE_URL))
+                .child(link(a.website, WEBSITE_URL))
+                .child(link(a.community, COMMUNITY_URL))
+                .child(link(t().update.releases, RELEASES_URL)),
+        )
+        .child(divider())
+        .child(notices)
 }
 fn language_control(choice: crate::i18n::Language) -> impl IntoElement {
     use crate::i18n::{Language, languages};

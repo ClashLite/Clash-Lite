@@ -869,39 +869,6 @@ pub(super) fn setting_toggle(
         .child(toggle_track(active))
 }
 
-/// One card of related settings rows, split by hairlines.
-/// A settings card: its heading above a divider that runs to both edges.
-fn heading_card(heading: &str, body: View) -> View {
-    view()
-        .test_id("settings-section-card")
-        .rounded(px(CARD_RADIUS))
-        .bg(rgb(surface()))
-        .border_1()
-        .border_color(rgb(edge()))
-        .child(
-            view().px_4().pt_3().pb_2().child(
-                text(heading.to_owned())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_TITLE)),
-            ),
-        )
-        .child(view().test_id("settings-header-divider").child(divider()))
-        .child(body.px_4())
-}
-pub(super) fn section_card(heading: &str, body: impl IntoElement) -> View {
-    heading_card(heading, view().pt_3().pb_4().child(body))
-}
-pub(super) fn setting_group(heading: &str, rows: Vec<AnyElement>) -> View {
-    let mut body = view().py_1();
-    for (n, row) in rows.into_iter().enumerate() {
-        if n > 0 {
-            body = body.child(divider());
-        }
-        body = body.child(row);
-    }
-    heading_card(heading, body)
-}
-
 pub(super) fn setting_nav(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
     row_button(true)
         .on_press(press)

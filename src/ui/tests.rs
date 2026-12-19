@@ -252,7 +252,10 @@ fn edit_local_and_navigate() {
             assert!(local.origin.x > speed.origin.x);
         }
         if page == p.settings {
+            assert!(app.shows(tr.language.title));
+            assert!(app.shows(tr.settings.about.license));
             assert!(!app.shows(tr.settings.system.login));
+            assert!(!app.shows(tr.settings.system.fail_closed));
             app.press(tr.settings.startup.title).unwrap();
             app.wait_for(tr.settings.system.login).unwrap();
             let bounds = |label: &str| app.screen().layout(label).unwrap().unwrap().bounds;
