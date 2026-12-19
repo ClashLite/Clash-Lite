@@ -169,13 +169,39 @@ fn settings_content(i: Inputs) -> impl IntoElement {
             st.system.fail_closed,
             s.prefs.fail_closed,
             crate::network::supported(),
-            || {
-                session::send(Message::Set(Change::FailClosed(
-                    !session::status().prefs.fail_closed,
-                )))
+            move || {
+                if session::status().prefs.fail_closed {
+                    i.confirm_fail_open.set(true);
+                } else {
+                    session::send(Message::Set(Change::FailClosed(true)));
+                }
             },
         ))
         .child(subtle(st.system.fail_closed_hint))
+        .when(s.prefs.fail_closed && i.confirm_fail_open.get(), |v| {
+            v.child(
+                text(st.system.fail_closed_confirm)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(rgb(warn_color())),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(view().flex_1())
+                    .child(action(t().common.cancel, true, move || {
+                        i.confirm_fail_open.set(false)
+                    }))
+                    .child(danger_action(
+                        st.system.fail_closed_disable,
+                        true,
+                        move || {
+                            i.confirm_fail_open.set(false);
+                            session::send(Message::Set(Change::FailClosed(false)));
+                        },
+                    )),
+            )
+        })
         .child(setting_switch(
             st.system.auto_restart,
             s.prefs.auto_restart,

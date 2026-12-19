@@ -118,6 +118,7 @@ fn edit_local_and_navigate() {
     session::install(dir.path().to_owned(), true, true);
     let mut state = session::status();
     state.phase = Phase::Running;
+    state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
     state.library.cards.push(crate::subscriptions::Card {
         id: 1,
@@ -209,6 +210,22 @@ fn edit_local_and_navigate() {
             app.press(tr.settings.system.title).unwrap();
             app.wait_for(tr.settings.system.login).unwrap();
             app.wait_for(tr.settings.system.fail_closed).unwrap();
+            if crate::network::supported() {
+                app.press(tr.settings.system.fail_closed).unwrap();
+                app.wait_for(tr.settings.system.fail_closed_disable)
+                    .unwrap();
+                app.press(tr.common.cancel).unwrap();
+                app.wait_for_gone(
+                    tr.settings.system.fail_closed_disable,
+                    std::time::Duration::from_secs(2),
+                )
+                .unwrap();
+                assert!(session::status().prefs.fail_closed);
+                app.press(tr.settings.system.fail_closed).unwrap();
+                app.wait_for(tr.settings.system.fail_closed_disable)
+                    .unwrap();
+                app.press(tr.settings.system.fail_closed_disable).unwrap();
+            }
         }
         if page == p.home {
             assert!(!app.shows("重启"));
@@ -279,7 +296,15 @@ fn edit_local_and_navigate() {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
-    assert!(rx.try_iter().any(
+    let commands: Vec<_> = rx.try_iter().collect();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|m| matches!(m, Message::Set(Change::FailClosed(false))))
+            .count(),
+        usize::from(crate::network::supported())
+    );
+    assert!(commands.into_iter().any(
         |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g==crate::proxy::GLOBAL)
     ));
     let ed = &tr.files.editor;

@@ -766,12 +766,8 @@ fn live_crashed_core_restarts() {
     while status.phase != Phase::Running {
         status = recv();
     }
-    let killed = std::process::Command::new("pkill")
-        .args(["-KILL", "-f"])
-        .arg(dir.path())
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    // Embedded macOS sessions don't expose the working directory in argv.
+    svc.send(Message::CrashTestCore).unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(30);
     let (mut noticed, mut restarted) = (false, false);
     while std::time::Instant::now() < until {

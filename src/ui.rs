@@ -86,6 +86,7 @@ struct Inputs {
     vault_busy: Signal<bool>,
     #[cfg(unix)]
     vault_off: Signal<bool>,
+    confirm_fail_open: Signal<bool>,
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
@@ -196,6 +197,9 @@ pub fn App() -> impl IntoElement {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
+        if !visible || page.get() != Page::Settings {
+            inputs.confirm_fail_open.set(false);
+        }
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
@@ -473,6 +477,7 @@ impl Inputs {
             vault_busy: signal(false),
             #[cfg(unix)]
             vault_off: signal(false),
+            confirm_fail_open: signal(false),
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),

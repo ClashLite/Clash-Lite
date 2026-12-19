@@ -26,15 +26,15 @@ pub(super) fn menu(
         }
     };
     // NSH keeps the menu on secondary click (also Control-click on macOS).
-    let item = if cfg!(target_os = "macos") {
-        tray().icon(nsh_core::element::ImageSrc::svg_markup(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z"/></svg>"#
-        ))
-    } else {
-        tray().icon(icons::tray_image(&status))
-    };
+    let item = tray().icon(icons::tray_image(&status));
     item.on_click(move |_| show_panel()).menu([
-        MenuItem::new(t().tray.dashboard).on_select(move || show(Page::Home)),
+        MenuItem::new(t().tray.dashboard).on_select(move || {
+            if cfg!(target_os = "macos") && !open.get_untracked() {
+                show_panel();
+            } else {
+                show(Page::Home);
+            }
+        }),
         MenuItem::separator(),
         MenuItem::new(label).disabled(true),
         MenuItem::new(if needs_profile {

@@ -2,6 +2,7 @@ use super::*;
 use crate::service::Status;
 use nsh_core::element::ImageSrc;
 /// The tray shows whether the core is running; takeover modes share the "on" icon.
+#[cfg(not(target_os = "macos"))]
 fn tray_pixels(on: bool) -> Vec<u8> {
     let mut pixels = image::load_from_memory(include_bytes!("../../icons/tray.png"))
         .expect("bundled tray icon")
@@ -26,7 +27,16 @@ pub(super) fn tray_image(status: &Status) -> ImageSrc {
     let on = status.phase == Phase::Running;
     TRAY.with(|cache| {
         cache[usize::from(on)]
-            .get_or_init(|| ImageSrc::rgba(64, 64, tray_pixels(on)))
+            .get_or_init(|| {
+                #[cfg(target_os = "macos")]
+                {
+                    // AppKit treats SVGs as templates and replaces their colors.
+                    let sail = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z"/></svg>"#;
+                    site_icons::raster(sail, Some(tray_color(on))).expect("bundled sail")
+                }
+                #[cfg(not(target_os = "macos"))]
+                ImageSrc::rgba(64, 64, tray_pixels(on))
+            })
             .clone()
     })
 }
@@ -166,6 +176,19 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
     })
     .into_element()
 }
+#[cfg(target_os = "macos")]
+fn tray_color(on: bool) -> u32 {
+    if on { 0xffffff } else { 0x909090 }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_tray_colors_follow_service_state() {
+    assert_eq!(tray_color(true), 0xffffff);
+    assert_eq!(tray_color(false), 0x909090);
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn tray_has_on_and_off_states() {
     let (on, off) = (tray_pixels(true), tray_pixels(false));

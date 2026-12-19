@@ -782,6 +782,8 @@ pub(crate) fn serve(
                     }
                     continue;
                 }
+                #[cfg(all(test, unix))]
+                Message::CrashTestCore => core.as_mut().unwrap().crash_for_test(),
                 Message::Quit => break,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => {

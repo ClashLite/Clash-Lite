@@ -62,7 +62,7 @@ pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
     })
 }
 
-fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
+pub(super) fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
     const SIZE: u32 = 48;
     let tree = usvg::Tree::from_data(data, &usvg::Options::default()).ok()?;
     let mut pixmap = Pixmap::new(SIZE, SIZE)?;
