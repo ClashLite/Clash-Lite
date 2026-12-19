@@ -134,8 +134,8 @@ jobs:
             python -c 'import glob, zipfile; [print("CLASHLITE_CONCORD_SHA256=" + l.split(": ", 1)[1].strip()) for l in zipfile.ZipFile(glob.glob("target/ClashLite-*.zip")[0]).read("Concord-NOTICE.txt").decode().splitlines() if l.startswith("Bundled SHA-256: ")]' >> "$GITHUB_ENV"
           fi
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --release --locked
+      - run: cargo clippy --locked --all-targets --target ${{ matrix.rust }} -- -D warnings
+      - run: cargo test --profile release-test --locked --target ${{ matrix.rust }}
       - name: Test slow proxy groups and loopback connections
         shell: bash
         env:
@@ -145,10 +145,12 @@ jobs:
             Windows) export CLASHLITE_TEST_EXE="$(cygpath -w "$PWD/target/$CLASHLITE_TARGET/release/concord.exe")" ;;
             Linux|macOS) export CLASHLITE_TEST_EXE="$PWD/target/$CLASHLITE_TARGET/release/concord" ;;
           esac
-          cargo test --release --locked -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
+          cargo test --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
       - name: Test bundled macOS core with isolated subscriptions and loopback connections
         if: matrix.platform == 'macos'
         shell: bash
+        env:
+          CLASHLITE_TARGET: ${{ matrix.rust }}
         run: |
           arch=arm64
           if [[ "${{ matrix.name }}" == macos-x64 ]]; then arch=x86_64; fi
@@ -161,8 +163,8 @@ jobs:
           done
           export CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-test/Clash Lite.app/Contents/MacOS/concord"
           export NO_PROXY=127.0.0.1,localhost
-          cargo test --release --locked -- network::macos::tests network::tests::mac_service_backup_recovery
-          cargo test --release --locked -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
+          cargo test --profile release-test --locked --target "$CLASHLITE_TARGET" -- network::macos::tests network::tests::mac_service_backup_recovery
+          cargo test --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
       - name: Ensure Inno Setup 6 on Windows
         if: matrix.platform == 'windows'
         shell: pwsh
