@@ -253,7 +253,8 @@ pub(super) fn shell(
             .flex_row()
             .items_center()
             .bg(rgb(rail()))
-            .pl_4()
+            // 22px padding + 22px logo / 2 = 33px, matching the nav icon column axis.
+            .pl(px(22.))
             .child(
                 view()
                     .flex_row()
@@ -347,7 +348,7 @@ pub(super) fn shell(
                     .flex_row()
                     .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
                     .child(sidebar_overlay(page, rev, sidebar_anim, inputs.home_tick))
-                    .child(pane.my_2()),
+                    .child(pane),
             )
     };
     // Colors are read when an element is built. The frame is kept out of the
@@ -610,7 +611,7 @@ fn sidebar_overlay(
                 }))
                 .h_full()
                 .px_3()
-                .pt_1()
+                .pt_2()
                 .pb_3()
                 .gap_3()
                 .bg(rgb(rail()));
