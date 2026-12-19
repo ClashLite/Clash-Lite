@@ -739,14 +739,14 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
                     let at = &t().settings.advanced;
                     use crate::platform::Loopback;
                     let msg = match result {
-                        Ok(Ok(Loopback::Exempted)) => at.uwp_done.into(),
-                        Ok(Ok(Loopback::NoApps)) => at.uwp_none.into(),
-                        Ok(Ok(Loopback::Cancelled)) => at.uwp_cancelled.into(),
-                        Ok(Ok(Loopback::Partial)) => at.uwp_partial.into(),
-                        Ok(Err(e)) => e.into(),
-                        Err(_) => at.uwp_failed.into(),
+                        Ok(Ok(Loopback::Exempted)) => at.uwp_done,
+                        Ok(Ok(Loopback::NoApps)) => at.uwp_none,
+                        Ok(Ok(Loopback::Cancelled)) => at.uwp_cancelled,
+                        Ok(Ok(Loopback::Partial)) => at.uwp_partial,
+                        Ok(Err(e)) => e,
+                        Err(_) => at.uwp_failed,
                     };
-                    i.notify(&msg);
+                    i.notify(msg);
                 });
             }),
         )
