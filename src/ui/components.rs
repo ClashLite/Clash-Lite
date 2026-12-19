@@ -130,8 +130,8 @@ pub(super) fn animate_next(moves: bool) {
 }
 
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
-/// Transparent sail mark for title bars so light themes don't carry a heavy dark square.
-pub(super) const LOGO_MARK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 280"><g transform="translate(140, 142)" fill="currentColor"><path d="M -116,46 L -14,-118 L -14,22 L -74,88 Z"/><path d="M 116,46 L 14,-118 L 14,22 L 74,88 Z" opacity="0.72"/><rect x="-88" y="88" width="176" height="28" rx="14"/></g></svg>"#;
+pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
+pub(super) const ARROW_DOWN: &str = include_str!("../../assets/ui/arrow-down.svg");
 const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
@@ -142,7 +142,6 @@ pub(super) const WIN_MINIMIZE: &str = include_str!("../../assets/ui/window-minim
 pub(super) const WIN_MAXIMIZE: &str = include_str!("../../assets/ui/window-maximize.svg");
 #[cfg(not(target_os = "macos"))]
 pub(super) const WIN_RESTORE: &str = include_str!("../../assets/ui/window-restore.svg");
-#[cfg(not(target_os = "macos"))]
 pub(super) const WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.svg");
 
 pub(super) fn chevron(down: bool) -> impl IntoElement {
@@ -177,28 +176,31 @@ pub(super) fn add_button(enabled: bool, press: impl Fn() + 'static) -> nsh_base:
                 .h(px(16.)),
         )
 }
-const TOGGLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4V20"/></svg>"#;
+// rain-ui AppIcon (Hugeicons). Keep only the glyphs used by this client.
+const TOGGLE: &str = include_str!("../../assets/ui/panel-left.svg");
 
-fn glyph_markup(id: Page) -> String {
-    let path = match id {
-        Page::Home => "M3 10L12 3L21 10V21H15V14H9V21H3Z",
-        Page::Proxy => "M2 8Q12 -1 22 8M5 12Q12 5 19 12M8 16Q12 12 16 16M12 20h.1",
-        Page::Files => "M3 5H10L13 8H21V20H3ZM3 11H21",
-        Page::Links => "M9 15L15 9M8 10L5 13A4 4 0 0 0 11 19L14 16M10 8L13 5A4 4 0 0 1 19 11L16 14",
-        Page::Rules => "M6 21V5M3 8L6 5L9 8M6 18Q6 12 13 12H20M17 9L20 12L17 15",
-        Page::Logs => "M5 3H19V21H5ZM9 8H15M9 12H15M9 16H12",
-        Page::Test => "M2 12H7L10 4L14 20L17 12H22",
-        Page::Settings => {
-            "M19.48 8.90L19.88 10.11L22.26 10.28L22.26 13.72L19.88 13.89L19.48 15.10L18.91 16.23L20.47 18.04L18.04 20.47L16.23 18.91L15.10 19.48L13.89 19.88L13.72 22.26L10.28 22.26L10.11 19.88L8.90 19.48L7.77 18.91L5.96 20.47L3.53 18.04L5.09 16.23L4.52 15.10L4.12 13.89L1.74 13.72L1.74 10.28L4.12 10.11L4.52 8.90L5.09 7.77L3.53 5.96L5.96 3.53L7.77 5.09L8.90 4.52L10.11 4.12L10.28 1.74L13.72 1.74L13.89 4.12L15.10 4.52L16.23 5.09L18.04 3.53L20.47 5.96L18.91 7.77ZM15.4 12A3.4 3.4 0 1 1 8.6 12A3.4 3.4 0 1 1 15.4 12Z"
-        }
-    };
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-    )
+fn glyph_markup(id: Page) -> &'static str {
+    match id {
+        Page::Home => include_str!("../../assets/ui/home.svg"),
+        Page::Proxy => include_str!("../../assets/ui/wifi.svg"),
+        Page::Files => include_str!("../../assets/ui/rss.svg"),
+        Page::Links => include_str!("../../assets/ui/link.svg"),
+        Page::Rules => include_str!("../../assets/ui/route.svg"),
+        Page::Logs => include_str!("../../assets/ui/scroll-text.svg"),
+        Page::Test => include_str!("../../assets/ui/activity.svg"),
+        Page::Settings => include_str!("../../assets/ui/settings.svg"),
+    }
+}
+
+pub(super) fn symbol(shape: &'static str, size: f32, color: u32) -> impl IntoElement {
+    svg(nsh_core::element::ImageSrc::svg_markup(shape))
+        .w(px(size))
+        .h(px(size))
+        .text_color(rgb(color))
 }
 
 pub(super) fn glyph(id: Page) -> impl IntoElement {
-    svg(nsh_core::element::ImageSrc::svg_markup(&glyph_markup(id)))
+    svg(nsh_core::element::ImageSrc::svg_markup(glyph_markup(id)))
         .w(px(18.))
         .h(px(18.))
 }
@@ -484,6 +486,48 @@ pub(super) fn primary_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
+const POWER: &str = include_str!("../../assets/ui/power.svg");
+pub(super) fn power_button(
+    running: bool,
+    ready: bool,
+    busy: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let enabled = running || ready;
+    let t = crate::i18n::t();
+    let (label, color) = if running {
+        (t.common.stop, danger_fill())
+    } else {
+        (t.common.start, 0x0078d4)
+    };
+    button()
+        .accessibility_label(if busy { t.home.starting } else { label })
+        .w(px(88.))
+        .h(px(88.))
+        .rounded(px(44.))
+        .items_center()
+        .justify_center()
+        .disabled(!enabled)
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled && !busy, |b| b.opacity(DISABLED_OPACITY))
+        .on_press(press)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(if busy {
+                LOADER
+            } else {
+                POWER
+            }))
+            .text_color(rgb(color))
+            .w(px(if busy { 30. } else { 88. }))
+            .h(px(if busy { 30. } else { 88. }))
+            .when(busy, |v| v.animate_spin()),
+        )
+}
+
 pub(super) fn danger_action(
     label: &str,
     enabled: bool,
@@ -536,6 +580,16 @@ pub(super) fn segment_button(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    segment_button_with_icon(label, None, active, enabled, press)
+}
+
+pub(super) fn segment_button_with_icon(
+    label: &str,
+    icon: Option<nsh_core::element::ImageSrc>,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     let b = button()
         .disabled(!enabled)
         .on_press(press)
@@ -547,6 +601,9 @@ pub(super) fn segment_button(
         .text_size(px(TEXT_SMALL))
         .transition()
         .duration(MOTION_FAST)
+        .flex_row()
+        .gap_2()
+        .when_some(icon, |b, src| b.child(image(src).w(px(16.)).h(px(16.))))
         .child(text(label.to_owned()).font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
@@ -966,7 +1023,7 @@ mod tests {
     #[test]
     fn collapsed_navigation_is_visible() {
         for (id, label) in pages() {
-            check_svg(label, &glyph_markup(id));
+            check_svg(label, glyph_markup(id));
         }
         check_svg("toggle", TOGGLE);
         check_svg("plus", PLUS);
@@ -974,6 +1031,10 @@ mod tests {
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);
+        let logo = nsh_core::svg::rasterize(LOGO.as_bytes(), 128).unwrap();
+        assert_eq!(logo.pixels[3], 0, "logo corner must be transparent");
+        check_svg("upload", ARROW_UP);
+        check_svg("download", ARROW_DOWN);
         #[cfg(not(target_os = "macos"))]
         for (name, icon) in [
             ("minimize", WIN_MINIMIZE),

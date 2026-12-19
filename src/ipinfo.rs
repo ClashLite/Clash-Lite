@@ -1,78 +1,111 @@
-//! The public address traffic leaves from, looked up through the local proxy for the home page.
-use serde::Deserialize;
+//! On-demand exit address lookup using the selected network path.
+use std::net::IpAddr;
 
-/// Answers with the caller's address only; no key, and nothing about this device is sent.
-const LOOKUP_URL: &str = "https://ipinfo.io/json";
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IpInfo {
-    pub ip: String,
+    pub ip: IpAddr,
     pub city: String,
-    pub region: String,
-    /// ISO 3166 code, such as `US`.
     pub country: String,
-    /// `AS<number> <provider>`.
-    pub org: String,
-    pub timezone: String,
+    pub hosting: Option<bool>,
+    pub mobile: bool,
+    pub risk: Option<u8>,
 }
 
 impl IpInfo {
     pub fn parse(text: &str) -> Option<Self> {
-        let info: Self = serde_json::from_str(text).ok()?;
-        (info.ip.parse::<std::net::IpAddr>().is_ok()).then_some(info)
+        let data: serde_json::Value = serde_json::from_str(text).ok()?;
+        let area = &data["location"];
+        Some(Self {
+            ip: data["ip"].as_str()?.parse().ok()?,
+            country: area["country_code"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_uppercase(),
+            city: area["city"].as_str().unwrap_or_default().to_owned(),
+            hosting: data["risk"]["is_datacenter"].as_bool(),
+            mobile: data["risk"]["is_mobile"].as_bool() == Some(true),
+            risk: data["risk"]["risk_score"]
+                .as_u64()
+                .filter(|n| *n <= 100)
+                .map(|n| n as u8),
+        })
     }
-
-    pub fn asn(&self) -> Option<&str> {
-        self.org
-            .split_once(' ')
-            .map_or(Some(self.org.as_str()), |(asn, _)| Some(asn))
-            .filter(|a| a.starts_with("AS") && a.len() > 2)
-    }
-
-    pub fn provider(&self) -> &str {
-        match self.asn() {
-            Some(asn) => self.org[asn.len()..].trim(),
-            None => self.org.trim(),
+    pub fn location(&self, chinese: bool) -> String {
+        let country = self.country.as_str();
+        let city = self.city.as_str();
+        if chinese {
+            let names = chinese_names();
+            let region = names.countries.get(country).map_or(country, String::as_str);
+            let place = names
+                .cities
+                .get(country)
+                .and_then(|cities| cities.get(&city.to_ascii_lowercase()))
+                .map(String::as_str);
+            return format_location(region, place.unwrap_or(city));
         }
-    }
-
-    pub fn location(&self) -> String {
-        [self.city.as_str(), self.region.as_str()]
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    /// The address with its host part hidden, so a screenshot does not give it away.
-    pub fn masked(&self) -> String {
-        match self.ip.parse::<std::net::IpAddr>() {
-            Ok(std::net::IpAddr::V4(v4)) => {
-                let o = v4.octets();
-                format!("{}.{}.*.*", o[0], o[1])
-            }
-            Ok(std::net::IpAddr::V6(v6)) => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:*", s[0], s[1])
-            }
-            Err(_) => String::new(),
-        }
+        format_location(country, city)
     }
 }
 
-/// Asks through the mixed port, so the answer is the exit of the current rules and node.
-pub fn lookup(port: u16) -> Result<IpInfo, String> {
+#[derive(serde::Deserialize)]
+struct GeoNames {
+    countries: std::collections::HashMap<String, String>,
+    cities: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+}
+
+fn chinese_names() -> &'static GeoNames {
+    static NAMES: std::sync::OnceLock<GeoNames> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/geo-names.zh-CN.json"))
+            .expect("bundled place names")
+    })
+}
+
+fn format_location(country: &str, city: &str) -> String {
+    [country, city]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Local,
+    Proxy(u16),
+}
+
+impl Route {
+    pub fn current(s: &crate::service::Status) -> Option<Self> {
+        use crate::service::Phase;
+        // Never fall back to a direct request while takeover is pending or protected.
+        if s.recovery || !matches!(s.phase, Phase::Idle | Phase::Running) {
+            return None;
+        }
+        if !s.network.system() && !s.network.tun() {
+            return Some(Self::Local);
+        }
+        s.http_port
+            .filter(|_| s.phase == Phase::Running)
+            .map(Self::Proxy)
+    }
+}
+
+pub fn lookup(route: Route) -> Result<IpInfo, String> {
     let t = crate::i18n::t();
+    let (bypass, proxy) = match route {
+        Route::Local => ("*", String::new()),
+        Route::Proxy(port) => ("", format!("http://127.0.0.1:{port}")),
+    };
     let output = crate::subscriptions::curl()
         .map_err(|_| t.probes.no_curl.to_owned())?
         .args([
             "-q",
             "--silent",
             "--noproxy",
-            "",
+            bypass,
             "--proxy",
-            &format!("http://127.0.0.1:{port}"),
+            &proxy,
             "--connect-timeout",
             "5",
             "--max-time",
@@ -81,7 +114,8 @@ pub fn lookup(port: u16) -> Result<IpInfo, String> {
             "65536",
             "--header",
             "Accept: application/json",
-            LOOKUP_URL,
+            "--fail",
+            "https://api.ipquery.io/?format=json",
         ])
         .output()
         .map_err(|_| t.probes.no_curl.to_owned())?;
@@ -99,33 +133,47 @@ pub fn lookup(port: u16) -> Result<IpInfo, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::IpInfo;
+    use super::*;
+    #[test]
+    fn lookup_follows_takeover_without_direct_fallback() {
+        use crate::{
+            network::Mode,
+            service::{Phase, Status},
+        };
+        let mut s = Status {
+            phase: Phase::Idle,
+            ..Default::default()
+        };
+        assert_eq!(Route::current(&s), Some(Route::Local));
+        s.network = Mode::System;
+        assert_eq!(Route::current(&s), None);
+        s.phase = Phase::Running;
+        assert_eq!(Route::current(&s), None);
+        s.http_port = Some(7891);
+        for mode in [Mode::System, Mode::Tun, Mode::Both] {
+            s.network = mode;
+            assert_eq!(Route::current(&s), Some(Route::Proxy(7891)));
+        }
+        s.network = Mode::Local;
+        assert_eq!(Route::current(&s), Some(Route::Local));
+        s.recovery = true;
+        assert_eq!(Route::current(&s), None);
+    }
 
     #[test]
-    fn answers_parse_and_mask() {
-        let info = IpInfo::parse(
-            r#"{"ip":"37.9.10.11","city":"Santa Clara","region":"California","country":"US",
-                "org":"AS199524 G-Core Labs SA","timezone":"America/Los_Angeles","readme":"x"}"#,
+    fn hosting_and_risk_are_independent() {
+        let ip =
+            IpInfo::parse(r#"{"ip":"203.0.113.4","risk":{"is_datacenter":true,"risk_score":0}}"#)
+                .unwrap();
+        assert_eq!((ip.hosting, ip.risk), (Some(true), Some(0)));
+        let shanghai = IpInfo::parse(
+            r#"{"ip":"203.0.113.4","location":{"country_code":"CN","city":"Shanghai"}}"#,
         )
         .unwrap();
-        assert_eq!(info.asn(), Some("AS199524"));
-        assert_eq!(info.provider(), "G-Core Labs SA");
-        assert_eq!(info.location(), "Santa Clara, California");
-        assert_eq!(info.masked(), "37.9.*.*");
-
-        let v6 = IpInfo::parse(r#"{"ip":"2001:db8::1","org":"Example"}"#).unwrap();
-        assert_eq!(v6.masked(), "2001:db8:*");
-        assert_eq!(v6.asn(), None);
-        assert_eq!(v6.provider(), "Example");
-        assert_eq!(v6.location(), "");
-
-        for bad in [
-            "",
-            "{}",
-            r#"{"ip":"not an ip"}"#,
-            "<html>rate limited</html>",
-        ] {
-            assert!(IpInfo::parse(bad).is_none(), "{bad}");
-        }
+        assert_eq!(shanghai.location(true), "中国 · 上海");
+        assert_eq!(shanghai.location(false), "CN · Shanghai");
+        let missing = IpInfo::parse(r#"{"ip":"2001:db8::1","risk":{"risk_score":101}}"#).unwrap();
+        assert_eq!((missing.hosting, missing.risk), (None, None));
+        assert!(IpInfo::parse(r#"{"ip":"invalid"}"#).is_none());
     }
 }

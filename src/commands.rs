@@ -145,20 +145,6 @@ pub(crate) fn phase_label(s: &Status) -> String {
     }
 }
 
-/// Shell lines that send a terminal's HTTP clients through the local proxy port.
-/// PowerShell is the default Windows terminal; Unix shells take `export`.
-pub(crate) fn proxy_env(port: u16, powershell: bool) -> String {
-    let url = format!("http://127.0.0.1:{port}");
-    let bypass = "localhost,127.0.0.1,::1";
-    if powershell {
-        format!("$env:HTTP_PROXY=\"{url}\"; $env:HTTPS_PROXY=\"{url}\"; $env:NO_PROXY=\"{bypass}\"")
-    } else {
-        format!(
-            "export http_proxy={url} https_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} no_proxy={bypass}"
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -179,16 +165,6 @@ mod tests {
             Some(super::Message::Proxy(Request::Mode(ProxyMode::Rule)))
         ));
         assert!(super::shortcut("show", &s).is_none());
-    }
-    #[test]
-    fn proxy_env_names_the_local_port_for_each_shell() {
-        let unix = proxy_env(7890, false);
-        assert!(unix.starts_with("export http_proxy=http://127.0.0.1:7890 "));
-        assert!(unix.contains("HTTPS_PROXY=http://127.0.0.1:7890"));
-        assert!(unix.ends_with("no_proxy=localhost,127.0.0.1,::1"));
-        let ps = proxy_env(17890, true);
-        assert!(ps.starts_with("$env:HTTP_PROXY=\"http://127.0.0.1:17890\"; "));
-        assert!(ps.contains("$env:NO_PROXY=\"localhost,127.0.0.1,::1\""));
     }
     use super::*;
 

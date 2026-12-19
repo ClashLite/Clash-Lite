@@ -6,7 +6,7 @@ use resvg::{
 
 // Marks only for the fixed connectivity targets. Connections and rules show no
 // brand icons, so visited hosts and process names are never matched here.
-const MARKS: [(&str, &[u8], Option<u32>); 8] = [
+const MARKS: [(&str, &[u8], Option<u32>); 9] = [
     (
         "www.apple.com",
         include_bytes!("../../assets/marks/apple.svg"),
@@ -21,6 +21,11 @@ const MARKS: [(&str, &[u8], Option<u32>); 8] = [
         "www.google.com",
         include_bytes!("../../assets/marks/google.svg"),
         None,
+    ),
+    (
+        "cloudflare.com",
+        include_bytes!("../../assets/marks/cloudflare.svg"),
+        Some(0xf38020),
     ),
     (
         "github.com",
@@ -59,6 +64,16 @@ pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
         cache[id]
             .get_or_init(|| raster(MARKS[id].1, MARKS[id].2))
             .clone()
+    })
+}
+
+pub(super) fn probe_mark(target: crate::proxy::ProbeTarget) -> Option<ImageSrc> {
+    use crate::proxy::ProbeTarget::*;
+    lookup(match target {
+        Google => "www.google.com",
+        Cloudflare => "cloudflare.com",
+        Apple => "www.apple.com",
+        Microsoft => "www.microsoft.com",
     })
 }
 
@@ -101,7 +116,7 @@ mod tests {
         for (_, host) in crate::ui::pages::SITES {
             assert!(lookup(host).is_some(), "{host}");
         }
-        assert_eq!(MARKS.len(), crate::ui::pages::SITES.len());
+        assert_eq!(MARKS.len(), crate::ui::pages::SITES.len() + 1);
     }
 
     #[test]

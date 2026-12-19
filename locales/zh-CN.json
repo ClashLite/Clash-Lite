@@ -375,6 +375,7 @@
     "profile_count": "{count} 个订阅"
   },
   "home": {
+    "service": "代理服务",
     "running": "运行中",
     "starting": "正在校验配置",
     "ready": "准备就绪",
@@ -404,9 +405,7 @@
       "mac_tun": "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。",
       "experimental": "系统代理（实验性）：写入 GNOME 代理设置，只影响读取该设置的程序（如 Firefox、GTK 应用），退出后恢复。终端请使用「复制终端代理」。首次开启 TUN 需通过系统授权。"
     },
-    "waiting_auth": "等待授权",
-    "copy_env": "复制终端代理",
-    "env_copied": "已复制，粘贴到终端后，该窗口的命令行程序会走代理。"
+    "waiting_auth": "等待授权"
   },
   "system_proxy": {
     "current": "当前系统代理 {list}",
@@ -762,15 +761,30 @@
     "tab_diagnose": "诊断",
     "tab_traffic": "流量统计"
   },
+  "exit_ip": {
+    "query": "查询",
+    "refresh": "刷新",
+    "local": "本机直连",
+    "local_hint": "直连 IPQuery 查询本机公网 IP",
+    "unavailable": "网络状态未就绪，暂时无法查询",
+    "hint": "通过当前规则访问 IPQuery 查询出口 IP",
+    "hosting": "机房",
+    "mobile": "移动网络",
+    "unclassified": "类型未知",
+    "reputation": "IP 纯净度",
+    "risk": "风险分",
+    "unknown": "未知"
+  },
   "dashboard": {
+    "tap_test": "点击测试",
+    "sites": "网站连通性",
     "customize": "自定义首页",
-    "customize_hint": "选择要显示的卡片，代理控制始终保留。",
+    "customize_hint": "切换后自动保存，代理控制始终显示。",
     "traffic": "实时流量",
     "subscription": "当前订阅",
     "groups": "代理组",
     "protection": "网络保护",
     "reset": "恢复默认",
-    "save": "保存布局",
     "download": "下载",
     "upload": "上传",
     "waiting": "等待连接",

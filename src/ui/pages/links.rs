@@ -144,13 +144,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 data.set((flows, error, total));
             });
             let header = |k: usize, name: &'static str| {
-                let arrow = if k != order {
-                    ""
-                } else if desc {
-                    " ↓"
-                } else {
-                    " ↑"
-                };
+                let arrow = if desc { ARROW_DOWN } else { ARROW_UP };
                 button()
                     .cursor_pointer()
                     .w(px(metric_width))
@@ -162,10 +156,17 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         table_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
                     })
                     .child(
-                        text(format!("{name}{arrow}"))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(if k == order { accent() } else { muted() })),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                text(name)
+                                    .number_of_lines(1)
+                                    .text_size(px(TEXT_CAPTION))
+                                    .text_color(rgb(if k == order { accent() } else { muted() })),
+                            )
+                            .when(k == order, |v| v.child(symbol(arrow, 12., accent()))),
                     )
             };
             let l = &t().links;
@@ -333,11 +334,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .on_press(move || {
                                     session::send(Message::CloseConnections(Some(id.clone())))
                                 })
-                                .child(
-                                    text("✕")
-                                        .text_size(px(TEXT_CAPTION))
-                                        .text_color(rgb(muted())),
-                                ),
+                                .child(symbol(WIN_CLOSE, 14., muted())),
                         );
                         view().child(divider()).child(row)
                     })

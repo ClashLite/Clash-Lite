@@ -1,28 +1,35 @@
 use super::*;
+use crate::ipinfo::Route;
 use crate::preferences::Dashboard;
 use crate::service::Status;
 
 pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl IntoElement {
     let close = move || state.set(None);
+    let save = move |layout| {
+        state.set(Some(layout));
+        session::send(Message::Set(Change::Dashboard(layout)));
+    };
     let d = &t().dashboard;
     let mut options = view()
+        .test_id("card-options")
         .child(title(d.customize))
         .child(subtle(d.customize_hint));
     macro_rules! option {
         ($label:expr,$key:ident) => {
             options = options.child(setting_switch($label, draft.$key, true, move || {
-                state.set(Some(Dashboard {
-                    $key: !draft.$key,
-                    ..draft
-                }));
+                if let Some(mut layout) = state.get_untracked() {
+                    layout.$key = !layout.$key;
+                    save(layout);
+                }
             }));
         };
     }
     option!(d.traffic, traffic);
+    option!(d.ip, ip);
     option!(d.subscription, subscription);
     option!(d.groups, groups);
+    option!(d.sites, sites);
     option!(d.protection, protection);
-    option!(d.ip, ip);
     modal_shell(
         420.,
         None,
@@ -33,15 +40,9 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
                 .flex_row()
                 .gap_2()
                 .pt_3()
-                .child(action(d.reset, true, move || {
-                    state.set(Some(Dashboard::default()))
-                }))
+                .child(action(d.reset, true, move || save(Dashboard::default())))
                 .child(view().flex_1())
-                .child(action(t().common.cancel, true, close))
-                .child(primary_action(d.save, true, move || {
-                    session::send(Message::Set(Change::Dashboard(draft)));
-                    close();
-                })),
+                .child(primary_action(t().common.close, true, close)),
         ),
     )
 }
@@ -56,7 +57,7 @@ pub(super) fn rate(value: u64) -> String {
 
 /// The chart sits in an inset panel with its legend and time axis; live rates and
 /// totals follow in a strip of equal columns.
-fn traffic(s: &Status) -> AnyElement {
+fn traffic(s: &Status) -> View {
     let d = &t().dashboard;
     let legend = |color: u32, label: &str| {
         view()
@@ -143,7 +144,6 @@ fn traffic(s: &Status) -> AnyElement {
             .child(plot)
             .child(strip),
     )
-    .into_element()
 }
 
 const CHART_HEIGHT: f32 = 112.;
@@ -191,19 +191,19 @@ pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
 
 /// Downloaded and uploaded bytes over one period.
 fn totals((down, up): (u64, u64)) -> AnyElement {
-    let amount = |arrow: &str, value: u64, color: u32| {
+    let amount = |arrow: &'static str, value: u64, color: u32| {
         view()
             .flex_row()
             .items_center()
             .gap(px(3.))
-            .child(text(arrow.to_owned()).text_color(rgb(color)))
+            .child(symbol(arrow, 14., color))
             .child(text(bytes(value)).number_of_lines(1))
     };
     view()
         .flex_row()
         .gap_3()
-        .child(amount("↓", down, accent()))
-        .child(amount("↑", up, upload_tint()))
+        .child(amount(ARROW_DOWN, down, accent()))
+        .child(amount(ARROW_UP, up, upload_tint()))
         .into_element()
 }
 
@@ -397,40 +397,22 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
     card(body).flex_1().into_element()
 }
 
-/// The exit address of the running proxy. It is looked up again whenever the port,
-/// the mode or the node traffic leaves from changes, and on request.
 #[derive(Clone, Copy)]
 pub(super) struct IpLookup {
-    owner: Owner,
     result: Signal<Option<Result<crate::ipinfo::IpInfo, String>>>,
     busy: Signal<bool>,
     key: Signal<String>,
-    reveal: Signal<bool>,
 }
-
 impl IpLookup {
     pub(super) fn new() -> Self {
         Self {
-            owner: Owner::current(),
             result: signal(None),
             busy: signal(false),
             key: signal(String::new()),
-            reveal: signal(false),
         }
     }
 
-    fn follow(self, key: String, port: Option<u16>) {
-        if self.key.get_untracked() == key {
-            return;
-        }
-        self.key.set(key);
-        match port {
-            Some(port) => self.refresh(port),
-            None => self.result.set(None),
-        }
-    }
-
-    fn refresh(self, port: u16) {
+    fn refresh(self, owner: Owner, route: Route) {
         if self.busy.get_untracked() {
             return;
         }
@@ -438,16 +420,15 @@ impl IpLookup {
         let key = self.key.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(crate::ipinfo::lookup(port));
+            let _ = tx.send_blocking(crate::ipinfo::lookup(route));
         });
-        run_task(self.owner, async move {
-            let answer = rx
+        run_task(owner, async move {
+            let result = rx
                 .recv()
                 .await
-                .unwrap_or(Err(t().probes.test_interrupted.into()));
-            // An answer for an exit that has since changed would show the wrong address.
+                .unwrap_or_else(|_| Err(t().probes.test_interrupted.into()));
             if key == self.key.get_untracked() {
-                self.result.set(Some(answer));
+                self.result.set(Some(result));
             }
             self.busy.set(false);
         });
@@ -455,99 +436,160 @@ impl IpLookup {
 }
 
 fn ip(i: Inputs, s: &Status) -> AnyElement {
-    let it = &t().ip;
-    let running = s.phase == Phase::Running;
-    let port = running.then_some(s.http_port).flatten();
-    let exit = session::groups()
-        .filter(|_| running)
-        .and_then(|g| exit_node(&g, s.mode))
-        .map(|(_, node)| node)
-        .unwrap_or_default();
-    i.ip.follow(format!("{port:?}|{:?}|{exit}", s.mode), port);
-    let busy = i.ip.busy.get();
+    let it = &t().exit_ip;
+    let lookup = i.ip;
+    let route = Route::current(s);
+    let key = format!(
+        "{:?}|{}|{}|{:?}|{:?}",
+        route,
+        s.started_at,
+        s.yaml,
+        s.mode,
+        session::groups()
+            .and_then(|g| exit_node(&g, s.mode))
+            .map(|(_, node)| node)
+    );
+    if key != lookup.key.get_untracked() {
+        lookup.key.set(key);
+        lookup.result.set(None);
+    }
+    let result = lookup.result.get();
     let header = view()
         .flex_row()
         .items_center()
         .gap_2()
-        .child(view().text_color(rgb(accent())).child(glyph(Page::Links)))
+        .child(icon_badge(Page::Links, accent(), 30.))
         .child(title(t().dashboard.ip))
+        .when(route == Some(Route::Local), |v| v.child(subtle(it.local)))
         .child(view().flex_1())
-        .when_some(port, |v, port| {
-            v.child(task_action(it.refresh, true, busy, false, move || {
-                i.ip.refresh(port)
-            }))
+        .when_some(route, |v, route| {
+            v.child(task_action(
+                if result.is_some() {
+                    it.refresh
+                } else {
+                    it.query
+                },
+                true,
+                lookup.busy.get(),
+                false,
+                move || lookup.refresh(i.owner, route),
+            ))
         });
-    let body = match (port, i.ip.result.get()) {
-        (None, _) => subtle(it.idle).into_element(),
-        (Some(_), None) => subtle(it.querying).into_element(),
-        (Some(_), Some(Err(e))) => text(e)
-            .text_size(px(TEXT_SMALL))
-            .text_color(rgb(danger_color()))
-            .into_element(),
-        (Some(_), Some(Ok(info))) => {
-            let reveal = i.ip.reveal.get();
-            let place = [info.country.clone(), info.location()]
-                .into_iter()
-                .filter(|p| !p.is_empty())
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            inset(
+    let mut body = view().gap_2().child(header);
+    body = match (route, result) {
+        (None, _) => body.child(subtle(it.unavailable)),
+        (Some(Route::Local), None) => body.child(subtle(it.local_hint)),
+        (Some(_), None) => body.child(subtle(it.hint)),
+        (_, Some(Err(e))) => body.child(text(e).text_color(rgb(danger_color()))),
+        (_, Some(Ok(info))) => {
+            let (kind, tint) = if info.hosting == Some(true) {
+                (it.hosting, accent())
+            } else if info.mobile {
+                (it.mobile, accent())
+            } else {
+                (it.unclassified, muted())
+            };
+            let location = info.location(crate::i18n::current_tag() == "zh-CN");
+            body.child(
                 view()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .when_some(regions::country_flag(&info.country), |v, f| {
-                                v.child(emoji(f, TEXT_TITLE))
-                            })
+                            .gap_1()
                             .child(
-                                text(place)
-                                    .flex_1()
-                                    .number_of_lines(1)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .when_some(regions::country_flag(&info.country), |v, flag| {
+                                        v.child(emoji(flag, 18.))
+                                    })
+                                    .child(
+                                        text(info.ip.to_string())
+                                            .text_size(px(TEXT_TITLE))
+                                            .font_weight(FontWeight::BOLD),
+                                    ),
+                            )
+                            .child(subtle(location)),
                     )
                     .child(
                         view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text(if reveal {
-                                    info.ip.clone()
-                                } else {
-                                    info.masked()
-                                })
-                                .flex_1()
-                                .number_of_lines(1)
-                                .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                interactive(button())
-                                    .on_press(move || i.ip.reveal.set(!reveal))
-                                    .child(
-                                        text(if reveal { it.hide } else { it.show })
-                                            .text_size(px(TEXT_CAPTION))
-                                            .text_color(rgb(accent())),
-                                    ),
-                            ),
-                    )
-                    .when(!info.provider().is_empty(), |v| {
-                        v.child(info_row(it.provider, info.provider(), false))
-                    })
-                    .when_some(info.asn(), |v, asn| v.child(info_row("ASN", asn, false)))
-                    .when(!info.timezone.is_empty(), |v| {
-                        v.child(info_row(it.timezone, info.timezone.clone(), false))
-                    }),
+                            .items_end()
+                            .gap_1()
+                            .child(ip_badge(kind, tint))
+                            .child(ip_risk(info.risk)),
+                    ),
             )
-            .into_element()
         }
     };
-    card(view().gap_3().child(header).child(body))
-        .flex_1()
-        .into_element()
+    card(body).into_element()
+}
+
+fn ip_risk(score: Option<u8>) -> impl IntoElement {
+    let it = &t().exit_ip;
+    let (label, color) = match score {
+        Some(n) => {
+            let color = match n {
+                0..=24 => mint(),
+                25..=49 => warn_color(),
+                50..=74 => tone(0xffa16e, 0xb85012),
+                _ => danger_color(),
+            };
+            (format!("{} {n}/100", it.risk), color)
+        }
+        None => (format!("{} {}", it.risk, it.unknown), muted()),
+    };
+    ip_badge(label, color)
+}
+
+fn ip_badge(label: impl Into<String>, color: u32) -> impl IntoElement {
+    text(label.into())
+        .text_size(px(TEXT_CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .bg(rgba((color << 8) | 20))
+        .rounded(px(PILL_RADIUS))
+        .px_2()
+        .py_1()
+}
+
+fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
+    let mut body = view()
+        .gap_2()
+        .child(heading(page, Page::Test, t().dashboard.sites));
+    for index in [3, 2, 0] {
+        let (name, host) = pages::SITES[index];
+        let (label, color) = i.checks.summary(index);
+        body = body.child(
+            button()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .h(px(28.))
+                .disabled(!ready)
+                .when(ready, |b| {
+                    b.cursor_pointer().hover(|v| v.bg(rgb(surface_alt())))
+                })
+                .on_press(move || i.checks.run(index))
+                .child(icons::mark(i, "", "", host, 18.))
+                .child(text(name))
+                .child(view().flex_1())
+                .child(
+                    text(if ready && label == t().probes.untested {
+                        t().dashboard.tap_test.into()
+                    } else {
+                        label
+                    })
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(rgb(color)),
+                ),
+        );
+    }
+    card(body).into_element()
 }
 
 pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
@@ -563,6 +605,9 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
     if prefs.subscription {
         items.push(subscription(page, s));
     }
+    if prefs.sites {
+        items.push(sites(page, i, running && s.http_port.is_some()));
+    }
     if prefs.protection {
         let on = |v| if v { t().common.on } else { t().common.off };
         let d = &t().dashboard;
@@ -572,7 +617,6 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
                 view()
                     .gap_3()
                     .child(heading(page, Page::Settings, d.protection))
-                    .child(info_row(sys.fail_closed, on(s.prefs.fail_closed), false))
                     .child(info_row(sys.secure_dns, on(s.prefs.secure_dns), false))
                     .child(info_row(
                         d.port,
@@ -580,29 +624,51 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
                         false,
                     )),
             )
-            .flex_1()
+            .test_id("home-protection")
             .into_element(),
         );
     }
-    let mut grid = view()
-        .gap_3()
-        .child(card(status))
-        .when(prefs.traffic, |v| v.child(traffic(s)));
-    // Cards share a row and its height, so the grid reads as one block.
-    let count = if i.home_two_col.get() { 2 } else { 1 };
-    let mut iter = items.into_iter();
-    while iter.len() > 0 {
-        let mut row = view().flex_row().gap_3();
-        let mut placed = 0;
-        for item in iter.by_ref().take(count) {
-            row = row.child(view().flex_1().min_w(px(0.)).child(item));
-            placed += 1;
+    let service = card(status).test_id("home-service");
+    let mut grid = view().gap_4();
+    if prefs.traffic {
+        let chart = traffic(s).test_id("home-traffic");
+        grid = if i.home_top_split.get() {
+            grid.child(
+                view()
+                    .flex_row()
+                    .gap_4()
+                    .child(service.flex_1().min_w(px(0.)))
+                    .child(chart.flex_1().min_w(px(0.))),
+            )
+        } else {
+            grid.child(service).child(chart)
+        };
+    } else {
+        grid = grid.child(service);
+    }
+    if i.home_two_col.get() && items.len() > 1 {
+        // Each column follows its own content height, even when the other side grows.
+        let mut left = view().flex_1().gap_4();
+        let mut right = view().flex_1().gap_4();
+        for (index, item) in items.into_iter().enumerate() {
+            if index % 2 == 0 {
+                left = left.child(item);
+            } else {
+                right = right.child(item);
+            }
         }
-        // An odd card keeps the column width instead of stretching across the row.
-        for _ in placed..count {
-            row = row.child(view().flex_1());
+        grid = grid.child(
+            view()
+                .flex_row()
+                .gap_4()
+                .items_start()
+                .child(left)
+                .child(right),
+        );
+    } else {
+        for item in items {
+            grid = grid.child(item);
         }
-        grid = grid.child(row);
     }
     grid.into_element()
 }

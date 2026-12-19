@@ -205,10 +205,44 @@ fn edit_local_and_navigate() {
         }
         app.press(page).unwrap();
         app.wait_for(expected).unwrap();
+        if page == p.home {
+            let bounds = app
+                .screen()
+                .layout("id:home-scroll")
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!((bounds.origin.x.0 + bounds.size.width.0 - 1450.).abs() <= 1.);
+        }
+        if page == p.test {
+            app.wait_for("x.com").unwrap();
+            assert!(!app.shows("Wikipedia"));
+            app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+                .unwrap();
+            let bounds = |app: &nsh_testing::Headless, label: &str| {
+                app.screen().layout(label).unwrap().unwrap().bounds
+            };
+            assert!(bounds(&app, tr.probes.scope).size.width.0 < CONTENT_MAX_WIDTH);
+            let first = bounds(&app, "id:site-tile-0").size.width.0;
+            assert!(first <= 281.);
+            for tile in ["id:site-tile-1", "id:site-tile-7"] {
+                assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
+            }
+            app.press(tr.probes.tab_speed).unwrap();
+            app.wait_for(tr.probes.local_title).unwrap();
+            let speed = bounds(&app, tr.probes.speed_title);
+            let local = bounds(&app, tr.probes.local_title);
+            assert!(local.origin.x > speed.origin.x);
+        }
         if page == p.settings {
             assert!(!app.shows(tr.settings.system.login));
             app.press(tr.settings.system.title).unwrap();
             app.wait_for(tr.settings.system.login).unwrap();
+            let bounds = |label: &str| app.screen().layout(label).unwrap().unwrap().bounds;
+            let card = bounds("id:settings-section-card");
+            let divider = bounds("id:settings-header-divider");
+            assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
+            assert!((divider.origin.x.0 - card.origin.x.0 - 1.).abs() <= 1.);
             app.wait_for(tr.settings.system.fail_closed).unwrap();
             if crate::network::supported() {
                 app.press(tr.settings.system.fail_closed).unwrap();
@@ -231,8 +265,11 @@ fn edit_local_and_navigate() {
             assert!(!app.shows("重启"));
             app.press(tr.shell.edit_cards).unwrap();
             app.wait_for(tr.dashboard.customize).unwrap();
-            app.wait_for(tr.dashboard.save).unwrap();
-            app.press(tr.common.cancel).unwrap();
+            app.press(&format!("id:card-options >> {}", tr.dashboard.protection))
+                .unwrap();
+            app.wait_for_gone("id:home-protection", std::time::Duration::from_secs(2))
+                .unwrap();
+            app.press(tr.common.close).unwrap();
             app.wait_for_gone(tr.dashboard.customize, std::time::Duration::from_secs(2))
                 .unwrap();
             app.wait_for(tr.common.system_proxy).unwrap();
@@ -264,6 +301,13 @@ fn edit_local_and_navigate() {
             app.press(tr.common.all).unwrap();
         }
         if page == p.rules {
+            let scroll = app
+                .screen()
+                .layout("id:rules-scroll")
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!((scroll.origin.x.0 + scroll.size.width.0 - 980.).abs() <= 1.);
             assert!(!app.shows("指定网站节点"));
             let profile = dir.path().join("targets.yaml");
             std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
@@ -289,14 +333,13 @@ fn edit_local_and_navigate() {
             app.wait_for_gone(r.retarget_title, std::time::Duration::from_secs(2))
                 .unwrap();
         }
-        if page == p.test {
-            app.wait_for("x.com").unwrap();
-            assert!(!app.shows("Wikipedia"));
-        }
     }
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
     let commands: Vec<_> = rx.try_iter().collect();
+    assert!(commands.iter().any(|m| matches!(
+        m, Message::Set(Change::Dashboard(layout)) if !layout.protection
+    )));
     assert_eq!(
         commands
             .iter()
@@ -330,7 +373,7 @@ fn edit_local_and_navigate() {
     assert_eq!(id, 1);
     use crate::updater::{Action, State};
     let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
-      "version":"9.0.0","size":1024,"notes":"测试版本","installer":true,"tag":"v9.0.0","sha256":""
+      "version":"9.0.0","size":1024,"notes":"测试版本\n".repeat(80),"installer":true,"tag":"v9.0.0","sha256":""
     }))
     .unwrap();
     let mut state = session::status();
@@ -350,9 +393,39 @@ fn edit_local_and_navigate() {
         })
         .unwrap()
     };
+    let button = |app: &nsh_testing::Headless, label: &str| {
+        let layout = app.screen().layout(label).unwrap().unwrap();
+        assert!(!layout.clipped && !layout.hidden, "{label}: {layout:?}");
+        assert!(layout.bounds.origin.y.0 + layout.bounds.size.height.0 <= MIN_WINDOW_HEIGHT);
+        layout.bounds
+    };
+    let mut available = state.clone();
+    available.update = Box::new(State::Available(pkg.clone()));
+    session::note_status(available);
+    let mut app = preview();
+    app.set_viewport(nsh_core::Size::new(
+        px(MIN_WINDOW_WIDTH),
+        px(MIN_WINDOW_HEIGHT),
+    ))
+    .unwrap();
+    app.wait_for(tr.update.download).unwrap();
+    let download = button(&app, tr.update.download);
+    app.scroll("id:update-details", px(820.)).unwrap();
+    assert_eq!(download, button(&app, tr.update.download));
+    drop(app);
     session::note_status(state.clone());
     let mut app = preview();
+    app.set_viewport(nsh_core::Size::new(
+        px(MIN_WINDOW_WIDTH),
+        px(MIN_WINDOW_HEIGHT),
+    ))
+    .unwrap();
     app.wait_for(tr.update.background).unwrap();
+    let cancel = button(&app, tr.update.cancel_download);
+    let background = button(&app, tr.update.background);
+    app.scroll("id:update-details", px(820.)).unwrap();
+    assert_eq!(cancel, button(&app, tr.update.cancel_download));
+    assert_eq!(background, button(&app, tr.update.background));
     app.press(tr.update.background).unwrap();
     assert!(
         rx.try_iter()

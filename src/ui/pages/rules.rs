@@ -421,7 +421,13 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             } else {
                 paths.get(&exe.to_lowercase()).copied().unwrap_or_default()
             };
-            let arrow = || text("→").text_color(rgb(muted())).text_size(px(TEXT_SMALL));
+            let arrow = || {
+                symbol(
+                    include_str!("../../../assets/ui/arrow-right.svg"),
+                    14.,
+                    muted(),
+                )
+            };
             let name_text = |v: &str| {
                 text(v.to_owned())
                     .number_of_lines(1)

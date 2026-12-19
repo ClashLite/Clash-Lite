@@ -456,14 +456,23 @@ fn probe_settings(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 .shadow_lg()
                 .child(section(
                     gt.probe_target,
-                    options_bar(
-                        crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
-                        prefs.probe_target,
-                        !s.testing(),
-                        move |t| {
-                            let ms = session::status().prefs.probe_timeout_ms;
-                            session::send(Message::Set(Change::Probe(t, ms)))
-                        },
+                    segmented_bar(
+                        crate::proxy::ProbeTarget::ALL
+                            .into_iter()
+                            .map(|target| {
+                                segment_button_with_icon(
+                                    target.label(),
+                                    super::super::site_icons::probe_mark(target),
+                                    prefs.probe_target == target,
+                                    !s.testing(),
+                                    move || {
+                                        let ms = session::status().prefs.probe_timeout_ms;
+                                        session::send(Message::Set(Change::Probe(target, ms)));
+                                    },
+                                )
+                                .into_element()
+                            })
+                            .collect(),
                     )
                     .into_element(),
                 ))
@@ -612,11 +621,15 @@ fn node(
                 .items_center()
                 .justify_center()
                 .bg(rgb(accent()))
-                .child(
-                    text(if g.fixed { "◆" } else { "✓" })
-                        .text_color(rgb(tone(0x13294b, 0xffffff)))
-                        .text_size(px(TEXT_CAPTION)),
-                ),
+                .child(symbol(
+                    if g.fixed {
+                        include_str!("../../../assets/ui/pin.svg")
+                    } else {
+                        include_str!("../../../assets/ui/check.svg")
+                    },
+                    12.,
+                    tone(0x13294b, 0xffffff),
+                )),
         );
     }
     let bottom = view()

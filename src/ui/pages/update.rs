@@ -4,10 +4,9 @@ use crate::updater::{Action as Update, Package, State};
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
-    let mut update = view()
-        .gap_3()
-        .child(section_header(u.title, None, None))
-        .child(setting_switch(
+    use super::settings::{first_setting_item, setting_item, settings_card};
+    let options = view()
+        .child(first_setting_item(setting_switch(
             u.auto_check,
             s.prefs.auto_update_check,
             true,
@@ -16,13 +15,17 @@ pub(super) fn update_controls() -> impl IntoElement {
                     !session::status().prefs.auto_update_check,
                 )))
             },
-        ))
-        .child(update_channel(s.prefs.update_channel))
-        .child(subtle(u.channel_hint))
-        .when(
-            matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
-            |v| v.child(subtle(update_label(&s.update))),
-        );
+        )))
+        .child(setting_item(
+            view()
+                .gap_1()
+                .child(update_channel(s.prefs.update_channel))
+                .child(subtle(u.channel_hint)),
+        ));
+    let mut update = view().gap_2().when(
+        matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
+        |v| v.child(subtle(update_label(&s.update))),
+    );
     update = match s.update.as_ref() {
         State::Available(pkg) => update
             .child(subtle(u.available(&pkg.version, bytes(pkg.size))))
@@ -109,7 +112,7 @@ pub(super) fn update_controls() -> impl IntoElement {
                 }),
         );
     }
-    update.child(
+    let body = options.child(setting_item(update)).child(setting_item(
         view()
             .flex_row()
             .gap_2()
@@ -119,7 +122,8 @@ pub(super) fn update_controls() -> impl IntoElement {
             .child(action(u.repository, true, || {
                 crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
             })),
-    )
+    ));
+    settings_card(section_header(u.title, None, None), body)
 }
 fn package(state: &State) -> Option<&Package> {
     match state {
@@ -416,7 +420,13 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
             .child(header)
             .when_some(notes, |v, notes| {
                 v.child(divider())
-                    .child(scroll().flex_shrink(1.).child(release_notes(notes)))
+                    .child(
+                        scroll()
+                            .test_id("update-details")
+                            .flex_shrink(1.)
+                            .scrollbar(true)
+                            .child(release_notes(notes)),
+                    )
                     .child(divider())
             })
             .when_some(status, |v, status| v.child(status))

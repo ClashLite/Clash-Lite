@@ -155,15 +155,12 @@ pub(super) fn shell(
     let laid_out = signal(false);
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
     let make_body_frame = move || {
-        view().flex_1().items_center().child(
+        view().flex_1().child(
             view()
                 .flex_1()
                 .w_full()
-                .max_w(px(CONTENT_MAX_WIDTH))
-                .rounded(px(SUBCARD_RADIUS))
-                .overflow_hidden()
                 .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                    let width = frame.size.width.0 as usize;
+                    let width = (frame.size.width.0 - 40.).clamp(0., CONTENT_MAX_WIDTH) as usize;
                     if width == 0 {
                         return;
                     }
@@ -180,6 +177,7 @@ pub(super) fn shell(
                     // Update each page's breakpoint signal independently so dragging
                     // or gliding the sidebar never triggers pixel-by-pixel page rebuilds.
                     set_bool(inputs.home_two_col, dashboard::is_two_columns(width));
+                    set_bool(inputs.home_top_split, width >= 1000);
                     set_usize(inputs.probe_cols, pages::site_columns(width));
                     set_usize(inputs.profile_cols, pages::profile_columns(width));
                     // Keep the compact process column switch below the 860px
@@ -243,9 +241,9 @@ pub(super) fn shell(
                     .gap_2()
                     .text_color(rgb(accent()))
                     .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO_MARK))
-                            .w(px(18.))
-                            .h(px(18.)),
+                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                            .w(px(22.))
+                            .h(px(22.)),
                     )
                     .child(
                         text("Clash Lite")
@@ -276,14 +274,7 @@ pub(super) fn shell(
                         .child(full_page_header(page, rev, inputs)),
                 ),
             )
-            .child(
-                view()
-                    .flex_1()
-                    .px_5()
-                    .pb_5()
-                    .pt_1()
-                    .child(make_body_frame()),
-            );
+            .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
         view()
             .flex_1()
             .bg(rgb(rail()))
@@ -313,7 +304,7 @@ pub(super) fn shell(
                     .flex_row()
                     .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
                     .child(sidebar_overlay(page, rev, sidebar_anim))
-                    .child(pane),
+                    .child(pane.my_2()),
             )
     };
     root.child(dynamic(move || {
@@ -372,15 +363,42 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
             )
         })
     };
-    // Connection and log lists scroll their own rows so the toolbar above them stays put.
-    if matches!(current, Page::Links | Page::Logs) {
-        return banner(view().flex_1().gap_3())
-            .child(content)
+    // The scroll track stays at the pane edge while the page content stays centered.
+    if matches!(current, Page::Home | Page::Rules) {
+        return scroll()
+            .test_id(if current == Page::Home {
+                "home-scroll"
+            } else {
+                "rules-scroll"
+            })
+            .flex_1()
+            .scrollbar(true)
+            .child(view().px_5().items_center().child(
+                banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
+            ))
             .into_element();
     }
-    scroll()
+    let frame = view().flex_1().px_5().items_center();
+    let panel = view()
         .flex_1()
-        .child(banner(view().gap_3().pb_3()).child(content))
+        .w_full()
+        .max_w(px(CONTENT_MAX_WIDTH))
+        .rounded(px(SUBCARD_RADIUS))
+        .overflow_hidden();
+    // Connection and log lists scroll their own rows so the toolbar above them stays put.
+    if matches!(current, Page::Links | Page::Logs) {
+        return frame
+            .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
+            .into_element();
+    }
+    frame
+        .child(
+            panel.child(
+                scroll()
+                    .flex_1()
+                    .child(banner(view().gap_3().pb_3()).child(content)),
+            ),
+        )
         .into_element()
 }
 /// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
@@ -404,7 +422,9 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
         .strip_prefix(prefix.as_str())
         .unwrap_or(&label)
         .to_owned();
-    interactive(button())
+    button()
+        .cursor_pointer()
+        .active(|s| s.opacity(PRESSED_OPACITY))
         .accessibility_label(label.clone())
         .on_press(move || navigate(page, Page::Home))
         .flex_row()
@@ -434,19 +454,26 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
                             .text_color(rgb(color)),
                     )
                     .when_some(status.rate.filter(|_| running), |v, r| {
-                        let figure = |s: String| {
-                            text(s)
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(rgb(muted()))
+                        let figure = |icon, s: String| {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(symbol(icon, 12., muted()))
+                                .child(
+                                    text(s)
+                                        .number_of_lines(1)
+                                        .text_size(px(TEXT_CAPTION))
+                                        .text_color(rgb(muted())),
+                                )
                         };
                         v.child(
                             view()
                                 .flex_row()
                                 .flex_wrap()
                                 .gap_x(px(8.))
-                                .child(figure(format!("↓ {}", dashboard::rate(r.down))))
-                                .child(figure(format!("↑ {}", dashboard::rate(r.up)))),
+                                .child(figure(ARROW_DOWN, dashboard::rate(r.down)))
+                                .child(figure(ARROW_UP, dashboard::rate(r.up))),
                         )
                     }),
             )
@@ -532,7 +559,7 @@ fn sidebar_overlay(page: Signal<Page>, rev: Signal<u64>, anim: SidebarAnim) -> i
                             .justify_center()
                             .text_color(rgb(accent()))
                             .child(
-                                svg(nsh_core::element::ImageSrc::svg_markup(LOGO_MARK))
+                                svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
                                     .w(px(18.))
                                     .h(px(18.)),
                             ),

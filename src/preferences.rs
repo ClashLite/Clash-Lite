@@ -172,6 +172,7 @@ pub struct Dashboard {
     pub subscription: bool,
     pub groups: bool,
     pub protection: bool,
+    pub sites: bool,
     pub ip: bool,
 }
 impl Default for Dashboard {
@@ -181,6 +182,7 @@ impl Default for Dashboard {
             subscription: true,
             groups: true,
             protection: true,
+            sites: true,
             ip: true,
         }
     }

@@ -13,6 +13,10 @@ pub fn t() -> &'static Strings {
     LOCALES[current()].1
 }
 
+pub(crate) fn current_tag() -> &'static str {
+    LOCALES[current()].0
+}
+
 fn current() -> usize {
     match CURRENT.load(Ordering::Relaxed) {
         usize::MAX => index(FALLBACK).unwrap_or(0),

@@ -192,6 +192,17 @@ impl Checks {
             self.diagnosing.set(false);
         });
     }
+    pub(in crate::ui) fn summary(self, index: usize) -> (String, u32) {
+        if self.busy.get()[index] {
+            return (t().probes.testing.into(), accent());
+        }
+        self.result.with(|items| match &items[index] {
+            None => (t().probes.untested.into(), muted()),
+            Some(Err(_)) => (t().common.failed.into(), danger_color()),
+            Some(Ok(m)) if m.code >= 400 => (format!("HTTP {}", m.code), danger_color()),
+            Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
+        })
+    }
     pub(in crate::ui) fn run(self, index: usize) {
         let Some(port) = session::status().http_port else {
             return;
@@ -227,10 +238,18 @@ impl Checks {
         });
     }
 }
+const SITE_TILE_MAX_WIDTH: f32 = 280.;
+
+fn site_tile_slot() -> View {
+    view().flex_1().min_w(px(0.)).max_w(px(SITE_TILE_MAX_WIDTH))
+}
+
 pub(in crate::ui) fn site_columns(width: usize) -> usize {
     // Keep the 3-column switch above the 860px auto-collapse width band
     // (644px expanded <-> 754px collapsed) so cards don't jump mid-collapse.
-    if width >= 780 {
+    if width >= 1050 {
+        4
+    } else if width >= 780 {
         3
     } else if width >= 480 {
         2
@@ -258,9 +277,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             }
         };
         tiles.push(
-            view()
-                .flex_1()
-                .min_w(px(0.))
+            site_tile_slot()
+                .test_id(&format!("site-tile-{index}"))
                 .p_3()
                 .gap_2()
                 .rounded(px(SUBCARD_RADIUS))
@@ -274,12 +292,21 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .gap_2()
                         .child(icons::mark(i, "", "", host, 28.))
                         .child(
-                            view().flex_1().child(title(*name)).child(
-                                text(*host)
-                                    .text_size(px(TEXT_CAPTION))
-                                    .text_color(rgb(muted()))
-                                    .number_of_lines(1),
-                            ),
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(
+                                    text(*name)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(TEXT_TITLE))
+                                        .number_of_lines(1),
+                                )
+                                .child(
+                                    text(*host)
+                                        .text_size(px(TEXT_CAPTION))
+                                        .text_color(rgb(muted()))
+                                        .number_of_lines(1),
+                                ),
                         )
                         .child(task_action(p.test, ready, busy[index], false, move || {
                             checks.run(index)
@@ -302,7 +329,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             placed += 1;
         }
         for _ in placed..columns {
-            row = row.child(view().flex_1());
+            row = row.child(site_tile_slot());
         }
         grid = grid.child(row);
     }
@@ -364,6 +391,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
             .disabled(s.bandwidth.running)
             .min_w(px(180.))
+            .max_w(px(300.))
             .flex_1(),
         );
         for (label, auto) in [(p.speed_only, false), (p.speed_select, true)] {
@@ -403,7 +431,15 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     }
     let mut diagnostics = view()
         .gap_3()
-        .child(section_header(p.privacy_title, Some(p.scope.into()), None))
+        .w_full()
+        .min_w(px(0.))
+        .child(title(p.privacy_title))
+        .child(
+            text(p.scope)
+                .w_full()
+                .text_size(px(TEXT_SMALL))
+                .text_color(rgb(muted())),
+        )
         .child(view().flex_row().child(action(p.webrtc, true, move || {
             if !open_diagnostics() {
                 i.notify(t().probes.webrtc_failed);
@@ -444,7 +480,12 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })),
         );
     }
-    diagnostics = diagnostics.child(subtle(p.media_hint));
+    diagnostics = diagnostics.child(
+        text(p.media_hint)
+            .w_full()
+            .text_size(px(TEXT_SMALL))
+            .text_color(rgb(muted())),
+    );
     let local = card(
         view()
             .gap_3()
@@ -487,13 +528,15 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
             .collect(),
     ));
+    let split = columns >= 3;
     let body = match shown {
-        1 => card(rows).into_element(),
-        2 => view()
+        1 => view()
             .gap_4()
-            .child(diagnosis(i))
-            .child(local)
+            .when(split, |v| v.flex_row().items_start())
+            .child(card(rows).when(split, |v| v.flex_1().min_w(px(0.))))
+            .child(local.when(split, |v| v.w(px(350.))))
             .into_element(),
+        2 => diagnosis(i).into_element(),
         3 => crate::ui::dashboard::history(&s).into_element(),
         _ => view()
             .gap_4()

@@ -375,6 +375,7 @@
     "profile_count": "{count} subscriptions"
   },
   "home": {
+    "service": "Proxy service",
     "running": "Running",
     "starting": "Checking configuration",
     "ready": "Ready",
@@ -404,9 +405,7 @@
       "mac_tun": "TUN is on and controls routing and DNS. It will be restored at the next launch.",
       "experimental": "System proxy (experimental): writes the GNOME proxy settings, which only reach apps that read them (such as Firefox and GTK apps), and restores them on quit. For terminals, use Copy terminal proxy. Turning on TUN for the first time needs system authorization."
     },
-    "waiting_auth": "Waiting for authorization",
-    "copy_env": "Copy terminal proxy",
-    "env_copied": "Copied. Paste it into a terminal to send that window's command-line tools through the proxy."
+    "waiting_auth": "Waiting for authorization"
   },
   "system_proxy": {
     "current": "Current system proxy {list}",
@@ -762,15 +761,30 @@
     "tab_diagnose": "Diagnosis",
     "tab_traffic": "Traffic"
   },
+  "exit_ip": {
+    "query": "Check",
+    "refresh": "Refresh",
+    "local": "Direct",
+    "local_hint": "Check your public IP directly via IPQuery",
+    "unavailable": "Network not ready for lookup",
+    "hint": "Check your exit IP via IPQuery using current rules",
+    "hosting": "Hosting",
+    "mobile": "Mobile",
+    "unclassified": "Unknown type",
+    "reputation": "IP reputation",
+    "risk": "Risk score",
+    "unknown": "Unknown"
+  },
   "dashboard": {
+    "tap_test": "Click to test",
+    "sites": "Website connectivity",
     "customize": "Customize home",
-    "customize_hint": "Choose which cards to show. Proxy controls always stay.",
+    "customize_hint": "Changes save automatically. Proxy controls stay visible.",
     "traffic": "Live traffic",
     "subscription": "Current subscription",
     "groups": "Proxy groups",
     "protection": "Network protection",
     "reset": "Restore defaults",
-    "save": "Save layout",
     "download": "Download",
     "upload": "Upload",
     "waiting": "Waiting for connections",

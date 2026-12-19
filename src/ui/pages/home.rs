@@ -1,11 +1,15 @@
 use super::*;
+const HORIZON: &str = include_str!("../../../assets/horizon.svg");
 pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
-    let s = session::status();
+    let mut s = session::status();
+    if let Some(layout) = inputs.dashboard.get() {
+        s.prefs.dashboard = layout;
+    }
     let running = s.phase == Phase::Running;
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
     let phase = match s.phase {
-        Phase::Running => t().home.running,
+        Phase::Running => t().home.service,
         Phase::Starting => t().home.starting,
         Phase::Idle if s.library.busy => t().phase.processing,
         Phase::Idle if empty => t().phase.no_profile,
@@ -45,68 +49,57 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 .gap_2()
                 .items_center()
                 .child(status_dot(hero_color, 10.).when(busy_dot(&s), |d| d.animate_pulse()))
-                .child(
-                    text(phase)
-                        .number_of_lines(1)
-                        .text_size(px(TEXT_PAGE))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .when(running && s.started_at != 0, |v| {
-                    let t = crate::subscriptions::now().saturating_sub(s.started_at);
-                    v.child(subtle(format!(
-                        "{:02}:{:02}:{:02}",
-                        t / 3600,
-                        t / 60 % 60,
-                        t % 60
-                    )))
-                }),
+                .child(title(phase)),
         )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(subtle(hint))
-                .when_some(running.then_some(s.http_port).flatten(), |v, port| {
-                    v.child(compact(t().home.copy_env, true, move || {
-                        let line = commands::proxy_env(port, cfg!(windows));
-                        run_task(inputs.owner, async move {
-                            let result = nsh_core::element::set_clipboard_text(line).await;
-                            inputs.notify(
-                                if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                                    t().files.copy_failed
-                                } else {
-                                    t().home.env_copied
-                                },
-                            );
-                        });
-                    }))
-                }),
-        );
-    let action = (if running {
-        danger_action(t().common.stop, true, || {
-            session::send(Message::Run(Action::Stop))
+        .when(running && s.started_at != 0, |v| {
+            let time = crate::subscriptions::now().saturating_sub(s.started_at);
+            v.child(
+                text(format!(
+                    "{:02}:{:02}:{:02}",
+                    time / 3600,
+                    time / 60 % 60,
+                    time % 60
+                ))
+                .text_size(px(TEXT_PAGE))
+                .font_weight(FontWeight::BOLD),
+            )
         })
-    } else if empty && s.phase == Phase::Idle {
-        task_action(
-            t().common.import_subscription,
-            true,
-            s.library.busy,
-            true,
-            move || navigate(page, Page::Files),
-        )
-    } else {
-        task_action(
-            t().common.start,
-            can_start(&s),
-            s.phase == Phase::Starting,
-            true,
-            || session::send(Message::Run(Action::Start)),
-        )
-    })
-    .h(px(40.))
-    .min_w(px(120.));
+        .child(subtle(hint));
+    let hero_row = view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_3()
+        .child(state)
+        .when(inputs.home_top_split.get(), |v| {
+            v.child(
+                svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
+                    .w(px(110.))
+                    .h(px(80.)),
+            )
+        })
+        .child(if empty && s.phase == Phase::Idle {
+            task_action(
+                t().common.import_subscription,
+                true,
+                s.library.busy,
+                true,
+                move || navigate(page, Page::Files),
+            )
+        } else {
+            power_button(
+                running,
+                can_start(&s),
+                s.phase == Phase::Starting,
+                move || {
+                    session::send(Message::Run(if running {
+                        Action::Stop
+                    } else {
+                        Action::Start
+                    }))
+                },
+            )
+        });
     let mut switches = view().flex_row().flex_wrap().gap_2();
     for (key, label, active) in [
         ("system", t().common.system_proxy, s.network.system()),
@@ -147,15 +140,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     }
     let hero = view()
         .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(state)
-                .child(action),
-        )
+        .child(hero_row)
         .child(mode_bar_wide(s.mode, running))
         .child(switches);
     let status = view()
@@ -187,46 +172,53 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 ))
             },
         )
-        .child(
-            text({
-                let n = &t().home.note;
-                if s.recovery {
-                    n.recovery
-                } else if cfg!(target_os = "macos") {
-                    if warning == Some(t().phase.takeover_unknown) {
-                        n.mac_unknown
-                    } else if warning.is_some() {
-                        n.mac_external
-                    } else if s.network.tun() {
-                        n.mac_tun
-                    } else if s.network.system() {
-                        n.mac_active
-                    } else {
-                        n.mac_hint
-                    }
-                } else if !cfg!(windows) && s.network.tun() {
-                    n.tun
-                } else if crate::network::experimental() {
-                    n.experimental
-                } else if !cfg!(windows) && crate::network::supported() {
-                    n.desktop
-                } else if !cfg!(windows) {
-                    n.manual
-                } else if empty {
-                    n.empty
-                } else if !running {
-                    n.idle
-                } else if s.network.tun() {
-                    n.tun
-                } else if s.network.system() {
-                    n.system
-                } else {
-                    n.neither
-                }
-            })
-            .number_of_lines(2)
-            .text_color(rgb(muted()))
-            .text_size(px(TEXT_CAPTION)),
+        .when(
+            !(cfg!(windows)
+                && !s.recovery
+                && ((!running && !empty) || (running && s.network.system() && !s.network.tun()))),
+            |v| {
+                v.child(
+                    text({
+                        let n = &t().home.note;
+                        if s.recovery {
+                            n.recovery
+                        } else if cfg!(target_os = "macos") {
+                            if warning == Some(t().phase.takeover_unknown) {
+                                n.mac_unknown
+                            } else if warning.is_some() {
+                                n.mac_external
+                            } else if s.network.tun() {
+                                n.mac_tun
+                            } else if s.network.system() {
+                                n.mac_active
+                            } else {
+                                n.mac_hint
+                            }
+                        } else if !cfg!(windows) && s.network.tun() {
+                            n.tun
+                        } else if crate::network::experimental() {
+                            n.experimental
+                        } else if !cfg!(windows) && crate::network::supported() {
+                            n.desktop
+                        } else if !cfg!(windows) {
+                            n.manual
+                        } else if empty {
+                            n.empty
+                        } else if !running {
+                            n.idle
+                        } else if s.network.tun() {
+                            n.tun
+                        } else if s.network.system() {
+                            n.system
+                        } else {
+                            n.neither
+                        }
+                    })
+                    .number_of_lines(2)
+                    .text_color(rgb(muted()))
+                    .text_size(px(TEXT_CAPTION)),
+                )
+            },
         );
     dashboard::layout(page, inputs, &s, status.into_element())
 }

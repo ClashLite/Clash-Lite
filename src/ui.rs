@@ -67,6 +67,7 @@ struct Inputs {
     /// Discrete layout breakpoints updated only when a threshold is crossed,
     /// so pages never rebuild on every pixel of a resize or sidebar glide.
     home_two_col: Signal<bool>,
+    home_top_split: Signal<bool>,
     probe_cols: Signal<usize>,
     profile_cols: Signal<usize>,
     links_tier: Signal<u8>,
@@ -458,6 +459,7 @@ impl Inputs {
             more: signal(Default::default()),
             columns: signal(4),
             home_two_col: signal(true),
+            home_top_split: signal(false),
             probe_cols: signal(3),
             profile_cols: signal(2),
             links_tier: signal(0),

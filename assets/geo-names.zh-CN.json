@@ -1,0 +1,70 @@
+{
+  "countries": {
+    "CN": "中国",
+    "HK": "中国香港",
+    "MO": "中国澳门",
+    "TW": "中国台湾",
+    "US": "美国",
+    "JP": "日本",
+    "KR": "韩国",
+    "SG": "新加坡",
+    "GB": "英国",
+    "DE": "德国",
+    "NL": "荷兰",
+    "FR": "法国",
+    "AU": "澳大利亚",
+    "CA": "加拿大"
+  },
+  "cities": {
+    "CN": {
+      "shanghai": "上海",
+      "nanjing": "南京",
+      "beijing": "北京",
+      "guangzhou": "广州",
+      "shenzhen": "深圳",
+      "hangzhou": "杭州",
+      "chengdu": "成都"
+    },
+    "US": {
+      "los angeles": "洛杉矶",
+      "new york": "纽约",
+      "seattle": "西雅图",
+      "san francisco": "旧金山"
+    },
+    "JP": {
+      "tokyo": "东京",
+      "osaka": "大阪"
+    },
+    "KR": {
+      "seoul": "首尔"
+    },
+    "GB": {
+      "london": "伦敦"
+    },
+    "DE": {
+      "frankfurt am main": "法兰克福",
+      "frankfurt": "法兰克福"
+    },
+    "NL": {
+      "amsterdam": "阿姆斯特丹"
+    },
+    "FR": {
+      "paris": "巴黎"
+    },
+    "AU": {
+      "sydney": "悉尼"
+    },
+    "CA": {
+      "toronto": "多伦多"
+    },
+    "SG": {
+      "singapore": ""
+    },
+    "TW": {
+      "taipei": "台北"
+    },
+    "HK": {
+      "hong kong": ""
+    }
+  }
+}
