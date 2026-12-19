@@ -563,6 +563,7 @@ fn confirm(
 }
 fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings.system;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut rows = vec![
         view()
             .child(setting_toggle(
