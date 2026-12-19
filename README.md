@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>下载稳定版</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">Alpha 预览版</a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">使用手册</a>
   &nbsp;·&nbsp;
@@ -32,7 +32,7 @@
 | **导入什么都行** | 订阅链接、本地 Clash YAML、ss / vmess / vless / trojan / hysteria2 / tuic 分享链接和 Base64 节点列表。校验通过才替换，可按订阅定时更新。 |
 | **节点一眼看清** | 按节点名识别地区并显示国旗，可按地区筛选、按延迟排序、隐藏超时节点，一键测速；可新建自己的代理分组，不改订阅文件。 |
 | **分流按你来** | 按程序或网站指定直连、代理或分组；支持自定义规则和远程规则集，保存前由内核校验。 |
-| **接管方式齐全** | 系统代理、TUN、断网保护；首页一键复制终端代理命令。 |
+| **接管方式齐全** | 系统代理、TUN、断网保护；可设置不走代理的地址，关闭 IPv6 或静默启动到托盘。 |
 | **流量心里有数** | 首页实时速度与 60 秒曲线，今日、本月用量；按天保存 90 天历史，只存在本机。 |
 | **出口一目了然** | 首页显示当前出口节点和出口 IP 信息（国家与地区、运营商、时区），IP 默认部分隐藏；经本机代理查询 ipinfo.io，可在「编辑卡片」中关闭。 |
 | **出问题好排查** | 一键诊断并复制脱敏报告，网站连通性、流媒体和 WebRTC 检测，节点下载测速，日志可导出。 |
@@ -46,7 +46,7 @@
 | 版本 | 适合谁 | 说明 |
 | --- | --- | --- |
 | [**稳定版**](https://github.com/ClashLite/Clash-Lite/releases/latest) | 日常使用 | 经过完整验证的最新正式版 |
-| [**Alpha 预览版**](https://github.com/ClashLite/Clash-Lite/releases) | 想抢先体验、愿意反馈问题 | 版本号带 `-alpha`，包含最新功能，可能不稳定；应用内只推送给更新通道选了「预览版」的用户 |
+| [**预览版**](https://github.com/ClashLite/Clash-Lite/releases) | 想抢先体验、愿意反馈问题 | 版本号带 `-alpha` 或 `-beta`，包含最新功能，可能不稳定；应用内只推送给更新通道选了「预览版」的用户 |
 
 每个版本都提供以下安装包，在发布页按系统和架构选择：
 
@@ -60,7 +60,7 @@
 - 安装包内含 Concord 内核和地理规则数据，ZIP 请完整解压后运行。可用发布页的 `SHA256SUMS.txt` 校验文件。
 - Linux 需要 GTK 4.14+ 和 glibc 2.38+。
 - Windows 安装包未签名，首次运行可能出现 SmartScreen 提示。
-- macOS 版为实验性，从 v0.4.2 之后的下一个版本起重新提供安装包。应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
+- macOS 版为实验性，从 v0.5.0 起重新提供安装包。应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
 - 升级前先从托盘「退出」旧版。订阅、规则和设置保存在独立的数据目录，升级后继续使用。
 
 ## 系统支持

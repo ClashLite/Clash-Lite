@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>Download stable</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">Alpha preview</a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">Preview</a>
   &nbsp;·&nbsp;
   <a href="docs/GUIDE.md">Guide (Chinese)</a>
   &nbsp;·&nbsp;
@@ -32,7 +32,7 @@
 | **Import almost anything** | Subscription URLs, local Clash YAML, ss / vmess / vless / trojan / hysteria2 / tuic share links and Base64 node lists. A profile is replaced only after it validates, and each subscription can update on its own schedule. |
 | **Nodes at a glance** | Region flags read from node names, filters by region, sorting by latency and hiding timed-out nodes, plus one-click latency tests. Create your own proxy groups without editing the subscription. |
 | **Routing your way** | Send apps or websites direct, through the proxy or to a group. Custom rules and remote rule sets are checked by the core before they apply. |
-| **Every way in** | System proxy, TUN and a kill switch, plus a one-click terminal proxy command on the home page. |
+| **Every way in** | System proxy, TUN and a kill switch. Set hosts that skip the proxy, turn off IPv6, or start silently in the tray. |
 | **Know your traffic** | Live rates and a 60-second chart on the home page, with today and this-month totals. Daily history is kept for 90 days on this device only. |
 | **See where you exit** | The home page shows the current exit node and exit IP details (country and region, provider, time zone), with the IP partly hidden by default. It is looked up through the local proxy from ipinfo.io and can be turned off in Edit cards. |
 | **Easy troubleshooting** | One-click diagnosis with a redacted report to copy, site connectivity, streaming and WebRTC checks, node download tests and log export. |
@@ -46,7 +46,7 @@
 | Release | For | Notes |
 | --- | --- | --- |
 | [**Stable**](https://github.com/ClashLite/Clash-Lite/releases/latest) | Everyday use | The latest fully verified release |
-| [**Alpha preview**](https://github.com/ClashLite/Clash-Lite/releases) | Early adopters willing to report issues | Versions end in `-alpha` and carry the newest features, which may be unstable. In the app, only the Preview update channel offers them |
+| [**Preview**](https://github.com/ClashLite/Clash-Lite/releases) | Early adopters willing to report issues | Versions end in `-alpha` or `-beta` and carry the newest features, which may be unstable. In the app, only the Preview update channel offers them |
 
 Each release ships these packages. Pick your system and architecture on the release page:
 
@@ -60,7 +60,7 @@ Each release ships these packages. Pick your system and architecture on the rele
 - Packages include the Concord core and geo rule data. Extract a ZIP completely before running it. Check files against `SHA256SUMS.txt` on the release page.
 - Linux needs GTK 4.14+ and glibc 2.38+.
 - The Windows installer is unsigned, so SmartScreen may warn on first run.
-- macOS builds are experimental and return with the next release after v0.4.2. The app is ad-hoc signed and not notarized by Apple, so allow it under System Settings → Privacy & Security the first time you open it.
+- macOS builds are experimental and return from v0.5.0. The app is ad-hoc signed and not notarized by Apple, so allow it under System Settings → Privacy & Security the first time you open it.
 - Before upgrading, choose Quit from the tray. Subscriptions, rules and settings live in a separate data directory and carry over.
 
 ## Platform support
