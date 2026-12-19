@@ -42,6 +42,7 @@ struct Inputs {
     checks: Checks,
     ip: dashboard::IpLookup,
     proxy: Filter,
+    home_tick: Signal<u64>,
     flow_rev: Signal<u64>,
     flow_detail: Signal<Option<std::sync::Arc<crate::connections::Flow>>>,
     link_rate: Signal<Option<crate::core::Rate>>,
@@ -267,7 +268,13 @@ pub fn App() -> impl IntoElement {
             {
                 inputs.link_rate.set(session::rate());
             }
+            let sample = session::take_home_sample();
             if !session::take_shell_change() {
+                if sample && open_task.get_untracked() && page_task.get_untracked() == Page::Home {
+                    inputs
+                        .home_tick
+                        .set(inputs.home_tick.get_untracked().wrapping_add(1));
+                }
                 if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
                     set_tray(menu(open_task, page_task, show_panel, inputs));
                 }
@@ -451,6 +458,7 @@ impl Inputs {
             checks: Checks::new(),
             ip: dashboard::IpLookup::new(),
             proxy: Filter::new(),
+            home_tick: signal(0),
             flow_rev: signal(0),
             flow_detail: signal(None),
             link_rate: signal(session::rate()),

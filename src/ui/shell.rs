@@ -295,9 +295,32 @@ pub(super) fn shell(
                 ),
             )
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
-        view()
-            .flex_1()
-            .bg(rgb(rail()))
+        let frame = view().flex_1();
+        #[cfg(not(windows))]
+        let frame = frame.bg(rgb(rail()));
+        // NSH on Windows clips disjoint damage (sidebar speed and plot) through
+        // a Direct2D layer spanning both. Repaint one opaque background instead.
+        // Only this leaf changes identity; the controls and scroll view stay mounted.
+        #[cfg(windows)]
+        let frame = frame.child(dynamic(move || {
+            let revision = if page.get() == Page::Home {
+                rev.get().wrapping_add(inputs.home_tick.get())
+            } else {
+                0
+            };
+            let key = if revision.is_multiple_of(2) {
+                "rail-a"
+            } else {
+                "rail-b"
+            };
+            view()
+                .key(key)
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+                .bg(rgb(rail()))
+        }));
+        frame
             .text_color(rgb(ink()))
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -323,7 +346,7 @@ pub(super) fn shell(
                     .flex_1()
                     .flex_row()
                     .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                    .child(sidebar_overlay(page, rev, sidebar_anim))
+                    .child(sidebar_overlay(page, rev, sidebar_anim, inputs.home_tick))
                     .child(pane.my_2()),
             )
     };
@@ -433,7 +456,7 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
         .into_element()
 }
 /// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
-fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
+fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> impl IntoElement {
     let status = session::status();
     let running = status.phase == Phase::Running;
     let color = if status.error.is_some() || status.network_error.is_some() {
@@ -485,17 +508,21 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
                             .text_color(rgb(color)),
                     )
                     .when_some(status.rate.filter(|_| running), |v, r| {
-                        let figure = |icon, s: String| {
+                        let figure = |icon, down: bool| {
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap_1()
                                 .child(symbol(icon, 12., muted()))
                                 .child(
-                                    text(s)
-                                        .number_of_lines(1)
-                                        .text_size(px(TEXT_CAPTION))
-                                        .text_color(rgb(muted())),
+                                    text(move || {
+                                        let _ = home_tick.get();
+                                        let rate = session::rate().unwrap_or(r);
+                                        dashboard::rate(if down { rate.down } else { rate.up })
+                                    })
+                                    .number_of_lines(1)
+                                    .text_size(px(TEXT_CAPTION))
+                                    .text_color(rgb(muted())),
                                 )
                         };
                         v.child(
@@ -503,14 +530,19 @@ fn service_status(page: Signal<Page>, small: bool) -> impl IntoElement {
                                 .flex_row()
                                 .flex_wrap()
                                 .gap_x(px(8.))
-                                .child(figure(ARROW_DOWN, dashboard::rate(r.down)))
-                                .child(figure(ARROW_UP, dashboard::rate(r.up))),
+                                .child(figure(ARROW_DOWN, true))
+                                .child(figure(ARROW_UP, false)),
                         )
                     }),
             )
         })
 }
-fn sidebar_overlay(page: Signal<Page>, rev: Signal<u64>, anim: SidebarAnim) -> impl IntoElement {
+fn sidebar_overlay(
+    page: Signal<Page>,
+    rev: Signal<u64>,
+    anim: SidebarAnim,
+    home_tick: Signal<u64>,
+) -> impl IntoElement {
     let nav_items = move |small: bool| {
         dynamic(move || {
             let _ = rev.get();
@@ -532,10 +564,19 @@ fn sidebar_overlay(page: Signal<Page>, rev: Signal<u64>, anim: SidebarAnim) -> i
             items
         })
     };
+    // Mount the speed row only when its availability changes. Update its text in place.
+    let has_rate = computed(move || {
+        let _ = home_tick.get();
+        let _ = rev.get();
+        session::rate().is_some()
+    });
     let footer_status = move |small: bool| {
         dynamic(move || {
             let _ = rev.get();
-            service_status(page, small)
+            if !small {
+                let _ = has_rate.get();
+            }
+            service_status(page, small, home_tick)
         })
     };
     let settings_item = move |small: bool| {

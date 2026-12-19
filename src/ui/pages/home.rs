@@ -52,14 +52,13 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 .child(title(phase)),
         )
         .when(running && s.started_at != 0, |v| {
-            let time = crate::subscriptions::now().saturating_sub(s.started_at);
+            let started_at = s.started_at;
             v.child(
-                text(format!(
-                    "{:02}:{:02}:{:02}",
-                    time / 3600,
-                    time / 60 % 60,
-                    time % 60
-                ))
+                text(move || {
+                    let _ = inputs.home_tick.get();
+                    let time = crate::subscriptions::now().saturating_sub(started_at);
+                    format!("{:02}:{:02}:{:02}", time / 3600, time / 60 % 60, time % 60)
+                })
                 .text_size(px(TEXT_PAGE))
                 .font_weight(FontWeight::BOLD),
             )

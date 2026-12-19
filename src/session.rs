@@ -105,6 +105,27 @@ pub(crate) fn take_flow_change() -> bool {
 pub(crate) fn rate() -> Option<crate::core::Rate> {
     state().lock().unwrap().status.rate
 }
+// Keep subscription cards, settings and update notes out of the per-second UI path.
+pub(crate) struct HomeTraffic {
+    pub rate: Option<crate::core::Rate>,
+    pub samples: std::collections::VecDeque<(u64, u64)>,
+    pub traffic: Arc<crate::traffic::Summary>,
+}
+
+pub(crate) fn home_traffic() -> HomeTraffic {
+    let state = state().lock().expect("session");
+    let s = &state.status;
+    HomeTraffic {
+        rate: s.rate,
+        samples: s.samples.clone(),
+        traffic: s.traffic.clone(),
+    }
+}
+
+static HOME_DIRTY: AtomicBool = AtomicBool::new(false);
+pub(crate) fn take_home_sample() -> bool {
+    HOME_DIRTY.swap(false, Ordering::AcqRel)
+}
 static SHELL_DIRTY: AtomicBool = AtomicBool::new(true);
 pub(crate) fn take_shell_change() -> bool {
     SHELL_DIRTY.swap(false, Ordering::AcqRel)
@@ -248,25 +269,24 @@ pub(crate) fn note_status(status: Status) {
         state.saw_prompt = false;
     }
     let mut previous = std::mem::replace(&mut state.status, status);
-    // A traffic sample alone should not remount another page's editor.
+    // A sample updates the live widgets without rebuilding the page or its editors.
     let initial = !INITIALIZED.swap(true, Ordering::Release);
-    if !initial
-        && (state.page != Page::Home || !VISIBLE.load(Ordering::Relaxed))
-        && !SHOW.load(Ordering::Relaxed)
-    {
-        if previous.rate != state.status.rate
-            && (TRAY_SPEED.load(Ordering::Relaxed)
-                || (state.page == Page::Links
-                    && VISIBLE.load(Ordering::Relaxed)
-                    && !PAUSED.load(Ordering::Relaxed)))
-        {
-            let _ = wake_sender().try_send(());
-        }
-        previous.rate.clone_from(&state.status.rate);
+    if !initial && !SHOW.load(Ordering::Relaxed) {
+        let rate_changed = previous.rate != state.status.rate;
+        previous.rate = state.status.rate;
         previous.samples.clone_from(&state.status.samples);
         previous.totals = state.status.totals;
         previous.traffic.clone_from(&state.status.traffic);
         if previous == state.status {
+            let visible = VISIBLE.load(Ordering::Relaxed);
+            let home = visible && state.page == Page::Home;
+            if home {
+                HOME_DIRTY.store(true, Ordering::Release);
+            }
+            let links = visible && state.page == Page::Links && !PAUSED.load(Ordering::Relaxed);
+            if home || (rate_changed && (links || TRAY_SPEED.load(Ordering::Relaxed))) {
+                let _ = wake_sender().try_send(());
+            }
             return;
         }
     }

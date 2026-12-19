@@ -57,7 +57,7 @@ pub(super) fn rate(value: u64) -> String {
 
 /// The chart sits in an inset panel with its legend and time axis; live rates and
 /// totals follow in a strip of equal columns.
-fn traffic(s: &Status) -> View {
+fn traffic(s: &session::HomeTraffic) -> View {
     let d = &t().dashboard;
     let legend = |color: u32, label: &str| {
         view()
@@ -80,7 +80,9 @@ fn traffic(s: &Status) -> View {
             .into_element()
     } else {
         let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
-        svg(nsh_core::element::ImageSrc::svg_markup(&plot))
+        // Live frames rarely repeat. Use the same SVG drawing without retaining
+        // each plot in the shared image cache.
+        canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
             .w_full()
             .h(px(CHART_HEIGHT))
             .into_element()
@@ -126,24 +128,22 @@ fn traffic(s: &Status) -> View {
                     .child(figure(d.month, totals(s.traffic.month))),
             ),
     );
-    card(
-        view()
-            .gap_3()
-            .child(section_header(
-                d.traffic,
-                (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
-                Some(
-                    view()
-                        .flex_row()
-                        .gap_3()
-                        .child(legend(accent(), d.download))
-                        .child(legend(upload_tint(), d.upload))
-                        .into_element(),
-                ),
-            ))
-            .child(plot)
-            .child(strip),
-    )
+    view()
+        .gap_3()
+        .child(section_header(
+            d.traffic,
+            (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
+            Some(
+                view()
+                    .flex_row()
+                    .gap_3()
+                    .child(legend(accent(), d.download))
+                    .child(legend(upload_tint(), d.upload))
+                    .into_element(),
+            ),
+        ))
+        .child(plot)
+        .child(strip)
 }
 
 const CHART_HEIGHT: f32 = 112.;
@@ -631,7 +631,11 @@ pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyEleme
     let service = card(status).test_id("home-service");
     let mut grid = view().gap_4();
     if prefs.traffic {
-        let chart = traffic(s).test_id("home-traffic");
+        let chart = card(dynamic(move || {
+            let _ = i.home_tick.get();
+            traffic(&session::home_traffic())
+        }))
+        .test_id("home-traffic");
         grid = if i.home_top_split.get() {
             grid.child(
                 view()

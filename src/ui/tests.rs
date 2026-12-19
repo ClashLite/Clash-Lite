@@ -1,7 +1,24 @@
 use super::*;
 #[component]
 fn Preview() -> impl IntoElement {
+    preview_shell(Inputs::new())
+}
+
+#[component]
+fn LivePreview() -> impl IntoElement {
     let i = Inputs::new();
+    let wake = session::take_wake();
+    spawn(async move {
+        while wake.recv().await.is_ok() {
+            if session::take_home_sample() {
+                i.home_tick.set(i.home_tick.get_untracked().wrapping_add(1));
+            }
+        }
+    });
+    preview_shell(i)
+}
+
+fn preview_shell(i: Inputs) -> impl IntoElement {
     let visible = signal(true);
     let page = signal(Page::Files);
     let rev = signal(0);
@@ -136,7 +153,7 @@ fn edit_local_and_navigate() {
     session::note_status(state);
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LivePreview>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
@@ -263,6 +280,25 @@ fn edit_local_and_navigate() {
             }
         }
         if page == p.home {
+            session::set_page(Page::Home);
+            session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = session::take_shell_change();
+            let mut sample = session::status();
+            for n in 1..=2 {
+                let down = n * 101;
+                sample.samples.push_back((down, 0));
+                sample.rate = Some(crate::core::Rate { down, up: 0 });
+                session::note_status(sample.clone());
+                app.wait_for(&tr.dashboard.samples(n as usize)).unwrap();
+                app.wait_for(&dashboard::rate(down)).unwrap();
+                assert!(!session::take_shell_change());
+            }
+            sample.network_error = Some("offline".into());
+            session::note_status(sample.clone());
+            assert!(session::take_shell_change());
+            sample.network_error = None;
+            session::note_status(sample);
+            session::VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
             assert!(!app.shows("重启"));
             app.press(tr.shell.edit_cards).unwrap();
             app.wait_for(tr.dashboard.customize).unwrap();
