@@ -62,7 +62,16 @@ pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
     })
 }
 
-pub(super) fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
+fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
+    let pixels = raster_pixels(data, tint)?;
+    Some(ImageSrc::rgba(
+        pixels.width(),
+        pixels.height(),
+        pixels.into_raw(),
+    ))
+}
+
+pub(super) fn raster_pixels(data: &[u8], tint: Option<u32>) -> Option<image::RgbaImage> {
     const SIZE: u32 = 48;
     let tree = usvg::Tree::from_data(data, &usvg::Options::default()).ok()?;
     let mut pixmap = Pixmap::new(SIZE, SIZE)?;
@@ -80,7 +89,7 @@ pub(super) fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
         });
         dst.0 = [r, g, b, color.alpha()];
     }
-    Some(ImageSrc::rgba(SIZE, SIZE, pixels.into_raw()))
+    Some(pixels)
 }
 
 #[cfg(test)]
