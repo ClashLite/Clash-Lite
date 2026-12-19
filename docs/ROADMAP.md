@@ -4,7 +4,7 @@
 
 本文记录 Clash Lite 到 v1.0.0 的计划：每个模块现在做到哪、还缺什么、每个版本交付什么，以及怎样才算完成。计划会随实测调整，调整时同步改本文，不在别处另立清单。
 
-当前版本：**v0.5.0-alpha.3**（2026-12-19）。正式支持 Windows 和 Linux；macOS 暂停；Android、iOS 和 OpenWrt 不在 1.0 范围内。
+当前版本：**v0.5.0-alpha.4**（2026-12-19）。正式支持 Windows 和 Linux；macOS 暂停；Android、iOS 和 OpenWrt 不在 1.0 范围内。
 
 ## 1.0 的定义
 
