@@ -24,12 +24,12 @@ PLATFORM_FORMATS = {
 }
 
 MACOS_DMG_WIDTH = 600
-MACOS_DMG_HEIGHT = 380
+MACOS_DMG_HEIGHT = 360
 MACOS_DMG_TITLEBAR = 28
-MACOS_DMG_ICON_SIZE = 120
-# Symmetric placement around center (300, 190): Applications on left, app on right.
-MACOS_DMG_APPS_POS = (160, 190)
-MACOS_DMG_APP_POS = (440, 190)
+MACOS_DMG_ICON_SIZE = 128
+# Symmetric placement around center (300, 180): Clash Lite.app on left, Applications on right.
+MACOS_DMG_APP_POS = (160, 180)
+MACOS_DMG_APPS_POS = (440, 180)
 
 INSTALLER_MAGIC = {
     ".exe": b"MZ",
@@ -194,28 +194,28 @@ def _png_chunk(tag, data):
 
 
 def _draw_macos_dmg_background_png(dest, *, scale=1):
-    """Render a clean rectangular DMG background with a centered right-to-left arrow (no external deps)."""
+    """Render a clean rectangular DMG background with a centered left-to-right arrow (no external deps)."""
     w = MACOS_DMG_WIDTH * scale
     h = MACOS_DMG_HEIGHT * scale
 
-    # Arrow geometry in logical points, centered at (300, 190).
+    # Arrow geometry in logical points, centered at (300, 180), pointing right.
     cx = MACOS_DMG_WIDTH / 2.0
     cy = MACOS_DMG_HEIGHT / 2.0
     half_len = 36.0
     head_len = 18.0
     head_half_h = 18.0
-    tip_x = cx - half_len
-    tail_x = cx + half_len
+    tail_x = cx - half_len
+    tip_x = cx + half_len
     radius = 2.75
     segments = (
-        (tip_x + 1.2, cy, tail_x, cy),
-        (tip_x, cy, tip_x + head_len, cy - head_half_h),
-        (tip_x, cy, tip_x + head_len, cy + head_half_h),
+        (tail_x, cy, tip_x - 1.2, cy),
+        (tip_x, cy, tip_x - head_len, cy - head_half_h),
+        (tip_x, cy, tip_x - head_len, cy + head_half_h),
     )
     # Bounding box in pixel coordinates to skip SDF math outside the arrow region.
     pad = radius + 2.0
-    min_x = max(0, int((tip_x - pad) * scale))
-    max_x = min(w - 1, int((tail_x + pad) * scale))
+    min_x = max(0, int((tail_x - pad) * scale))
+    max_x = min(w - 1, int((tip_x + pad) * scale))
     min_y = max(0, int((cy - head_half_h - pad) * scale))
     max_y = min(h - 1, int((cy + head_half_h + pad) * scale))
 
@@ -297,8 +297,8 @@ def render_macos_dmg_applescript(volume_name, background_name):
         set icon size of viewOptions to {MACOS_DMG_ICON_SIZE}
         set text size of viewOptions to 13
         set background picture of viewOptions to file ".background:{escaped_bg}"
-        set position of item "Applications" of container window to {{{apps_x}, {apps_y}}}
         set position of item "Clash Lite.app" of container window to {{{app_x}, {app_y}}}
+        set position of item "Applications" of container window to {{{apps_x}, {apps_y}}}
         update without registering applications
         delay 1
         close

@@ -237,18 +237,18 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertEqual(len(bg_files), 1)
             self.assertTrue(bg_files[0].name in ("background.tiff", "background.png"))
 
-        # Symmetric rectangular layout: Applications on left, app on right, equal margins.
-        self.assertLess(installer.MACOS_DMG_APPS_POS[0], installer.MACOS_DMG_APP_POS[0])
+        # Symmetric rectangular layout: app on left, Applications on right, equal margins.
+        self.assertLess(installer.MACOS_DMG_APP_POS[0], installer.MACOS_DMG_APPS_POS[0])
         self.assertEqual(
-            installer.MACOS_DMG_APPS_POS[0] + installer.MACOS_DMG_APP_POS[0],
+            installer.MACOS_DMG_APP_POS[0] + installer.MACOS_DMG_APPS_POS[0],
             installer.MACOS_DMG_WIDTH,
         )
-        self.assertEqual(installer.MACOS_DMG_APPS_POS[1], installer.MACOS_DMG_HEIGHT // 2)
         self.assertEqual(installer.MACOS_DMG_APP_POS[1], installer.MACOS_DMG_HEIGHT // 2)
+        self.assertEqual(installer.MACOS_DMG_APPS_POS[1], installer.MACOS_DMG_HEIGHT // 2)
 
         script = installer.render_macos_dmg_applescript("Clash Lite", "background.tiff")
-        self.assertIn('position of item "Applications" of container window to {160, 190}', script)
-        self.assertIn('position of item "Clash Lite.app" of container window to {440, 190}', script)
+        self.assertIn('position of item "Clash Lite.app" of container window to {160, 180}', script)
+        self.assertIn('position of item "Applications" of container window to {440, 180}', script)
         self.assertIn('file ".background:background.tiff"', script)
 
         xml = installer.render_macos_distribution_xml("0.2.5", "arm64", "clashlite-component.pkg")
