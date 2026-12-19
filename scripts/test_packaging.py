@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -105,6 +106,166 @@ class PackageVerificationTests(unittest.TestCase):
                 geo=geo_map,
                 check_hashes=True,
             )
+
+    def _make_macos_zip(self, archive, core_bytes, *, root_notice=None, bundle_notice=None):
+        geo_map = []
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Clash Lite.app/Contents/Info.plist", b"plist")
+            z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
+            z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
+            z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
+            for geo_name, _ in package.GEO:
+                payload = f"geo-{geo_name}".encode("utf-8")
+                geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+                z.writestr(f"Clash Lite.app/Contents/Resources/{geo_name}", payload)
+            for rel, dest_name in package.LICENSE_FILES:
+                z.write(package.ROOT / rel, dest_name)
+            notices = package.notice_texts()
+            for notice_name, text in notices.items():
+                if notice_name == "Concord-NOTICE.txt" and root_notice is not None:
+                    text = root_notice
+                z.writestr(notice_name, text)
+            if bundle_notice is not None:
+                z.writestr("Clash Lite.app/Contents/Resources/Licenses/Concord-NOTICE.txt", bundle_notice)
+        return geo_map
+
+    def test_verify_macos_zip_accepts_documented_adhoc_signed_core(self):
+        upstream_sha = hashlib.sha256(b"macho-concord-unsigned").hexdigest()
+        signed_bytes = b"macho-concord-adhoc-signed"
+        signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.5.0-macos-x64.zip"
+            with mock.patch.object(package, "BINARY_SHA", upstream_sha):
+                notice = package.notice_texts(bundled_core_sha=signed_sha)["Concord-NOTICE.txt"]
+            geo_map = self._make_macos_zip(
+                archive,
+                signed_bytes,
+                root_notice=notice,
+                bundle_notice=notice,
+            )
+            package.verify_archive(
+                archive,
+                system="darwin",
+                binary_sha=upstream_sha,
+                geo=geo_map,
+                check_hashes=True,
+            )
+
+    def test_verify_macos_zip_rejects_undocumented_core_mismatch(self):
+        upstream_sha = hashlib.sha256(b"macho-concord-unsigned").hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.5.0-macos-x64.zip"
+            geo_map = self._make_macos_zip(archive, b"macho-concord-tampered")
+            with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
+                package.verify_archive(
+                    archive,
+                    system="darwin",
+                    binary_sha=upstream_sha,
+                    geo=geo_map,
+                    check_hashes=True,
+                )
+
+    def test_verify_macos_zip_rejects_mismatched_bundle_notice(self):
+        upstream_sha = hashlib.sha256(b"macho-concord-unsigned").hexdigest()
+        signed_bytes = b"macho-concord-adhoc-signed"
+        signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "ClashLite-0.5.0-macos-x64.zip"
+            with mock.patch.object(package, "BINARY_SHA", upstream_sha):
+                root_notice = package.notice_texts(bundled_core_sha=signed_sha)["Concord-NOTICE.txt"]
+                stale_bundle_notice = package.notice_texts()["Concord-NOTICE.txt"]
+            geo_map = self._make_macos_zip(
+                archive,
+                signed_bytes,
+                root_notice=root_notice,
+                bundle_notice=stale_bundle_notice,
+            )
+            with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
+                package.verify_archive(
+                    archive,
+                    system="darwin",
+                    binary_sha=upstream_sha,
+                    geo=geo_map,
+                    check_hashes=True,
+                )
+
+    def test_mac_bundle_signs_unsigned_core_before_signing_app(self):
+        unsigned_bytes = b"macho-concord-unsigned"
+        signed_bytes = b"macho-concord-signed"
+        upstream_sha = hashlib.sha256(unsigned_bytes).hexdigest()
+        signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            folder = tmp_path / "release"
+            folder.mkdir()
+            (folder / "clashlite").write_bytes(b"macho-app")
+            core = folder / "concord"
+            core.write_bytes(unsigned_bytes)
+            for name, _ in package.GEO:
+                (folder / name).write_bytes(b"geo")
+            out = tmp_path / "bundle"
+            out.mkdir()
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[:3] == ["codesign", "--verify", "--strict"]:
+                    return mock.Mock(returncode=1)
+                if cmd[:4] == ["codesign", "--force", "--sign", "-"] and cmd[4].endswith("concord"):
+                    Path(cmd[4]).write_bytes(signed_bytes)
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "build_mac_icns"),
+                mock.patch.object(package.subprocess, "run", side_effect=fake_run),
+            ):
+                app, core_signed_sha = package.mac_bundle(folder, core, out)
+
+            self.assertEqual(core_signed_sha, signed_sha)
+            self.assertTrue(calls[0][:3] == ["codesign", "--verify", "--strict"])
+            self.assertTrue(calls[1][:4] == ["codesign", "--force", "--sign", "-"] and calls[1][4].endswith("concord"))
+            self.assertTrue(calls[2][:4] == ["codesign", "--force", "--sign", "-"] and calls[2][4].endswith("Clash Lite.app"))
+            self.assertEqual(calls[3][:4], ["codesign", "--verify", "--deep", "--strict"])
+            notice = (app / "Contents/Resources/Licenses/Concord-NOTICE.txt").read_text(encoding="utf-8")
+            self.assertIn(f"Upstream SHA-256: {upstream_sha}", notice)
+            self.assertIn(f"Bundled SHA-256: {signed_sha}", notice)
+
+    def test_mac_bundle_leaves_already_signed_core_untouched(self):
+        signed_bytes = b"macho-concord-already-signed"
+        upstream_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            folder = tmp_path / "release"
+            folder.mkdir()
+            (folder / "clashlite").write_bytes(b"macho-app")
+            core = folder / "concord"
+            core.write_bytes(signed_bytes)
+            for name, _ in package.GEO:
+                (folder / name).write_bytes(b"geo")
+            out = tmp_path / "bundle"
+            out.mkdir()
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "build_mac_icns"),
+                mock.patch.object(package.subprocess, "run", side_effect=fake_run),
+            ):
+                app, core_signed_sha = package.mac_bundle(folder, core, out)
+
+            self.assertIsNone(core_signed_sha)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][:3], ["codesign", "--verify", "--strict"])
+            self.assertTrue(calls[1][:4] == ["codesign", "--force", "--sign", "-"] and calls[1][4].endswith("Clash Lite.app"))
+            self.assertEqual(calls[2][:4], ["codesign", "--verify", "--deep", "--strict"])
+            notice = (app / "Contents/Resources/Licenses/Concord-NOTICE.txt").read_text(encoding="utf-8")
+            self.assertIn(f"SHA-256: {upstream_sha}", notice)
+            self.assertNotIn("Bundled SHA-256:", notice)
 
 
 class InstallerBuilderTests(unittest.TestCase):

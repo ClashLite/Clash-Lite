@@ -54,18 +54,45 @@ LICENSE_FILES = [
 ]
 
 
-def notice_texts():
+def notice_texts(bundled_core_sha=None):
+    if bundled_core_sha and bundled_core_sha != BINARY_SHA:
+        concord_notice = (
+            f"Concord {VERSION} (ad-hoc signed for macOS bundle) by Concord contributors\n"
+            f"GPL-3.0-or-later, see Concord-LICENSE.txt\nSource: {UPSTREAM}/tree/{TAG}\n"
+            f"Release: {UPSTREAM}/releases/tag/{TAG}\n"
+            f"Upstream SHA-256: {BINARY_SHA}\n"
+            f"Bundled SHA-256: {bundled_core_sha}\n"
+        )
+    else:
+        concord_notice = (
+            f"Concord {VERSION} (unmodified) by Concord contributors\n"
+            f"GPL-3.0-or-later, see Concord-LICENSE.txt\nSource: {UPSTREAM}/tree/{TAG}\n"
+            f"Release: {UPSTREAM}/releases/tag/{TAG}\nSHA-256: {BINARY_SHA}\n"
+        )
     return {
         "GeoData-NOTICE.txt": (
             f"MetaCubeX/meta-rules-dat\n{GEO_SOURCE}\n"
             "https://github.com/MetaCubeX/meta-rules-dat\n"
         ),
-        "Concord-NOTICE.txt": (
-            f"Concord {VERSION} (unmodified) by Concord contributors\n"
-            f"GPL-3.0-or-later, see Concord-LICENSE.txt\nSource: {UPSTREAM}/tree/{TAG}\n"
-            f"Release: {UPSTREAM}/releases/tag/{TAG}\nSHA-256: {BINARY_SHA}\n"
-        ),
+        "Concord-NOTICE.txt": concord_notice,
     }
+
+
+def notice_records_ad_hoc_core(text, upstream_sha, bundled_sha):
+    lines = set(text.splitlines())
+    return (
+        f"Upstream SHA-256: {upstream_sha}" in lines
+        and f"Bundled SHA-256: {bundled_sha}" in lines
+    )
+
+
+def is_codesigned(path):
+    result = subprocess.run(
+        ["codesign", "--verify", "--strict", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
 
 
 def sha256_file(path):
@@ -172,6 +199,15 @@ def mac_bundle(folder, core, tmp):
         dest = binaries / file.name
         shutil.copy2(file, dest)
         dest.chmod(0o755)
+    if not matches(binaries / "concord", BINARY_SHA):
+        raise ValueError("Concord executable SHA-256 mismatch")
+    # Upstream macOS builds (e.g. x86_64) may ship unsigned; codesign rejects
+    # signing an .app bundle containing an unsigned Mach-O helper unless we
+    # ad-hoc sign the helper first. Keep signed upstream cores untouched.
+    core_signed_sha = None
+    if not is_codesigned(binaries / "concord"):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(binaries / "concord")], check=True)
+        core_signed_sha = sha256_file(binaries / "concord")
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
@@ -183,7 +219,7 @@ def mac_bundle(folder, core, tmp):
     licenses_dir.mkdir()
     for rel, dest_name in LICENSE_FILES:
         shutil.copy2(ROOT / rel, licenses_dir / dest_name)
-    for name, text in notice_texts().items():
+    for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
         (licenses_dir / name).write_text(text, encoding="utf-8")
     info = dict(
         CFBundleExecutable="clashlite",
@@ -202,10 +238,11 @@ def mac_bundle(folder, core, tmp):
     )
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
-    if not matches(binaries / "concord", BINARY_SHA):
+    expected_core_sha = core_signed_sha or BINARY_SHA
+    if not matches(binaries / "concord", expected_core_sha):
         raise ValueError("Bundled Concord was modified")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
-    return app
+    return app, core_signed_sha
 
 
 def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GEO, check_hashes=True):
@@ -257,7 +294,18 @@ def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GE
         if check_hashes:
             core_digest = hashlib.sha256(z.read(core_entry)).hexdigest()
             if core_digest != binary_sha:
-                raise ValueError(f"Concord SHA-256 mismatch in archive: {core_digest} != {binary_sha}")
+                documented = False
+                if system == "darwin":
+                    notice_paths = ["Concord-NOTICE.txt"]
+                    bundle_notice = "Clash Lite.app/Contents/Resources/Licenses/Concord-NOTICE.txt"
+                    if bundle_notice in names:
+                        notice_paths.append(bundle_notice)
+                    documented = all(
+                        notice_records_ad_hoc_core(z.read(p).decode("utf-8"), binary_sha, core_digest)
+                        for p in notice_paths
+                    )
+                if not documented:
+                    raise ValueError(f"Concord SHA-256 mismatch in archive: {core_digest} != {binary_sha}")
             for name, expected_sha in geo:
                 geo_digest = hashlib.sha256(z.read(geo_prefix + name)).hexdigest()
                 if geo_digest != expected_sha:
@@ -277,9 +325,10 @@ def package(output_dir=None, skip_build=False):
         subprocess.run(args, cwd=ROOT, check=True)
     core = prepare(folder)
     output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
+    core_signed_sha = None
     if SYSTEM == "darwin":
         with tempfile.TemporaryDirectory() as tmp:
-            app = mac_bundle(folder, core, tmp)
+            app, core_signed_sha = mac_bundle(folder, core, tmp)
             output.unlink(missing_ok=True)
             subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", str(app), str(output)], check=True)
     mode = "a" if SYSTEM == "darwin" else "w"
@@ -289,7 +338,7 @@ def package(output_dir=None, skip_build=False):
         if SYSTEM != "darwin":
             for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
                 z.write(file, file.name)
-        for name, text in notice_texts().items():
+        for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
             z.writestr(name, text)
     verify_archive(output)
     print(output)
