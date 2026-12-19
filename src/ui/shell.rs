@@ -280,6 +280,7 @@ pub(super) fn shell(
                 window_buttons()
             }));
         let pane = view()
+            .test_id("content-pane")
             .flex_1()
             .bg(rgb(backdrop()))
             .border_t_1()

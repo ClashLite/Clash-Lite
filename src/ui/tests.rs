@@ -164,6 +164,25 @@ fn edit_local_and_navigate() {
     app.wait_for(t().nav.expand).unwrap();
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
+    // Wait for the 180ms sidebar expand glide to finish so the opaque pane no longer covers Home.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let pane_x = app
+            .screen()
+            .layout("id:content-pane")
+            .ok()
+            .flatten()
+            .map(|l| l.bounds.origin.x.0)
+            .unwrap_or(0.);
+        if pane_x >= SIDEBAR_WIDTH - 1. {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "sidebar expand did not settle; pane_x={pane_x}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
     let tr = t();
     app.wait_for(tr.files.edit_file).unwrap();
     let saved = session::status();
