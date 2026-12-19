@@ -1,10 +1,8 @@
 use super::*;
 const HORIZON: &str = include_str!("../../../assets/horizon.svg");
 pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
-    let mut s = session::status().as_ref().clone();
-    if let Some(layout) = inputs.dashboard.get() {
-        s.prefs.dashboard = layout;
-    }
+    let s = session::status();
+    let dashboard = inputs.dashboard.get().unwrap_or(s.prefs.dashboard);
     let running = s.phase == Phase::Running;
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
@@ -219,7 +217,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 )
             },
         );
-    dashboard::layout(page, inputs, &s, status.into_element())
+    dashboard::layout(page, inputs, &s, dashboard, status.into_element())
 }
 fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
     let mut parts = Vec::new();

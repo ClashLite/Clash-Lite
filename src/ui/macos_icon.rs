@@ -86,7 +86,7 @@ pub(super) fn load(path: &str) -> Image {
     let mut width = 0u32;
     let mut height = 0u32;
     // SAFETY: outputs are valid stack pointers; returned buffer is owned and freed below.
-    let ok = unsafe { lite_app_icon(c_path.as_ptr(), 64, &mut ptr, &mut width, &mut height) };
+    let ok = unsafe { lite_app_icon(c_path.as_ptr(), 48, &mut ptr, &mut width, &mut height) };
     if ok != 1 || ptr.is_null() || width == 0 || height == 0 {
         return None;
     }
@@ -150,8 +150,8 @@ mod tests {
         let finder = "/System/Library/CoreServices/Finder.app";
         if Path::new(finder).is_dir() {
             let (w, h, pixels) = load(finder).expect("Finder icon");
-            assert_eq!((w, h), (64, 64));
-            assert_eq!(pixels.len(), 64 * 64 * 4);
+            assert_eq!((w, h), (48, 48));
+            assert_eq!(pixels.len(), 48 * 48 * 4);
             assert!(pixels.iter().any(|&b| b != 0));
         }
     }

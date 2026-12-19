@@ -153,7 +153,7 @@ pub(super) fn menu(
         }),
     ];
     #[cfg(target_os = "macos")]
-    sync_speed(&status);
+    sync_speed(&status, true);
     items.extend([
         MenuItem::submenu(tr.more, [profiles, lite, folders].into_iter().chain(extra)),
         MenuItem::separator(),
@@ -163,23 +163,41 @@ pub(super) fn menu(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn sync_speed(status: &crate::service::Status) {
+pub(super) fn sync_speed(status: &crate::service::Status, force: bool) {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(bool, bool, String, String)>> = const { std::cell::RefCell::new(None) };
+    }
     let on = status.phase == Phase::Running;
-    let pixels = icons::mac_tray_pixels(on);
-    let (w, h) = (pixels.width(), pixels.height());
     let enabled = session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed);
-    if !enabled {
-        macos_icon::set_tray_speed(pixels.as_raw(), w, h, None);
+    let (up_line, down_line) = if enabled {
+        let (down, up) = if on {
+            status.rate.map_or((0, 0), |r| (r.down, r.up))
+        } else {
+            (0, 0)
+        };
+        (compact_speed(up, '↑'), compact_speed(down, '↓'))
+    } else {
+        (String::new(), String::new())
+    };
+    let unchanged = LAST.with_borrow_mut(|last| {
+        let same = !force
+            && last.as_ref().is_some_and(|(p_on, p_en, p_up, p_down)| {
+                *p_on == on && *p_en == enabled && *p_up == up_line && *p_down == down_line
+            });
+        if !same {
+            *last = Some((on, enabled, up_line.clone(), down_line.clone()));
+        }
+        same
+    });
+    if unchanged {
         return;
     }
-    let (down, up) = if on {
-        status.rate.map_or((0, 0), |r| (r.down, r.up))
-    } else {
-        (0, 0)
-    };
-    let up_line = compact_speed(up, '↑');
-    let down_line = compact_speed(down, '↓');
-    macos_icon::set_tray_speed(pixels.as_raw(), w, h, Some((&up_line, &down_line)));
+    let (w, h, pixels) = icons::mac_tray_rgba(on);
+    if !enabled {
+        macos_icon::set_tray_speed(pixels, *w, *h, None);
+        return;
+    }
+    macos_icon::set_tray_speed(pixels, *w, *h, Some((&up_line, &down_line)));
 }
 
 #[cfg(target_os = "macos")]

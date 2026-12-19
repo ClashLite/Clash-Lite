@@ -233,8 +233,10 @@ pub(super) fn history(s: &Status) -> impl IntoElement + use<> {
                     .items_center()
                     .justify_center()
                     .when(total != (0, 0), |v| {
+                        // Daily bars change as traffic accumulates; draw directly instead of
+                        // caching every historical SVG string in the process image cache.
                         v.child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(&plot))
+                            canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
                                 .w_full()
                                 .h(px(96.)),
                         )
@@ -592,8 +594,13 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
     card(body).into_element()
 }
 
-pub(super) fn layout(page: Signal<Page>, i: Inputs, s: &Status, status: AnyElement) -> AnyElement {
-    let prefs = s.prefs.dashboard;
+pub(super) fn layout(
+    page: Signal<Page>,
+    i: Inputs,
+    s: &Status,
+    prefs: Dashboard,
+    status: AnyElement,
+) -> AnyElement {
     let running = s.phase == Phase::Running;
     let mut items = Vec::new();
     if prefs.ip {
