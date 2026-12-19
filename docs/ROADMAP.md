@@ -55,11 +55,9 @@
 
 ### 发布流程
 
-1. 每项用户可见的变化随代码提交 `docs/releases/pending/` 下的一行记录。
-2. 发版前运行 `python3 scripts/changelog.py check`，逐条核对遗漏。
-3. 预发布运行 `changelog.py release vX.Y.Z-alpha.N`：生成说明但保留待发布记录；正式版再统一汇总并清空。
-4. 推送标签后由 GitHub Actions 构建、校验并发布；成功后用 `scripts/update_manifest.py` 更新官网清单。预发布只进 beta 通道。
-5. 发布后在本文对应模块里勾掉已完成项，写上版本号。
+1. [更新日志](../ChangeLog.md) 的 Unreleased 记录用户可见的变化。发布前核对增量和正式版汇总。
+2. 仅从 [Desktop release](../.github/workflows/release.yml) 手动发布三端。预发布允许其他分支，正式版只从 main 发布。详见[手动发布](../CONTRIBUTING.md#手动发布)。
+3. 发布后合并官网更新清单，在本文对应模块里勾掉已完成项，写上版本号。
 
 ### 兼容与弃用
 

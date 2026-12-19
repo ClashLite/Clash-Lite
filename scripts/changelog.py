@@ -1,103 +1,105 @@
-"""Preview, audit and collect pending Clash Lite release notes."""
+"""Read the branch-local release history. Only the release job archives entries."""
 import argparse
+from datetime import date
 from pathlib import Path
 import re
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
-PENDING = "docs/releases/pending"
-VERSION = r"v[0-9]+\.[0-9]+\.[0-9]+"
-# Alpha and beta tags such as v0.5.0-alpha.1. They snapshot the pending notes and keep
-# them, so the next final release still lists everything since the last final tag.
-PRERELEASE = VERSION + r"-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*"
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta)\.([1-9]\d*))?")
+ENTRY = re.compile(r"(?:-|\d+\.) \*\*(撤销·)?([^*]+)\*\*：(\S.*)")
+LOG = Path("ChangeLog.md")
 
 
-def git(*args):
-    return subprocess.check_output(
-        ["git", *args], cwd=ROOT, encoding="utf-8"
-    ).strip()
+def version_key(version):
+    match = VERSION.fullmatch(version)
+    if not match:
+        raise ValueError(f"Invalid release version: {version}")
+    major, minor, patch, channel, number = match.groups()
+    return (int(major), int(minor), int(patch), ("alpha", "beta", None).index(channel), int(number or 0))
 
 
-def entries():
-    folder = ROOT / PENDING
-    if folder.is_symlink():
-        raise ValueError("待发布目录不能是符号链接")
-    result = {}
-    for path in sorted(folder.glob("*.md")):
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"无效记录：{path.name}")
-        line = path.read_text(encoding="utf-8").strip()
-        match = re.fullmatch(r"\*\*([^*\n]+)\*\*：(.+)", line)
-        if not match or not match[1].strip():
-            raise ValueError(f"{path.name} 需要单行 **标题**：说明")
-        if line in result:
-            raise ValueError(f"{path.name} 与 {result[line].name} 重复")
-        result[line] = path
-    return result
-
-
-def preview(notes):
-    if not notes:
-        print("暂无待发布更新")
-    for i, (line, path) in enumerate(notes.items(), 1):
-        name = path.relative_to(ROOT).as_posix()
-        author = git("log", "-1", "--format=%an", "--", name) or "未提交"
-        print(f"{i}. [{author} · {path.name}] {line}")
-
-
-def check():
-    tags = git("tag", "--merged", "HEAD", "--sort=-version:refname").splitlines()
-    base = next((tag for tag in tags if re.fullmatch(VERSION, tag)), None)
-    if not base or git("rev-parse", "--is-shallow-repository") == "true":
-        raise ValueError("需要完整 Git 历史和可达的版本标签才能查漏")
-    print(f"自 {base} 以来的非合并提交（请人工核对未随附记录的改动）")
-    for commit in git("rev-list", "--no-merges", f"{base}..HEAD").splitlines():
-        files = git("show", "--format=", "--name-only", commit, "--", PENDING)
-        label = "随附记录" if files else "请核对"
-        print(f"[{label}]", git("show", "-s", "--format=%h %an %s", commit))
-
-
-def release(tag, notes):
-    final = re.fullmatch(VERSION, tag)
-    if not final and not re.fullmatch(PRERELEASE, tag):
-        raise ValueError("版本格式应为 vX.Y.Z 或 vX.Y.Z-alpha.N")
-    if not notes:
-        raise ValueError("暂无待发布更新")
-    if git("status", "--porcelain", "--untracked-files=all", "--", PENDING):
-        raise ValueError("请先提交待发布记录的改动")
-    for path in notes.values():
-        git("ls-files", "--error-unmatch", "--", path.relative_to(ROOT).as_posix())
-    target = ROOT / "docs/releases" / f"{tag}.md"
-    with target.open("x", encoding="utf-8") as output:
-        for i, line in enumerate(notes, 1):
-            output.write(f"{i}. {line}\n")
-    if not final:
-        print(f"已生成 {target.name}，预发布版保留待发布记录，请审核新增文件。")
-        return
-    # Only remove committed inputs after the complete output has been closed.
-    for path in notes.values():
-        path.unlink()
-    print(f"已生成 {target.name}，请审核新增文件和待发布记录的删除差异。")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("preview")
-    commands.add_parser("check")
-    commands.add_parser("release").add_argument("tag")
-    args = parser.parse_args()
-    try:
-        notes = entries()
-        if args.command == "release":
-            release(args.tag, notes)
+def read_log(path=LOG):
+    sections = {}
+    for section in re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)[1:]:
+        heading, _, body = section.partition("\n")
+        if heading == "Unreleased":
+            if sections:
+                raise ValueError("Unreleased must be first")
+            key = heading
         else:
-            preview(notes)
-            if args.command == "check":
-                check()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        parser.error(str(error))
+            key, day = heading.split(" - ")
+            date.fromisoformat(day)
+            if not key.startswith("v"):
+                raise ValueError(heading)
+            version_key(key[1:])
+        if key in sections:
+            raise ValueError(f"Duplicate heading: {key}")
+        items = {}
+        for line in body.splitlines():
+            if not line.strip():
+                continue
+            match = ENTRY.fullmatch(line)
+            if not match or not match[2].strip() or match[2] in items:
+                raise ValueError(f"Invalid or duplicate entry in {heading}: {line}")
+            items[match[2]] = (bool(match[1]), match[3])
+        if not items and key != "Unreleased":
+            raise ValueError(f"Empty release: {key}")
+        sections[key] = items
+    if "Unreleased" not in sections:
+        raise ValueError("Missing ## Unreleased")
+    return sections
+
+
+def changes(sections, stable):
+    if not stable:
+        return sections["Unreleased"]
+    # Only history present in this checkout counts, even when other branches own newer tags.
+    result = {}
+    for tag in sorted(set(sections) - {"Unreleased"}, key=lambda t: version_key(t[1:])):
+        if "-" not in tag:
+            result.clear()
+        else:
+            result.update(sections[tag])
+    result.update(sections["Unreleased"])
+    return {title: entry for title, entry in result.items() if not entry[0]}
+
+
+def render(items):
+    return "\n".join(
+        f"{i}. **{'撤销·' if removed else ''}{title}**：{description}"
+        for i, (title, (removed, description)) in enumerate(items.items(), 1)
+    )
+
+
+def archive(tag, day, path=LOG):
+    sections = read_log(path)
+    version_key(tag.removeprefix("v"))
+    date.fromisoformat(day)
+    items = changes(sections, "-" not in tag)
+    if not tag.startswith("v") or tag in sections or not items:
+        raise ValueError(f"Invalid, duplicate or empty release: {tag}")
+    original = path.read_text(encoding="utf-8")
+    header, _, rest = original.partition("## Unreleased\n")
+    history = re.search(r"^## v", rest, re.M)
+    tail = "\n" + rest[history.start():] if history else ""
+    path.write_text(f"{header}## Unreleased\n\n## {tag} - {day}\n\n{render(items)}\n{tail}", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("preview", "check", "notes"))
+    parser.add_argument("--stable", action="store_true")
+    parser.add_argument("--tag")
+    parser.add_argument("--base")
+    args = parser.parse_args()
+    log = read_log()
+    if args.command == "notes":
+        print(render(log[args.tag]))
+    else:
+        print(render(changes(log, args.stable)))
+    if args.command == "check" and args.base and args.base.strip("0"):
+        files = subprocess.check_output(
+            ["git", "diff", "--name-only", f"{args.base}...HEAD"], text=True
+        ).splitlines()
+        if LOG.name not in files and any(f.startswith(("src/", "assets/", "locales/", "icons/")) for f in files):
+            print("::warning::Check for missing user-facing changes in ChangeLog.md")

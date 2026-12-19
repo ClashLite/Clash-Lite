@@ -8,6 +8,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 
 from release_matrix import expected_suffixes
+from changelog import read_log
 
 EXPECTED_SUFFIXES = tuple(expected_suffixes())
 
@@ -81,9 +82,8 @@ def verify_release(
         if pkg_ver != version:
             raise ValueError(f"Tag version {version} does not match Cargo.toml version {pkg_ver}")
     if check_release_notes:
-        notes = Path(root) / "docs/releases" / f"{tag}.md"
-        if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
-            raise FileNotFoundError(f"Missing or empty release notes: {notes}")
+        if tag not in read_log(Path(root) / "ChangeLog.md"):
+            raise ValueError(f"Missing release notes: {tag}")
 
     directory = Path(directory)
     files = []
@@ -121,7 +121,7 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True, help="Release tag, e.g. v0.2.5")
     parser.add_argument("--dir", type=Path, default=Path("."), help="Directory containing release artifacts.")
     parser.add_argument("--write-sums", type=Path, help="Write and verify SHA256SUMS.txt at this path.")
-    parser.add_argument("--check-release-notes", action="store_true", help="Verify docs/releases/<tag>.md exists.")
+    parser.add_argument("--check-release-notes", action="store_true", help="Verify the archived ChangeLog.md section.")
     parser.add_argument("--skip-version-check", action="store_true", help="Skip comparing tag with Cargo.toml.")
     parser.add_argument("--min-size", type=int, default=1024 * 1024, help="Minimum expected bytes per artifact.")
     args = parser.parse_args()

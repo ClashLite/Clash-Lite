@@ -275,6 +275,7 @@ class ReleaseMatrixTests(unittest.TestCase):
         self.assertEqual(sum(target["title"] in table for target in release_matrix.TARGETS), 6)
         self.assertIn("windows-arm64-setup.exe", table)
         self.assertIn("macos-x64.dmg", table)
+        self.assertIn("macos-arm64.dmg", table)
         self.assertIn("linux-arm64.deb", table)
 
 
@@ -306,10 +307,10 @@ class ReleaseVerificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             root = tmp_path / "repo"
-            notes = root / "docs/releases"
-            notes.mkdir(parents=True)
+            notes = root / "ChangeLog.md"
+            root.mkdir()
             (root / "Cargo.toml").write_text(f'version = "{version}"\n', encoding="utf-8")
-            (notes / f"{tag}.md").write_text("notes\n", encoding="utf-8")
+            notes.write_text(f"# 更新日志\n\n## Unreleased\n\n## {tag} - 2026-01-01\n\n1. **A**：说明\n", encoding="utf-8")
             artifacts = tmp_path / "artifacts"
             artifacts.mkdir()
             self._populate_release_dir(artifacts, version)

@@ -73,18 +73,28 @@ cargo dev
 
 ### 待发布更新
 
-直接提交、分支合并和 PR 都使用同一规则。每项用户可见的变化随代码提交一个文件，例如 `docs/releases/pending/proxy-status.md`。目录不存在时可新建。每个文件只写一行，不加编号、作者或版本号。
+直接提交、分支和 PR 共用根目录 [ChangeLog.md](ChangeLog.md)。每次用户可见的修改都要在 `## Unreleased` 写一行，注明平台和实验性限制。纯内部重构、测试和文档可豁免，说明原因即可。
 
 ```markdown
-**系统代理**：修复 Windows 切换网络后代理状态未刷新的问题。
+- **系统代理**：修复 Windows 切换网络后代理状态未刷新的问题。
 ```
 
-继续修改同一功能时更新原文件，撤销时移除对应文件。纯重构、测试和内部文档可跳过。日常开发不改版本号或历史日志。
+标题是汇总时识别同一功能的依据。待发布区内直接修改原行，撤销时删除。已经预发布的功能再次调整时沿用标题，写出整个周期的最新结果。撤销仅在本周期预发布过的功能时写 `- **撤销·系统代理**：说明`，预发布会展示撤销，正式版会排除该项。移除上个正式版已有的功能应单独写明移除行为。不要手动改写归档。
 
-- `python3 scripts/changelog.py preview` 按文件名排序，显示记录及最近提交该文件的作者。补写记录时，作者可能与功能开发者不同。
-- `python3 scripts/changelog.py check` 需要完整历史和标签。它列出当前分支可达的最高正式版本标签之后的非合并提交，提示哪些提交没有同时修改待发布目录。请结合实际差异核对遗漏、补写、撤销和验证范围。提示仅供审核，不阻止提交。
-- 仅在发版时运行 `python3 scripts/changelog.py release v0.3.5`，将示例版本换成目标版本。先提交待发布记录。脚本按预览顺序编号，生成 `docs/releases/v0.3.5.md`，成功写入后移除已汇总的记录。已有文件不会被覆盖。预发布标签（如 `v0.5.0-alpha.1`）同样生成说明，但保留待发布记录，由下一个正式版统一汇总。检查 `git status -sb`、新文件正文和删除差异，再一起提交。脚本不会修改包版本、暂存、提交、打标签或推送。
-- 发布上传后，用发布产物和 `SHA256SUMS.txt` 生成网站更新清单：`python3 scripts/update_manifest.py --tag v0.3.5 --dir artifacts --notes docs/releases/v0.3.5.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json`。预览版标签带 `-beta.1` 等后缀，只进入预览通道并保留当前稳定版。应用先读这份清单，没有匹配项时才查 GitHub。不要手改地址、大小或 SHA-256。
+- `python3 scripts/changelog.py check` 验证格式和重复标题。Desktop checks 对改动源码或资源但遗漏日志的差异发出提醒。
+- `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化写进待发布区。
+- Alpha、Beta 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
+
+### 手动发布
+
+在 Actions → Desktop release → Run workflow 选择含有本工作流的分支。推送分支或标签不会发版。先用默认的 `preview` 核对版本、目标和说明。仅 `build` 可单独构建 Windows、Linux 或 macOS，也可构建全部。预演和仅构建均不会回写仓库。
+
+1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
+2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0`。同一版本不能从 Beta 回到 Alpha。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
+3. `draft` 和 `publish` 均需 `all`。六个目标全部通过后，校验 20 个安装包和便携包、生成校验和及更新清单。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
+4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
+5. 管理员应在 GitHub 为 `desktop-release` 环境设置受信任的审核人，审核所选分支的工作流和脚本。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
+6. 合并产物包含 `changes.md`、校验和及本版 `update.json`。更新独立官网时使用 `python3 scripts/update_manifest.py --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json`，将标签换成实际版本。预发布要保留官网现有稳定通道，不能直接覆盖整份清单。
 
 ## 3. 提交前检查
 

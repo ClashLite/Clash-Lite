@@ -50,7 +50,7 @@ macOS 优先下载 DMG，退出旧版后将新版应用拖入「应用程序」�
 
 本地打包先运行 `python scripts/package.py` 生成并校验 ZIP（可用 `--verify` 单独校验已有 ZIP，`--skip-build` 复用已编译二进制，`--output-dir` 指定输出目录），再运行 `python scripts/installer.py` 生成当前平台的全部安装包（可用 `--formats` 选择子集，如 `deb,tar.gz` 或 `dmg`）。产物默认都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 `sips`、`iconutil`、`hdiutil`、`pkgbuild` 和 `productbuild`，Linux 需要 `dpkg-deb`（DEB）、`rpmbuild`（RPM）和 `appimagetool`（AppImage），`TAR.GZ` 仅需 Python 标准库。运行 `python3 -m unittest scripts/test_packaging.py -v` 可离线验证打包与发布校验脚本。
 
-维护者发布时将 `Cargo.toml` 与 `Cargo.lock` 的应用版本同步，用 `python3 scripts/changelog.py release vX.Y.Z` 由待发布记录生成 `docs/releases/vX.Y.Z.md`，提交后推送对应标签（流程见[贡献指南](../CONTRIBUTING.md#待发布更新)）。预发布标签如 `vX.Y.Z-alpha.1` 生成说明时保留待发布记录，发布为 GitHub 预发布，只进预览版通道。[发布流程](../.github/workflows/release.yml) 在 Windows、macOS 和 Linux 原生打包并运行打包测试与更新测试，发布前通过 `scripts/verify_release.py` 校验版本一致性、文件头魔数和完整性，成功后发布安装包、便携包和 `SHA256SUMS.txt`。
+维护者通过 [Desktop release](../.github/workflows/release.yml) 手动发版，流程见[贡献指南](../CONTRIBUTING.md#手动发布)。三端一起发布。Alpha、Beta 可从其他分支发布，使用本次增量说明。正式版只从 main 发布，汇总上个正式版以来已合入的更新。详见[更新日志](../ChangeLog.md)。
 
 ## 实时开发
 

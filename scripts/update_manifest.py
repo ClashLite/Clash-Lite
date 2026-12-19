@@ -72,7 +72,7 @@ def entries(tag, directory, sums, notes=""):
 
 def version_key(entry):
     core, _, pre = entry["version"].partition("-")
-    return tuple(int(part) for part in core.split(".")), pre == "", pre
+    return tuple(int(part) for part in core.split(".")), pre == "", tuple((0, int(x)) if x.isdigit() else (1, x) for x in pre.split("."))
 
 
 def merge(existing, fresh):
@@ -98,7 +98,7 @@ def main():
     parser.add_argument("--tag", required=True, help="Release tag, e.g. v0.4.1 or v0.5.0-beta.1")
     parser.add_argument("--dir", type=Path, required=True, help="Directory with the verified artifacts.")
     parser.add_argument("--sums", type=Path, help="SHA256SUMS.txt (defaults to the one in --dir).")
-    parser.add_argument("--notes", type=Path, help="Release notes, e.g. docs/releases/v0.4.1.md.")
+    parser.add_argument("--notes", type=Path, help="Extracted release notes for this version.")
     parser.add_argument("--merge", type=Path, help="Existing update.json to update in place of a fresh file.")
     parser.add_argument("--output", type=Path, required=True, help="Where to write update.json.")
     args = parser.parse_args()

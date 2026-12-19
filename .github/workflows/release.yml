@@ -1,38 +1,43 @@
 name: Desktop release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
-      platforms:
-        description: Target platforms to build
+      bump:
+        description: 版本递增（continue 延续当前预发布周期）
         type: choice
+        options: [continue, patch, minor, major]
+        default: continue
+      channel:
+        description: 发布渠道（stable 仅限 main 发布）
+        type: choice
+        options: [alpha, beta, stable]
+        default: alpha
+      platforms:
+        description: 构建平台（发布必须选 all）
+        type: choice
+        options: [all, windows, linux, macos]
         default: all
-        options:
-          - all
-          - windows
-          - macos
-          - linux
-      publish:
-        description: Publish or update GitHub Release (requires platforms=all)
-        type: boolean
-        default: false
-      tag:
-        description: Release tag when publishing manually (default v<Cargo.toml version>)
+      mode:
+        description: 预演、仅构建、创建草稿或发布
+        type: choice
+        options: [preview, build, draft, publish]
+        default: preview
+      resume:
+        description: 仅续发已打标签的草稿或失败发布时填 vX.Y.Z，忽略版本和渠道选项
         type: string
         default: ''
-      draft:
-        description: Create release as draft when publishing manually
-        type: boolean
-        default: true
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.platforms || 'all' }}
-  cancel-in-progress: true
+  group: ${{ (inputs.mode == 'publish' || inputs.mode == 'draft') && 'desktop-release' || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
+
+env:
+  RESUME: ${{ inputs.resume }}
+  MODE: ${{ inputs.mode }}
 
 jobs:
   validate:
@@ -42,96 +47,48 @@ jobs:
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       version: ${{ steps.plan.outputs.version }}
-      should_publish: ${{ steps.plan.outputs.should_publish }}
-      is_draft: ${{ steps.plan.outputs.is_draft }}
+      day: ${{ steps.plan.outputs.day }}
+      source: ${{ steps.plan.outputs.source }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install icon tooling for packaging tests
-        run: python -m pip install Pillow
-      - name: Run packaging unit tests
-        run: python3 -m unittest scripts/test_packaging.py scripts/test_update_manifest.py -v
-      - name: Compute release plan & verify metadata
+      - run: python -m pip install Pillow
+      - run: python -m unittest scripts/test_packaging.py scripts/test_update_manifest.py scripts/test_changelog.py
+      - name: Compute release plan
         id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
-          INPUT_PUBLISH: ${{ inputs.publish || false }}
-          INPUT_TAG: ${{ inputs.tag || '' }}
-          INPUT_DRAFT: ${{ inputs.draft || false }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import sys
-
-          sys.path.insert(0, "scripts")
-          import verify_release
-
-          version = verify_release.cargo_version()
-          event = os.environ["EVENT_NAME"]
-          platforms = os.environ["INPUT_PLATFORMS"] or "all"
-
-          if event == "push":
-              tag = os.environ["REF_NAME"]
-              should_publish = tag.startswith("v")
-              is_draft = False
-          else:
-              tag = os.environ["INPUT_TAG"].strip() or f"v{version}"
-              should_publish = os.environ["INPUT_PUBLISH"].lower() == "true"
-              is_draft = os.environ["INPUT_DRAFT"].lower() == "true"
-
-          if should_publish:
-              if platforms != "all":
-                  raise SystemExit("Publishing requires platforms=all so all release artifacts are present.")
-              if tag != f"v{version}":
-                  raise SystemExit(f"Tag {tag!r} does not match Cargo.toml version {version!r}")
-              notes = Path("docs/releases") / f"{tag}.md"
-              if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
-                  raise SystemExit(f"Missing or empty release notes: {notes}")
-
-          import release_matrix
-
-          selected = release_matrix.matrix(platforms)["include"]
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"tag={tag}\n")
-              out.write(f"version={version}\n")
-              out.write(f"should_publish={'true' if should_publish else 'false'}\n")
-              out.write(f"is_draft={'true' if is_draft else 'false'}\n")
-              out.write(f"matrix={json.dumps({'include': selected}, separators=(',', ':'))}\n")
-
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(f"### Release Plan\n")
-              summary.write(f"- **Version**: `{version}` (`{tag}`)\n")
-              summary.write(f"- **Targets**: {', '.join(t['name'] for t in selected)}\n")
-              summary.write(f"- **Publish Release**: `{should_publish}` (draft: `{is_draft}`)\n")
-          PY
+          PLATFORM: ${{ inputs.platforms }}
+          BUMP: ${{ inputs.bump }}
+          CHANNEL: ${{ inputs.channel }}
+        run: python scripts/release.py plan
 
   build:
     name: Build ${{ matrix.name }}
     needs: validate
+    if: inputs.mode != 'preview'
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.validate.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.validate.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Linux icon tooling
-        if: matrix.platform == 'linux'
+      - run: python scripts/release.py prepare
+      - name: Install icon tooling
         run: python -m pip install Pillow
       - name: Install Linux build & packaging dependencies
         if: matrix.platform == 'linux'
@@ -164,8 +121,9 @@ jobs:
           rustup target add "$CLASHLITE_TARGET"
           python scripts/package.py
           python scripts/package.py --verify target/ClashLite-*.zip
-      - name: Run updater tests
-        run: 'cargo test --release --locked updater::'
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --release --locked
       - name: Test slow proxy groups and loopback connections
         shell: bash
         env:
@@ -180,7 +138,15 @@ jobs:
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          ditto -xk "target/ClashLite-*-${{ matrix.name }}.zip" "$RUNNER_TEMP/lite-test"
+          arch=arm64
+          if [[ "${{ matrix.name }}" == macos-x64 ]]; then arch=x86_64; fi
+          test "$(uname -m)" = "$arch"
+          ditto -xk "target/ClashLite-$VERSION-${{ matrix.name }}.zip" "$RUNNER_TEMP/lite-test"
+          app="$RUNNER_TEMP/lite-test/Clash Lite.app"
+          codesign --verify --deep --strict "$app"
+          for binary in clashlite concord; do
+            lipo "$app/Contents/MacOS/$binary" -verify_arch "$arch"
+          done
           export CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-test/Clash Lite.app/Contents/MacOS/concord"
           export NO_PROXY=127.0.0.1,localhost
           cargo test --release --locked -- network::macos::tests network::tests::mac_service_backup_recovery
@@ -196,6 +162,11 @@ jobs:
         env:
           CLASHLITE_TARGET: ${{ matrix.rust }}
         run: python scripts/installer.py
+      - name: Verify Mac installers
+        if: matrix.platform == 'macos'
+        run: |
+          hdiutil verify "target/ClashLite-$VERSION-${{ matrix.name }}.dmg"
+          pkgutil --expand "target/ClashLite-$VERSION-${{ matrix.name }}.pkg" "$RUNNER_TEMP/expanded"
       - name: Summarize built packages
         shell: bash
         run: |
@@ -242,7 +213,12 @@ jobs:
 
   publish:
     name: Verify & publish ${{ needs.validate.outputs.tag }}
-    if: ${{ needs.validate.outputs.should_publish == 'true' }}
+    if: inputs.mode == 'draft' || inputs.mode == 'publish'
+    environment: desktop-release
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      DAY: ${{ needs.validate.outputs.day }}
     needs: [validate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -251,10 +227,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          ref: ${{ needs.validate.outputs.source }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python scripts/release.py archive
       - name: Download all platform packages
         uses: actions/download-artifact@v4
         with:
@@ -270,34 +248,27 @@ jobs:
             --dir artifacts \
             --write-sums artifacts/SHA256SUMS.txt \
             --check-release-notes
+      - name: Generate release notes and validate updater metadata
+        run: |
+          python scripts/changelog.py notes --tag "$TAG" > changes.md
+          python scripts/update_manifest.py --tag "$TAG" --dir artifacts --notes changes.md --output update.json
       - name: Upload combined release bundle
         uses: actions/upload-artifact@v4
         with:
           name: ClashLite-${{ needs.validate.outputs.tag }}-all
-          path: artifacts/*
+          path: |
+            artifacts/*
+            update.json
+            changes.md
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
-      - name: Publish or update GitHub Release
+      - name: Assemble release description
         env:
-          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.validate.outputs.tag }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          IS_DRAFT: ${{ needs.validate.outputs.is_draft }}
         run: |
           base="https://github.com/$GH_REPO/releases/download/$TAG/ClashLite-$VERSION"
           export BASE="$base"
-          mapfile -t files < <(python3 - <<'PY'
-          import os
-          import sys
-          sys.path.insert(0, "scripts")
-          import release_matrix
-          version = os.environ["VERSION"]
-          for name in release_matrix.filenames(version):
-              print(f"artifacts/{name}")
-          PY
-          )
           table=$(python3 - <<'PY'
           import os
           import sys
@@ -315,7 +286,7 @@ jobs:
 
           ## 本版更新
           EOF
-          cat "docs/releases/$TAG.md" >> notes.md
+          cat changes.md >> notes.md
           cat >> notes.md <<EOF
 
           ## 安装与升级
@@ -328,27 +299,8 @@ jobs:
           [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)
           EOF
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${files[@]}" artifacts/SHA256SUMS.txt --clobber
-            gh release edit "$TAG" --title "Clash Lite $TAG" --notes-file notes.md
-          else
-            extra=()
-            if [ "$IS_DRAFT" = "true" ]; then
-              extra+=(--draft)
-            else
-              extra+=(--verify-tag)
-            fi
-            # Alpha and beta tags stay off "latest"; the updater offers them to the beta channel only.
-            if [[ "$TAG" == *-* ]]; then
-              extra+=(--prerelease)
-            fi
-            gh release create "$TAG" "${files[@]}" artifacts/SHA256SUMS.txt "${extra[@]}" --title "Clash Lite $TAG" --notes-file notes.md
-          fi
-
-          {
-            echo "### Published Release $TAG"
-            echo ""
-            echo '```text'
-            cat artifacts/SHA256SUMS.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit version and publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.validate.outputs.source }}
+        run: python scripts/publish.py
