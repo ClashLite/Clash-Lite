@@ -117,6 +117,9 @@ const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.
 const NARROW_WINDOW: f32 = 860.;
+/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI.
+const MIN_WINDOW_WIDTH: f32 = 680.;
+const MIN_WINDOW_HEIGHT: f32 = 520.;
 const CONTENT_MAX_WIDTH: f32 = 1160.;
 
 fn pages() -> [(Page, &'static str); 8] {
@@ -360,6 +363,10 @@ pub fn App() -> impl IntoElement {
 fn main_window_attributes() -> WindowAttributes {
     let mut attrs = WindowAttributes::default();
     attrs.close_on_press = Some(false);
+    attrs.min_size = Some(Some(nsh_core::Size::new(
+        px(MIN_WINDOW_WIDTH),
+        px(MIN_WINDOW_HEIGHT),
+    )));
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
     bar.height = Some(px(TITLE_BAR_HEIGHT));

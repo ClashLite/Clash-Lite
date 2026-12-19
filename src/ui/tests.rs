@@ -25,6 +25,13 @@ fn LoadingPreview() -> impl IntoElement {
 fn the_app_draws_the_title_bar() {
     let attrs = main_window_attributes();
     assert_eq!(attrs.close_on_press, Some(false));
+    assert_eq!(
+        attrs.min_size,
+        Some(Some(nsh_core::Size::new(
+            px(MIN_WINDOW_WIDTH),
+            px(MIN_WINDOW_HEIGHT),
+        )))
+    );
     let bar = attrs.title_bar.expect("title bar options");
     assert_eq!(bar.style, TitleBarStyle::Hidden);
     assert_eq!(bar.height, Some(px(TITLE_BAR_HEIGHT)));
