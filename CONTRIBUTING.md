@@ -94,7 +94,7 @@ cargo dev
 3. `draft` 和 `publish` 均需 `all`。六个目标全部通过后，校验 20 个安装包和便携包、生成校验和及更新清单。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
 4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
 5. 管理员应在 GitHub 为 `desktop-release` 环境设置受信任的审核人，审核所选分支的工作流和脚本。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
-6. 合并产物包含 `changes.md`、校验和及本版 `update.json`。更新独立官网时使用 `python3 scripts/update_manifest.py --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json`，将标签换成实际版本。预发布要保留官网现有稳定通道，不能直接覆盖整份清单。
+6. `publish` 成功后会自动检出 `ClashLite/ClashLite-web` 的 `main` 分支，合并 Windows、Linux、macOS 三端记录并自动清理已失效的发行版下载链接，推送 `update.json` 后轮询校验 `https://clashlite.github.io/ClashLite-web/update.json` 已生效。需在仓库或 `desktop-release` 环境中配置具备 `ClashLite/ClashLite-web` 仓库 `Contents: Read and write` 权限的 `WEB_SYNC_TOKEN`。如需手动同步，可执行 `python3 scripts/update_manifest.py --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json --prune-dead`，推送后再运行 `python3 scripts/update_manifest.py --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z`。预发布要保留官网现有有效稳定通道，不能直接覆盖整份清单。
 
 ## 3. 提交前检查
 

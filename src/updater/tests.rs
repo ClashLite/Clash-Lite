@@ -363,6 +363,47 @@ fn manifest_hit_skips_the_github_api() {
 }
 
 #[test]
+fn stale_manifest_falls_back_to_github() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, json, _) = fixture();
+    let (mut worker, _, server) = mock_with(|repo| {
+        let mut entry = manifest_entry("0.0.1", false, &["stable"]);
+        let name = filename("0.0.1", false).unwrap();
+        entry["url"] = format!("{repo}/releases/download/v0.0.1/{name}").into();
+        vec![full(serde_json::to_vec(&[entry]).unwrap()), full(json)]
+    });
+    worker.manifest = format!("{}/update.json", worker.repository);
+    let api = format!("{}/releases/latest", worker.repository);
+    let Ok(State::Available(pkg)) = worker.check(dir.path(), &api) else {
+        panic!()
+    };
+    assert_eq!(pkg.version, "9.10.0");
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("get /update.json"));
+    assert!(requests[1].starts_with("get /releases/latest"));
+}
+
+#[test]
+fn current_manifest_survives_github_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, _, server) = mock_with(|repo| {
+        let mut entry = manifest_entry("0.0.1", false, &["stable"]);
+        let name = filename("0.0.1", false).unwrap();
+        entry["url"] = format!("{repo}/releases/download/v0.0.1/{name}").into();
+        vec![
+            full(serde_json::to_vec(&[entry]).unwrap()),
+            ("403 Forbidden".into(), vec![]),
+        ]
+    });
+    worker.manifest = format!("{}/update.json", worker.repository);
+    let api = format!("{}/releases/latest", worker.repository);
+    assert!(matches!(worker.check(dir.path(), &api), Ok(State::Current)));
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("get /update.json"));
+    assert!(requests[1].starts_with("get /releases/latest"));
+}
+
+#[test]
 fn switching_channel_cancels_the_current_job() {
     use std::sync::atomic::{AtomicU8, Ordering};
     let dir = tempfile::tempdir().unwrap();

@@ -802,12 +802,23 @@ impl Worker {
     }
 
     fn check(&self, dir: &Path, api: &str) -> Result<State> {
-        // Experimental mac-v builds are published separately from the desktop manifest.
-        if let Some(state) = self.read_manifest(dir)
-            && !(cfg!(target_os = "macos") && self.beta && matches!(state, State::Current))
+        let manifest = self.read_manifest(dir);
+        if let Some(state) = &manifest
+            && !matches!(state, State::Current)
         {
-            return self.resume(dir, state);
+            return self.resume(dir, state.clone());
         }
+        // When the website manifest reports no newer version, verify against
+        // GitHub so a stale manifest never hides a newly published release.
+        match self.check_github(dir, api) {
+            Ok(state) => Ok(state),
+            Err(err) if err == t().updater.cancelled => Err(err),
+            Err(_) if matches!(manifest, Some(State::Current)) => Ok(State::Current),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn check_github(&self, dir: &Path, api: &str) -> Result<State> {
         let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO)?;
         let mut response = self.fetch(api, tmp.path(), None, 0, false);
         // Retry transient transport and server failures once on the same route.
