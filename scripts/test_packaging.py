@@ -113,7 +113,7 @@ class InstallerBuilderTests(unittest.TestCase):
             installer.resolve_formats("linux", "all"),
             ["deb", "rpm", "AppImage", "tar.gz"],
         )
-        self.assertEqual(installer.resolve_formats("darwin", "all"), ["dmg", "pkg"])
+        self.assertEqual(installer.resolve_formats("darwin", "all"), ["dmg"])
         self.assertEqual(installer.resolve_formats("windows", "all"), ["exe"])
         self.assertEqual(installer.resolve_formats("linux", "deb, tar.gz"), ["deb", "tar.gz"])
         with self.assertRaises(ValueError):
@@ -231,10 +231,25 @@ class InstallerBuilderTests(unittest.TestCase):
 
             dmg_root = installer.stage_macos_dmg_root(stage, tmp_path / "dmg")
             entries = sorted(p.name for p in dmg_root.iterdir())
-            self.assertEqual(entries, ["Applications", "Clash Lite.app", "Licenses"])
+            self.assertEqual(entries, [".background", "Applications", "Clash Lite.app"])
             self.assertTrue((dmg_root / "Applications").is_symlink())
-            self.assertTrue((dmg_root / "Licenses/LICENSE").is_file())
-            self.assertTrue((dmg_root / "Licenses/NOTICE").is_file())
+            bg_files = list((dmg_root / ".background").iterdir())
+            self.assertEqual(len(bg_files), 1)
+            self.assertTrue(bg_files[0].name in ("background.tiff", "background.png"))
+
+        # Symmetric rectangular layout: Applications on left, app on right, equal margins.
+        self.assertLess(installer.MACOS_DMG_APPS_POS[0], installer.MACOS_DMG_APP_POS[0])
+        self.assertEqual(
+            installer.MACOS_DMG_APPS_POS[0] + installer.MACOS_DMG_APP_POS[0],
+            installer.MACOS_DMG_WIDTH,
+        )
+        self.assertEqual(installer.MACOS_DMG_APPS_POS[1], installer.MACOS_DMG_HEIGHT // 2)
+        self.assertEqual(installer.MACOS_DMG_APP_POS[1], installer.MACOS_DMG_HEIGHT // 2)
+
+        script = installer.render_macos_dmg_applescript("Clash Lite", "background.tiff")
+        self.assertIn('position of item "Applications" of container window to {160, 190}', script)
+        self.assertIn('position of item "Clash Lite.app" of container window to {440, 190}', script)
+        self.assertIn('file ".background:background.tiff"', script)
 
         xml = installer.render_macos_distribution_xml("0.2.5", "arm64", "clashlite-component.pkg")
         self.assertIn('hostArchitectures="arm64"', xml)
@@ -268,7 +283,8 @@ class ReleaseMatrixTests(unittest.TestCase):
             version = (package.ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()[0]
             built.append(f"concord-{version.replace('+', '.')}-{target['rust']}{exe}")
         self.assertEqual(sorted(built), sorted(assets))
-        self.assertEqual(len(release_matrix.expected_suffixes()), 20)
+        self.assertEqual(len(release_matrix.expected_suffixes()), 16)
+        self.assertFalse(any(s.startswith("macos-") and not s.endswith(".dmg") for s in release_matrix.expected_suffixes()))
         table = release_matrix.download_table("https://example/ClashLite-1.0.0")
         self.assertIn("linux-x64.AppImage", table)
         self.assertIn("linux-arm64.AppImage", table)

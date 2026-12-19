@@ -7,7 +7,7 @@ in another.
 
 FORMATS = {
     "windows": ("exe", "zip"),
-    "macos": ("dmg", "pkg", "zip"),
+    "macos": ("dmg",),
     "linux": ("deb", "rpm", "AppImage", "tar.gz", "zip"),
 }
 
@@ -122,7 +122,7 @@ def _links(base, target, labels):
         label = labels.get(fmt)
         if label:
             parts.append(f"[{label}]({base}-{suffix(target, fmt)})")
-    return " · ".join(parts)
+    return " · ".join(parts) or "—"
 
 
 def download_table(base):

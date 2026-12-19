@@ -120,7 +120,7 @@ class ReleaseTests(unittest.TestCase):
             publish.publish(MAIN, original, "v1.0.1", "publish", "")
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
-            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 21)
+            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 17)
             self.assertEqual(git("rev-parse", "v1.0.1"), git("rev-parse", "HEAD"))
             with self.assertRaises(ValueError):
                 plan(MAIN, "all", "publish", "patch", "stable")

@@ -1,12 +1,17 @@
 """Wrap the tested portable payload into native installers for all platforms (Python 3.9+)."""
 import argparse
+import math
 import os
 from pathlib import Path
+import plistlib
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
+import time
 import zipfile
+import zlib
 
 from package import APP_VERSION, ARCH_NAME, GEO, OS_NAME, ROOT, SYSTEM, TARGET
 
@@ -14,9 +19,17 @@ REPO_URL = "https://github.com/ClashLite/Clash-Lite"
 
 PLATFORM_FORMATS = {
     "windows": ("exe",),
-    "darwin": ("dmg", "pkg"),
+    "darwin": ("dmg",),
     "linux": ("deb", "rpm", "AppImage", "tar.gz"),
 }
+
+MACOS_DMG_WIDTH = 600
+MACOS_DMG_HEIGHT = 380
+MACOS_DMG_TITLEBAR = 28
+MACOS_DMG_ICON_SIZE = 120
+# Symmetric placement around center (300, 190): Applications on left, app on right.
+MACOS_DMG_APPS_POS = (160, 190)
+MACOS_DMG_APP_POS = (440, 190)
 
 INSTALLER_MAGIC = {
     ".exe": b"MZ",
@@ -161,8 +174,141 @@ def windows_exe(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAM
     return verify_artifact(out_dir / f"{stem}-setup.exe")
 
 
+def _point_segment_distance(px, py, ax, ay, bx, by):
+    dx = bx - ax
+    dy = by - ay
+    denom = dx * dx + dy * dy
+    t = 0.0 if denom == 0.0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
+    cx = ax + t * dx
+    cy = ay + t * dy
+    return math.hypot(px - cx, py - cy)
+
+
+def _png_chunk(tag, data):
+    return (
+        struct.pack(">I", len(data))
+        + tag
+        + data
+        + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    )
+
+
+def _draw_macos_dmg_background_png(dest, *, scale=1):
+    """Render a clean rectangular DMG background with a centered right-to-left arrow (no external deps)."""
+    w = MACOS_DMG_WIDTH * scale
+    h = MACOS_DMG_HEIGHT * scale
+
+    # Arrow geometry in logical points, centered at (300, 190).
+    cx = MACOS_DMG_WIDTH / 2.0
+    cy = MACOS_DMG_HEIGHT / 2.0
+    half_len = 36.0
+    head_len = 18.0
+    head_half_h = 18.0
+    tip_x = cx - half_len
+    tail_x = cx + half_len
+    radius = 2.75
+    segments = (
+        (tip_x + 1.2, cy, tail_x, cy),
+        (tip_x, cy, tip_x + head_len, cy - head_half_h),
+        (tip_x, cy, tip_x + head_len, cy + head_half_h),
+    )
+    # Bounding box in pixel coordinates to skip SDF math outside the arrow region.
+    pad = radius + 2.0
+    min_x = max(0, int((tip_x - pad) * scale))
+    max_x = min(w - 1, int((tail_x + pad) * scale))
+    min_y = max(0, int((cy - head_half_h - pad) * scale))
+    max_y = min(h - 1, int((cy + head_half_h + pad) * scale))
+
+    top_rgb = (248.0, 250.0, 252.0)
+    bot_rgb = (236.0, 240.0, 245.0)
+    arrow_rgb = (122.0, 138.0, 158.0)
+    inv_scale = 1.0 / scale
+    aa = 0.75 * inv_scale
+
+    rows = bytearray()
+    for y in range(h):
+        ratio = y / max(h - 1, 1)
+        br = top_rgb[0] + (bot_rgb[0] - top_rgb[0]) * ratio
+        bg = top_rgb[1] + (bot_rgb[1] - top_rgb[1]) * ratio
+        bb = top_rgb[2] + (bot_rgb[2] - top_rgb[2]) * ratio
+        row = bytearray([0]) + bytes((int(br), int(bg), int(bb))) * w
+        if min_y <= y <= max_y:
+            py = (y + 0.5) * inv_scale
+            for x in range(min_x, max_x + 1):
+                px = (x + 0.5) * inv_scale
+                dist = min(
+                    _point_segment_distance(px, py, ax, ay, bx, by)
+                    for ax, ay, bx, by in segments
+                )
+                if dist < radius + aa:
+                    alpha = max(0.0, min(1.0, (radius + aa - dist) / (2.0 * aa)))
+                    idx = 1 + x * 3
+                    row[idx] = int(br + (arrow_rgb[0] - br) * alpha)
+                    row[idx + 1] = int(bg + (arrow_rgb[1] - bg) * alpha)
+                    row[idx + 2] = int(bb + (arrow_rgb[2] - bb) * alpha)
+        rows.extend(row)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+        + _png_chunk(b"IEND", b"")
+    )
+    Path(dest).write_bytes(png)
+    return Path(dest)
+
+
+def create_macos_dmg_background(bg_dir):
+    """Create a HiDPI TIFF background on macOS (or 1x PNG fallback off macOS)."""
+    bg_dir = Path(bg_dir)
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    bg_1x = bg_dir / "background.png"
+    _draw_macos_dmg_background_png(bg_1x, scale=1)
+    if shutil.which("tiffutil"):
+        bg_2x = bg_dir / "background@2x.png"
+        bg_tiff = bg_dir / "background.tiff"
+        _draw_macos_dmg_background_png(bg_2x, scale=2)
+        run("tiffutil", "-cathidpicheck", bg_1x, bg_2x, "-out", bg_tiff)
+        bg_1x.unlink(missing_ok=True)
+        bg_2x.unlink(missing_ok=True)
+        return bg_tiff
+    return bg_1x
+
+
+def render_macos_dmg_applescript(volume_name, background_name):
+    """AppleScript configuring a symmetric rectangular Finder window for the DMG."""
+    left, top = 120, 120
+    right = left + MACOS_DMG_WIDTH
+    bottom = top + MACOS_DMG_HEIGHT + MACOS_DMG_TITLEBAR
+    apps_x, apps_y = MACOS_DMG_APPS_POS
+    app_x, app_y = MACOS_DMG_APP_POS
+    escaped_vol = volume_name.replace("\\", "\\\\").replace('"', '\\"')
+    escaped_bg = background_name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'''tell application "Finder"
+    tell disk "{escaped_vol}"
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set the bounds of container window to {{{left}, {top}, {right}, {bottom}}}
+        set viewOptions to the icon view options of container window
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to {MACOS_DMG_ICON_SIZE}
+        set text size of viewOptions to 13
+        set background picture of viewOptions to file ".background:{escaped_bg}"
+        set position of item "Applications" of container window to {{{apps_x}, {apps_y}}}
+        set position of item "Clash Lite.app" of container window to {{{app_x}, {app_y}}}
+        update without registering applications
+        delay 1
+        close
+    end tell
+end tell
+'''
+
+
 def stage_macos_dmg_root(stage, dmg_root):
-    """Arrange a clean DMG layout: Clash Lite.app, Applications symlink, and Licenses/."""
+    """Arrange a symmetric DMG layout: Applications on left, Clash Lite.app on right, hidden background."""
     stage = Path(stage)
     dmg_root = Path(dmg_root)
     dmg_root.mkdir(parents=True, exist_ok=True)
@@ -171,15 +317,7 @@ def stage_macos_dmg_root(stage, dmg_root):
         raise FileNotFoundError(f"Missing Clash Lite.app in {stage}")
     shutil.copytree(app_src, dmg_root / "Clash Lite.app", symlinks=True)
     (dmg_root / "Applications").symlink_to("/Applications")
-    licenses_dir = dmg_root / "Licenses"
-    for item in sorted(stage.iterdir()):
-        if item.name == "Clash Lite.app":
-            continue
-        licenses_dir.mkdir(exist_ok=True)
-        if item.is_dir():
-            shutil.copytree(item, licenses_dir / item.name, symlinks=True)
-        else:
-            shutil.copy2(item, licenses_dir / item.name)
+    create_macos_dmg_background(dmg_root / ".background")
     return dmg_root
 
 
@@ -187,17 +325,65 @@ def macos_dmg(stage, stem, out_dir, **_kwargs):
     output = out_dir / f"{stem}.dmg"
     run("codesign", "--verify", "--deep", "--strict", stage / "Clash Lite.app")
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
-        dmg_root = stage_macos_dmg_root(stage, Path(tmp) / "dmg")
+        tmp_path = Path(tmp)
+        dmg_root = stage_macos_dmg_root(stage, tmp_path / "dmg")
+        bg_files = list((dmg_root / ".background").iterdir())
+        bg_name = bg_files[0].name
+        rw_dmg = tmp_path / "rw.dmg"
         run(
             "hdiutil",
             "create",
             "-ov",
+            "-fs",
+            "HFS+",
             "-format",
-            "UDZO",
+            "UDRW",
             "-volname",
             "Clash Lite",
             "-srcfolder",
             dmg_root,
+            rw_dmg,
+        )
+        attach = subprocess.run(
+            ["hdiutil", "attach", "-readwrite", "-noverify", "-noautoopen", "-plist", str(rw_dmg)],
+            check=True,
+            capture_output=True,
+        )
+        plist = plistlib.loads(attach.stdout)
+        device = None
+        mount_point = None
+        for entity in plist.get("system-entities", []):
+            if entity.get("mount-point"):
+                mount_point = Path(entity["mount-point"])
+                device = entity.get("dev-entry") or device
+                break
+            if not device and entity.get("dev-entry"):
+                device = entity["dev-entry"]
+        if not mount_point or not device:
+            raise RuntimeError("Failed to determine mounted DMG volume")
+        try:
+            script = render_macos_dmg_applescript(mount_point.name, bg_name)
+            subprocess.run(["osascript", "-e", script], check=True)
+            run("sync")
+            time.sleep(0.5)
+        finally:
+            for attempt in range(3):
+                detach = subprocess.run(["hdiutil", "detach", device], capture_output=True)
+                if detach.returncode == 0:
+                    break
+                time.sleep(1)
+            else:
+                run("hdiutil", "detach", "-force", device)
+        output.unlink(missing_ok=True)
+        run(
+            "hdiutil",
+            "convert",
+            rw_dmg,
+            "-format",
+            "UDZO",
+            "-imagekey",
+            "zlib-level=9",
+            "-o",
             output,
         )
     run("hdiutil", "verify", output)
@@ -679,7 +865,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--formats",
         default="all",
-        help="Comma-separated formats to build, or 'all' (windows: exe; macos: dmg,pkg; linux: deb,rpm,AppImage,tar.gz).",
+        help="Comma-separated formats to build, or 'all' (windows: exe; macos: dmg; linux: deb,rpm,AppImage,tar.gz).",
     )
     args = parser.parse_args()
     default_stem = f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}"
