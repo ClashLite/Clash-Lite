@@ -404,7 +404,7 @@
       "mac_unknown": "Unable to verify who owns the system proxy. The current settings were kept. Refresh later or turn takeover off.",
       "mac_external": "The current system proxy is not controlled by Clash Lite. Turning takeover off keeps other apps' settings.",
       "mac_tun": "TUN is on and controls routing and DNS. It will be restored at the next launch.",
-      "experimental": "System proxy (experimental): writes the GNOME proxy settings, which only reach apps that read them (such as Firefox and GTK apps), and restores them on quit. For terminals, use Copy terminal proxy. Turning on TUN for the first time needs system authorization."
+      "experimental": "System proxy (experimental): writes the GNOME proxy settings, which only reach apps that read them (such as Firefox and GTK apps), and restores them on quit. Terminal programs can use the local mixed port directly, or turn on TUN. Turning on TUN for the first time needs system authorization."
     },
     "waiting_auth": "Waiting for authorization"
   },
