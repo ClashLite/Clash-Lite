@@ -357,9 +357,10 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         ))
         .when(!ready, |v| v.child(empty(page, p.not_ready)))
         .child(grid);
-    let groups = session::groups().unwrap_or_default().groups;
+    let groups = session::groups().unwrap_or_default();
     let choice = i.speed_group.get();
     let eligible: Vec<_> = groups
+        .groups
         .iter()
         .filter(|g| !g.members.is_empty() && g.shown(s.mode))
         .collect();

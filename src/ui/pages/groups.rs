@@ -73,8 +73,8 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
-    let mut data = session::groups().unwrap_or_default();
-    let mode = if running { s.mode } else { data.mode };
+    let snapshot = session::groups().unwrap_or_default();
+    let mode = if running { s.mode } else { snapshot.mode };
     let modes = mode_bar(mode, running);
     let f = i.proxy;
     let gt = &t().groups;
@@ -122,7 +122,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     let by_delay = i.node_sort.get() == 1;
     let hide = i.hide_timeouts.get();
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
-    for (name, node) in &data.nodes {
+    for (name, node) in &snapshot.nodes {
         if let Some(code) = node_region(name, Some(&node.kind)) {
             *counts.entry(code).or_default() += 1;
         }
@@ -172,7 +172,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             .gap_3()
             .child(tools)
             .when(!s.yaml.is_empty(), |v| v.child(search))
-            .when(!data.nodes.is_empty(), |v| v.child(chips)),
+            .when(!snapshot.nodes.is_empty(), |v| v.child(chips)),
     ));
     if s.yaml.is_empty() {
         return out.child(no_subscription(page));
@@ -195,12 +195,17 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     if !running {
         out = out.child(empty(page, gt.preview));
     }
-    data.groups.retain(|g| g.shown(mode));
-    if data.groups.is_empty() && !data.nodes.is_empty() {
-        data.groups.push(crate::proxy::Group {
+    let mut groups: Vec<_> = snapshot
+        .groups
+        .iter()
+        .filter(|g| g.shown(mode))
+        .cloned()
+        .collect();
+    if groups.is_empty() && !snapshot.nodes.is_empty() {
+        groups.push(crate::proxy::Group {
             name: gt.all_nodes.into(),
             kind: gt.all_kind.into(),
-            members: data.nodes.keys().cloned().collect(),
+            members: snapshot.nodes.keys().cloned().collect(),
             ..Default::default()
         });
     }
@@ -222,14 +227,14 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 let all = i.more.get();
                 let mut list = view().gap_3();
                 let mut found = false;
-                for (idx, g) in data.groups.iter().enumerate() {
+                for (idx, g) in groups.iter().enumerate() {
                     let matching = g.name.to_lowercase().contains(&q);
                     let filtering = hide || region.is_some();
                     let mut members: Vec<_> = g
                         .members
                         .iter()
                         .filter(|n| {
-                            let meta = data.nodes.get(*n);
+                            let meta = snapshot.nodes.get(*n);
                             (matching
                                 || n.to_lowercase().contains(&q)
                                 || meta.is_some_and(|v| v.kind.to_lowercase().contains(&q)))
@@ -243,14 +248,14 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     if members.is_empty() && (!matching || filtering) {
                         continue;
                     }
-                    sort_members(&mut members, &data.nodes, by_delay);
+                    sort_members(&mut members, &snapshot.nodes, by_delay);
                     found = true;
                     let open = !q.is_empty()
                         || filtering
                         || ((idx < 2 || g.name == GLOBAL) ^ flips.contains(&g.name));
                     let name = g.name.clone();
                     let now_flag =
-                        node_flag(&g.now, data.nodes.get(&g.now).map(|v| v.kind.as_str()));
+                        node_flag(&g.now, snapshot.nodes.get(&g.now).map(|v| v.kind.as_str()));
                     let caption = |value: String| {
                         text(value)
                             .text_color(rgb(muted()))
@@ -338,7 +343,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         for chunk in members.chunks(cols) {
                             let mut row = view().flex_row().gap_2();
                             for n in chunk {
-                                row = row.child(node(g, n, &data, running, &s));
+                                row = row.child(node(g, n, &snapshot, running, &s));
                             }
                             for _ in chunk.len()..cols {
                                 row = row.child(view().flex_1());
@@ -541,7 +546,7 @@ fn providers_card() -> AnyElement {
                 session::reload_providers,
             )),
     );
-    for p in list {
+    for p in list.iter() {
         let kind = match p.kind {
             ProviderKind::Proxy => gt.proxy_provider,
             ProviderKind::Rule => gt.rule_provider,
@@ -565,7 +570,7 @@ fn providers_card() -> AnyElement {
                 .gap_3()
                 .py_1()
                 .child(status_badge(kind.into(), muted(), false))
-                .child(text(p.name).number_of_lines(1).flex_1())
+                .child(text(p.name.clone()).number_of_lines(1).flex_1())
                 .child(subtle(format!("{count}  ·  {updated}")))
                 .when(remote, |v| {
                     v.child(task_action(

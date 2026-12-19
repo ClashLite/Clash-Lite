@@ -102,8 +102,8 @@ fn targets() -> Vec<(String, String)> {
     ];
     out.extend(
         session::route_targets()
-            .into_iter()
-            .map(|(name, _)| (name.clone(), name)),
+            .iter()
+            .map(|(name, _)| (name.clone(), name.clone())),
     );
     if let Some(l) = Lists::active() {
         for g in l.groups {
@@ -385,7 +385,7 @@ fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
     let current = c.group_name.get();
     let chosen = c.members.get();
     let mut names: Vec<String> = vec!["DIRECT".into(), "REJECT".into()];
-    names.extend(session::route_targets().into_iter().map(|(n, _)| n));
+    names.extend(session::route_targets().iter().map(|(n, _)| n.clone()));
     if let Some(l) = Lists::active() {
         names.extend(l.groups.into_iter().map(|g| g.name));
     }

@@ -133,7 +133,7 @@ fn edit_local_and_navigate() {
     let path = dir.path().join("demo.yaml");
     std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
     session::install(dir.path().to_owned(), true, true);
-    let mut state = session::status();
+    let mut state = session::status().as_ref().clone();
     state.phase = Phase::Running;
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
@@ -179,7 +179,7 @@ fn edit_local_and_navigate() {
     .unwrap();
     let tr = t();
     app.wait_for(tr.files.edit_file).unwrap();
-    let saved = session::status();
+    let saved = session::status().as_ref().clone();
     session::note_status(crate::service::Status {
         phase: Phase::Idle,
         available: true,
@@ -299,7 +299,7 @@ fn edit_local_and_navigate() {
             session::set_page(Page::Home);
             session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = session::take_shell_change();
-            let mut sample = session::status();
+            let mut sample = session::status().as_ref().clone();
             for n in 1..=2 {
                 let down = n * 101;
                 sample.samples.push_back((down, 0));
@@ -429,7 +429,7 @@ fn edit_local_and_navigate() {
       "version":"9.0.0","size":1024,"notes":"测试版本\n".repeat(80),"installer":true,"tag":"v9.0.0","sha256":""
     }))
     .unwrap();
-    let mut state = session::status();
+    let mut state = session::status().as_ref().clone();
     state.update_prompt = true;
     state.update = Box::new(State::Downloading {
         package: pkg.clone(),

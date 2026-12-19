@@ -236,7 +236,7 @@ pub(super) fn feedback() -> impl IntoElement {
     if s.library.busy {
         return v.child(subtle(crate::i18n::t().files.applying));
     }
-    if let Some(r) = s.library.result {
+    if let Some(r) = &s.library.result {
         v = match r {
             Ok(t) => v.child(subtle(t)),
             Err(e) => v.child(warning(e)),

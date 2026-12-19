@@ -79,6 +79,41 @@ pub struct Status {
     pub geo: GeoState,
 }
 impl Status {
+    /// Equality of everything except the four live traffic fields. The session
+    /// wake loop uses this to skip rebuilding UI on traffic-only updates
+    /// without cloning the previous status or its sample buffers.
+    pub(crate) fn same_without_live_samples(&self, other: &Self) -> bool {
+        self.started_at == other.started_at
+            && self.bandwidth == other.bandwidth
+            && self.bandwidth_auto == other.bandwidth_auto
+            && self.delay_group == other.delay_group
+            && self.delay_node == other.delay_node
+            && self.update == other.update
+            && self.update_prompt == other.update_prompt
+            && self.update_confirm == other.update_confirm
+            && self.network == other.network
+            && self.tun_authorizing == other.tun_authorizing
+            && self.proxy_authorizing == other.proxy_authorizing
+            && self.system_proxy == other.system_proxy
+            && self.recovery == other.recovery
+            && self.network_error == other.network_error
+            && self.library == other.library
+            && self.dns == other.dns
+            && self.bypass == other.bypass
+            && self.notice == other.notice
+            && self.prefs == other.prefs
+            && self.save_failed == other.save_failed
+            && self.available == other.available
+            && self.yaml == other.yaml
+            && self.phase == other.phase
+            && self.error == other.error
+            && self.version == other.version
+            && self.mode == other.mode
+            && self.endpoint == other.endpoint
+            && self.http_port == other.http_port
+            && self.geo == other.geo
+    }
+
     pub fn testing(&self) -> bool {
         self.bandwidth.running || self.delay_group.is_some() || self.delay_node.is_some()
     }
@@ -177,4 +212,78 @@ pub struct GeoState {
     pub meta: crate::geo::Meta,
     pub busy: bool,
     pub result: Option<Result<&'static str, &'static str>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_sample_changes_keep_the_static_status_equal() {
+        let base = Status::default();
+        let mut live = base.clone();
+        live.rate = Some(crate::core::Rate { down: 10, up: 20 });
+        live.samples.push_back((10, 20));
+        live.totals = (30, 40);
+        live.traffic = std::sync::Arc::new(Default::default());
+
+        assert!(base != live);
+        assert!(base.same_without_live_samples(&live));
+        assert!(live.same_without_live_samples(&base));
+    }
+
+    #[test]
+    fn non_live_status_changes_force_the_dashboard_to_refresh() {
+        let base = Status::default();
+        macro_rules! changed {
+            ($field:ident = $value:expr) => {{
+                let mut other = base.clone();
+                other.$field = $value;
+                assert!(base != other, "{}", stringify!($field));
+                assert!(!base.same_without_live_samples(&other), stringify!($field));
+                assert!(!other.same_without_live_samples(&base), stringify!($field));
+            }};
+        }
+
+        changed!(started_at = 1);
+        changed!(bandwidth_auto = true);
+        changed!(delay_group = Some("synthetic-group".into()));
+        changed!(delay_node = Some("synthetic-node".into()));
+        changed!(update_prompt = true);
+        changed!(update_confirm = true);
+        changed!(network = crate::network::Mode::System);
+        changed!(tun_authorizing = true);
+        changed!(proxy_authorizing = true);
+        changed!(recovery = true);
+        changed!(network_error = Some("synthetic".into()));
+        changed!(
+            library = Box::new(Library {
+                busy: true,
+                ..Default::default()
+            })
+        );
+        changed!(
+            dns = crate::dns::Settings {
+                fake_ip: true,
+                ..Default::default()
+            }
+        );
+        changed!(bypass = vec!["localhost".into()]);
+        changed!(notice = Some("synthetic notice".into()));
+        changed!(save_failed = true);
+        changed!(available = true);
+        changed!(yaml = "synthetic profile".into());
+        changed!(phase = Phase::Idle);
+        changed!(error = Some("synthetic error".into()));
+        changed!(version = "synthetic".into());
+        changed!(mode = crate::proxy::ProxyMode::Direct);
+        changed!(endpoint = "synthetic".into());
+        changed!(http_port = Some(7890));
+        let mut prefs = base.clone();
+        prefs.prefs.dark = Some(true);
+        assert!(!base.same_without_live_samples(&prefs));
+        let mut geo = base.clone();
+        geo.geo.busy = true;
+        assert!(!base.same_without_live_samples(&geo));
+    }
 }

@@ -129,7 +129,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             effect(move || {
                 let _ = i.flow_rev.get();
                 let q = &filter;
-                let (mut flows, error) = session::flows();
+                let (flows, error) = session::flows();
+                let mut flows = flows.as_ref().clone();
                 let total = flows.len();
                 if !q.is_empty() {
                     flows.retain(|flow| matches_flow(flow, q));

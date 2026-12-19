@@ -10,6 +10,9 @@ mod geo;
 mod i18n;
 mod ipinfo;
 mod logs;
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: session::alloc_probe::Counting = session::alloc_probe::Counting;
 mod network;
 mod platform;
 mod preferences;

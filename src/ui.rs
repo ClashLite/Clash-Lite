@@ -14,6 +14,8 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
+#[cfg(test)]
+pub(crate) use pages::logs::visible_rows as visible_log_rows;
 mod regions;
 mod shell;
 mod site_icons;
@@ -266,12 +268,17 @@ pub fn App() -> impl IntoElement {
             if session::take_show() {
                 show_panel();
             }
-            if session::take_flow_change() {
+            // The window is rebuilt when reopened, so hidden pages read fresh
+            // session snapshots when they mount. Avoid invalidating detached
+            // NSH signals for refreshes nobody can see. Always drain the flag.
+            let flow_changed = session::take_flow_change();
+            if flow_changed && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
                 inputs
                     .flow_rev
                     .set(inputs.flow_rev.get_untracked().wrapping_add(1));
             }
-            if page_task.get_untracked() == Page::Links
+            if session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                && page_task.get_untracked() == Page::Links
                 && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
             {
                 inputs.link_rate.set(session::rate());
@@ -346,7 +353,7 @@ pub fn App() -> impl IntoElement {
             }
             previous = Some((status.prefs, status.save_failed, status.library.busy));
             inputs.files.complete(&status);
-            let key = (status.yaml, status.http_port);
+            let key = (status.yaml.clone(), status.http_port);
             if key != last_check {
                 inputs.route_open.set(false);
                 inputs.retarget.set(None);
