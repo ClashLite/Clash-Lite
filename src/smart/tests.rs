@@ -1,0 +1,247 @@
+use super::*;
+use crate::routing::{Routes, overlay_in};
+use crate::subscriptions::{Catalog, Operation};
+
+const PROFILE: &str = "proxies: [{name: A, type: socks5, server: 127.0.0.1, port: 9}]
+proxy-groups: [{name: Pick, type: select, proxies: [A]}]
+rules: ['DOMAIN,internal.test,DIRECT','DOMAIN,blocked.test,REJECT','MATCH,A']";
+
+fn active(preset: Preset) -> Active {
+    Active::new(Settings {
+        preset,
+        target: "Pick".into(),
+        dns: true,
+        auto: true,
+    })
+}
+
+#[test]
+fn default_and_legacy_profiles_keep_their_rules() {
+    let routes: Routes = serde_json::from_str("{}").unwrap();
+    assert!(routes.smart.is_none());
+    let mut v: Value = serde_yaml::from_str(PROFILE).unwrap();
+    let original = v.clone();
+    overlay_in(&mut v, &routes, Path::new(".")).unwrap();
+    assert_eq!(v, original);
+    assert_eq!(serde_json::to_string(&routes).unwrap(), "{}");
+}
+
+#[test]
+fn presets_keep_exceptions_and_bind_the_selected_group() {
+    for (preset, cn, other) in [
+        (Preset::Mainland, "DIRECT", "Pick"),
+        (Preset::Overseas, "Pick", "DIRECT"),
+    ] {
+        let mut routes = Routes::from([("editor.exe".into(), "DIRECT".into())]);
+        routes.smart = Some(active(preset));
+        let encoded = serde_json::to_string(&routes).unwrap();
+        let routes: Routes = serde_json::from_str(&encoded).unwrap();
+        let mut v: Value = serde_yaml::from_str(PROFILE).unwrap();
+        overlay_in(&mut v, &routes, Path::new(".")).unwrap();
+        let lines: Vec<String> = serde_yaml::from_value(v["rules"].clone()).unwrap();
+        assert_eq!(
+            &lines[..3],
+            [
+                "PROCESS-NAME,editor.exe,DIRECT",
+                "DOMAIN,internal.test,DIRECT",
+                "DOMAIN,blocked.test,REJECT"
+            ]
+        );
+        assert!(lines.contains(&format!("DOMAIN-SUFFIX,qq.com,{cn}")));
+        assert!(lines.contains(&format!("DOMAIN-SUFFIX,github.com,{other}")));
+        assert_eq!(lines.iter().filter(|r| r.starts_with("MATCH,")).count(), 1);
+        assert_eq!(lines.last().unwrap(), &format!("MATCH,{other}"));
+        assert!(lines.iter().all(|r| !r.ends_with(",PROXY")));
+    }
+}
+
+#[test]
+fn dns_is_optional_and_keeps_private_policy() {
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let mut a = active(preset);
+        let mut v: Value =
+            serde_yaml::from_str("dns: {ipv6: false, nameserver-policy: {corp.test: [system]}}")
+                .unwrap();
+        let original = v.clone();
+        a.settings.dns = false;
+        a.apply_dns(&mut v).unwrap();
+        assert_eq!(v, original);
+        a.settings.dns = true;
+        a.apply_dns(&mut v).unwrap();
+        let dns = &v["dns"];
+        assert_eq!(dns["ipv6"], false);
+        assert_eq!(dns["nameserver-policy"]["corp.test"][0], "system");
+        assert_eq!(dns["respect-rules"], true);
+        assert_eq!(
+            dns["proxy-server-nameserver"],
+            if preset == Preset::Mainland {
+                &dns["nameserver-policy"]["geosite:cn"]
+            } else {
+                &dns["nameserver"]
+            }
+            .clone()
+        );
+        assert!(dns.get("listen").is_none());
+    }
+}
+
+#[test]
+fn bad_download_cannot_replace_cached_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = active(Preset::Mainland);
+    let raw = a.settings.preset.builtin().replace("qq.com", "sample.test");
+    let count = Some((raw.lines().count() - 1) as u64);
+    a.install(dir.path(), raw.as_bytes(), &digest(raw.as_bytes()), count)
+        .unwrap();
+    let old = a.revision.clone();
+    for bad in [
+        raw.replace("sample.test", "bad,REJECT"),
+        raw.replace("MATCH,PROXY", "MATCH,DIRECT"),
+        raw.replace("rules:", "dns:"),
+    ] {
+        assert!(
+            a.install(dir.path(), bad.as_bytes(), &digest(bad.as_bytes()), count)
+                .is_err()
+        );
+    }
+    assert!(a.install(dir.path(), raw.as_bytes(), "bad", count).is_err());
+    assert_eq!(a.revision, old);
+    assert_eq!(a.cached(dir.path()).unwrap(), raw);
+    let mut rules = vec![];
+    a.append(dir.path(), &mut rules, &[]).unwrap();
+    assert!(rules.contains(&Value::from("DOMAIN-SUFFIX,sample.test,DIRECT")));
+    fs::write(dir.path().join(format!("smart-{old}.yaml")), b"broken").unwrap();
+    rules.clear();
+    a.append(dir.path(), &mut rules, &[]).unwrap();
+    assert!(rules.contains(&Value::from("DOMAIN-SUFFIX,qq.com,DIRECT")));
+}
+
+#[test]
+fn checking_unchanged_rules_does_not_restart() {
+    let a = active(Preset::Mainland);
+    let mut b = a.clone();
+    b.checked = 100;
+    assert_eq!(b.due(), Some(86500));
+    b.settings.auto = false;
+    assert_eq!(b.due(), None);
+    assert!(same_runtime(Some(&a), Some(&b)));
+    b.settings.dns = false;
+    assert!(!same_runtime(Some(&a), Some(&b)));
+}
+
+#[test]
+#[ignore = "requires CLASHLITE_TEST_EXE and bundled Geo databases"]
+fn live_profile_toggle() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    let path = dir.path().join("sample.yaml");
+    fs::write(&path, PROFILE).unwrap();
+    let mut catalog = Catalog::default();
+    catalog.migrate(&path);
+    assert!(catalog.smart_due().is_none());
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let settings = active(preset).settings;
+        catalog = catalog
+            .apply(
+                Operation::Smart {
+                    id: 1,
+                    settings: Some(settings),
+                },
+                dir.path(),
+                &exe,
+            )
+            .unwrap();
+        assert!(catalog.smart_due().is_some());
+        let mut bad = active(preset).settings;
+        bad.target = "missing".into();
+        assert!(
+            catalog
+                .clone()
+                .apply(
+                    Operation::Smart {
+                        id: 1,
+                        settings: Some(bad)
+                    },
+                    dir.path(),
+                    &exe
+                )
+                .is_err()
+        );
+        catalog = catalog
+            .apply(
+                Operation::Smart {
+                    id: 1,
+                    settings: None,
+                },
+                dir.path(),
+                &exe,
+            )
+            .unwrap();
+        assert!(catalog.routes().unwrap().smart.is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), PROFILE);
+    }
+}
+
+#[test]
+#[ignore = "contacts the public ClashLite-Rules repository"]
+fn live_public_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let mut a = active(preset);
+        a.refresh(dir.path(), None).unwrap();
+        assert!(a.checked > 0);
+    }
+}
+
+#[test]
+#[ignore = "uses an isolated catalog and checks the public rules manifest"]
+fn live_scheduled_check() {
+    use crate::service::{self, Message};
+    use std::{sync::mpsc, time::Duration};
+    let root = tempfile::tempdir().unwrap();
+    let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    let mut files = crate::core::Files::default();
+    files.prefs.auto_update_check = false;
+    files.yaml = root.path().join("sample.yaml");
+    fs::write(&files.yaml, PROFILE).unwrap();
+    files.profiles.migrate(&files.yaml);
+    files.profiles = files
+        .profiles
+        .apply(
+            Operation::Smart {
+                id: 1,
+                settings: Some(active(Preset::Mainland).settings),
+            },
+            root.path(),
+            &exe,
+        )
+        .unwrap();
+    let path = root.path().join("files.json");
+    fs::write(&path, serde_json::to_vec(&files).unwrap()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    let svc = service::serve(
+        root.path().into(),
+        exe,
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        move || done.send(()).unwrap(),
+    );
+    let recv = || rx.recv_timeout(Duration::from_secs(40)).unwrap();
+    assert!(!recv().library.busy);
+    let next = recv();
+    assert!(next.library.busy && next.library.automatic);
+    let result = recv();
+    svc.send(Message::Quit).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(result.library.result, Some(Ok(_))),
+        "{:?}",
+        result.library.result
+    );
+    let saved: crate::core::Files = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(saved.profiles.smart_due().unwrap().1 > crate::subscriptions::now());
+    assert_eq!(fs::read_to_string(&files.yaml).unwrap(), PROFILE);
+}
