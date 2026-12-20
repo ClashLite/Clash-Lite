@@ -15,19 +15,21 @@ struct State {
     page: crate::preferences::Page,
     tx: Option<Sender<Message>>,
     pending: Vec<Message>,
-    status: Status,
-    groups: Option<Snapshot>,
-    providers: Option<Vec<crate::proxy::Provider>>,
+    // UI readers share these snapshots. Updates mutate only while no reader
+    // holds a clone, or copy once per update rather than once per read.
+    status: Arc<Status>,
+    groups: Option<Arc<Snapshot>>,
+    providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     providers_requested: bool,
     provider_busy: Option<String>,
-    rules: Vec<crate::routing::Rule>,
-    route_targets: Vec<(String, bool)>,
+    rules: Arc<Vec<crate::routing::Rule>>,
+    route_targets: Arc<Vec<(String, bool)>>,
     error: Option<String>,
-    events: std::collections::VecDeque<(u64, &'static str, String)>,
-    core_logs: std::collections::VecDeque<crate::logs::Entry>,
+    events: Arc<std::collections::VecDeque<(u64, &'static str, String)>>,
+    core_logs: Arc<std::collections::VecDeque<crate::logs::Entry>>,
     quiet: u8,
     last: Option<std::time::Instant>,
-    flows: Vec<Arc<Flow>>,
+    flows: Arc<Vec<Arc<Flow>>>,
     flow_error: Option<String>,
     awaiting_profile: bool,
     saw_running: bool,
@@ -43,19 +45,19 @@ fn state() -> &'static Mutex<State> {
             page: Default::default(),
             tx: None,
             pending: Vec::new(),
-            status: Status::default(),
+            status: Arc::default(),
             groups: None,
             providers: None,
             providers_requested: false,
             provider_busy: None,
-            rules: vec![],
-            route_targets: vec![],
+            rules: Arc::default(),
+            route_targets: Arc::default(),
             error: None,
-            events: Default::default(),
-            core_logs: Default::default(),
+            events: Arc::default(),
+            core_logs: Arc::default(),
             quiet: 0,
             last: None,
-            flows: Vec::new(),
+            flows: Arc::default(),
             flow_error: None,
             awaiting_profile: true,
             saw_running: false,
@@ -169,15 +171,15 @@ pub(crate) fn note_status(status: Status) {
         state.providers = None;
         state.providers_requested = false;
         state.provider_busy = None;
-        state.flows.clear();
+        state.flows = Arc::default();
         FLOWS_DIRTY.store(true, Ordering::Release);
         state.last = None;
         state.quiet = 0;
         state.flow_error = None;
         state.error = None;
         if changed {
-            state.rules.clear();
-            state.route_targets.clear();
+            state.rules = Arc::default();
+            state.route_targets = Arc::default();
         }
     }
     if state.status.phase != status.phase || status.network != state.status.network {
@@ -268,18 +270,14 @@ pub(crate) fn note_status(status: Status) {
     if !status.update_prompt && !status.update_confirm {
         state.saw_prompt = false;
     }
-    let mut previous = std::mem::replace(&mut state.status, status);
     // A sample updates the live widgets without rebuilding the page or its editors.
     let initial = !INITIALIZED.swap(true, Ordering::Release);
     if !initial && !SHOW.load(Ordering::Relaxed) {
-        let rate_changed = previous.rate != state.status.rate;
-        previous.rate = state.status.rate;
-        previous.samples.clone_from(&state.status.samples);
-        previous.totals = state.status.totals;
-        previous.traffic.clone_from(&state.status.traffic);
-        if previous == state.status {
+        let rate_changed = status.rate != state.status.rate;
+        if state.status.same_without_live_samples(&status) {
             let visible = VISIBLE.load(Ordering::Relaxed);
             let home = visible && state.page == Page::Home;
+            state.status = Arc::new(status);
             if home {
                 HOME_DIRTY.store(true, Ordering::Release);
             }
@@ -290,6 +288,7 @@ pub(crate) fn note_status(status: Status) {
             return;
         }
     }
+    state.status = Arc::new(status);
     poke();
 }
 
@@ -298,44 +297,49 @@ pub(crate) static PAUSED: AtomicBool = AtomicBool::new(false);
 pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
 impl State {
     fn log(&mut self, level: &'static str, msg: String) {
-        self.events.truncate(299);
-        self.events
-            .push_front((crate::subscriptions::now(), level, msg));
+        let events = Arc::make_mut(&mut self.events);
+        events.truncate(299);
+        events.push_front((crate::subscriptions::now(), level, msg));
+    }
+
+    fn push_core_logs(&mut self, entries: impl IntoIterator<Item = crate::logs::Entry>) {
+        let logs = Arc::make_mut(&mut self.core_logs);
+        for entry in entries {
+            if logs.len() == CORE_LOG_LIMIT {
+                logs.pop_back();
+            }
+            logs.push_front(entry);
+        }
     }
 }
-pub(crate) fn events() -> Vec<(u64, &'static str, String)> {
-    state().lock().unwrap().events.iter().cloned().collect()
+pub(crate) fn events() -> Arc<std::collections::VecDeque<(u64, &'static str, String)>> {
+    Arc::clone(&state().lock().unwrap().events)
 }
 pub(crate) fn clear() {
     let mut state = state().lock().unwrap();
-    state.events.clear();
-    state.core_logs.clear();
+    state.events = Arc::default();
+    state.core_logs = Arc::default();
     drop(state);
     poke();
 }
 const CORE_LOG_LIMIT: usize = 1000;
 pub(crate) fn note_core_logs(entries: Vec<crate::logs::Entry>) {
     let mut state = state().lock().unwrap();
-    for entry in entries {
-        if state.core_logs.len() == CORE_LOG_LIMIT {
-            state.core_logs.pop_back();
-        }
-        state.core_logs.push_front(entry);
-    }
+    state.push_core_logs(entries);
     let shown = state.page == crate::preferences::Page::Logs && VISIBLE.load(Ordering::Relaxed);
     drop(state);
     if shown {
         poke();
     }
 }
-pub(crate) fn core_logs() -> Vec<crate::logs::Entry> {
-    state().lock().unwrap().core_logs.iter().cloned().collect()
+pub(crate) fn core_logs() -> Arc<std::collections::VecDeque<crate::logs::Entry>> {
+    Arc::clone(&state().lock().unwrap().core_logs)
 }
-pub(crate) fn route_targets() -> Vec<(String, bool)> {
-    state().lock().unwrap().route_targets.clone()
+pub(crate) fn route_targets() -> Arc<Vec<(String, bool)>> {
+    Arc::clone(&state().lock().unwrap().route_targets)
 }
-pub(crate) fn rules() -> Vec<crate::routing::Rule> {
-    state().lock().unwrap().rules.clone()
+pub(crate) fn rules() -> Arc<Vec<crate::routing::Rule>> {
+    Arc::clone(&state().lock().unwrap().rules)
 }
 pub(crate) fn error() -> Option<String> {
     state().lock().unwrap().error.clone()
@@ -350,14 +354,14 @@ impl State {
             Ok(mut snap) => {
                 self.error = None;
                 if let Some(providers) = snap.providers.take() {
-                    self.providers = Some(providers);
+                    self.providers = Some(Arc::new(providers));
                     self.provider_busy = None;
                 } else if let Some(rules) = snap.rules.take() {
-                    self.rules = rules;
+                    self.rules = Arc::new(rules);
                     // Only names declared in the profile pass routing::check_target.
                     let groups: std::collections::HashSet<_> =
                         snap.groups.into_iter().map(|g| g.name).collect();
-                    self.route_targets = snap
+                    let mut targets: Vec<_> = snap
                         .nodes
                         .into_keys()
                         .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
@@ -366,9 +370,10 @@ impl State {
                             (n, group)
                         })
                         .collect();
-                    self.route_targets.sort_by_key(|(_, group)| !group);
+                    targets.sort_by_key(|(_, group)| !group);
+                    self.route_targets = Arc::new(targets);
                 } else {
-                    self.groups = Some(snap);
+                    self.groups = Some(Arc::new(snap));
                 }
             }
             Err(e) => {
@@ -385,7 +390,7 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
     poke();
 }
 /// The list is read once per running core; returns `None` until it arrives.
-pub(crate) fn providers() -> Option<Vec<crate::proxy::Provider>> {
+pub(crate) fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
     let mut s = state().lock().unwrap();
     if s.providers.is_none() && !s.providers_requested && s.status.phase == Phase::Running {
         s.providers_requested = true;
@@ -465,17 +470,17 @@ pub(crate) fn note_flows(reply: crate::connections::Response) {
         Ok(flows) => {
             let elapsed = s.last.map_or(0., |t| now.duration_since(t).as_secs_f64());
             let flows = merge_flows(&s.flows, flows, elapsed);
-            if s.flows == flows && s.flow_error.is_none() {
+            if s.flows.as_slice() == flows.as_slice() && s.flow_error.is_none() {
                 s.last = Some(now);
                 s.quiet = (s.quiet + 1).min(9);
                 return;
             }
             s.quiet = 0;
-            s.flows = flows;
+            s.flows = Arc::new(flows);
             s.flow_error = None;
         }
         Err(e) => {
-            s.flows.clear();
+            s.flows = Arc::default();
             s.flow_error = Some(e);
         }
     }
@@ -489,19 +494,19 @@ fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
         page: Default::default(),
         tx: None,
         pending: Vec::new(),
-        status: Status::default(),
+        status: Arc::default(),
         groups: None,
         providers: None,
         providers_requested: false,
         provider_busy: None,
-        rules: vec![],
-        route_targets: vec![],
+        rules: Arc::default(),
+        route_targets: Arc::default(),
         error: None,
-        events: Default::default(),
-        core_logs: Default::default(),
+        events: Arc::default(),
+        core_logs: Arc::default(),
         quiet: 0,
         last: None,
-        flows: Vec::new(),
+        flows: Arc::default(),
         flow_error: None,
         awaiting_profile: false,
         saw_running: false,
@@ -536,6 +541,75 @@ fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
     // Subsequent successful refresh clears the warning and stale state.
     s.apply_groups(Ok(initial));
     assert!(s.error.is_none());
+}
+
+#[test]
+fn shared_snapshots_are_unchanged_by_later_updates() {
+    let mut s = State {
+        page: Default::default(),
+        tx: None,
+        pending: Vec::new(),
+        status: Arc::default(),
+        groups: None,
+        providers: None,
+        providers_requested: false,
+        provider_busy: None,
+        rules: Arc::default(),
+        route_targets: Arc::default(),
+        error: None,
+        events: Arc::default(),
+        core_logs: Arc::default(),
+        quiet: 0,
+        last: None,
+        flows: Arc::default(),
+        flow_error: None,
+        awaiting_profile: false,
+        saw_running: false,
+        saw_prompt: false,
+        local_once: false,
+        dir: PathBuf::new(),
+    };
+    let mut initial = Snapshot {
+        mode: crate::proxy::ProxyMode::Rule,
+        ..Default::default()
+    };
+    initial.nodes.insert(
+        "NodeA".into(),
+        crate::proxy::Node {
+            kind: "vmess".into(),
+            udp: true,
+            delay: Some(85),
+        },
+    );
+    s.apply_groups(Ok(initial.clone()));
+    let groups = Arc::clone(s.groups.as_ref().unwrap());
+    let events = Arc::clone(&s.events);
+    let mut updated = initial;
+    updated.nodes.get_mut("NodeA").unwrap().delay = Some(10);
+    s.apply_groups(Ok(updated));
+    assert_eq!(groups.nodes["NodeA"].delay, Some(85));
+    assert_eq!(s.groups.as_ref().unwrap().nodes["NodeA"].delay, Some(10));
+
+    let event_count = events.len();
+    s.log("INFO", "synthetic".into());
+    assert_eq!(events.len(), event_count);
+    assert_eq!(s.events.len(), event_count + 1);
+
+    let logs = Arc::new(std::collections::VecDeque::from([crate::logs::Entry {
+        time: 1,
+        level: crate::logs::Level::Info,
+        text: "old".into(),
+    }]));
+    s.core_logs = Arc::clone(&logs);
+    s.push_core_logs([crate::logs::Entry {
+        time: 2,
+        level: crate::logs::Level::Warning,
+        text: "new".into(),
+    }]);
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].text, "old");
+    assert_eq!(s.core_logs.len(), 2);
+    assert_eq!(s.core_logs[0].text, "new");
 }
 
 #[test]
@@ -611,8 +685,8 @@ pub(crate) fn ask_show() {
     poke();
 }
 
-pub(crate) fn status() -> Status {
-    state().lock().expect("session").status.clone()
+pub(crate) fn status() -> Arc<Status> {
+    Arc::clone(&state().lock().expect("session").status)
 }
 
 // The dashboard repaints on every traffic sample. Only copy the visible labels.
@@ -628,11 +702,15 @@ pub(crate) fn group_preview() -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn groups() -> Option<Snapshot> {
+pub(crate) fn groups() -> Option<Arc<Snapshot>> {
     state().lock().expect("session").groups.clone()
 }
 
-pub(crate) fn flows() -> (Vec<Arc<Flow>>, Option<String>) {
+pub(crate) fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
     let state = state().lock().expect("session");
-    (state.flows.clone(), state.flow_error.clone())
+    (Arc::clone(&state.flows), state.flow_error.clone())
 }
+
+#[cfg(test)]
+#[path = "alloc_probe.rs"]
+pub(crate) mod alloc_probe;

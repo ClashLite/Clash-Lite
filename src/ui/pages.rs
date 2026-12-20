@@ -3,7 +3,7 @@ mod custom;
 mod home;
 mod library;
 mod links;
-mod logs;
+pub(crate) mod logs;
 mod probes;
 mod rules;
 mod settings;

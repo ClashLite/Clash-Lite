@@ -2007,7 +2007,6 @@ dependencies = [
 [[package]]
 name = "nsh-platform-windows"
 version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
 dependencies = [
  "crossbeam-channel",
  "image",
