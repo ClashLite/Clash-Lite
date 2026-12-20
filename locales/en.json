@@ -899,6 +899,7 @@
     "stale": "{error} Showing the last successful snapshot. Node delays may be out of date. Click Refresh to retry."
   },
   "macos_tun": {
+    "no_dns": "No usable system DNS server found. Configure custom DNS or enable encrypted DNS and try again.",
     "ipc": "Unable to establish a secure Concord session. Check the core version.",
     "auth": "TUN authorization was not completed. Try again with an administrator account.",
     "parse": "Unable to parse the Concord response.",
