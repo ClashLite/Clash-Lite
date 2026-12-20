@@ -1,0 +1,16 @@
+port: 7890
+mode: rule
+proxies:
+  - name: p1
+    type: ss
+    server: 127.0.0.1
+    port: 8080
+    cipher: aes-128-gcm
+    password: synthetic-secret-value
+proxy-groups:
+  - name: g1
+    type: select
+    proxies: [p1, DIRECT]
+rules:
+  - DOMAIN,example.test,g1
+  - MATCH,DIRECT

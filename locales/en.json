@@ -357,7 +357,22 @@
     "rules": "Rules",
     "logs": "Logs",
     "test": "Tests",
+    "studio": "Welcome",
     "settings": "Settings"
+  },
+  "studio": {
+    "load_current": "Load current subscription",
+    "publish": "Apply as local profile",
+    "draft_hint": "Edits and choices are staged. Applying switches to a local copy and keeps your source intact.",
+    "load_hint": "Activate a subscription before loading it here.",
+    "stale": "Configuration changed or has unsaved edits. Preview it again.",
+    "nodes": "Nodes",
+    "profiles": "Configuration drafts",
+    "compat": "Compatibility",
+    "enhance": "Enhance",
+    "network": "Network",
+    "migration": "Migration",
+    "onboarding": "Onboarding"
   },
   "mode": {
     "title": "Outbound mode",

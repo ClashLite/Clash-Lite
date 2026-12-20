@@ -179,6 +179,7 @@ pub enum Message {
     Connections(u64),
     CloseConnections(Option<String>),
     Subscription(Operation),
+    Feature(crate::features::common::FeatureCommand),
 
     #[serde(skip)]
     Prepared(Result<Catalog, &'static str>),

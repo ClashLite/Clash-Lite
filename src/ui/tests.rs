@@ -138,6 +138,7 @@ fn edit_local_and_navigate() {
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
     state.library.cards.push(crate::subscriptions::Card {
+        draft: None,
         id: 1,
         name: "demo".into(),
         origin: "demo.yaml".into(),
@@ -497,6 +498,8 @@ fn edit_local_and_navigate() {
         rx.try_iter()
             .any(|m| matches!(m, Message::Update(Action::Dismiss)))
     );
+    drop(app);
+    session::note_status(Default::default());
     assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
     assert_eq!(
         original,
@@ -540,4 +543,55 @@ fn macos_settings_shows_dock_toggle_on_default_general_tab() {
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for(t().settings.basic.dock_icon).unwrap();
+}
+
+#[test]
+fn welcome_is_transient_and_not_a_navigation_destination() {
+    assert_eq!(pages().len(), 8);
+    assert!(!pages().iter().any(|(page, _)| *page == Page::Welcome));
+    assert_eq!(
+        serde_json::from_str::<Page>(r#""Studio""#).unwrap(),
+        Page::Home
+    );
+    assert!(serde_json::to_string(&Page::Welcome).is_err());
+}
+
+#[component]
+fn WelcomePreview() -> impl IntoElement {
+    shell(
+        signal(true),
+        signal(Page::Welcome),
+        signal(0),
+        signal(false),
+        Inputs::new(),
+    )
+}
+
+#[test]
+fn isolated_welcome_opens_native_library_and_settings() {
+    session::note_status(Default::default());
+    let _guard = crate::features::onboarding::engine_tests::lock();
+    let dir = tempfile::tempdir().unwrap();
+    crate::features::onboarding::set_observer(None);
+    crate::features::onboarding::init(dir.path());
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(1100.), px(780.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WelcomePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("id:onboarding-begin").unwrap();
+    app.wait_for_gone(t().pages.settings, std::time::Duration::from_secs(1))
+        .unwrap();
+    app.press(t().pages.files).unwrap();
+    app.wait_for(t().studio.profiles).unwrap();
+    app.wait_for(t().studio.enhance).unwrap();
+    app.press(t().pages.settings).unwrap();
+    app.wait_for(t().studio.network).unwrap();
+    app.wait_for(t().studio.migration).unwrap();
+    app.press(t().studio.onboarding).unwrap();
+    app.wait_for("id:onboarding-begin").unwrap();
+    app.press(t().pages.home).unwrap();
+    app.wait_for_gone("id:onboarding-begin", std::time::Duration::from_secs(2))
+        .unwrap();
 }

@@ -188,6 +188,7 @@ fn glyph_markup(id: Page) -> &'static str {
         Page::Rules => include_str!("../../assets/ui/route.svg"),
         Page::Logs => include_str!("../../assets/ui/scroll-text.svg"),
         Page::Test => include_str!("../../assets/ui/activity.svg"),
+        Page::Welcome => include_str!("../../assets/ui/route.svg"),
         Page::Settings => include_str!("../../assets/ui/settings.svg"),
     }
 }

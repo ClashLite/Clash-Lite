@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "description": "Known baseline fields with placeholders; a new whitelist entry must be added to capabilities.json, screen.rs and a regression sample together.",
+  "fields": [
+    {
+      "path": "port",
+      "kind": "integer",
+      "range": [
+        1,
+        65535
+      ],
+      "default": 7890
+    },
+    {
+      "path": "mode",
+      "kind": "enum",
+      "values": [
+        "rule",
+        "global",
+        "direct"
+      ],
+      "default": "rule"
+    },
+    {
+      "path": "ipv6",
+      "kind": "boolean",
+      "default": false
+    },
+    {
+      "path": "proxies",
+      "kind": "array<object>"
+    },
+    {
+      "path": "proxy-groups",
+      "kind": "array<object>"
+    },
+    {
+      "path": "rules",
+      "kind": "array<string>"
+    }
+  ]
+}

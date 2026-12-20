@@ -214,6 +214,7 @@ pub(crate) fn serve(
         let recovery_error = session.recover_startup().err().map(String::from);
         let path = dir.join("files.json");
         let (mut files, load_error) = load_files(&path);
+        crate::features::init(&dir);
         #[cfg(unix)]
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
@@ -642,6 +643,17 @@ pub(crate) fn serve(
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
             let msg = match msg {
+                Message::Feature(command)
+                    if command.module == "network" && command.action == "apply" =>
+                {
+                    if let Some(settings) = crate::features::network::native_settings(&command) {
+                        Message::Dns(settings)
+                    } else {
+                        view.error = Some(t().studio.stale.into());
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
                 Message::Network(next) if core.is_none() && next != Mode::Local => {
                     if session.pending() {
                         view.network_error = Some(t().service.recovery_pending.into());
@@ -654,6 +666,91 @@ pub(crate) fn serve(
                 other => other,
             };
             match msg {
+                Message::Feature(command)
+                    if command.module == "nodes" && command.action == "load_native" =>
+                {
+                    let reply = crate::features::nodes::load_native(command, &files);
+                    crate::features::common::remember_reply(reply);
+                    crate::session::poke();
+                    continue;
+                }
+                Message::Feature(mut command)
+                    if command.module == "network" && command.action == "load_native" =>
+                {
+                    let current = files
+                        .profiles
+                        .cards()
+                        .into_iter()
+                        .find(|c| c.active && command.payload["id"] == c.id);
+                    let raw = crate::subscriptions::read_snapshot(&files.yaml).ok();
+                    if let (Some(card), Some(raw)) = (current, raw)
+                        && let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&raw)
+                    {
+                        let pid = format!("native-{}", card.id);
+                        command.envelope.profile_id = Some(pid.clone());
+                        command.action = "context".into();
+                        command.payload = serde_json::json!({"profile_id":pid,"revision":card.updated,"tree":{"dns":tree.get("dns").cloned().unwrap_or_else(||serde_json::json!({})),"ipv6":tree["ipv6"].as_bool().unwrap_or(files.prefs.ipv6)}});
+                        crate::features::dispatch(command);
+                    } else {
+                        view.error = Some(t().studio.stale.into());
+                        publish(&view, pending.is_some(), &updater);
+                    }
+                    continue;
+                }
+                Message::Feature(mut command)
+                    if command.module == "enhance" && command.action == "preview_native" =>
+                {
+                    let source = files
+                        .profiles
+                        .cards()
+                        .into_iter()
+                        .find(|c| c.active && command.payload["id"] == c.id);
+                    let tree = crate::subscriptions::read_snapshot(&files.yaml)
+                        .ok()
+                        .and_then(|raw| serde_yaml::from_str::<serde_json::Value>(&raw).ok());
+                    if let (Some(card), Some(tree)) = (source, tree)
+                        && !card
+                            .draft
+                            .as_ref()
+                            .is_some_and(|(key, _)| key.starts_with("enhanced:"))
+                    {
+                        command.action = "preview".into();
+                        command.payload = serde_json::json!({"candidate":{"profile_id":format!("native-{}",card.id),"revision":card.updated,"origin":"profile","tree":tree}});
+                        crate::features::dispatch(command);
+                    } else {
+                        view.library.result = Some(Err(t().studio.stale.into()));
+                        publish(&view, pending.is_some(), &updater);
+                    }
+                    continue;
+                }
+                Message::Feature(ref command)
+                    if matches!(command.module.as_str(), "profiles" | "nodes" | "enhance")
+                        && command.action == "activate" =>
+                {
+                    if pending.is_some() {
+                        continue;
+                    }
+                    let (catalog, exe, folder) =
+                        (files.profiles.clone(), files.exe.clone(), dir.clone());
+                    let request = command.clone();
+                    spawn_catalog(&mut pending, move || {
+                        let draft = if request.module == "nodes" {
+                            crate::features::nodes::publication(&request)
+                        } else if request.module == "enhance" {
+                            crate::features::enhance::runtime::publication(&request)
+                        } else {
+                            crate::features::profiles::publication(&request)
+                        }
+                        .ok_or(t().studio.stale)?;
+                        catalog.publish_draft(draft, &folder, &exe)
+                    });
+                    view.library.automatic = false;
+                    view.library.result = None;
+                }
+                Message::Feature(command) => {
+                    crate::features::dispatch(command);
+                    continue;
+                }
                 Message::Connections(token) => {
                     if let Some(c) = &core
                         && tasks.fetching.is_none()
@@ -952,7 +1049,10 @@ pub(crate) fn serve(
                             next.dns = Default::default();
                         }
                         Message::Set(change) => next.prefs.apply(change),
-                        Message::Dns(settings) => next.dns = settings,
+                        Message::Dns(mut settings) => {
+                            settings.sync_advanced();
+                            next.dns = settings;
+                        }
                         _ => unreachable!(),
                     }
                     let old = files.profiles.clone();

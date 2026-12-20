@@ -122,9 +122,12 @@ fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> imp
         let _ = rev.get();
         let current = page.get();
         let status = session::status();
-        let title = pages().iter().find(|p| p.0 == current).unwrap().1;
+        let title = pages()
+            .iter()
+            .find(|p| p.0 == current)
+            .map_or(t().studio.onboarding, |p| p.1);
         let subtitle = match current {
-            Page::Home | Page::Logs | Page::Settings => None,
+            Page::Home | Page::Logs | Page::Settings | Page::Welcome => None,
             Page::Files => Some(t().shell.profile_count(status.library.cards.len())),
             _ if status.yaml.is_empty() => Some(t().dashboard.not_imported.to_owned()),
             _ => Some(status.yaml.clone()),
@@ -172,6 +175,8 @@ pub(super) fn shell(
     inputs: Inputs,
 ) -> impl IntoElement {
     let _ = &open;
+    // Rebuilding content on a service notification must not close the editor.
+    let sections = [signal(None), signal(None), signal(None)];
     let laid_out = signal(false);
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
     let make_body_frame = move || {
@@ -215,7 +220,7 @@ pub(super) fn shell(
                     let content = if current == Page::Home {
                         home(page, inputs).into_element()
                     } else {
-                        page_body(page, inputs)
+                        page_body(page, inputs, sections)
                     };
                     page_content(current, content, status.save_failed)
                 })),
@@ -228,12 +233,16 @@ pub(super) fn shell(
         let toggle = view().window_drag(false).child(dynamic(move || {
             let _ = rev.get();
             let is_narrow = inputs.narrow.get();
+            if page.get() == Page::Welcome {
+                return view().into_element();
+            }
             let small = collapsed.get() || is_narrow;
             top_sidebar_toggle(small, !is_narrow, move || {
                 let next = !collapsed.get_untracked();
                 collapsed.set(next);
                 sidebar_anim.set_small(next || inputs.narrow.get_untracked(), true);
             })
+            .into_element()
         }));
         #[cfg(target_os = "macos")]
         let top_bar = title_bar()
@@ -346,8 +355,17 @@ pub(super) fn shell(
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                    .child(sidebar_overlay(page, rev, sidebar_anim, inputs.home_tick))
+                    .child(dynamic(move || {
+                        if page.get() == Page::Welcome {
+                            view().into_element()
+                        } else {
+                            view()
+                                .flex_row()
+                                .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
+                                .child(sidebar_overlay(page, rev, sidebar_anim, inputs.home_tick))
+                                .into_element()
+                        }
+                    }))
                     .child(pane),
             )
     };
@@ -655,16 +673,27 @@ fn sidebar_overlay(
         }))
 }
 
-fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
+fn page_body(
+    page: Signal<Page>,
+    inputs: Inputs,
+    sections: [Signal<Option<features::Tab>>; 3],
+) -> AnyElement {
     match page.get() {
         Page::Home => unreachable!(),
-        Page::Proxy => proxies(inputs, page).into_element(),
-        Page::Files => files(inputs).into_element(),
+        Page::Proxy => features::section(Page::Proxy, page, sections[0], move || {
+            proxies(inputs, page).into_element()
+        }),
+        Page::Files => features::section(Page::Files, page, sections[1], move || {
+            files(inputs).into_element()
+        }),
         Page::Links => links(inputs, page).into_element(),
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => logs(inputs).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Settings => settings(inputs).into_element(),
+        Page::Welcome => features::welcome(page),
+        Page::Settings => features::section(Page::Settings, page, sections[2], move || {
+            settings(inputs).into_element()
+        }),
     }
 }
 

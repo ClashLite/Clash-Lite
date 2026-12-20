@@ -1000,6 +1000,7 @@ impl Inputs {
             fallback: crate::dns::parse_servers(&self.dns_fallback.get_untracked())?,
             policy: crate::dns::parse_policy(&self.dns_policy.get_untracked())?,
             fake_ip: base.fake_ip,
+            advanced: base.advanced.clone(),
         };
         next.validate()?;
         Ok(next)

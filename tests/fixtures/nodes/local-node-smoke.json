@@ -1,0 +1,10 @@
+{
+  "node": {
+    "name": "本地测试",
+    "type": "ss",
+    "server": "127.0.0.1",
+    "port": 18388,
+    "cipher": "aes-128-gcm",
+    "password": "synthetic-local-secret"
+  }
+}

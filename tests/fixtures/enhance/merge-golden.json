@@ -1,0 +1,72 @@
+{
+  "name": "merge and array operations preserve order",
+  "definition": {
+    "format": 1,
+    "ops": [
+      {
+        "op": "merge",
+        "path": [
+          "proxies",
+          0
+        ],
+        "value": {
+          "name": "Merged",
+          "port": 443
+        }
+      },
+      {
+        "op": "replace",
+        "path": [
+          "mode"
+        ],
+        "value": "rule"
+      },
+      {
+        "op": "prepend",
+        "path": [
+          "rules"
+        ],
+        "value": [
+          "DOMAIN,first.example,DIRECT"
+        ]
+      },
+      {
+        "op": "append",
+        "path": [
+          "rules"
+        ],
+        "value": [
+          "DOMAIN,last.example,DIRECT"
+        ]
+      }
+    ]
+  },
+  "input": {
+    "mode": "global",
+    "proxies": [
+      {
+        "name": "Old",
+        "port": 80,
+        "type": "ss"
+      }
+    ],
+    "rules": [
+      "MATCH,DIRECT"
+    ]
+  },
+  "expected": {
+    "mode": "rule",
+    "proxies": [
+      {
+        "name": "Merged",
+        "port": 443,
+        "type": "ss"
+      }
+    ],
+    "rules": [
+      "DOMAIN,first.example,DIRECT",
+      "MATCH,DIRECT",
+      "DOMAIN,last.example,DIRECT"
+    ]
+  }
+}

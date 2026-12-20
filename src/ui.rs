@@ -10,6 +10,7 @@ mod components;
 mod dashboard;
 #[cfg(windows)]
 mod exe_icon;
+mod features;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
@@ -27,6 +28,7 @@ pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
     nsh_base::registry_of([parts::core as parts::Part, parts::select, parts::editor])
 }
+
 use pages::*;
 use shell::shell;
 use tray::menu;
@@ -302,6 +304,16 @@ pub fn App() -> impl IntoElement {
             if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
                 started = true;
                 page_task.set(status.prefs.page);
+            }
+            // The service initializes onboarding before its first status publish. Read its
+            // one-shot request after marking startup complete so the first status cannot win.
+            if started
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                && crate::features::window_presented()
+                && status.library.cards.is_empty()
+            {
+                // The request is consumed once; switching tools later is user-owned.
+                page_task.set(Page::Welcome);
             }
             // A restored backup changes these outside the controls that normally edit them.
             if started && last_port != Some(status.prefs.mixed_port) {

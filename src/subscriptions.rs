@@ -197,6 +197,8 @@ pub struct Catalog {
 #[derive(Clone, Serialize, Deserialize)]
 struct Profile {
     #[serde(default)]
+    draft: Option<(String, String)>,
+    #[serde(default)]
     choices: crate::proxy::Choices,
     #[serde(default)]
     interval: Option<u32>,
@@ -232,6 +234,8 @@ pub struct Exported {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Card {
+    #[serde(default)]
+    pub draft: Option<(String, String)>,
     #[serde(default)]
     pub interval: Option<u32>,
     #[serde(default)]
@@ -478,6 +482,7 @@ impl Catalog {
         if self.items.is_empty() && !path.as_os_str().is_empty() {
             let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
             self.items.push(Profile {
+                draft: None,
                 choices: Default::default(),
                 interval: None,
                 attempted: 0,
@@ -503,6 +508,7 @@ impl Catalog {
         self.items
             .iter()
             .map(|p| Card {
+                draft: p.draft.clone(),
                 interval: p.interval,
                 routes: p.routes.clone(),
                 id: p.id,
@@ -548,6 +554,79 @@ impl Catalog {
             .find(|p| Some(p.id) == self.active)
             .map(|p| &p.routes)
     }
+
+    // A published draft is an immutable local snapshot. Never overwrite an
+    // external source file or let a background draft refresh change live traffic.
+    pub(crate) fn publish_draft(
+        mut self,
+        draft: crate::features::Draft,
+        dir: &Path,
+        exe: &Path,
+    ) -> Result<Self> {
+        let crate::features::Draft {
+            key,
+            name,
+            yaml,
+            digest,
+        } = draft;
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return Err(t().studio.stale);
+        }
+        let name = name.chars().take(64).collect::<String>();
+        if yaml.len() as u64 > MAX || looks_like_html(&yaml) {
+            return Err(t().subscription.too_large);
+        }
+        let existing = self
+            .items
+            .iter()
+            .position(|p| p.draft.as_ref().is_some_and(|d| d.0 == key));
+        crate::service::verify_core(exe)?;
+        let mut routes = existing
+            .map(|i| self.items[i].routes.clone())
+            .unwrap_or_default();
+        routes.retain_matching(&yaml);
+        let nodes = crate::core::inspect(exe, dir, &yaml, &routes)?;
+        if let Some(i) = existing
+            && self.items[i].draft.as_ref().is_some_and(|d| d.1 == digest)
+            && read_snapshot(&self.items[i].path).is_ok_and(|s| s == yaml)
+        {
+            self.active = Some(self.items[i].id);
+            return Ok(self);
+        }
+        let id = existing.map(|i| self.items[i].id).unwrap_or_else(|| {
+            self.items
+                .iter()
+                .map(|p| p.id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+        });
+        let path = keep(&dir.join("profiles"), "profile-", &yaml)?;
+        let profile = Profile {
+            draft: Some((key, digest)),
+            choices: existing
+                .map(|i| self.items[i].choices.clone())
+                .unwrap_or_default(),
+            interval: None,
+            attempted: 0,
+            routes,
+            id,
+            name,
+            source: Source::Local(path.clone()),
+            path,
+            updated: now(),
+            nodes: Some(nodes),
+            usage: None,
+        };
+        if let Some(i) = existing {
+            self.items[i] = profile;
+        } else {
+            self.items.push(profile);
+        }
+        self.active = Some(id);
+        Ok(self)
+    }
+
     pub fn current(&self) -> PathBuf {
         self.items
             .iter()
@@ -564,6 +643,7 @@ impl Catalog {
     pub fn apply(mut self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
         use Operation::*;
         let mut draft = None;
+        let mut managed_edit = false;
         let (id, source, name) = match op {
             SaveLocal { id, original, text } => {
                 let p = &self.items[self.index(id)?];
@@ -580,6 +660,11 @@ impl Catalog {
                 {
                     return Err(t().subscription.invalid_json);
                 }
+                // A published draft uses its cache as the source. Editing it
+                // in place would make the unchanged-content check skip restart
+                // and destroy the rollback copy before the new core starts.
+                managed_edit =
+                    path == &p.path && p.path.parent() == Some(dir.join("profiles").as_path());
                 draft = Some((original, text));
                 (
                     Some(id),
@@ -761,14 +846,18 @@ impl Catalog {
             if file_hash(&read_snapshot(path)?) != before {
                 return Err(t().subscription.file_changed);
             }
-            tmp.persist(path).map_err(|_| io())?;
+            if !managed_edit {
+                tmp.persist(path).map_err(|_| io())?;
+            }
         }
         // A refresh returning the same bytes must not interrupt live connections.
         if let Some(id) = id {
             let i = self.index(id)?;
             let old = &mut self.items[i];
             if old.updated != 0 && read_snapshot(&old.path).is_ok_and(|v| v == raw) {
-                old.source = source;
+                if !managed_edit {
+                    old.source = source;
+                }
                 old.updated = now();
                 old.nodes = Some(nodes);
                 old.usage = usage;
@@ -788,7 +877,13 @@ impl Catalog {
         tmp.write_all(raw.as_bytes()).map_err(|_| io())?;
         let key = id.unwrap_or_else(|| self.items.iter().map(|p| p.id).max().unwrap_or(0) + 1);
         let (_, path) = tmp.keep().map_err(|_| io())?;
+        let source = if managed_edit {
+            Source::Local(path.clone())
+        } else {
+            source
+        };
         let p = Profile {
+            draft: None,
             choices: Default::default(),
             interval: self
                 .items
@@ -886,6 +981,7 @@ impl Catalog {
                 first.get_or_insert(id);
             }
             self.items.push(Profile {
+                draft: None,
                 choices: e.choices,
                 interval: e.interval,
                 attempted: 0,
@@ -1226,6 +1322,7 @@ mod tests {
         let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
         let yaml = "mode: rule\nproxies: [{name: a, type: socks5, server: 127.0.0.1, port: 9}]\nrules: ['MATCH,DIRECT']\n";
         let profile = |id, name: &str, source, path: PathBuf| Profile {
+            draft: None,
             choices: Default::default(),
             interval: Some(30),
             attempted: 0,

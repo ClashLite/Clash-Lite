@@ -13,6 +13,7 @@ pub enum UpdateChannel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
+    #[serde(alias = "Studio")]
     Home,
     Proxy,
     Files,
@@ -20,6 +21,8 @@ pub enum Page {
     Rules,
     Logs,
     Test,
+    #[serde(skip)]
+    Welcome,
     Settings,
 }
 

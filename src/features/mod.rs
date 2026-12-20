@@ -1,0 +1,84 @@
+//! Feature editors stage changes. The service alone publishes them to the live catalog.
+pub(crate) struct Draft {
+    pub key: String,
+    pub name: String,
+    pub yaml: String,
+    pub digest: String,
+}
+pub(crate) mod common;
+pub(crate) mod compat;
+pub(crate) mod enhance;
+pub(crate) mod migration;
+pub(crate) mod network;
+pub(crate) mod nodes;
+pub(crate) mod onboarding;
+pub(crate) mod profiles;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
+static ONBOARDING_NAVIGATE: AtomicBool = AtomicBool::new(false);
+
+/// Called before the service starts. The silent value is applied when onboarding loads.
+pub(crate) fn set_window_open(open: bool) {
+    WINDOW_OPEN.store(open, Ordering::Release);
+}
+
+/// Consumes one backend presentation request for a visible window. An open launch already
+/// initialized onboarding on the service thread; only a silent launch first becomes visible
+/// here, so initialization is raced no more than the actual open event.
+pub(crate) fn window_presented() -> bool {
+    if !WINDOW_OPEN.swap(true, Ordering::AcqRel) {
+        onboarding::init_for_startup(&crate::session::data_dir(), true);
+        let fresh = onboarding::snapshot()
+            .get("auto_present")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let pending = ONBOARDING_NAVIGATE.swap(false, Ordering::AcqRel);
+        return pending || fresh;
+    }
+    ONBOARDING_NAVIGATE.swap(false, Ordering::AcqRel)
+}
+
+pub(crate) fn init(dir: &std::path::Path) {
+    nodes::init(dir);
+    profiles::init(dir);
+    compat::init(dir);
+    enhance::init(dir);
+    network::init(dir);
+    migration::init(dir);
+    let open = WINDOW_OPEN.load(Ordering::Acquire);
+    if open {
+        onboarding::init(dir);
+    } else {
+        onboarding::init_for_startup(dir, false);
+    }
+    if open
+        && onboarding::snapshot()
+            .get("auto_present")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    {
+        ONBOARDING_NAVIGATE.store(true, Ordering::Release);
+    }
+}
+
+/// Called on the single service thread. A module owns its validation and persists its snapshot before replying.
+pub(crate) fn dispatch(command: common::FeatureCommand) {
+    let reply = match command.module.as_str() {
+        "nodes" => nodes::handle(command),
+        "profiles" => profiles::handle(command),
+        "compat" => compat::handle(command),
+        "enhance" => enhance::handle(command),
+        "network" => network::handle(command),
+        "migration" => migration::handle(command),
+        "onboarding" => onboarding::handle(command),
+        _ => common::FeatureReply::error(
+            command.envelope,
+            "unknown",
+            "unknown_module",
+            "Unknown feature module.",
+        ),
+    };
+    common::remember_reply(reply);
+    crate::session::poke();
+}

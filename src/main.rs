@@ -6,6 +6,7 @@ mod connections;
 mod core;
 mod diagnose;
 mod dns;
+mod features;
 mod geo;
 mod i18n;
 mod ipinfo;
@@ -35,13 +36,25 @@ use nsh_platform_windows as nsh_platform;
 const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
 
 fn main() {
+    // Enhancer worker mode must run before single-instance setup or any UI.
+    features::enhance::worker_boot();
     let local_once = std::env::args_os().any(|arg| arg == "--local-once");
     let silent = std::env::args_os().any(|arg| arg == "--tray");
     let dev = cfg!(debug_assertions) && std::env::args_os().any(|arg| arg == "--dev-host");
-    let dir = dirs::data_local_dir().expect("local data").join(if dev {
-        DEV_DIR
-    } else {
-        "app.clashlite.desktop/core"
+    // Automated desktop checks use a fresh, explicitly named directory. Keeping
+    // the override on the command line avoids mutating profile-wide known folders
+    // and makes it impossible for a test run to fall back to the user's data.
+    let test_dir = std::env::args_os().skip(1).find_map(|arg| {
+        arg.to_str()
+            .and_then(|s| s.strip_prefix("--data-dir="))
+            .map(std::path::PathBuf::from)
+    });
+    let dir = test_dir.unwrap_or_else(|| {
+        dirs::data_local_dir().expect("local data").join(if dev {
+            DEV_DIR
+        } else {
+            "app.clashlite.desktop/core"
+        })
     });
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-guard")) {
@@ -61,6 +74,8 @@ fn main() {
     };
     // A watched reload resumes saved controls after the initial local-only launch.
     session::install(dir.clone(), local_once && !reloading, visible);
+    // Let startup distinguish a first-run window from a tray-only launch.
+    crate::features::set_window_open(visible);
     let tx = service::start(
         dir,
         session::note_status,

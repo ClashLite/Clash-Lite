@@ -1,0 +1,44 @@
+{
+  "profile_id": "smoke",
+  "revision": 1,
+  "origin": "manual",
+  "stage": "ready",
+  "enhanced": true,
+  "network_planned": false,
+  "tree": {
+    "proxies": [
+      {
+        "name": "香港01",
+        "type": "ss",
+        "server": "hk01.example.test",
+        "port": 8388,
+        "cipher": "aes-128-gcm",
+        "password": "synthetic-smoke-secret"
+      },
+      {
+        "name": "香港02",
+        "type": "ss",
+        "server": "hk02.example.test",
+        "port": 8388,
+        "cipher": "aes-128-gcm",
+        "password": "synthetic-smoke-secret"
+      },
+      {
+        "name": "日本01",
+        "type": "ss",
+        "server": "jp01.example.test",
+        "port": 8388,
+        "cipher": "aes-128-gcm",
+        "password": "synthetic-smoke-secret"
+      },
+      {
+        "name": "香港剩余流量",
+        "type": "ss",
+        "server": "hk03.example.test",
+        "port": 8388,
+        "cipher": "aes-128-gcm",
+        "password": "synthetic-smoke-secret"
+      }
+    ]
+  }
+}

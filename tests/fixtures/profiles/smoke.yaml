@@ -1,0 +1,14 @@
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+proxies:
+  - name: 合成节点甲
+    type: ss
+    server: 127.0.0.1
+    port: 18388
+    cipher: aes-128-gcm
+    password: fixture-only-password
+rules:
+  - DOMAIN,example.invalid,DIRECT
+  - MATCH,DIRECT

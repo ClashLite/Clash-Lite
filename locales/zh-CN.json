@@ -357,7 +357,22 @@
     "rules": "规则",
     "logs": "日志",
     "test": "测试",
+    "studio": "欢迎",
     "settings": "设置"
+  },
+  "studio": {
+    "load_current": "读取当前订阅",
+    "publish": "应用为本地订阅",
+    "draft_hint": "编辑和选择只影响草稿。应用后切换到本地副本，原订阅不变。",
+    "load_hint": "请先在订阅页启用一个配置，再读取当前订阅。",
+    "stale": "配置已变更或尚未保存，请重新预览。",
+    "nodes": "节点管理",
+    "profiles": "配置草稿",
+    "compat": "配置兼容",
+    "enhance": "Merge 与 Script",
+    "network": "DNS 与 TUN",
+    "migration": "备份与迁移",
+    "onboarding": "首次启动引导"
   },
   "mode": {
     "title": "出站模式",
