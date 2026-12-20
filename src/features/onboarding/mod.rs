@@ -6,12 +6,7 @@ mod types;
 
 use super::common::{FeatureCommand, FeatureReply};
 
-// Installation and observer hooks are the service integration seam. They are
-// exercised by the module's host/UI tests and must stay reachable after merge.
-#[allow(
-    unused_imports,
-    reason = "host integration exports are called by the service wiring"
-)]
+#[cfg(test)]
 pub(crate) use engine::{install_host, set_observer};
 pub(crate) use types::{
     Category, ChoiceView, ErrorView, LoopbackStatus, RecoveryKind, Snapshot, SourceKind, Stage,
@@ -46,6 +41,10 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
 
 pub(crate) fn snapshot() -> serde_json::Value {
     engine::snapshot_value()
+}
+
+pub(crate) fn snapshot_typed() -> Snapshot {
+    engine::snapshot_typed()
 }
 
 #[cfg(test)]

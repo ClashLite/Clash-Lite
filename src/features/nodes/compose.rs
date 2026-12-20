@@ -478,7 +478,7 @@ pub fn evaluate_all_groups(profile: &Profile) -> Result<GroupEvalResult, Vec<Dia
         };
         if let Some(cycle) = group::cycle_for_profile(profile, Some(def)) {
             let mut sorted = cycle.clone();
-            sorted.sort();
+            sorted.sort_unstable();
             sorted.dedup();
             if cycles.insert(sorted) {
                 let path = cycle.join(" -> ");
@@ -1092,7 +1092,7 @@ pub fn apply_candidate(
         .and_then(Value::as_object)
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
-    declared.sort();
+    declared.sort_unstable();
     for name in &declared {
         provider_inputs.insert(
             name.clone(),
@@ -1328,7 +1328,7 @@ pub fn apply_candidate(
     // Provider nodes.
     let mut provider_states: BTreeMap<String, ProviderState> = BTreeMap::new();
     let mut provider_order = declared.clone();
-    provider_order.sort();
+    provider_order.sort_unstable();
     for name in &provider_order {
         let input = provider_inputs.get(name).unwrap();
         let provider_old: Vec<&NodeRecord> = old

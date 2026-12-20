@@ -5,6 +5,7 @@ mod model;
 mod plan;
 #[cfg(test)]
 mod resolution;
+#[cfg(test)]
 mod runtime;
 mod state;
 #[cfg(test)]

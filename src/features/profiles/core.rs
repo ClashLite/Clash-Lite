@@ -1,8 +1,8 @@
 //! Data model, content validation, masking and canonical previews for profiles.
-use crate::features::common::{Diagnostic, Severity};
+pub(crate) use crate::features::common::sha256_hex;
+use crate::features::common::{Diagnostic, Severity, hex_decode, hex_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub(crate) const MAX_BODY: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_REDIRECTS: usize = 5;
@@ -17,18 +17,6 @@ pub(crate) const DEFAULT_UA: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " Concord"
 );
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    let out = h.finalize();
-    let mut s = String::with_capacity(64);
-    use std::fmt::Write;
-    for b in out {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
 
 /// Return a visitor-facing error diagnostic without echoing configuration text.
 pub(crate) fn diag(code: &str, path: &str, severity: Severity, message: &str) -> Diagnostic {
@@ -376,97 +364,25 @@ impl ShellState {
 // ---------------------------------------------------------------------------
 #[cfg(windows)]
 pub(crate) fn seal(secret: &str) -> Result<String, String> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
-    };
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: secret
-            .len()
-            .try_into()
-            .map_err(|_| "secrets.too_large".to_string())?,
-        pbData: secret.as_ptr().cast_mut(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-    // SAFETY: DPAPI reads the input synchronously and returns LocalAlloc memory we free below.
-    let ok = unsafe {
-        CryptProtectData(
-            &input,
-            null(),
-            null(),
-            null(),
-            null(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out,
-        )
-    };
-    if ok == 0 || out.pbData.is_null() {
-        return Err("secrets.protect_failed".into());
+    if u32::try_from(secret.len()).is_err() {
+        return Err("secrets.too_large".into());
     }
-    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-    unsafe {
-        LocalFree(out.pbData.cast());
-    }
-    let mut v = String::from("dpapi:v1:");
-    use std::fmt::Write;
-    for b in bytes {
-        let _ = write!(v, "{b:02x}");
-    }
-    Ok(v)
+    let bytes = crate::subscriptions::protected::dpapi_transform(secret.as_bytes(), true)
+        .ok_or_else(|| "secrets.protect_failed".to_string())?;
+    Ok(format!("dpapi:v1:{}", hex_encode(&bytes)))
 }
 
 #[cfg(windows)]
 pub(crate) fn unseal(sealed: &str) -> Result<String, String> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
-    };
     let data = sealed
         .strip_prefix("dpapi:v1:")
         .ok_or_else(|| "secrets.unsupported".to_string())?;
-    if data.len() > 262144 || !data.is_ascii() || data.len() % 2 != 0 {
+    if data.len() > 262144 {
         return Err("secrets.invalid".into());
     }
-    let mut bytes = Vec::with_capacity(data.len() / 2);
-    for i in (0..data.len()).step_by(2) {
-        bytes.push(
-            u8::from_str_radix(&data[i..i + 2], 16).map_err(|_| "secrets.invalid".to_string())?,
-        );
-    }
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes
-            .len()
-            .try_into()
-            .map_err(|_| "secrets.invalid".to_string())?,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-    let ok = unsafe {
-        CryptUnprotectData(
-            &input,
-            null_mut(),
-            null(),
-            null(),
-            null(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out,
-        )
-    };
-    if ok == 0 || out.pbData.is_null() {
-        return Err("secrets.unlock_failed".into());
-    }
-    let plain = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-    unsafe {
-        LocalFree(out.pbData.cast());
-    }
+    let bytes = hex_decode(data).ok_or_else(|| "secrets.invalid".to_string())?;
+    let plain = crate::subscriptions::protected::dpapi_transform(&bytes, false)
+        .ok_or_else(|| "secrets.unlock_failed".to_string())?;
     String::from_utf8(plain).map_err(|_| "secrets.invalid".into())
 }
 
@@ -837,16 +753,7 @@ pub(crate) fn decode_body(bytes: &[u8]) -> Result<String, Diagnostic> {
     Ok(normalized)
 }
 
-pub(crate) fn looks_like_html(body: &str) -> bool {
-    let head: String = body
-        .trim_start_matches('\u{feff}')
-        .trim_start()
-        .chars()
-        .take(64)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    head.starts_with("<!doctype html") || head.starts_with("<html") || head.starts_with("<head")
-}
+pub(crate) use crate::subscriptions::looks_like_html;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Preview {

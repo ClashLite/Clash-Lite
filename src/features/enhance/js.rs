@@ -998,7 +998,7 @@ impl Parser {
     }
 
     fn parse_conditional(&mut self) -> Result<Expr, JsError> {
-        let test = self.parse_logical_or()?;
+        let test = self.parse_binary(1)?;
         if !self.eat_punct("?") {
             return Ok(test);
         }
@@ -1032,138 +1032,57 @@ impl Parser {
         }
     }
 
-    fn parse_logical_or(&mut self) -> Result<Expr, JsError> {
-        let mut left = self.parse_logical_and()?;
-        loop {
-            let op = if self.eat_punct("||") {
-                Some(LogicalOp::Or)
-            } else if self.eat_punct("??") {
-                Some(LogicalOp::Nullish)
-            } else {
-                None
+    fn parse_binary(&mut self, min_prec: u8) -> Result<Expr, JsError> {
+        enum Op {
+            Log(LogicalOp),
+            Bin(BinOp),
+        }
+        let mut left = self.parse_unary()?;
+        while let TokenKind::Punct(p) = self.peek().kind {
+            let Some((prec, right_assoc, op)) = (match p {
+                "||" => Some((1, false, Op::Log(LogicalOp::Or))),
+                "??" => Some((1, false, Op::Log(LogicalOp::Nullish))),
+                "&&" => Some((2, false, Op::Log(LogicalOp::And))),
+                "===" => Some((3, false, Op::Bin(BinOp::StrictEq))),
+                "!==" => Some((3, false, Op::Bin(BinOp::StrictNe))),
+                "==" => Some((3, false, Op::Bin(BinOp::Eq))),
+                "!=" => Some((3, false, Op::Bin(BinOp::Ne))),
+                "<=" => Some((4, false, Op::Bin(BinOp::Le))),
+                ">=" => Some((4, false, Op::Bin(BinOp::Ge))),
+                "<" => Some((4, false, Op::Bin(BinOp::Lt))),
+                ">" => Some((4, false, Op::Bin(BinOp::Gt))),
+                "+" => Some((5, false, Op::Bin(BinOp::Add))),
+                "-" => Some((5, false, Op::Bin(BinOp::Sub))),
+                "*" => Some((6, false, Op::Bin(BinOp::Mul))),
+                "/" => Some((6, false, Op::Bin(BinOp::Div))),
+                "%" => Some((6, false, Op::Bin(BinOp::Mod))),
+                "**" => Some((7, true, Op::Bin(BinOp::Pow))),
+                _ => None,
+            }) else {
+                break;
             };
-            let Some(op) = op else { break };
-            let right = self.parse_logical_and()?;
-            let line = left.line;
-            let column = left.column;
-            left = Expr {
-                kind: ExprKind::Logical {
-                    op,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                },
-                line,
-                column,
+            if prec < min_prec {
+                break;
+            }
+            self.pos += 1;
+            let right = self.parse_binary(if right_assoc { prec } else { prec + 1 })?;
+            left = match op {
+                Op::Bin(op) => self.make_binary(left, op, right),
+                Op::Log(op) => {
+                    let (line, column) = (left.line, left.column);
+                    Expr {
+                        kind: ExprKind::Logical {
+                            op,
+                            left: Box::new(left),
+                            right: Box::new(right),
+                        },
+                        line,
+                        column,
+                    }
+                }
             };
         }
         Ok(left)
-    }
-
-    fn parse_logical_and(&mut self) -> Result<Expr, JsError> {
-        let mut left = self.parse_equality()?;
-        while self.eat_punct("&&") {
-            let right = self.parse_equality()?;
-            let line = left.line;
-            let column = left.column;
-            left = Expr {
-                kind: ExprKind::Logical {
-                    op: LogicalOp::And,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                },
-                line,
-                column,
-            };
-        }
-        Ok(left)
-    }
-
-    fn parse_equality(&mut self) -> Result<Expr, JsError> {
-        let mut left = self.parse_relational()?;
-        loop {
-            let op = if self.eat_punct("===") {
-                Some(BinOp::StrictEq)
-            } else if self.eat_punct("!==") {
-                Some(BinOp::StrictNe)
-            } else if self.eat_punct("==") {
-                Some(BinOp::Eq)
-            } else if self.eat_punct("!=") {
-                Some(BinOp::Ne)
-            } else {
-                None
-            };
-            let Some(op) = op else { break };
-            let right = self.parse_relational()?;
-            left = self.make_binary(left, op, right);
-        }
-        Ok(left)
-    }
-
-    fn parse_relational(&mut self) -> Result<Expr, JsError> {
-        let mut left = self.parse_additive()?;
-        loop {
-            let op = if self.eat_punct("<=") {
-                Some(BinOp::Le)
-            } else if self.eat_punct(">=") {
-                Some(BinOp::Ge)
-            } else if self.eat_punct("<") {
-                Some(BinOp::Lt)
-            } else if self.eat_punct(">") {
-                Some(BinOp::Gt)
-            } else {
-                None
-            };
-            let Some(op) = op else { break };
-            let right = self.parse_additive()?;
-            left = self.make_binary(left, op, right);
-        }
-        Ok(left)
-    }
-
-    fn parse_additive(&mut self) -> Result<Expr, JsError> {
-        let mut left = self.parse_multiplicative()?;
-        loop {
-            let op = if self.eat_punct("+") {
-                Some(BinOp::Add)
-            } else if self.eat_punct("-") {
-                Some(BinOp::Sub)
-            } else {
-                None
-            };
-            let Some(op) = op else { break };
-            let right = self.parse_multiplicative()?;
-            left = self.make_binary(left, op, right);
-        }
-        Ok(left)
-    }
-
-    fn parse_multiplicative(&mut self) -> Result<Expr, JsError> {
-        let mut left = self.parse_exponent()?;
-        loop {
-            let op = if self.eat_punct("*") {
-                Some(BinOp::Mul)
-            } else if self.eat_punct("/") {
-                Some(BinOp::Div)
-            } else if self.eat_punct("%") {
-                Some(BinOp::Mod)
-            } else {
-                None
-            };
-            let Some(op) = op else { break };
-            let right = self.parse_exponent()?;
-            left = self.make_binary(left, op, right);
-        }
-        Ok(left)
-    }
-
-    fn parse_exponent(&mut self) -> Result<Expr, JsError> {
-        let left = self.parse_unary()?;
-        if self.eat_punct("**") {
-            let right = self.parse_exponent()?;
-            Ok(self.make_binary(left, BinOp::Pow, right))
-        } else {
-            Ok(left)
-        }
     }
 
     fn parse_unary(&mut self) -> Result<Expr, JsError> {

@@ -1,7 +1,6 @@
 //! Data model, versioned definitions and canonical digests for enhance items.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub(crate) const MODULE: &str = "enhance";
 pub(crate) const STATE_VERSION: u32 = 1;
@@ -258,7 +257,7 @@ fn push_canonical(value: &Value, out: &mut String) {
         }
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
+            keys.sort_unstable();
             out.push('{');
             for (index, key) in keys.into_iter().enumerate() {
                 if index > 0 {
@@ -273,17 +272,7 @@ fn push_canonical(value: &Value, out: &mut String) {
     }
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(bytes);
-    let digest = hash.finalize();
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
+pub(crate) use crate::features::common::sha256_hex;
 
 pub(crate) fn item_digest(item: &Item) -> String {
     let mut payload = String::from("clashlite-enhance-item-v1\n");

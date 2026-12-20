@@ -275,7 +275,7 @@ pub fn diff_values(path: &str, before: &Value, after: &Value, out: &mut Vec<Valu
     match (before, after) {
         (Value::Object(a), Value::Object(b)) => {
             let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
-            keys.sort();
+            keys.sort_unstable();
             keys.dedup();
             for key in keys {
                 let p = if path.is_empty() {

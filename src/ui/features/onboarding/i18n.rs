@@ -1,42 +1,11 @@
-//! Module-owned bilingual strings. The shared generator only reads top-level locales.
-//! Keeping the include here makes onboarding self-contained and avoids shared-file changes.
-use serde_json::Value;
-use std::sync::OnceLock;
-
-static EN: OnceLock<Value> = OnceLock::new();
-static ZH: OnceLock<Value> = OnceLock::new();
-
-fn document(tag: &str) -> &'static Value {
-    if tag.starts_with("zh") {
-        ZH.get_or_init(|| {
-            serde_json::from_str(include_str!(
-                "../../../../locales/features/onboarding/zh-CN.json"
-            ))
-            .expect("onboarding zh-CN locale")
-        })
-    } else {
-        EN.get_or_init(|| {
-            serde_json::from_str(include_str!(
-                "../../../../locales/features/onboarding/en.json"
-            ))
-            .expect("onboarding en locale")
-        })
-    }
-}
+//! Build-time-compiled bilingual strings for onboarding.
+use crate::i18n::{feature_format, feature_locales::ONBOARDING, feature_lookup};
 
 /// Look up a nested localized string. Unknown keys stay visible to catch missing copy in tests.
 pub(crate) fn lookup(tag: &str, key: &str) -> String {
-    let mut cursor = document(tag);
-    for part in key.split('.') {
-        match cursor.get(part) {
-            Some(next) => cursor = next,
-            None => return key.to_owned(),
-        }
-    }
-    cursor
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| key.to_owned())
+    feature_lookup(ONBOARDING, tag, key)
+        .unwrap_or(key)
+        .to_owned()
 }
 
 pub(crate) fn tr(key: &str) -> String {
@@ -44,37 +13,20 @@ pub(crate) fn tr(key: &str) -> String {
 }
 
 pub(crate) fn trf(key: &str, args: &[(&str, &str)]) -> String {
-    let mut s = tr(key);
-    for (name, value) in args {
-        s = s.replace(&format!("{{{name}}}"), value);
-    }
-    s
+    feature_format(
+        feature_lookup(ONBOARDING, crate::i18n::current_tag(), key).unwrap_or(key),
+        args,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn leaves(value: &Value, prefix: &str, out: &mut std::collections::BTreeMap<String, String>) {
-        if let Some(obj) = value.as_object() {
-            for (k, v) in obj {
-                leaves(v, &format!("{prefix}.{k}"), out);
-            }
-        } else if let Some(s) = value.as_str() {
-            out.insert(prefix.to_owned(), s.to_owned());
-        }
-    }
-    fn all(tag: &str) -> std::collections::BTreeMap<String, String> {
-        let mut out = std::collections::BTreeMap::new();
-        leaves(document(tag), "", &mut out);
-        out
-    }
+
     #[test]
     fn locales_have_identical_keys_and_placeholders() {
-        let en = all("en");
-        let zh = all("zh-CN");
-        assert_eq!(en.keys().collect::<Vec<_>>(), zh.keys().collect::<Vec<_>>());
-        for (key, english) in &en {
-            let chinese = zh.get(key).unwrap();
+        assert!(!ONBOARDING.is_empty());
+        for (key, english, chinese) in ONBOARDING.iter() {
             assert!(!english.trim().is_empty(), "empty en string: {key}");
             assert!(!chinese.trim().is_empty(), "empty zh string: {key}");
             let placeholders = |s: &str| {

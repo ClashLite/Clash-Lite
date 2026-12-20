@@ -655,12 +655,7 @@ fn error_or_ok(last: &Value, content: AnyElement) -> AnyElement {
         .into_element()
 }
 
-fn hint_text(table: &'static serde_json::Value, key: &str) -> Option<&'static str> {
-    table.get(key).and_then(serde_json::Value::as_str)
-}
-
-/// Borrow zero-copy text from the locale tables held by the module's static cells, so the
-/// shared input components can keep their `&'static str` placeholder contract without leaking.
+/// Borrow zero-copy text from the build-time-compiled locale table.
 fn hint(key: &str) -> &'static str {
     let locale_key = match key {
         "api_port" => "api_port_hint",
@@ -672,14 +667,7 @@ fn hint(key: &str) -> &'static str {
         | "input_hint" => key,
         _ => "input_hint",
     };
-    let current = if crate::i18n::current_tag() == "zh-CN" {
-        super::table_zh()
-    } else {
-        super::table_en()
-    };
-    hint_text(current, locale_key)
-        .or_else(|| hint_text(super::table_en(), locale_key))
-        .unwrap_or("")
+    super::l_static(locale_key).unwrap_or("")
 }
 
 fn option_inputs(ui: Ui) -> AnyElement {

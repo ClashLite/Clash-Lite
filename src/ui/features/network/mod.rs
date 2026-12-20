@@ -11,33 +11,11 @@ use crate::ui::components::{
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const EN: &str = include_str!("../../../../locales/features/network/en.json");
-const ZH: &str = include_str!("../../../../locales/features/network/zh-CN.json");
-
-fn strings() -> &'static (Value, Value) {
-    static STRINGS: OnceLock<(Value, Value)> = OnceLock::new();
-    STRINGS.get_or_init(|| {
-        (
-            serde_json::from_str(EN).unwrap_or(Value::Null),
-            serde_json::from_str(ZH).unwrap_or(Value::Null),
-        )
-    })
-}
-
-/// The build script only compiles locale files at `locales/`; this module uses its
-/// own side-by-side JSON without touching that shared build script.
 fn loc(key: &'static str) -> &'static str {
-    let (en, zh) = strings();
-    let table = if crate::i18n::current_tag() == "zh-CN" {
-        zh
-    } else {
-        en
-    };
-    table.get(key).and_then(Value::as_str).unwrap_or(key)
+    crate::i18n::feature_tr(crate::i18n::feature_locales::NETWORK, key).unwrap_or(key)
 }
 
 #[derive(Clone)]
@@ -265,21 +243,19 @@ fn reason_label(can: &Value, key: &str) -> String {
 
 fn header_card(snap: &Value) -> AnyElement {
     let mut c = card_view();
-    c = c.child(
-        view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                text(loc("title"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(22.)),
-            )
-            .child(chip(loc("sim_badge"), warn_color())),
+    let title_row = view().flex_row().flex_wrap().items_center().gap_2().child(
+        text(loc("title"))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(22.)),
     );
+    #[cfg(test)]
+    let title_row = title_row.child(chip(loc("sim_badge"), warn_color()));
+    c = c.child(title_row);
     c = c.child(text(loc("subtitle")).text_color(rgb(muted())));
-    c = c.child(text(loc("sim_note")).text_color(rgb(warn_color())));
+    #[cfg(test)]
+    {
+        c = c.child(text(loc("sim_note")).text_color(rgb(warn_color())));
+    }
     let status = crate::session::status();
     if status.save_failed {
         c = c.child(text(crate::i18n::t().service.save_failed).text_color(rgb(warn_color())));
@@ -1216,7 +1192,14 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
 
 fn caps_section(snap: &Value) -> AnyElement {
     let mut c = card_view();
-    c = c.child(heading("caps_title", "sim_note"));
+    #[cfg(test)]
+    {
+        c = c.child(heading("caps_title", "sim_note"));
+    }
+    #[cfg(not(test))]
+    {
+        c = c.child(heading("caps_title", "subtitle"));
+    }
     let caps = &snap["platform"];
     let mut row = view().flex_row().flex_wrap().items_center().gap_2();
     row = row.child(chip(
@@ -1509,19 +1492,16 @@ mod tests {
 
     #[test]
     fn ui_locale_tables_are_parseable_and_have_identical_keys() {
-        let (en, zh) = strings();
-        let en = en.as_object().expect("English locale object");
-        let zh = zh.as_object().expect("Chinese locale object");
-        assert!(en.keys().all(|k| zh.contains_key(k)));
-        assert!(zh.keys().all(|k| en.contains_key(k)));
-        assert_eq!(en["title"].as_str(), Some("DNS and TUN advanced settings"));
-        assert!(
-            en.values()
-                .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        let table = crate::i18n::feature_locales::NETWORK;
+        assert!(!table.is_empty());
+        assert_eq!(
+            crate::i18n::feature_lookup(table, "en", "title"),
+            Some("DNS and TUN advanced settings")
         );
         assert!(
-            zh.values()
-                .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            table
+                .iter()
+                .all(|(_, en, zh)| !en.is_empty() && !zh.is_empty())
         );
     }
 }

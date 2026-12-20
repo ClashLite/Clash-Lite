@@ -1,14 +1,9 @@
 //! Configuration compatibility workbench panel. Reads only the module snapshot and emits typed intents.
 mod view;
 use crate::features::compat;
+use crate::i18n::{feature_locales::COMPAT, feature_tr};
 use nsh_core::prelude::*;
 use serde_json::Value;
-use std::sync::OnceLock;
-
-pub(super) const EN_JSON: &str = include_str!("../../../../locales/features/compat/en.json");
-pub(super) const ZH_JSON: &str = include_str!("../../../../locales/features/compat/zh-CN.json");
-static EN: OnceLock<Value> = OnceLock::new();
-static ZH: OnceLock<Value> = OnceLock::new();
 
 #[derive(Clone, Copy)]
 pub(super) struct Ui {
@@ -29,34 +24,22 @@ pub(super) struct Ui {
     pub(super) kernel_exe: Signal<String>,
 }
 
+#[cfg(test)]
 fn lookup(tag: &str, key: &str) -> Option<String> {
-    let table = if tag == "zh-CN" {
-        ZH.get_or_init(|| serde_json::from_str(ZH_JSON).unwrap_or(Value::Null))
-    } else {
-        EN.get_or_init(|| serde_json::from_str(EN_JSON).unwrap_or(Value::Null))
-    };
-    table.get(key).and_then(Value::as_str).map(str::to_string)
+    crate::i18n::feature_lookup(COMPAT, tag, key).map(str::to_owned)
 }
 
-pub(super) fn table_en() -> &'static Value {
-    EN.get_or_init(|| serde_json::from_str(EN_JSON).unwrap_or(Value::Null))
-}
-
-pub(super) fn table_zh() -> &'static Value {
-    ZH.get_or_init(|| serde_json::from_str(ZH_JSON).unwrap_or(Value::Null))
+pub(super) fn l_static(key: &str) -> Option<&'static str> {
+    feature_tr(COMPAT, key)
 }
 
 pub(super) fn l(key: &str) -> String {
-    let tag = crate::i18n::current_tag();
-    lookup(tag, key)
-        .or_else(|| lookup("en", key))
-        .unwrap_or_else(|| key.to_string())
+    l_static(key).unwrap_or(key).to_string()
 }
 
 pub(super) fn tr_or(prefix: &str, value: &str) -> String {
     let key = format!("{prefix}_{value}");
-    let tag = crate::i18n::current_tag();
-    lookup(tag, &key).unwrap_or_else(|| value.to_string())
+    l_static(&key).unwrap_or(value).to_string()
 }
 
 const REPORT_KEYS: &[&str] = &[
@@ -161,25 +144,10 @@ mod tests {
 
     #[test]
     fn locales_are_valid_json_with_matching_keys() {
-        let en: Value = serde_json::from_str(EN_JSON).expect("en json");
-        let zh: Value = serde_json::from_str(ZH_JSON).expect("zh json");
-        let en = en.as_object().expect("en object");
-        let zh = zh.as_object().expect("zh object");
-        assert!(!en.is_empty());
-        for (k, v) in en {
-            assert!(
-                v.as_str().is_some_and(|s| !s.trim().is_empty()),
-                "empty en {k}"
-            );
-            assert!(
-                zh.get(k)
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty()),
-                "missing zh {k}"
-            );
-        }
-        for k in zh.keys() {
-            assert!(en.contains_key(k), "missing en {k}");
+        assert!(!COMPAT.is_empty());
+        for (k, en, zh) in COMPAT.iter() {
+            assert!(!en.trim().is_empty(), "empty en {k}");
+            assert!(!zh.trim().is_empty(), "missing zh {k}");
         }
     }
 

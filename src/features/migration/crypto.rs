@@ -9,57 +9,8 @@ pub(crate) const DPAPI_PREFIX: &str = "dpapi:v1:";
 pub(crate) const AES_PREFIX: &str = "aesgcm:v1:";
 
 #[cfg(windows)]
-fn dpapi(bytes: &[u8], protect_direction: bool) -> Option<Vec<u8>> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
-    };
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len().try_into().ok()?,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-    // SAFETY: DPAPI only reads the input during the call and allocates `out` with LocalAlloc.
-    unsafe {
-        let ok = if protect_direction {
-            CryptProtectData(
-                &input,
-                null(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &input,
-                null_mut(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        };
-        if ok == 0 || out.pbData.is_null() {
-            return None;
-        }
-        let copy = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        LocalFree(out.pbData.cast());
-        Some(copy)
-    }
-}
-
-#[cfg(windows)]
 pub(crate) fn protect(plain: &[u8], _key_path: &Path) -> Result<String, ()> {
-    let bytes = dpapi(plain, true).ok_or(())?;
+    let bytes = crate::subscriptions::protected::dpapi_transform(plain, true).ok_or(())?;
     Ok(format!("{DPAPI_PREFIX}{}", hex_encode(&bytes)))
 }
 
@@ -67,7 +18,7 @@ pub(crate) fn protect(plain: &[u8], _key_path: &Path) -> Result<String, ()> {
 pub(crate) fn unprotect(token: &str, _key_path: &Path) -> Result<Vec<u8>, ()> {
     let data = token.strip_prefix(DPAPI_PREFIX).ok_or(())?;
     let bytes = hex_decode(data).ok_or(())?;
-    dpapi(&bytes, false).ok_or(())
+    crate::subscriptions::protected::dpapi_transform(&bytes, false).ok_or(())
 }
 
 #[cfg(unix)]

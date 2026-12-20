@@ -38,6 +38,18 @@ pub(crate) enum SourceKind {
 }
 
 impl SourceKind {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "verge_rev" => Some(Self::VergeRev),
+            "fl_clash" => Some(Self::FlClash),
+            "lite_backup" => Some(Self::LiteBackup),
+            "generic_yaml" => Some(Self::GenericYaml),
+            "url" => Some(Self::Url),
+            "folder" => Some(Self::Folder),
+            "skip" => Some(Self::Skip),
+            _ => None,
+        }
+    }
     pub(crate) fn needs_input(self) -> bool {
         !matches!(self, Self::Skip)
     }

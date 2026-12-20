@@ -80,10 +80,8 @@ fn view_state() -> ViewState {
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn snapshot_now() -> Option<Snapshot> {
-    let value = crate::features::onboarding::snapshot();
-    serde_json::from_value::<Snapshot>(value)
-        .ok()
-        .filter(|s| s.schema != 0)
+    let s = crate::features::onboarding::snapshot_typed();
+    (s.schema != 0).then_some(s)
 }
 
 /// UI sends only intent and a revision. The backend validates both and owns every write.

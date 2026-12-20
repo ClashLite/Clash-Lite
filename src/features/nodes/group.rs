@@ -1379,7 +1379,7 @@ pub fn evaluate_group(def: &GroupDef, profile: &Profile) -> GroupEval {
     }
     included_ids_unused(&excluded_ids);
     eval.invalid
-        .sort_by_key(|a| (a.code.clone(), a.path.clone()));
+        .sort_unstable_by_key(|a| (a.code.clone(), a.path.clone()));
     eval.invalid
         .dedup_by(|a, b| a.code == b.code && a.path == b.path);
     eval

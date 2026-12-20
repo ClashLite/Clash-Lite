@@ -34,7 +34,7 @@ pub struct Rename {
     pub to: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MemberSource {
     Hand {
@@ -57,6 +57,44 @@ pub enum MemberSource {
         #[serde(default)]
         names: Vec<String>,
     },
+}
+
+// Flat helper avoids serde's internally-tagged Content buffering state machine (~40 symbols).
+impl<'de> Deserialize<'de> for MemberSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            kind: String,
+            #[serde(default)]
+            members: Vec<String>,
+            #[serde(default)]
+            region: String,
+            #[serde(default)]
+            keyword: String,
+            #[serde(default)]
+            pattern: String,
+            #[serde(default)]
+            names: Vec<String>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind.as_str() {
+            "hand" => Ok(Self::Hand {
+                members: raw.members,
+            }),
+            "region" => Ok(Self::Region { region: raw.region }),
+            "keyword" => Ok(Self::Keyword {
+                keyword: raw.keyword,
+            }),
+            "regex" => Ok(Self::Regex {
+                pattern: raw.pattern,
+            }),
+            "providers" => Ok(Self::Providers { names: raw.names }),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["hand", "region", "keyword", "regex", "providers"],
+            )),
+        }
+    }
 }
 
 impl MemberSource {
@@ -333,18 +371,7 @@ pub fn parse_provider_status(value: Option<&Value>) -> Result<ProviderStatus, St
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
+pub(crate) use crate::features::common::sha256_hex;
 
 #[cfg(test)]
 mod tests {

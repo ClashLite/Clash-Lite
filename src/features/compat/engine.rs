@@ -102,21 +102,7 @@ pub(crate) fn hold_for_test() -> std::sync::RwLockReadGuard<'static, ()> {
     TEST_GATE.read().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    hex_encode(&digest)
-}
-
-pub fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
+pub(crate) use crate::features::common::{hex_encode, sha256_hex};
 
 fn random_bytes(len: usize) -> Vec<u8> {
     let mut buf = vec![0u8; len];
@@ -146,9 +132,12 @@ pub fn random_secret() -> String {
 }
 
 fn now_ms(payload: &Value) -> u64 {
+    #[cfg(test)]
     if let Some(n) = payload.get("now_ms").and_then(Value::as_u64) {
         return n;
     }
+    #[cfg(not(test))]
+    let _ = payload;
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -587,10 +576,10 @@ fn act_parse(st: &RuntimeState, env: &RequestEnvelope, payload: &Value) -> Featu
     let safe_tree = scrubber.scrub_value(&screened.tree);
     let mut all_common = common;
     all_common.extend(screened.diagnostics.iter().map(compat_diag_to_common));
-    all_common = serde_json::from_value(
-        scrubber.scrub_value(&serde_json::to_value(&all_common).unwrap_or(Value::Null)),
-    )
-    .unwrap_or_default();
+    for d in &mut all_common {
+        d.path = scrubber.scrub_text(&d.path);
+        d.message = scrubber.scrub_text(&d.message);
+    }
     let screen_diags: Vec<Value> = screened
         .diagnostics
         .iter()
@@ -745,10 +734,10 @@ fn act_finalize(st: &mut RuntimeState, env: &RequestEnvelope, payload: &Value) -
     let diff_summary = summarize(&diffs);
     let mut all_common = yaml_common;
     all_common.extend(screened.diagnostics.iter().map(compat_diag_to_common));
-    all_common = serde_json::from_value(
-        scrubber.scrub_value(&serde_json::to_value(&all_common).unwrap_or(Value::Null)),
-    )
-    .unwrap_or_default();
+    for d in &mut all_common {
+        d.path = scrubber.scrub_text(&d.path);
+        d.message = scrubber.scrub_text(&d.message);
+    }
     let screen_diags: Vec<Value> = screened
         .diagnostics
         .iter()

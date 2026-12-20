@@ -17,7 +17,7 @@ mod macos_icon;
 mod pages;
 #[cfg(test)]
 pub(crate) use pages::logs::visible_rows as visible_log_rows;
-mod regions;
+pub(crate) mod regions;
 mod shell;
 mod site_icons;
 mod tray;

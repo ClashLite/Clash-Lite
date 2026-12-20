@@ -169,7 +169,8 @@ impl Scrubber {
         }
         if !self.secrets.iter().any(|x| x == s) {
             self.secrets.push(s.to_string());
-            self.secrets.sort_by_key(|x| std::cmp::Reverse(x.len()));
+            self.secrets
+                .sort_unstable_by_key(|x| std::cmp::Reverse(x.len()));
         }
     }
 

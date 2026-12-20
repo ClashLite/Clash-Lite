@@ -123,7 +123,7 @@ pub(crate) fn list_restore_points(root: &Path) -> Vec<RestorePointMeta> {
             }),
         }
     }
-    out.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
+    out.sort_unstable_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
     out
 }
 
@@ -176,7 +176,7 @@ pub(crate) fn prune_restore_points(root: &Path) {
     if items.len() <= MAX_RESTORE_POINTS {
         return;
     }
-    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     for (_, _, path) in items.into_iter().skip(MAX_RESTORE_POINTS) {
         let _ = std::fs::remove_file(path);
     }
@@ -196,6 +196,7 @@ pub(crate) struct Journal {
     pub target_existed: bool,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CommitFault {
     None,
@@ -274,7 +275,7 @@ pub(crate) fn commit(
     before_hash: &str,
     new_doc: &TargetDoc,
     after_state: &Value,
-    fault: CommitFault,
+    #[cfg(test)] fault: CommitFault,
     now: u64,
 ) -> Result<(), String> {
     let parent = target_path.parent().ok_or("target_dir_missing")?;
@@ -332,6 +333,7 @@ pub(crate) fn commit(
         cleanup(root, &j);
         return Err("txn_journal_write_failed".into());
     }
+    #[cfg(test)]
     if fault == CommitFault::AtStaged {
         return Err("simulated_crash".into());
     }
@@ -365,6 +367,7 @@ pub(crate) fn commit(
     }
     j.phase = "replaced".into();
     if write_journal(root, &j).is_err() { /* recovery reconciles by hash */ }
+    #[cfg(test)]
     if fault == CommitFault::AtReplaced {
         return Err("simulated_crash".into());
     }
@@ -380,6 +383,7 @@ pub(crate) fn commit(
     }
     j.phase = "verified".into();
     let _ = write_journal(root, &j);
+    #[cfg(test)]
     if fault == CommitFault::AtVerified {
         return Err("simulated_crash".into());
     }
@@ -428,7 +432,7 @@ pub(crate) fn recover(root: &Path, state: &mut State) -> Option<String> {
         let next = j
             .after_state
             .as_ref()
-            .and_then(|v| serde_json::from_value::<State>(v.clone()).ok());
+            .and_then(|v| crate::features::common::from_json_value::<State>(v).ok());
         if let Some(mut next) = next {
             next.recovery_block = None;
             *state = next;

@@ -12,7 +12,6 @@ use super::types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -87,12 +86,7 @@ fn command(
     FeatureCommand::new(module, action, envelope(profile_id, base_revision), payload)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+use crate::features::common::sha256_hex;
 
 fn code_of(reply: &FeatureReply) -> &str {
     reply

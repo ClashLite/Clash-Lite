@@ -29,40 +29,15 @@ use worker::{spawn_ready_locked, start_update_locked, tick_locked};
 // Localisation
 // ---------------------------------------------------------------------------
 
-static EN_JSON: &str = include_str!("../../../locales/features/profiles/en.json");
-static ZH_JSON: &str = include_str!("../../../locales/features/profiles/zh-CN.json");
-static EN_TABLE: OnceLock<Value> = OnceLock::new();
-static ZH_TABLE: OnceLock<Value> = OnceLock::new();
-
-fn table_zh() -> &'static Value {
-    ZH_TABLE.get_or_init(|| serde_json::from_str(ZH_JSON).unwrap_or(Value::Null))
-}
-
-fn table_en() -> &'static Value {
-    EN_TABLE.get_or_init(|| serde_json::from_str(EN_JSON).unwrap_or(Value::Null))
-}
-
-fn lookup(tab: &Value, key: &str) -> Option<String> {
-    tab.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
 /// Translate a module key using the current UI locale, falling back to English.
 pub(crate) fn tr(key: &str) -> String {
-    tr_args(key, &[])
+    crate::i18n::feature_tr(crate::i18n::feature_locales::PROFILES, key)
+        .unwrap_or(key)
+        .to_owned()
 }
 
 pub(crate) fn tr_args(key: &str, args: &[(&str, String)]) -> String {
-    let tag = crate::i18n::current_tag();
-    let primary = if tag.starts_with("zh") {
-        table_zh()
-    } else {
-        table_en()
-    };
-    let template = lookup(primary, key)
-        .or_else(|| lookup(table_en(), key))
-        .or_else(|| lookup(table_zh(), key))
-        .unwrap_or_else(|| key.to_string());
-    let mut out = template;
+    let mut out = tr(key);
     for (name, value) in args {
         out = out.replace(&format!("{{{name}}}"), value);
     }
@@ -403,8 +378,8 @@ fn write_blob(root: &Path, id: &str, name: &str, bytes: &[u8]) -> Result<(), Str
 
 fn load_state_file(root: &Path, clock: &dyn Clock) -> (ShellState, Option<String>) {
     let path = state_path(root);
-    match fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<ShellState>(&text) {
+    match fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<ShellState>(&bytes) {
             Ok(s) => (s, None),
             Err(_) => {
                 let backup = root.join(format!("state.json.corrupt-{}", clock.now_ms()));
@@ -669,7 +644,7 @@ fn initial_detail_snapshot(rt: &mut Runtime, id: &str) -> Value {
 
 fn batches_json(rt: &Runtime) -> Value {
     let mut ids: Vec<String> = rt.tasks.values().filter_map(|t| t.batch.clone()).collect();
-    ids.sort();
+    ids.sort_unstable();
     ids.dedup();
     let mut out = Vec::new();
     for bid in ids {

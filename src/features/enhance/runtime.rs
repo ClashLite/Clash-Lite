@@ -614,7 +614,7 @@ fn action_save(command: FeatureCommand) -> FeatureReply {
     }
     let payload = &command.payload;
     let source_value = payload.get("item").unwrap_or(payload);
-    let mut incoming: Item = match serde_json::from_value(source_value.clone()) {
+    let mut incoming: Item = match crate::features::common::from_json_value(source_value) {
         Ok(item) => item,
         Err(_) => {
             return error_reply_raw(

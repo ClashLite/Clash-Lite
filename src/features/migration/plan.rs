@@ -107,7 +107,8 @@ pub(crate) fn load_target(path: &std::path::Path) -> Result<LoadedTarget, String
     if v.get("profiles").map(|p| !p.is_array()).unwrap_or(false) {
         return Err("target_invalid".into());
     }
-    let mut doc: TargetDoc = serde_json::from_value(v).map_err(|_| "target_invalid".to_string())?;
+    let mut doc: TargetDoc =
+        serde_json::from_slice(&bytes).map_err(|_| "target_invalid".to_string())?;
     if doc.preferences.is_null() {
         doc.preferences = json!({});
     }
@@ -694,10 +695,11 @@ pub(crate) fn build(
         let key = "prefs".to_string();
         let id = item_id(&key);
         if !filtered.is_empty() {
-            let valid = serde_json::from_value::<crate::preferences::Preferences>(Value::Object(
-                filtered.clone(),
-            ))
-            .is_ok();
+            let valid =
+                crate::features::common::from_json_value::<crate::preferences::Preferences>(
+                    &Value::Object(filtered.clone()),
+                )
+                .is_ok();
             let mut diags = vec![diagnostic(
                 "prefs_filtered",
                 "prefs",
@@ -772,7 +774,7 @@ pub(crate) fn build(
     if let Some(d) = &loaded.dns {
         let key = "dns".to_string();
         let id = item_id(&key);
-        let valid = serde_json::from_value::<crate::dns::Settings>(d.clone())
+        let valid = crate::features::common::from_json_value::<crate::dns::Settings>(d)
             .map(|s| s.validate().is_ok())
             .unwrap_or(false);
         let same = doc_hash(&TargetDoc {
@@ -1246,7 +1248,8 @@ pub(crate) fn apply_doc(
 /// Build an export bundle (Lite v1 shape) from the target document.
 pub(crate) fn export_bundle(doc: &TargetDoc, links: bool, now: u64) -> Value {
     let mut prefs: crate::preferences::Preferences =
-        serde_json::from_value(Value::Object(filter_prefs(&doc.preferences))).unwrap_or_default();
+        crate::features::common::from_json_value(&Value::Object(filter_prefs(&doc.preferences)))
+            .unwrap_or_default();
     prefs.vault = None;
     prefs.startup_running = false;
     prefs.startup_tun = false;
@@ -1261,7 +1264,7 @@ pub(crate) fn export_bundle(doc: &TargetDoc, links: bool, now: u64) -> Value {
     }
     // Device/runtime fields that are not part of the whitelist return to defaults.
     let prefs_val = serde_json::to_value(prefs).unwrap_or_else(|_| json!({}));
-    let dns = serde_json::from_value::<crate::dns::Settings>(doc.dns.clone())
+    let dns = crate::features::common::from_json_value::<crate::dns::Settings>(&doc.dns)
         .ok()
         .filter(|d| d.validate().is_ok())
         .and_then(|d| serde_json::to_value(d).ok())

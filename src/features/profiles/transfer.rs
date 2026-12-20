@@ -473,70 +473,17 @@ pub(crate) fn parse_retry_after(headers: &[(String, String)], now: u64) -> Optio
 }
 
 pub(crate) fn parse_usage(headers: &[(String, String)]) -> Option<super::core::UsageInfo> {
-    let value = header_value(headers, "subscription-userinfo")?;
-    let mut u = super::core::UsageInfo::default();
-    let mut seen = false;
-    for part in value.split(';') {
-        let Some((k, v)) = part.split_once('=') else {
-            continue;
-        };
-        let Some(n) = v
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map(|n| n as u64)
-        else {
-            continue;
-        };
-        match k.trim().to_ascii_lowercase().as_str() {
-            "upload" => u.upload = n,
-            "download" => u.download = n,
-            "total" => u.total = n,
-            "expire" => u.expire = (n > 0).then_some(n),
-            _ => continue,
-        }
-        seen = true;
-    }
-    seen.then_some(u)
-}
-
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.trim().bytes().filter(|c| *c != b'=') {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
+    let u = crate::subscriptions::Usage::parse(&header_value(headers, "subscription-userinfo")?)?;
+    Some(super::core::UsageInfo {
+        upload: u.upload,
+        download: u.download,
+        total: u.total,
+        expire: u.expire,
+    })
 }
 
 pub(crate) fn profile_title(headers: &[(String, String)]) -> Option<String> {
-    let raw = header_value(headers, "profile-title")?;
-    let raw = raw.trim();
-    let title = if let Some(encoded) = raw.strip_prefix("base64:") {
-        String::from_utf8(base64_decode(encoded)?).ok()?
-    } else {
-        raw.to_string()
-    };
-    let title = title.trim();
-    if title.is_empty() || title.chars().count() > 64 || title.chars().any(char::is_control) {
-        None
-    } else {
-        Some(title.to_string())
-    }
+    crate::subscriptions::profile_title(&header_value(headers, "profile-title")?)
 }
 
 pub(crate) fn response_digest_headers(

@@ -7,56 +7,67 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
+#[cfg(test)]
 type Observer = Arc<dyn Fn() + Send + Sync>;
 
+#[cfg(test)]
 fn observer_cell() -> &'static Mutex<Option<Observer>> {
     static CELL: OnceLock<Mutex<Option<Observer>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(None))
 }
 
-/// Optional host hook: called from validation progress while no runtime lock is held. The
-/// service may use it to poke the UI thread; it must not call handle synchronously.
-#[allow(
-    dead_code,
-    reason = "observer hook is installed by the service after integration"
-)]
+#[cfg(test)]
 pub(crate) fn set_observer(observer: Option<Arc<dyn Fn() + Send + Sync>>) {
     *observer_cell().lock().unwrap_or_else(|e| e.into_inner()) = observer;
 }
 
 fn notify_observer() {
-    let cb = observer_cell()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if let Some(cb) = cb {
-        cb();
+    #[cfg(test)]
+    {
+        let cb = observer_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb();
+        }
     }
 }
 
+#[cfg(test)]
 fn host_cell() -> &'static Mutex<Box<dyn OnboardingHost>> {
     static CELL: OnceLock<Mutex<Box<dyn OnboardingHost>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(Box::new(super::host::ProductionHost::new())))
 }
 
-/// Installed by the integration layer before init or before an adapter becomes available.
-/// Replacing the host preserves in-memory candidate/transaction state.
-#[allow(
-    dead_code,
-    reason = "host installer is called by the merged service wiring"
-)]
+#[cfg(test)]
 pub(crate) fn install_host(host: Box<dyn OnboardingHost>) {
     *host_cell().lock().unwrap_or_else(|e| e.into_inner()) = host;
+}
+
+#[cfg(not(test))]
+fn host_cell() -> &'static Mutex<super::host::ProductionHost> {
+    static CELL: OnceLock<Mutex<super::host::ProductionHost>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(super::host::ProductionHost::new()))
 }
 
 fn call_host<T>(
     f: impl FnOnce(&mut dyn OnboardingHost) -> Result<T, HostError>,
 ) -> Result<T, HostError> {
     let mut guard = host_cell().lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.as_mut())
+    #[cfg(test)]
+    {
+        f(guard.as_mut())
+    }
+    #[cfg(not(test))]
+    {
+        f(&mut *guard)
+    }
 }
 
 #[derive(Clone)]
@@ -458,9 +469,13 @@ fn build_snapshot(rt: &Runtime) -> Snapshot {
     }
 }
 
-pub(crate) fn snapshot_value() -> Value {
+pub(crate) fn snapshot_typed() -> Snapshot {
     let cell = runtime_cell().lock().unwrap_or_else(|e| e.into_inner());
-    serde_json::to_value(build_snapshot(&cell)).unwrap_or(Value::Null)
+    build_snapshot(&cell)
+}
+
+pub(crate) fn snapshot_value() -> Value {
+    serde_json::to_value(snapshot_typed()).unwrap_or(Value::Null)
 }
 
 fn complete_from_report(next: &mut Persisted, report: CommitReport) {
@@ -689,7 +704,8 @@ pub(super) fn handle(command: FeatureCommand) -> FeatureReply {
 
 fn choose_source(command: FeatureCommand) -> FeatureReply {
     if payload_str(&command.payload, "source")
-        .and_then(|s| serde_json::from_value::<SourceKind>(value_string(&s)).ok())
+        .as_deref()
+        .and_then(SourceKind::parse)
         == Some(SourceKind::Skip)
     {
         return skip_source(&command);
@@ -704,7 +720,8 @@ fn choose_source(command: FeatureCommand) -> FeatureReply {
             return reply_error(&env, &E::new("invalid_module", false));
         }
         let kind = match payload_str(&command.payload, "source")
-            .and_then(|s| serde_json::from_value::<SourceKind>(value_string(&s)).ok())
+            .as_deref()
+            .and_then(SourceKind::parse)
         {
             Some(k) => k,
             None => return reply_error(&env, &E::new("invalid_source", false)),
@@ -797,10 +814,6 @@ fn choose_source(command: FeatureCommand) -> FeatureReply {
 
 fn payload_str(payload: &Value, key: &str) -> Option<String> {
     payload.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-fn value_string(s: &str) -> Value {
-    Value::String(s.to_string())
 }
 
 fn payload_opt_str(payload: &Value, key: &str) -> Result<Option<String>, E> {

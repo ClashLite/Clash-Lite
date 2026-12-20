@@ -42,7 +42,7 @@ fn walk(before: &Value, after: &Value, path: &mut Vec<Value>, out: &mut Summary)
     match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
             let mut keys: Vec<&String> = left.keys().chain(right.keys()).collect();
-            keys.sort();
+            keys.sort_unstable();
             keys.dedup();
             for key in keys {
                 path.push(Value::String(key.clone()));

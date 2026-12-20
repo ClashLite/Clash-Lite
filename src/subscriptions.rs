@@ -13,7 +13,7 @@ use url::Url;
 
 pub(crate) mod links;
 #[cfg(windows)]
-mod protected;
+pub(crate) mod protected;
 #[cfg(unix)]
 pub(crate) mod vault;
 
@@ -36,7 +36,7 @@ pub struct Usage {
     pub expire: Option<u64>,
 }
 impl Usage {
-    fn parse(header: &str) -> Option<Self> {
+    pub(crate) fn parse(header: &str) -> Option<Self> {
         let mut usage = Usage::default();
         let mut seen = false;
         for part in header.split(';') {
@@ -75,7 +75,7 @@ struct Fetched {
     title: Option<String>,
 }
 
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let (mut acc, mut bits) = (0u32, 0);
     for c in text.trim().bytes().filter(|c| *c != b'=') {
@@ -97,7 +97,7 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn profile_title(header: &str) -> Option<String> {
+pub(crate) fn profile_title(header: &str) -> Option<String> {
     let header = header.trim();
     let title = match header.strip_prefix("base64:") {
         Some(encoded) => String::from_utf8(decode_base64(encoded)?).ok()?,
@@ -130,7 +130,7 @@ fn response_headers(dump: &str) -> (Option<Usage>, Option<String>) {
     (usage, title)
 }
 
-fn looks_like_html(body: &str) -> bool {
+pub(crate) fn looks_like_html(body: &str) -> bool {
     let head: String = body
         .trim_start_matches('\u{feff}')
         .trim_start()

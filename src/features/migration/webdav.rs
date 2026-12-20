@@ -70,17 +70,14 @@ pub(crate) fn normalize_remote(raw: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+const PATH_SEG_ENCODE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 fn enc_seg(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.as_bytes() {
-        let c = *b as char;
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
-            out.push(c);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
+    percent_encoding::utf8_percent_encode(s, PATH_SEG_ENCODE).to_string()
 }
 
 pub(crate) fn parse_backup_name(name: &str) -> Option<(u64, String)> {
@@ -428,7 +425,7 @@ impl Client {
             }
             idx = end;
         }
-        out.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.name.cmp(&a.name)));
+        out.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| b.name.cmp(&a.name)));
         Ok(out)
     }
 }

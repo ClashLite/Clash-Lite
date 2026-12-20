@@ -2,12 +2,16 @@
 //! module-owned state and the pure in-memory HostSim recording model.
 use super::model::{Source, digest, fallback_filter_from_tree, policy_from_tree};
 use super::plan::plan_candidate;
+#[cfg(test)]
 use super::runtime::{ApplyFailure, host_steps};
 #[cfg(test)]
-use super::state::{AdoptedTree, ApplyAuthorization, Feedback, Persisted};
 use super::state::{
-    AppliedRecord, Backend, LastFailure, PREVIEW_TTL_MS, Preview, SIM_INTERFACES, candidate_parts,
-    concretize, mark_changed, new_profile, settings_from_inherited, validate_with_caps,
+    AdoptedTree, AppliedRecord, ApplyAuthorization, Feedback, LastFailure, Persisted,
+    SIM_INTERFACES,
+};
+use super::state::{
+    Backend, PREVIEW_TTL_MS, Preview, candidate_parts, concretize, mark_changed, new_profile,
+    settings_from_inherited, validate_with_caps,
 };
 use super::validate::is_valid;
 use crate::features::common::Severity;
@@ -193,6 +197,7 @@ impl Backend {
         )
     }
 
+    #[cfg(test)]
     fn remember_failure(&mut self, payload: &Value, env: &RequestEnvelope, code: &str) {
         self.state.last_failure = Some(LastFailure {
             action: "apply".into(),
@@ -250,8 +255,11 @@ impl Backend {
             "retry" => self.act_retry(env),
             "view" => self.act_view(env, payload),
             "migrate" => self.act_migrate(env, payload),
+            #[cfg(test)]
             "simulate" => self.act_simulate(env, payload),
+            #[cfg(test)]
             "release" => self.act_release(env),
+            #[cfg(test)]
             "recover" => self.act_recover(env),
             _ => self.reply_fail(
                 env,
@@ -1209,6 +1217,7 @@ impl Backend {
         // file that contains a prior test authorization; this build only has a
         // simulated recorder, never permission to write real DNS/TUN settings.
         if cfg!(not(test)) {
+            let _ = payload;
             return self.reply_fail(
                 env,
                 "compat.host_only",
@@ -1216,6 +1225,18 @@ impl Backend {
                 (false, true, Vec::new(), FeaturePhase::Failed),
             );
         }
+        #[cfg(test)]
+        {
+            self.act_apply_sim(env, payload)
+        }
+        #[cfg(not(test))]
+        {
+            unreachable!()
+        }
+    }
+
+    #[cfg(test)]
+    fn act_apply_sim(&mut self, env: &RequestEnvelope, payload: &Value) -> FeatureReply {
         let p = self.active().clone();
         let Some(pv) = p.preview.clone() else {
             return self.reply_fail(
@@ -1536,6 +1557,7 @@ impl Backend {
         self.reply_ok(env, data, Vec::new(), None)
     }
 
+    #[cfg(test)]
     fn act_simulate(&mut self, env: &RequestEnvelope, payload: &Value) -> FeatureReply {
         let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
@@ -1735,6 +1757,7 @@ impl Backend {
         }
     }
 
+    #[cfg(test)]
     fn act_release(&mut self, env: &RequestEnvelope) -> FeatureReply {
         if self.state.host.pending_recovery() {
             return self.reply_fail(
@@ -1758,6 +1781,7 @@ impl Backend {
         self.reply_ok(env, json!({"released": true, "restored": report.restored, "conflict_count": report.conflicts.len(), "owning": self.state.host.is_owning()}), extras, None)
     }
 
+    #[cfg(test)]
     fn act_recover(&mut self, env: &RequestEnvelope) -> FeatureReply {
         let report = if self.state.host.pending_recovery() {
             self.state.host.recover_pending()
@@ -2160,7 +2184,7 @@ impl Backend {
         p.bump();
         p.diagnostics = validate_with_caps(p, &caps);
         let diags = p.diagnostics.clone();
-        ignored.sort();
+        ignored.sort_unstable();
         self.reply_ok(env, json!({"imported": true, "ignored_fields": ignored, "legacy_fields": migrated_legacy, "takeover": "simulated", "diagnostics": diags}), diags, None)
     }
 }

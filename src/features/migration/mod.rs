@@ -1423,6 +1423,7 @@ fn run_apply(expected_digest: String) -> Result<Value, String> {
             &plan.target_hash,
             &outcome.doc,
             &after_value,
+            #[cfg(test)]
             txn::CommitFault::None,
             now,
         )
@@ -1516,6 +1517,7 @@ fn run_undo(last: LastApply, target_path: String) -> Result<Value, String> {
             &last.after_hash,
             &doc,
             &after_value,
+            #[cfg(test)]
             txn::CommitFault::None,
             now,
         )
@@ -1583,6 +1585,7 @@ fn run_restore_point(id: String, target_path: String) -> Result<Value, String> {
             &current.hash,
             &doc,
             &after_value,
+            #[cfg(test)]
             txn::CommitFault::None,
             now,
         )
@@ -1717,7 +1720,7 @@ fn run_webdav(op: WebdavOp) -> Result<Value, String> {
                     bytes: bytes.len() as u64,
                     at: now,
                 });
-                versions.sort_by_key(|v| std::cmp::Reverse(v.at));
+                versions.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| b.name.cmp(&a.name)));
             }
             checkpoint("prune", FeaturePhase::Apply, 4, 5)?;
             let keep = cfg.keep.clamp(1, MAX_WEBDAV_KEEP) as usize;
@@ -1822,6 +1825,7 @@ fn run_webdav(op: WebdavOp) -> Result<Value, String> {
                     &current.hash,
                     &doc,
                     &after_value,
+                    #[cfg(test)]
                     txn::CommitFault::None,
                     now,
                 )
@@ -1922,11 +1926,14 @@ fn parse_bundle_doc(bytes: &[u8], now: u64) -> Result<plan::TargetDoc, String> {
     }
     let prefs_value = v.get("prefs").cloned().unwrap_or_else(|| json!({}));
     let prefs_map = plan::filter_prefs(&prefs_value);
-    let prefs: crate::preferences::Preferences = serde_json::from_value(Value::Object(prefs_map))
-        .map_err(|_| "prefs_invalid".to_string())?;
+    let prefs: crate::preferences::Preferences =
+        crate::features::common::from_json_value(&Value::Object(prefs_map))
+            .map_err(|_| "prefs_invalid".to_string())?;
     let prefs_value = serde_json::to_value(prefs).map_err(|_| "prefs_invalid".to_string())?;
     let dns: crate::dns::Settings = match v.get("dns") {
-        Some(d) => serde_json::from_value(d.clone()).map_err(|_| "dns_invalid".to_string())?,
+        Some(d) => {
+            crate::features::common::from_json_value(d).map_err(|_| "dns_invalid".to_string())?
+        }
         None => crate::dns::Settings::default(),
     };
     dns.validate().map_err(|_| "dns_invalid".to_string())?;

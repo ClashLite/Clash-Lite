@@ -168,8 +168,8 @@ fn walk(path: &str, meta: &DiffMeta<'_>, before: &Value, after: &Value, out: &mu
             if b.len() == a.len() {
                 let mut bs: Vec<String> = b.iter().map(canonical).collect();
                 let mut as_: Vec<String> = a.iter().map(canonical).collect();
-                bs.sort();
-                as_.sort();
+                bs.sort_unstable();
+                as_.sort_unstable();
                 if bs == as_ {
                     let reorder = DiffMeta {
                         reason: "order_changed",

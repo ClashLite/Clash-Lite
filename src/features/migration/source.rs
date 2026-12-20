@@ -99,7 +99,7 @@ fn walk(
     for e in rd {
         entries.push(e.map_err(|_| "source_read_failed")?);
     }
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_unstable_by_key(|e| e.file_name());
     for e in entries {
         let p = e.path();
         let meta = std::fs::symlink_metadata(&p).map_err(|_| "source_read_failed")?;
@@ -202,7 +202,7 @@ fn fingerprint(blobs: &[Blob]) -> String {
         .iter()
         .map(|b| format!("{}\t{}", b.rel, sha256_hex(&b.bytes)))
         .collect();
-    lines.sort();
+    lines.sort_unstable();
     sha256_hex(lines.join("\n").as_bytes())
 }
 
@@ -222,7 +222,7 @@ fn stem(name: &str) -> String {
 
 pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
     let (mut blobs, label) = read_blobs(path)?;
-    blobs.sort_by(|a, b| a.rel.cmp(&b.rel));
+    blobs.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
     let mut loaded = classify(blobs, label)?;
     Ok(std::mem::take(&mut loaded))
 }

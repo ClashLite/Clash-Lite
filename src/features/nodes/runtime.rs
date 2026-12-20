@@ -165,6 +165,7 @@ impl DelayProbe for TcpDelayProbe {
     }
 }
 
+#[cfg(test)]
 static PROBE_OVERRIDE: Mutex<Option<Arc<dyn DelayProbe>>> = Mutex::new(None);
 
 #[cfg(test)]
@@ -173,11 +174,15 @@ pub(crate) fn set_probe_override(probe: Option<Arc<dyn DelayProbe>>) {
 }
 
 fn active_probe() -> Arc<dyn DelayProbe> {
-    PROBE_OVERRIDE
+    #[cfg(test)]
+    if let Some(probe) = PROBE_OVERRIDE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .unwrap_or_else(|| Arc::new(TcpDelayProbe))
+    {
+        return probe;
+    }
+    Arc::new(TcpDelayProbe)
 }
 
 struct DelayBatch {
@@ -306,8 +311,8 @@ impl Runtime {
             return rt;
         }
         let path = dir.join(STORE_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Persisted>(&text) {
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Persisted>(&bytes) {
                 Ok(persisted)
                     if persisted.schema_version == SCHEMA_VERSION
                         && persisted.state.schema_version == SCHEMA_VERSION =>
@@ -321,8 +326,8 @@ impl Runtime {
         }
         if rt.load_error.is_none() {
             let overlay_path = dir.join(SELECTION_FILE);
-            match std::fs::read_to_string(&overlay_path) {
-                Ok(text) => match serde_json::from_str::<SelectionOverlay>(&text) {
+            match std::fs::read(&overlay_path) {
+                Ok(bytes) => match serde_json::from_slice::<SelectionOverlay>(&bytes) {
                     Ok(overlay) if overlay.schema_version == SCHEMA_VERSION => {
                         if overlay.global_revision > rt.state.global_revision {
                             let mut changed_profiles = Vec::new();

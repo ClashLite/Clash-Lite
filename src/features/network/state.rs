@@ -4,6 +4,7 @@ use super::model::{
     Capabilities, Inherited, diff, digest, field_paths, inherited_from_candidate, recommended,
 };
 use super::plan::blank_candidate;
+#[cfg(test)]
 use super::runtime::HostSim;
 use super::validate::{classify, is_valid, validate};
 use crate::features::common::{
@@ -21,8 +22,10 @@ pub(super) const SCHEMA: u32 = 1;
 pub(super) const PREVIEW_TTL_MS: i64 = 300_000;
 pub(super) const DEFAULT_PROFILE: &str = "default";
 const MEMO_LIMIT: usize = 64;
+#[cfg(test)]
 pub(super) const SIM_INTERFACES: [&str; 2] = ["sim-eth0", "sim-wlan0"];
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub(super) struct SimState {
     #[serde(default)]
@@ -245,8 +248,10 @@ pub(super) struct Persisted {
     pub active: String,
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
+    #[cfg(test)]
     #[serde(default)]
     pub host: HostSim,
+    #[cfg(test)]
     #[serde(default)]
     pub sim: SimState,
     #[serde(default)]
@@ -267,6 +272,7 @@ pub(super) struct Backend {
     pub transient_notices: Vec<String>,
 }
 
+#[cfg(test)]
 impl SimState {
     pub(super) fn take_faults(&mut self) -> super::runtime::Faults {
         let f = super::runtime::Faults {
@@ -281,6 +287,7 @@ impl SimState {
     }
 }
 
+#[cfg(test)]
 pub(super) fn sim_known_interfaces(removed: &[String]) -> Vec<String> {
     SIM_INTERFACES
         .iter()
@@ -288,6 +295,7 @@ pub(super) fn sim_known_interfaces(removed: &[String]) -> Vec<String> {
         .map(|s| (*s).to_owned())
         .collect()
 }
+#[cfg(test)]
 pub(super) fn caps_for(sim: &SimState) -> Capabilities {
     Capabilities::probe(sim_known_interfaces(&sim.removed_interfaces))
 }
@@ -378,7 +386,9 @@ fn fresh_persisted(caps: &Capabilities) -> Persisted {
         schema: SCHEMA,
         active: DEFAULT_PROFILE.into(),
         profiles,
+        #[cfg(test)]
         host: HostSim::default(),
+        #[cfg(test)]
         sim: SimState::default(),
         memo: BTreeMap::new(),
         memo_order: VecDeque::new(),
@@ -393,8 +403,11 @@ impl Backend {
         let _ = fs::create_dir_all(dir);
         let file = dir.join("network.json");
         let mut startup: Vec<String> = Vec::new();
+        #[cfg(test)]
         let caps_default =
             Capabilities::probe(SIM_INTERFACES.iter().map(|s| (*s).to_owned()).collect());
+        #[cfg(not(test))]
+        let caps_default = Capabilities::probe(Vec::new());
         let mut state = match fs::read(&file) {
             Ok(bytes) => match serde_json::from_slice::<Persisted>(&bytes) {
                 Ok(mut s) if s.schema == SCHEMA => {
@@ -450,7 +463,10 @@ impl Backend {
         // One-way migration of schema-1 profiles written before explicit
         // provenance existed. Legacy custom values are all retained as
         // explicit (including values that happen to equal a default).
+        #[cfg(test)]
         let caps_migration = caps_for(&state.sim);
+        #[cfg(not(test))]
+        let caps_migration = Capabilities::probe(Vec::new());
         for profile in state.profiles.values_mut() {
             if profile.provenance_v2 {
                 continue;
@@ -488,22 +504,25 @@ impl Backend {
         }
         // Rehydrate diagnostics against current capabilities, not saved text.
         backend.refresh_all_diagnostics();
-        let rec = backend.state.host.recover_pending();
-        if rec.restored > 0 {
-            backend.push_notice("host.recovered_on_startup");
-        }
-        if !rec.conflicts.is_empty() {
-            backend.active_mut().applied = None;
-            backend.push_notice("host.external_preserved");
-        }
-        if backend.interface_degraded().is_none() {
-            let rec = backend.state.host.reconcile_owned();
-            if rec.reapplied > 0 {
-                backend.push_notice("host.reapplied_on_startup");
+        #[cfg(test)]
+        {
+            let rec = backend.state.host.recover_pending();
+            if rec.restored > 0 {
+                backend.push_notice("host.recovered_on_startup");
             }
             if !rec.conflicts.is_empty() {
                 backend.active_mut().applied = None;
                 backend.push_notice("host.external_preserved");
+            }
+            if backend.interface_degraded().is_none() {
+                let rec = backend.state.host.reconcile_owned();
+                if rec.reapplied > 0 {
+                    backend.push_notice("host.reapplied_on_startup");
+                }
+                if !rec.conflicts.is_empty() {
+                    backend.active_mut().applied = None;
+                    backend.push_notice("host.external_preserved");
+                }
             }
         }
         if backend.persist().is_err() {
@@ -513,7 +532,14 @@ impl Backend {
     }
 
     pub(super) fn caps(&self) -> Capabilities {
-        caps_for(&self.state.sim)
+        #[cfg(test)]
+        {
+            caps_for(&self.state.sim)
+        }
+        #[cfg(not(test))]
+        {
+            Capabilities::probe(Vec::new())
+        }
     }
     pub(super) fn active(&self) -> &Profile {
         self.state
@@ -532,7 +558,14 @@ impl Backend {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        base.saturating_add(self.state.sim.clock_offset_ms).max(0)
+        #[cfg(test)]
+        {
+            base.saturating_add(self.state.sim.clock_offset_ms).max(0)
+        }
+        #[cfg(not(test))]
+        {
+            base.max(0)
+        }
     }
     pub(super) fn push_notice(&mut self, code: &str) {
         if !self.state.notices.iter().any(|n| n == code) {
@@ -543,6 +576,7 @@ impl Backend {
             }
         }
     }
+    #[cfg(test)]
     pub(super) fn interface_degraded(&self) -> Option<String> {
         let applied = self.active().applied.as_ref()?;
         let host_settings = applied.enforced.as_ref().unwrap_or(&applied.settings);
@@ -847,8 +881,14 @@ impl Backend {
             .and_then(|v| v.get("expired"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        #[cfg(test)]
         let host_pending = self.state.host.pending_recovery();
+        #[cfg(not(test))]
+        let host_pending = false;
+        #[cfg(test)]
         let degraded = self.interface_degraded();
+        #[cfg(not(test))]
+        let degraded: Option<String> = None;
         let applied = p.applied.as_ref().map(|a| {
             json!({
                 "digest": a.digest, "plan_digest": a.plan_digest, "applied_at_ms": a.applied_at_ms,
@@ -877,7 +917,10 @@ impl Backend {
             && degraded.is_none()
             && !is_dirty
             && diagnostics_valid;
+        #[cfg(test)]
         let host_owned = self.state.host.is_owning();
+        #[cfg(not(test))]
+        let host_owned = false;
         let last_failure = self
             .state
             .last_failure
@@ -943,6 +986,29 @@ impl Backend {
                 }),
             );
         }
+        #[cfg(test)]
+        let host_json = json!({
+            "mode": "simulated", "takeover": "simulated",
+            "owning": host_owned, "owned_count": self.state.host.owned.len(),
+            "pending_recovery": host_pending, "pending_count": self.state.host.pending.len(),
+            "degraded": degraded, "owned_conflicts": self.state.host.owned_conflicts(),
+        });
+        #[cfg(not(test))]
+        let host_json = json!({
+            "mode": "native", "takeover": "native",
+            "owning": false, "owned_count": 0,
+            "pending_recovery": false, "pending_count": 0,
+            "degraded": Value::Null, "owned_conflicts": [],
+        });
+        #[cfg(test)]
+        let sim_json = json!({
+            "permission_denied": self.state.sim.permission_denied,
+            "failure_after": self.state.sim.failure_after, "rollback_failure": self.state.sim.rollback_failure,
+            "crash_after": self.state.sim.crash_after, "removed_interfaces": self.state.sim.removed_interfaces,
+            "clock_offset_ms": self.state.sim.clock_offset_ms,
+        });
+        #[cfg(not(test))]
+        let sim_json = Value::Null;
         json!({
             "schema": SCHEMA,
             "initialized": true,
@@ -968,18 +1034,8 @@ impl Backend {
             "diff_applied": diff_applied,
             "diff_preview": diff_preview,
             "applied": applied,
-            "host": {
-                "mode": "simulated", "takeover": "simulated",
-                "owning": host_owned, "owned_count": self.state.host.owned.len(),
-                "pending_recovery": host_pending, "pending_count": self.state.host.pending.len(),
-                "degraded": degraded, "owned_conflicts": self.state.host.owned_conflicts(),
-            },
-            "sim": {
-                "permission_denied": self.state.sim.permission_denied,
-                "failure_after": self.state.sim.failure_after, "rollback_failure": self.state.sim.rollback_failure,
-                "crash_after": self.state.sim.crash_after, "removed_interfaces": self.state.sim.removed_interfaces,
-                "clock_offset_ms": self.state.sim.clock_offset_ms,
-            },
+            "host": host_json,
+            "sim": sim_json,
             "view": p.view,
             "can": can,
             "last_failure": last_failure,
