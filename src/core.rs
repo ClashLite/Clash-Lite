@@ -531,7 +531,10 @@ pub fn inspect(
     routes: &crate::routing::Routes,
 ) -> Result<usize> {
     let mut v = sanitized(raw, 1, "validation")?;
-    crate::routing::overlay(&mut v, routes)?;
+    if let Some(active) = &routes.smart {
+        active.apply_dns(&mut v)?;
+    }
+    crate::routing::overlay_in(&mut v, routes, dir)?;
     crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
@@ -615,6 +618,12 @@ impl Core {
         getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
         let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
+        if !files.dns.custom
+            && !files.prefs.secure_dns
+            && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
+        {
+            active.apply_dns(&mut v)?;
+        }
         #[cfg(target_os = "macos")]
         if files.tun_grant.is_some() {
             prepare_tun_dns(&mut v, || {
@@ -625,7 +634,7 @@ impl Core {
             v["mode"] = mode.as_str().into();
         }
         if let Some(routes) = files.profiles.routes() {
-            crate::routing::overlay(&mut v, routes)?;
+            crate::routing::overlay_in(&mut v, routes, dir)?;
         }
         crate::geo::stage(&files.exe, dir)?;
         // Concord run copies the profile to config.yaml. Isolate its mutable files.

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routes {
+    #[serde(default, rename = ":smart", skip_serializing_if = "Option::is_none")]
+    pub smart: Option<crate::smart::Active>,
     // The original on-disk map was keyed by executable. A colon cannot occur in one.
     #[serde(default, rename = ":rules", skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<(Rule, String)>,
@@ -101,7 +103,12 @@ pub fn domain(input: &str) -> Option<String> {
     .then(|| host.to_owned())
 }
 
-pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
+#[cfg(test)]
+fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
+    overlay_in(v, routes, std::path::Path::new("."))
+}
+
+pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Result<()> {
     for (rule, target) in &routes.overrides {
         if !rule.matches(v) {
             return Err(t().routing.rules_changed);
@@ -115,7 +122,8 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
         };
         lines[rule.index - 1] = replacement.into();
     }
-    if routes.apps.is_empty()
+    if routes.smart.is_none()
+        && routes.apps.is_empty()
         && routes.sites.is_empty()
         && routes.custom.is_empty()
         && routes.rule_sets.is_empty()
@@ -168,8 +176,18 @@ pub fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
         }))
         .map_err(|_| t().routing.sniffer_failed)?;
     }
-    if let Some(original) = v.get("rules").filter(|v| !v.is_null()) {
-        rules.extend_from_slice(original.as_sequence().ok_or(t().routing.invalid_rules)?);
+    let original = match v.get("rules").filter(|v| !v.is_null()) {
+        Some(lines) => lines
+            .as_sequence()
+            .ok_or(t().routing.invalid_rules)?
+            .as_slice(),
+        None => &[],
+    };
+    if let Some(active) = &routes.smart {
+        check_target(v, &active.settings.target)?;
+        active.append(dir, &mut rules, original)?;
+    } else {
+        rules.extend_from_slice(original);
     }
     v["rules"] = Value::Sequence(rules);
     if !routes.apps.is_empty() {

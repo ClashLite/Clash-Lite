@@ -59,12 +59,10 @@ pub(super) fn title(t: impl Into<String>) -> impl IntoElement {
         .text_size(px(TEXT_TITLE))
 }
 pub(super) fn subtle(t: impl Into<String>) -> impl IntoElement {
-    text(t.into())
-        .text_color(rgb(muted()))
-        .text_size(px(TEXT_SMALL))
+    text(t.into()).text_color(muted()).text_size(px(TEXT_SMALL))
 }
 fn warning(t: impl Into<String>) -> impl IntoElement {
-    text(t.into()).text_color(rgb(danger_color()))
+    text(t.into()).text_color(danger_color())
 }
 fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
     let missing = session::status().yaml.is_empty();
@@ -104,10 +102,10 @@ fn blank_state(icon: Page, msg: impl Into<String>) -> View {
                 .text_center()
                 .max_w(px(360.))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
 }
-pub(super) fn latency(ms: u64) -> u32 {
+pub(super) fn latency(ms: u64) -> AdaptiveColor {
     match ms {
         1..=99 => mint(),
         100..=299 => accent(),

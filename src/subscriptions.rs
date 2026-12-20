@@ -158,6 +158,11 @@ pub enum Operation {
         rule_sets: Vec<crate::routing::RuleSet>,
         groups: Vec<crate::routing::Group>,
     },
+    Smart {
+        id: u64,
+        settings: Option<crate::smart::Settings>,
+    },
+    RefreshSmart(u64),
     Retarget {
         id: u64,
         rule: crate::routing::Rule,
@@ -453,6 +458,12 @@ impl Catalog {
         }
         None
     }
+    pub fn smart_checked(&self) -> Option<u64> {
+        self.routes()?.smart.as_ref().map(|s| s.checked)
+    }
+    pub fn smart_due(&self) -> Option<(u64, u64)> {
+        Some((self.active?, self.routes()?.smart.as_ref()?.due()?))
+    }
     pub fn refresh_wait(&self, time: u64) -> Option<std::time::Duration> {
         self.items
             .iter()
@@ -561,7 +572,18 @@ impl Catalog {
             .position(|p| p.id == id)
             .ok_or(t().subscription.missing)
     }
-    pub fn apply(mut self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
+    #[cfg(test)]
+    pub fn apply(self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
+        self.apply_via(op, dir, exe, None)
+    }
+
+    pub fn apply_via(
+        mut self,
+        op: Operation,
+        dir: &Path,
+        exe: &Path,
+        port: Option<u16>,
+    ) -> Result<Self> {
         use Operation::*;
         let mut draft = None;
         let (id, source, name) = match op {
@@ -586,6 +608,40 @@ impl Catalog {
                     p.source.clone().normalize()?,
                     Some(p.name.clone()),
                 )
+            }
+            Smart { id, .. } | RefreshSmart(id) => {
+                if Some(id) != self.active {
+                    return Err(t().subscription.changed);
+                }
+                let idx = self.index(id)?;
+                let p = &mut self.items[idx];
+                let previous = p.routes.smart.clone();
+                match op {
+                    Smart { settings, .. } => {
+                        p.routes.smart = settings.map(|settings| {
+                            if let Some(mut current) = previous.clone()
+                                && current.settings.preset == settings.preset
+                            {
+                                current.settings = settings;
+                                return current;
+                            }
+                            crate::smart::Active::new(settings)
+                        });
+                    }
+                    RefreshSmart(_) => p
+                        .routes
+                        .smart
+                        .as_mut()
+                        .ok_or(t().subscription.changed)?
+                        .refresh(dir, port)?,
+                    _ => unreachable!(),
+                }
+                if !crate::smart::same_runtime(previous.as_ref(), p.routes.smart.as_ref()) {
+                    let raw = read_snapshot(&p.path)?;
+                    crate::service::verify_core(exe)?;
+                    crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                }
+                return Ok(self);
             }
             Retarget { id, rule, target } => {
                 if Some(id) != self.active {

@@ -7,11 +7,7 @@ pub(super) fn backup(i: Inputs, ready: bool) -> impl IntoElement {
         view()
             .gap_3()
             .child(title(b.title))
-            .child(
-                text(b.hint)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
-            )
+            .child(text(b.hint).text_size(px(TEXT_CAPTION)).text_color(muted()))
             .child(setting_switch(b.links, links.get(), ready, move || {
                 links.set(!links.get_untracked())
             }))
@@ -59,7 +55,7 @@ pub(super) fn backup(i: Inputs, ready: bool) -> impl IntoElement {
                 v.child(
                     text(b.restore_confirm(name))
                         .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(warn_color())),
+                        .text_color(warn_color()),
                 )
                 .child(
                     view()

@@ -165,7 +165,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 .child(text(gt.sort_delay)),
         )
         .child(chip(hide, move || i.hide_timeouts.set(!hide)).child(text(gt.hide_timeouts)))
-        .child(view().w(px(1.)).h(px(16.)).bg(rgb(edge())))
+        .child(view().w(px(1.)).h(px(16.)).bg(edge()))
         .child(scroll().horizontal().flex_1().min_w(px(220.)).child(places));
     let mut out = view().gap_4().child(toolbar(
         view()
@@ -188,7 +188,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 .px_3()
                 .py_2()
                 .rounded(px(CONTROL_RADIUS))
-                .bg(rgba((danger_color() << 8) | 22))
+                .bg(with_alpha(danger_color(), 22))
                 .child(warning(banner)),
         );
     }
@@ -258,7 +258,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         node_flag(&g.now, snapshot.nodes.get(&g.now).map(|v| v.kind.as_str()));
                     let caption = |value: String| {
                         text(value)
-                            .text_color(rgb(muted()))
+                            .text_color(muted())
                             .text_size(px(TEXT_CAPTION))
                             .number_of_lines(1)
                     };
@@ -285,7 +285,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                             .h(px(32.))
                             .rounded(px(CONTROL_RADIUS))
                             .cursor_pointer()
-                            .hover(|v| v.bg(rgb(hover_fill())))
+                            .hover(|v| v.bg(hover_fill()))
                             .on_press(move || {
                                 animate_next(true);
                                 toggle(i.flips, &name);
@@ -324,9 +324,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         ));
                     }
                     let mut tile = view()
-                        .bg(rgb(surface()))
+                        .bg(surface())
                         .border_1()
-                        .border_color(rgb(edge()))
+                        .border_color(edge())
                         .rounded(px(CARD_RADIUS))
                         .gap_3()
                         .p_4()
@@ -389,9 +389,9 @@ fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
         .px_3()
         .rounded(px(CONTROL_RADIUS))
         .border_1()
-        .border_color(rgb(if active { selected_edge() } else { edge() }))
-        .bg(rgb(if active { selected_fill() } else { control() }))
-        .text_color(rgb(if active { accent() } else { ink() }))
+        .border_color(if active { selected_edge() } else { edge() })
+        .bg(if active { selected_fill() } else { control() })
+        .text_color(if active { accent() } else { ink() })
         .text_size(px(TEXT_SMALL))
         .font_weight(if active {
             FontWeight::SEMIBOLD
@@ -401,7 +401,7 @@ fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
         .cursor_pointer()
         .transition()
         .duration(MOTION_FAST)
-        .when(!active, move |b| b.hover(move |v| v.bg(rgb(hover))))
+        .when(!active, move |b| b.hover(move |v| v.bg(hover)))
         .active(|v| v.opacity(PRESSED_OPACITY))
 }
 
@@ -413,11 +413,7 @@ fn probe_settings(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     let section = |label: &'static str, control: AnyElement| {
         view()
             .gap_2()
-            .child(
-                text(label)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
-            )
+            .child(text(label).text_size(px(TEXT_CAPTION)).text_color(muted()))
             .child(control)
     };
     nsh_base::popover()
@@ -439,10 +435,10 @@ fn probe_settings(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 .px_3()
                 .rounded(px(CONTROL_RADIUS))
                 .border_1()
-                .border_color(rgb(edge()))
-                .bg(rgb(control()))
+                .border_color(edge())
+                .bg(control())
                 .cursor_pointer()
-                .hover(move |v| v.bg(rgb(hover)))
+                .hover(move |v| v.bg(hover))
                 .child(
                     text(gt.probe_settings)
                         .text_size(px(TEXT_SMALL))
@@ -455,9 +451,9 @@ fn probe_settings(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 .gap_4()
                 .p_4()
                 .rounded(px(CARD_RADIUS))
-                .bg(rgb(surface()))
+                .bg(surface())
                 .border_1()
-                .border_color(rgb(edge()))
+                .border_color(edge())
                 .shadow_lg()
                 .child(section(
                     gt.probe_target,
@@ -467,7 +463,7 @@ fn probe_settings(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                             .map(|target| {
                                 segment_button_with_icon(
                                     target.label(),
-                                    super::super::site_icons::probe_mark(target),
+                                    Some(icons::probe_mark(i, target, 16.)),
                                     prefs.probe_target == target,
                                     !s.testing(),
                                     move || {
@@ -515,7 +511,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 text(gt.empty)
                     .text_center()
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(action(t().common.import_subscription, true, move || {
                 navigate(page, Page::Files)
@@ -625,7 +621,7 @@ fn node(
                 .rounded(px(CHIP_RADIUS))
                 .items_center()
                 .justify_center()
-                .bg(rgb(accent()))
+                .bg(accent())
                 .child(symbol(
                     if g.fixed {
                         include_str!("../../../assets/ui/pin.svg")
@@ -664,7 +660,7 @@ fn node(
                 )))
                 .w(px(15.))
                 .h(px(15.))
-                .text_color(rgb(accent()))
+                .text_color(accent())
                 .animate_spin(),
             )
         })
@@ -675,7 +671,7 @@ fn node(
                 Some(t) => format!("{t} ms"),
             })
             .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(color)),
+            .text_color(color),
         );
     view()
         .flex_1()
@@ -685,12 +681,12 @@ fn node(
         .px_1()
         .rounded(px(SUBCARD_RADIUS))
         .border_1()
-        .bg(rgb(if selected {
+        .bg(if selected {
             selected_fill()
         } else {
             surface_alt()
-        }))
-        .border_color(rgb(if selected { selected_edge() } else { edge() }))
+        })
+        .border_color(if selected { selected_edge() } else { edge() })
         .child(
             button()
                 .flex_1()
@@ -700,7 +696,7 @@ fn node(
                 .gap_1()
                 .px_2()
                 .rounded(px(CONTROL_RADIUS))
-                .text_color(rgb(ink()))
+                .text_color(ink())
                 .disabled(!enabled)
                 .when(enabled, interactive)
                 .on_press(move || {

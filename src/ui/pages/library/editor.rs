@@ -189,9 +189,9 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                     .min_h(px(100.))
                     .rounded(px(CONTROL_RADIUS))
                     .border_1()
-                    .border_color(rgb(edge()))
+                    .border_color(edge())
                     .overflow_hidden()
-                    .bg(rgb(control()))
+                    .bg(control())
                     .child(
                         nsh_base::editor()
                             .component_ref(&code)
