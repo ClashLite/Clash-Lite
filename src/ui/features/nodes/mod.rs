@@ -41,6 +41,9 @@ struct PreviewInfo {
 
 #[derive(Clone, Copy)]
 struct Ui {
+    creating: Signal<bool>,
+    source: Signal<Option<(u64, String)>>,
+    custom_name: Signal<String>,
     tab: Signal<usize>,
     snap: Signal<Value>,
     reply: Signal<Option<UiReply>>,
@@ -96,14 +99,42 @@ fn poll(u: Ui) {
     }
     set_timeout(Duration::from_millis(300), move || {
         let fresh = crate::features::nodes::snapshot();
-        if fresh != u.snap.get_untracked() {
+        let previous = u.snap.get_untracked();
+        if active_id(&fresh) != active_id(&previous) {
+            // Never carry a pending node patch or credentials into a different profile.
+            u.tab.set(
+                if u.creating.get_untracked() && u.source.get_untracked().is_none() {
+                    4
+                } else {
+                    0
+                },
+            );
+            u.creating.set(false);
+            u.preview.set(None);
+            u.reply.set(None);
+            u.selected.set(Vec::new());
+            u.group_open.set(false);
+            u.edit_id.set(String::new());
+            u.edit_patch.set(String::new());
+            u.inspect_group.set(String::new());
+            u.form_error.set(String::new());
+            u.page.set(0);
+            u.query.set(String::new());
+            u.region.set(String::new());
+            u.local_name.set(String::new());
+            u.local_server.set(String::new());
+            u.local_port.set("8388".into());
+            u.local_extra.set("{}".into());
+            u.rules_text.set("[]".into());
+        }
+        if fresh != previous {
             u.snap.set(fresh);
         }
         if let Some(r) = common::last_reply()
             && r.module == "nodes"
         {
             let (req, action) = u.last_request.get_untracked();
-            if r.envelope.request_id == req {
+            if r.envelope.request_id == req && action != "load_native" {
                 let next = UiReply {
                     request_id: req.clone(),
                     ok: r.ok,
@@ -204,6 +235,7 @@ thread_local! {
     // create_root gives them a dedicated owner not disposed with the tab dynamic.
     static UI_STATE: UiState = {
         let (owner, ui) = nsh_core::element::create_root(|| Ui {
+        creating: signal(false), source: signal(None), custom_name: signal(String::new()),
         tab: signal(0), snap: signal(crate::features::nodes::snapshot()), reply: signal(None), preview: signal(None),
         last_request: signal((String::new(), String::new())), form_error: signal(String::new()),
         query: signal(String::new()), page: signal(0), sort: signal("default".into()), region: signal(String::new()),
@@ -298,6 +330,69 @@ fn badge_color(ok: bool) -> AdaptiveColor {
     if ok { mint() } else { danger_color() }
 }
 
+pub(in crate::ui) fn open(source: Option<(u64, String)>) {
+    let u = ui();
+    let snap = crate::features::nodes::snapshot();
+    u.creating
+        .set(source.is_some() || active_id(&snap).is_none());
+    u.snap.set(snap);
+    u.custom_name.set(String::new());
+    u.source.set(source);
+    clear_error(u);
+}
+
+fn creation(u: Ui, existing: bool) -> AnyElement {
+    let labels = &crate::i18n::t().studio;
+    let source = u.source.get();
+    let id = source.as_ref().map(|(id, _)| *id);
+    let (label, hint) = match source {
+        Some((_, name)) => (
+            labels.copy_custom,
+            format!("{} · {}", name, labels.copy_hint),
+        ),
+        None => (labels.new_custom, labels.load_hint.to_string()),
+    };
+    let mut buttons = view().flex_row().flex_wrap().gap_2().child(primary_action(
+        label,
+        !session::status().library.busy,
+        move || {
+            let value = u.custom_name.get_untracked();
+            let name = value.trim();
+            if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+                u.form_error.set(labels.invalid_custom_name.into());
+                return;
+            }
+            clear_error(u);
+            send("load_native", json!({"name":name,"id":id}));
+        },
+    ));
+    if existing {
+        buttons = buttons.child(action(&tr("group.cancel"), true, move || {
+            clear_error(u);
+            u.creating.set(false);
+        }));
+    }
+    let mut form = view()
+        .gap_3()
+        .test_id("custom-create")
+        .child(
+            text(tr("ui.title"))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(22.)),
+        )
+        .child(text(hint).text_color(muted()))
+        .child(labeled_input(
+            labels.custom_name.into(),
+            u.custom_name,
+            false,
+        ));
+    let error = u.form_error.get();
+    if !error.is_empty() {
+        form = form.child(text(error).text_color(danger_color()));
+    }
+    form.child(buttons).into_element()
+}
+
 fn header(u: Ui, snap: &Value) -> AnyElement {
     let mut box_ = view().flex_col().gap_2().w_full();
     let mut row = view()
@@ -327,14 +422,14 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
         uid.snap.set(crate::features::nodes::snapshot());
         uid.reply.set(None);
     }));
-    if let Some(pid) = active_id(snap) {
+    if let Some(profile) = active_profile(snap) {
         let count = active_profile(snap)
             .and_then(|p| p["node_count"].as_u64())
             .unwrap_or(0);
         row = row.child(tag(
             format!(
                 "{}: {}",
-                pid,
+                vstr(profile, "name"),
                 tr("ui.count").replace("{count}", &count.to_string())
             ),
             accent(),
@@ -342,26 +437,25 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
     }
     box_ = box_.child(row);
     let status = session::status();
-    let active = status.library.cards.iter().find(|c| c.active).map(|c| c.id);
+
     let labels = &crate::i18n::t().studio;
     let mut profiles = view()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(action(
-            labels.load_current,
-            active.is_some() && !status.library.busy,
-            move || send("load_native", json!({"id":active})),
-        ))
+        .child(action(labels.new_custom, true, move || {
+            u.source.set(None);
+            u.custom_name.set(String::new());
+            clear_error(u);
+            u.creating.set(true);
+        }))
         .child(primary_action(
             labels.publish,
             active_id(snap).is_some() && !status.library.busy,
             move || send("activate", json!({})),
         ));
-    if active.is_none() && active_id(snap).is_none() {
-        return box_.into_element();
-    }
+
     box_ = box_.child(text(labels.draft_hint).text_color(muted()));
     if let Some(list) = snap["profiles"].as_array() {
         for p in list {
@@ -2192,8 +2286,11 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
     box_.into_element()
 }
 
-fn render(u: Ui, open: impl Fn() + Copy + 'static) -> AnyElement {
+fn render(u: Ui) -> AnyElement {
     let snap = u.snap.get();
+    if u.creating.get() || (!snap.is_null() && active_profile(&snap).is_none()) {
+        return creation(u, active_profile(&snap).is_some());
+    }
     let tab = u.tab.get();
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(header(u, &snap));
@@ -2215,27 +2312,7 @@ fn render(u: Ui, open: impl Fn() + Copy + 'static) -> AnyElement {
             _ => history_tab(u, &snap, p),
         }
     } else {
-        let mut empty = view()
-            .flex_col()
-            .gap_2()
-            .items_start()
-            .test_id("draft-empty");
-        if let Some(c) = session::status().library.cards.iter().find(|c| c.active) {
-            empty = empty.child(text(format!(
-                "{} · {}",
-                c.name,
-                crate::i18n::t().studio.load_current
-            )));
-        } else {
-            empty = empty
-                .child(text(crate::i18n::t().studio.load_hint).text_color(muted()))
-                .child(primary_action(
-                    crate::i18n::t().studio.open_files,
-                    true,
-                    open,
-                ));
-        }
-        empty.into_element()
+        creation(u, false)
     };
     box_ = box_.child(body);
     box_.into_element()
@@ -2243,13 +2320,13 @@ fn render(u: Ui, open: impl Fn() + Copy + 'static) -> AnyElement {
 
 /// Nodes workbench entry. All interaction is sent through Message::Feature and
 /// renders only the sanitized snapshot plus the cached reply metadata.
-pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
+pub(crate) fn panel() -> AnyElement {
     let u = ui();
     view()
         .flex_col()
         .w_full()
         .items_stretch()
-        .child(dynamic(move || render(u, open)))
+        .child(dynamic(move || render(u)))
         .into_element()
 }
 
@@ -2271,7 +2348,7 @@ mod tests {
                     // Give this preview its own empty snapshot on every mount.
                     let mut state = ui();
                     state.snap = signal(json!({"profiles":[]}));
-                    render(state, move || show_nodes.set(false))
+                    render(state)
                 } else {
                     view()
                         .w_full()
@@ -2291,7 +2368,7 @@ mod tests {
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for(&tr("ui.title")).unwrap();
-        app.wait_for("id:draft-empty").unwrap();
+        app.wait_for("id:custom-create").unwrap();
         app.press("leave-nodes").unwrap();
         app.wait_for("other-module-visible").unwrap();
         app.wait_for_gone(&tr("ui.title"), Duration::from_secs(2))
@@ -2300,8 +2377,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(450));
         app.press("enter-nodes").unwrap();
         app.wait_for(&tr("ui.title")).unwrap();
-        app.wait_for("id:draft-empty").unwrap();
-        app.press(crate::i18n::t().studio.open_files).unwrap();
+        app.wait_for("id:custom-create").unwrap();
+        app.press(crate::i18n::t().studio.new_custom).unwrap();
+        app.wait_for(crate::i18n::t().studio.invalid_custom_name)
+            .unwrap();
+        app.press("leave-nodes").unwrap();
         app.wait_for("other-module-visible").unwrap();
     }
 }

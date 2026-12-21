@@ -8,7 +8,7 @@ mod compat;
 mod enhance;
 mod migration;
 mod network;
-mod nodes;
+pub(super) mod nodes;
 #[cfg(any(test, feature = "experimental-workbenches"))]
 mod onboarding;
 #[cfg(any(test, feature = "experimental-workbenches"))]
@@ -69,36 +69,25 @@ pub(super) fn section(
     parent: Page,
     page: Signal<Page>,
     selected: Signal<Option<Tab>>,
-    files_tab: Signal<Option<Tab>>,
     native: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
     #[cfg(not(any(test, feature = "experimental-workbenches")))]
     let _ = page;
-    let (label, tools): (_, &[Tab]) = match parent {
-        Page::Proxy => (t().pages.proxy, &[Tab::Nodes]),
+    let tools: &[Tab] = match parent {
         #[cfg(any(test, feature = "experimental-workbenches"))]
-        Page::Files => (t().pages.files, &[Tab::Profiles, Tab::Enhance, Tab::Compat]),
-        #[cfg(not(any(test, feature = "experimental-workbenches")))]
-        Page::Files => (t().pages.files, &[Tab::Enhance]),
+        Page::Files => &[Tab::Profiles, Tab::Compat],
         #[cfg(any(test, feature = "experimental-workbenches"))]
-        Page::Settings => (
-            t().pages.settings,
-            &[Tab::Network, Tab::Migration, Tab::Onboarding],
-        ),
-        #[cfg(not(any(test, feature = "experimental-workbenches")))]
-        Page::Settings => (t().pages.settings, &[Tab::Network, Tab::Migration]),
-        _ => return native(),
+        Page::Settings => &[Tab::Onboarding],
+        _ => &[],
     };
     let bar = dynamic(move || {
         let current = selected.get();
-        let mut row = view()
-            .flex_row()
-            .items_center()
-            .flex_wrap()
-            .gap_1()
-            .child(segment_button(label, current.is_none(), true, move || {
+        let mut row = view().flex_row().items_center().flex_wrap().gap_1();
+        if current.is_some() {
+            row = row.child(segment_button(t().studio.back, false, true, move || {
                 selected.set(None)
             }));
+        }
         for &tool in tools {
             row = row.child(segment_button(
                 tool.label(),
@@ -118,16 +107,13 @@ pub(super) fn section(
     });
     let content = dynamic(move || match selected.get() {
         None => native(),
-        Some(Tab::Nodes) => nodes::panel(move || {
-            files_tab.set(None);
-            crate::ui::navigate(page, Page::Files);
-        }),
+        Some(Tab::Nodes) => nodes::panel(),
         #[cfg(any(test, feature = "experimental-workbenches"))]
         Some(Tab::Profiles) => profiles::panel(),
         #[cfg(any(test, feature = "experimental-workbenches"))]
         Some(Tab::Compat) => compat::panel(),
         Some(Tab::Enhance) => enhance::panel(move || {
-            files_tab.set(None);
+            selected.set(None);
         }),
         Some(Tab::Network) => network::panel(),
         Some(Tab::Migration) => migration::panel(),
@@ -139,7 +125,9 @@ pub(super) fn section(
         .items_stretch()
         .w_full()
         .gap_3()
-        .child(bar)
+        .when(!tools.is_empty() || selected.get().is_some(), |v| {
+            v.child(bar)
+        })
         .child(content)
         .into_element()
 }

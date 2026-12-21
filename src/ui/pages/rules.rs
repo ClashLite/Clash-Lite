@@ -82,24 +82,34 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let id = profile.id;
     let ready = !s.library.busy;
     let shown = i.rules_view.get();
-    let tabs = view().flex_row().child(segmented_bar(
-        [
-            t().rules.title,
-            t().custom.rules_title,
-            t().custom.sets_title,
-            t().smart.title,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(k, label)| {
-            segment_button(label, k == shown, true, move || {
-                animate_next(false);
-                i.rules_view.set(k)
-            })
-            .into_element()
+    let tabs = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(segmented_bar(
+            [(0, t().rules.title), (1, t().custom.rules_title)]
+                .into_iter()
+                .map(|(k, label)| {
+                    segment_button(label, k == shown, true, move || i.rules_view.set(k))
+                        .into_element()
+                })
+                .collect(),
+        ))
+        .child(view().flex_1())
+        .child(action(t().custom.sets_title, true, move || {
+            i.rules_origin.set(shown);
+            i.rules_view.set(2)
+        }))
+        .child(action(t().smart.title, true, move || {
+            i.rules_origin.set(shown);
+            i.rules_view.set(3)
+        }));
+    let back = || {
+        action(t().studio.back, true, move || {
+            i.rules_view.set(i.rules_origin.get())
         })
-        .collect(),
-    ));
+    };
     match shown {
         1 => {
             return out
@@ -107,8 +117,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .child(custom::match_tester_card(i, &profile.routes))
                 .child(custom::rules_card(i, ready));
         }
-        2 => return out.child(tabs).child(custom::sets_card(i, ready)),
-        3 => return out.child(tabs).child(smart::panel(i, profile, ready)),
+        2 => return out.child(back()).child(custom::sets_card(i, ready)),
+        3 => return out.child(back()).child(smart::panel(i, profile, ready)),
         _ => {}
     }
     let site = i.site.get();

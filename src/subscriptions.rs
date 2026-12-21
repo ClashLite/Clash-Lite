@@ -550,6 +550,11 @@ impl Catalog {
             self.active = Some(1);
         }
     }
+    pub(crate) fn snapshot_for_copy(&self, id: u64) -> Option<(String, String)> {
+        let item = self.items.iter().find(|p| p.id == id)?;
+        Some((item.name.clone(), read_snapshot(&item.path).ok()?))
+    }
+
     pub fn link(&self, id: u64) -> Option<String> {
         match &self.items.iter().find(|p| p.id == id)?.source {
             Source::Remote(url) if !locked(url) => Some(url.clone()),

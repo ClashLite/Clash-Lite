@@ -236,7 +236,7 @@ fn totals((down, up): (u64, u64), stacked: bool) -> AnyElement {
 }
 
 /// The last 30 days of traffic recorded on this device.
-pub(super) fn history(s: &Status) -> impl IntoElement + use<> {
+fn history(s: &session::HomeTraffic) -> impl IntoElement + use<> {
     let d = &t().dashboard;
     let days = &s.traffic.days;
     let total = days
@@ -247,48 +247,49 @@ pub(super) fn history(s: &Status) -> impl IntoElement + use<> {
         format!("{m}/{d}")
     };
     let plot = history_plot(days, edge_hex(), accent_hex(), upload_tint_hex());
-    card(
-        view()
-            .gap_3()
-            .child(section_header(
-                d.history_title,
-                Some(d.history_total(bytes(total.0), bytes(total.1))),
-                None,
-            ))
-            .child(
-                view()
-                    .h(px(96.))
-                    .items_center()
-                    .justify_center()
-                    .when(total != (0, 0), |v| {
-                        // Daily bars change as traffic accumulates; draw directly instead of
-                        // caching every historical SVG string in the process image cache.
-                        v.child(
-                            canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
-                                .w_full()
-                                .h(px(96.)),
-                        )
-                    })
-                    .when(total == (0, 0), |v| v.child(subtle(d.history_empty))),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .justify_between()
-                    .child(subtle(days.first().map_or(String::new(), |d| label(d.0))))
-                    .child(subtle(d.history_hint))
-                    .child(subtle(days.last().map_or(String::new(), |d| label(d.0)))),
-            ),
-    )
+    view()
+        .gap_3()
+        .child(section_header(
+            d.history_title,
+            Some(d.history_total(bytes(total.0), bytes(total.1))),
+            None,
+        ))
+        .child(
+            view()
+                .h(px(96.))
+                .items_center()
+                .justify_center()
+                .when(total != (0, 0), |v| {
+                    // Daily bars change as traffic accumulates; draw directly instead of
+                    // caching every historical SVG string in the process image cache.
+                    v.child(
+                        canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
+                            .w_full()
+                            .h(px(96.)),
+                    )
+                })
+                .when(total == (0, 0), |v| v.child(subtle(d.history_empty))),
+        )
+        .child(
+            view()
+                .flex_row()
+                .justify_between()
+                .child(subtle(days.first().map_or(String::new(), |d| label(d.0))))
+                .child(subtle(d.history_hint))
+                .child(subtle(days.last().map_or(String::new(), |d| label(d.0)))),
+        )
 }
 
 fn heading(page: Signal<Page>, id: Page, label: &'static str) -> impl IntoElement {
+    heading_action(id, label, move || navigate(page, id))
+}
+fn heading_action(id: Page, label: &'static str, open: impl Fn() + 'static) -> impl IntoElement {
     button()
         .flex_row()
         .items_center()
         .gap_2()
         .cursor_pointer()
-        .on_press(move || navigate(page, id))
+        .on_press(open)
         .hover(|v| v.opacity(PRESSED_OPACITY))
         .child(view().text_color(accent()).child(glyph(id)))
         .child(title(label))
@@ -606,9 +607,13 @@ fn ip_badge(label: impl Into<String>, color: AdaptiveColor) -> impl IntoElement 
 }
 
 fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
-    let mut body = view()
-        .gap_2()
-        .child(heading(page, Page::Test, t().dashboard.sites));
+    let mut body =
+        view()
+            .gap_2()
+            .child(heading_action(Page::Test, t().dashboard.sites, move || {
+                i.test_view.set(0);
+                navigate(page, Page::Test)
+            }));
     for index in [3, 2, 0] {
         let (name, host) = pages::SITES[index];
         let (label, color) = i.checks.summary(index);
@@ -697,7 +702,23 @@ pub(super) fn layout(
             let _ = i.home_tick.get();
             let _ = dark();
             let compact = i.home_top_split.get();
-            traffic(&session::home_traffic(), compact, i.traffic_window)
+            let expanded = i.traffic_history.get();
+            let label = if expanded {
+                t().studio.back
+            } else {
+                t().probes.tab_traffic
+            };
+            let body = if expanded {
+                history(&session::home_traffic()).into_element()
+            } else {
+                traffic(&session::home_traffic(), compact, i.traffic_window).into_element()
+            };
+            view()
+                .gap_2()
+                .child(body)
+                .child(action(label, true, move || {
+                    i.traffic_history.set(!expanded)
+                }))
         }))
         .test_id("home-traffic");
         top.push((TRAFFIC_WEIGHT, chart.into_element()));

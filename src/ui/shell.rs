@@ -212,7 +212,7 @@ pub(super) fn shell(
 ) -> impl IntoElement {
     let _ = &open;
     // Rebuilding content on a service notification must not close the editor.
-    let sections = [signal(None), signal(None), signal(None)];
+    let sections = [signal(None), signal(None)];
     let laid_out = signal(false);
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
     let make_body_frame = move || {
@@ -256,7 +256,7 @@ pub(super) fn shell(
                     // Settings has its own per-section revisions and keeps its
                     // mounted controls across service updates; rebuilding the
                     // whole page here would make every label flicker.
-                    if current != Page::Settings || sections[2].get().is_some() {
+                    if current != Page::Settings || sections[1].get().is_some() {
                         let _ = rev.get();
                     }
                     let _ = inputs.locale_rev.get();
@@ -345,7 +345,7 @@ pub(super) fn shell(
                     view()
                         .w_full()
                         .max_w(px(CONTENT_MAX_WIDTH))
-                        .child(full_page_header(sections[2], page, rev, inputs)),
+                        .child(full_page_header(sections[1], page, rev, inputs)),
                 ),
             )
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
@@ -717,27 +717,23 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
 fn page_body(
     page: Signal<Page>,
     inputs: Inputs,
-    sections: [Signal<Option<features::Tab>>; 3],
+    sections: [Signal<Option<features::Tab>>; 2],
     rev: Signal<u64>,
 ) -> AnyElement {
     match page.get() {
         Page::Home => unreachable!(),
-        Page::Proxy => features::section(Page::Proxy, page, sections[0], sections[1], move || {
-            proxies(inputs, page).into_element()
-        }),
-        Page::Files => features::section(Page::Files, page, sections[1], sections[1], move || {
-            files(inputs).into_element()
+        Page::Proxy => proxies(inputs, page).into_element(),
+        Page::Files => features::section(Page::Files, page, sections[0], move || {
+            files(inputs, sections[0]).into_element()
         }),
         Page::Links => links(inputs, page).into_element(),
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => logs(inputs).into_element(),
         Page::Test => tests(inputs, page).into_element(),
         Page::Welcome => features::welcome(page),
-        Page::Settings => {
-            features::section(Page::Settings, page, sections[2], sections[1], move || {
-                settings(inputs, rev).into_element()
-            })
-        }
+        Page::Settings => features::section(Page::Settings, page, sections[1], move || {
+            settings(inputs, rev, sections[1]).into_element()
+        }),
     }
 }
 

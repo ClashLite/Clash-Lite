@@ -1,7 +1,7 @@
 {
   "ui": {
-    "title": "Node and group draft",
-    "subtitle": "Switch live connections on the Server Nodes tab.",
+    "title": "Custom profiles",
+    "subtitle": "Manage local nodes, groups and rules from Subscriptions.",
     "count": "{count} nodes",
     "refresh": "Refresh state",
     "loading": "Loading module state…",

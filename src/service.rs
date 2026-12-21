@@ -747,8 +747,17 @@ pub(crate) fn serve(
                     if command.module == "nodes" && command.action == "load_native" =>
                 {
                     let reply = crate::features::nodes::load_native(command, &files);
+                    view.notice = Some(
+                        if reply.ok {
+                            t().studio.custom_created
+                        } else {
+                            t().studio.custom_failed
+                        }
+                        .into(),
+                    );
                     crate::features::common::remember_reply(reply);
-                    crate::session::poke();
+                    publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
                     continue;
                 }
                 Message::Feature(mut command)

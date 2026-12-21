@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::features::Tab;
 use std::rc::Rc;
 
 /// Card layout balance weights for each Settings section (general, startup,
@@ -10,11 +11,15 @@ const CARD_WEIGHTS: [f32; SETTINGS_SECTIONS] =
 const UPDATE_INDEX: usize = 8;
 const ABOUT_INDEX: usize = 9;
 
-pub(in crate::ui) fn settings(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+pub(in crate::ui) fn settings(
+    i: Inputs,
+    rev: Signal<u64>,
+    selected: Signal<Option<Tab>>,
+) -> impl IntoElement {
     // The outer region only tracks layout-level signals. Section bodies are
     // separate regions driven by their own revision signal, so editing a
     // control or receiving a service update never rebuilds the whole page.
-    dynamic(move || settings_content(i, rev))
+    dynamic(move || settings_content(i, rev, selected))
 }
 type Build = Rc<dyn Fn(Inputs) -> AnyElement>;
 struct Section {
@@ -34,7 +39,11 @@ fn section_body(i: Inputs, k: usize, build: &Build) -> AnyElement {
     })
     .into_element()
 }
-fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+fn settings_content(
+    i: Inputs,
+    rev: Signal<u64>,
+    selected: Signal<Option<Tab>>,
+) -> impl IntoElement {
     let query = i.settings_query.get().trim().to_lowercase();
     let show = |words: &[&str]| words.join(" ").to_lowercase().contains(&query);
     let st = &t().settings;
@@ -81,6 +90,7 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
             icon: ICON_NETWORK,
             shown: show(&[
                 st.network.title,
+                t().studio.network,
                 st.network.keywords,
                 st.network.port,
                 st.network.follow_profile,
@@ -92,7 +102,7 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
                 t().common.tun_mode,
                 st.system.keywords,
             ]),
-            build: state(network),
+            build: Rc::new(move |i| network(i, &session::status(), selected)),
         },
         Section {
             label: st.security.title,
@@ -154,11 +164,14 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
             icon: ICON_STORAGE,
             shown: show(&[
                 st.folders.title,
+                t().studio.migration,
+                "WebDAV",
+                t().studio.migration_keywords,
                 t().tray.data_folder,
                 t().tray.profiles_folder,
                 t().tray.app_folder,
             ]),
-            build: Rc::new(|_| storage().into_element()),
+            build: Rc::new(move |_| storage(selected).into_element()),
         },
         Section {
             label: t().update.title,
@@ -558,7 +571,7 @@ fn tun_hint() -> &'static str {
         n.tun_linux
     }
 }
-fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
+fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>) -> AnyElement {
     let st = &t().settings;
     let mut takeover = Vec::new();
     for (key, label, active, detail) in [
@@ -591,6 +604,9 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
     if cfg!(not(target_os = "macos")) && crate::network::supported() {
         takeover.push(bypass_row(i, s));
     }
+    takeover.push(
+        setting_nav(t().studio.network, move || selected.set(Some(Tab::Network))).into_element(),
+    );
     let port = i.port;
     let saved = s
         .prefs
@@ -1031,8 +1047,8 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         .when_some(viewer, |v, p| v.child(p))
         .into_element()
 }
-fn storage() -> impl IntoElement {
-    let rows = [
+fn storage(selected: Signal<Option<Tab>>) -> impl IntoElement {
+    let mut rows: Vec<_> = [
         (t().tray.data_folder, "data"),
         (t().tray.profiles_folder, "profiles"),
         (t().tray.app_folder, "bin"),
@@ -1040,6 +1056,13 @@ fn storage() -> impl IntoElement {
     .into_iter()
     .map(|(label, key)| setting_nav(label, move || reveal(key)).into_element())
     .collect();
+    rows.insert(
+        0,
+        setting_nav(t().studio.migration, move || {
+            selected.set(Some(Tab::Migration))
+        })
+        .into_element(),
+    );
     rows_body(rows)
 }
 const ICON_GENERAL: &str =

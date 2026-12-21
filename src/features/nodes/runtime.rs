@@ -1681,7 +1681,11 @@ impl Runtime {
         }
         Some(crate::features::Draft {
             key: format!("nodes:{id}"),
-            name: format!("{} · {}", p.name, crate::i18n::t().studio.nodes),
+            name: if p.stage == "custom" {
+                p.name.clone()
+            } else {
+                format!("{} · {}", p.name, crate::i18n::t().studio.nodes)
+            },
             yaml: p.composed_yaml.clone(),
             digest,
         })

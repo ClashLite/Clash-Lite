@@ -1615,3 +1615,138 @@ fn catalog_snapshot_roundtrips_through_node_editor() {
     cmd.envelope.base_revision += 1;
     assert!(super::publication(&cmd).is_none());
 }
+
+#[test]
+fn custom_blank_adds_first_node_and_survives_restart() {
+    let _guard = serial();
+    let temp = tempfile::tempdir().unwrap();
+    init(temp.path());
+    let files = crate::core::Files::default();
+    let create = |name: &str| {
+        super::load_native(
+            FeatureCommand::new(
+                "nodes",
+                "load_native",
+                RequestEnvelope::new(req_id(), None, rev()),
+                json!({"name":name,"id":null}),
+            ),
+            &files,
+        )
+    };
+    assert!(!create("  ").ok);
+    ok(create("Private"));
+    let id = snap()["active_profile"].as_str().unwrap().to_owned();
+    assert_eq!(profile(&snap(), &id)["node_count"], 0);
+    let (_, confirmed) =
+        preview_and_confirm(&id, "local_add", json!({"node":proxy("first","127.0.0.1")}));
+    ok(confirmed);
+    init(temp.path());
+    let draft = super::publication(&FeatureCommand::new(
+        "nodes",
+        "activate",
+        RequestEnvelope::new(req_id(), Some(id), rev()),
+        json!({}),
+    ))
+    .unwrap();
+    assert_eq!(draft.name, "Private");
+    let yaml: Value = serde_yaml::from_str(&draft.yaml).unwrap();
+    assert_eq!(yaml["proxies"][0]["name"], "first");
+    assert_eq!(yaml["proxy-groups"][0]["include-all"], true);
+    assert_eq!(yaml["rules"][0], "MATCH,PROXY");
+    assert!(files.profiles.cards().is_empty());
+}
+
+#[test]
+fn custom_copy_uses_requested_inactive_snapshot_and_keeps_providers() {
+    let _guard = serial();
+    let temp = tempfile::tempdir().unwrap();
+    init(temp.path());
+    let mut files = crate::core::Files {
+        yaml: temp.path().join("active.yaml"),
+        ..Default::default()
+    };
+    std::fs::write(&files.yaml, "proxies: []").unwrap();
+    files.profiles.migrate(&files.yaml);
+    let path = temp.path().join("other.yaml");
+    let data = json!({"proxies":[proxy("other","127.0.0.1")],"proxy-providers":{"pool":{"type":"file","path":"fixture.yaml"}},"proxy-groups":[{"name":"choose","type":"select","use":["pool"]}],"rules":["MATCH,choose"]});
+    let raw = serde_yaml::to_string(&data).unwrap();
+    std::fs::write(&path, &raw).unwrap();
+    let mut catalog = serde_json::to_value(&files.profiles).unwrap();
+    let mut other = catalog["items"][0].clone();
+    other["id"] = json!(2);
+    other["path"] = json!(path);
+    catalog["items"].as_array_mut().unwrap().push(other);
+    files.profiles = serde_json::from_value(catalog).unwrap();
+    let create = |id: u64| {
+        super::load_native(
+            FeatureCommand::new(
+                "nodes",
+                "load_native",
+                RequestEnvelope::new(req_id(), None, rev()),
+                json!({"name":"Independent","id":id}),
+            ),
+            &files,
+        )
+    };
+    assert!(!create(99).ok);
+    ok(create(2));
+    let first = snap()["active_profile"].clone();
+    ok(create(2));
+    let second = snap()["active_profile"].clone();
+    assert_ne!(first, second);
+    assert_eq!(snap()["profiles"].as_array().unwrap().len(), 2);
+    let draft = super::publication(&FeatureCommand::new(
+        "nodes",
+        "activate",
+        RequestEnvelope::new(req_id(), Some(second.as_str().unwrap().into()), rev()),
+        json!({}),
+    ))
+    .unwrap();
+    let yaml: Value = serde_yaml::from_str(&draft.yaml).unwrap();
+    assert_eq!(yaml["proxies"][0]["name"], "other");
+    assert_eq!(yaml["proxy-providers"], data["proxy-providers"]);
+    assert_eq!(yaml["proxy-groups"][0]["use"], json!(["pool"]));
+    assert_eq!(files.profiles.current(), files.yaml);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+}
+
+#[test]
+#[ignore = "requires packaged Concord; local fixture in a temporary directory"]
+fn custom_profile_concord_publish() {
+    let _guard = serial();
+    let temp = tempfile::tempdir().unwrap();
+    init(temp.path());
+    let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    let files = crate::core::Files::default();
+    ok(super::load_native(
+        FeatureCommand::new(
+            "nodes",
+            "load_native",
+            RequestEnvelope::new(req_id(), None, rev()),
+            json!({"name":"Local fixture"}),
+        ),
+        &files,
+    ));
+    let id = snap()["active_profile"].as_str().unwrap().to_owned();
+    ok(call(
+        Some(&id),
+        "local_add",
+        json!({"node":proxy("fixture","127.0.0.1")}),
+    ));
+    let draft = super::publication(&FeatureCommand::new(
+        "nodes",
+        "activate",
+        RequestEnvelope::new(req_id(), Some(id), rev()),
+        json!({}),
+    ))
+    .unwrap();
+    let catalog = files
+        .profiles
+        .publish_draft(draft, temp.path(), &exe)
+        .unwrap();
+    let cards = catalog.cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].name, "Local fixture");
+    assert_eq!(cards[0].nodes, Some(1));
+    assert!(cards[0].active);
+}

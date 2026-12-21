@@ -302,7 +302,10 @@ pub(super) fn feedback() -> impl IntoElement {
         v.child(subtle(crate::i18n::t().files.applying))
     })
 }
-pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
+pub(in crate::ui) fn files(
+    i: Inputs,
+    selected: Signal<Option<crate::ui::features::Tab>>,
+) -> impl IntoElement {
     let s = session::status();
     let ready = !s.library.busy && s.phase != Phase::Starting;
     let e = i.files;
@@ -353,6 +356,13 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             });
                         }))
                         .child(action(f.local_file, ready, move || pick(i.owner, None)))
+                        .child(action(t().studio.nodes, true, move || {
+                            crate::ui::features::nodes::open(None);
+                            selected.set(Some(crate::ui::features::Tab::Nodes))
+                        }))
+                        .child(action(t().studio.enhance, true, move || {
+                            selected.set(Some(crate::ui::features::Tab::Enhance))
+                        }))
                         .child(action(f.qr_import, ready, move || pick_qr(i)))
                         .when(s.library.cards.len() >= 2, |v| {
                             v.child(action(f.merge_action, ready, move || {
@@ -623,6 +633,11 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         e.load(id, path.clone())
                     }));
                 }
+                let source_name = p.name.clone();
+                actions = actions.child(compact(t().studio.copy_custom, ready, move || {
+                    crate::ui::features::nodes::open(Some((id, source_name.clone())));
+                    selected.set(Some(crate::ui::features::Tab::Nodes))
+                }));
                 let card_via = p.via;
                 let card_transform = p.routes.transform.clone();
                 actions = actions

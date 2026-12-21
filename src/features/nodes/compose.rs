@@ -696,6 +696,8 @@ fn add_rules_and_compose_tree(
             retired.insert(base_name);
         }
     }
+    // A local copy has no provider fetch step. Keep its original definitions and references.
+    let keep_providers = profile.stage == "custom";
     let mut combined_groups: Vec<Value> = Vec::new();
     if let Some(Value::Array(groups)) = source.get("proxy-groups") {
         for raw in groups {
@@ -727,7 +729,7 @@ fn add_rules_and_compose_tree(
                     }
                 }
             }
-            if let Some(Value::Array(uses)) = gobj.get("use") {
+            if !keep_providers && let Some(Value::Array(uses)) = gobj.get("use") {
                 for item in uses {
                     let Some(provider) = item.as_str() else {
                         continue;
@@ -823,7 +825,9 @@ fn add_rules_and_compose_tree(
         combined_groups.push(Value::Object(obj));
     }
     tree.insert("proxy-groups".into(), Value::Array(combined_groups));
-    tree.remove("proxy-providers");
+    if !keep_providers {
+        tree.remove("proxy-providers");
+    }
 
     // Rules: keep source rules and insert local rules before the first MATCH.
     let mut rules: Vec<Value> = match source.get("rules") {
@@ -1263,6 +1267,11 @@ pub fn apply_candidate(
         .get("network_planned")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if new_profile.stage == "custom"
+        && let Some(name) = payload.get("name").and_then(Value::as_str)
+    {
+        new_profile.name = name.to_owned();
+    }
     new_profile.source_revision = revision;
     new_profile.source_digest = source_digest;
     new_profile.source_tree = tree.clone();

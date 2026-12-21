@@ -53,34 +53,46 @@ pub(crate) fn publication(cmd: &FeatureCommand) -> Option<super::Draft> {
 }
 
 pub(crate) fn load_native(mut cmd: FeatureCommand, files: &crate::core::Files) -> FeatureReply {
-    let input = files
-        .profiles
-        .cards()
-        .into_iter()
-        .find(|c| c.active)
-        .and_then(|card| {
-            if cmd.payload["id"].as_u64() != Some(card.id) {
-                return None;
-            }
-            let yaml = crate::subscriptions::read_snapshot(&files.yaml).ok()?;
-            let tree: serde_json::Value = serde_yaml::from_str(&yaml).ok()?;
-            Some((card, tree, yaml))
-        });
-    let Some((card, tree, yaml)) = input else {
+    let labels = &crate::i18n::t().studio;
+    let source = match cmd.payload.get("id") {
+        None | Some(serde_json::Value::Null) => Some((labels.nodes.to_owned(), BLANK.to_owned())),
+        Some(id) => id
+            .as_u64()
+            .and_then(|id| files.profiles.snapshot_for_copy(id)),
+    };
+    let Some((default_name, yaml)) = source else {
+        return FeatureReply::error(cmd.envelope, "nodes", "profile_changed", labels.stale);
+    };
+    let name = cmd.payload["name"].as_str().unwrap_or(&default_name).trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return FeatureReply::error(
             cmd.envelope,
             "nodes",
-            "profile_changed",
-            crate::i18n::t().studio.stale,
+            "invalid_name",
+            labels.invalid_custom_name,
         );
+    }
+    let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&yaml) else {
+        return FeatureReply::error(cmd.envelope, "nodes", "invalid_yaml", labels.custom_failed);
     };
-    let id = format!(
-        "native-{}-{}",
-        card.id,
-        &model::sha256_hex(yaml.as_bytes())[..16]
-    );
+    // A second copy of the same subscription must not reuse the first editor's overlays.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let id = format!("custom-{stamp}-{}", cmd.envelope.base_revision);
     cmd.envelope.profile_id = Some(id.clone());
     cmd.action = "compose".into();
-    cmd.payload = serde_json::json!({"profile_id":id,"revision":card.updated,"name":card.name,"raw_yaml":yaml,"tree":tree,"activate":true});
+    cmd.payload = serde_json::json!({"profile_id":id,"revision":1,"origin":"manual","stage":"custom","name":name,"raw_yaml":yaml,"tree":tree,"activate":true});
     handle(cmd)
 }
+
+// Collect subsequently added nodes without requiring a subscription or a placeholder server.
+const BLANK: &str = "proxies: []
+proxy-groups:
+  - name: PROXY
+    type: select
+    include-all: true
+rules:
+  - MATCH,PROXY
+";

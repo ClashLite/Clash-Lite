@@ -519,7 +519,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     );
     let shown = i.test_view.get();
     let tabs = view().flex_row().child(segmented_bar(
-        [p.tab_sites, p.tab_speed, p.tab_diagnose, p.tab_traffic]
+        [p.tab_sites, p.tab_speed, p.tab_diagnose]
             .into_iter()
             .enumerate()
             .map(|(k, label)| {
@@ -531,23 +531,13 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
             .collect(),
     ));
-    let split = columns >= 3;
     let body = match shown {
-        1 => view()
+        1 => card(rows).into_element(),
+        2 => view()
             .gap_4()
-            .when(split, |v| v.flex_row().items_start())
-            .child(card(rows).when(split, |v| v.flex_1().min_w(px(0.))))
-            .child(local.when(split, |v| v.w(px(350.))))
+            .child(local)
+            .child(diagnosis(i))
             .into_element(),
-        2 => diagnosis(i).into_element(),
-        3 => {
-            let status = s.clone();
-            dynamic(move || {
-                let _ = dark();
-                crate::ui::dashboard::history(&status).into_element()
-            })
-            .into_element()
-        }
         _ => view()
             .gap_4()
             .child(card(sites))

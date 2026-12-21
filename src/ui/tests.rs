@@ -259,6 +259,11 @@ fn edit_local_and_navigate() {
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.pages.files).unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
+    app.press(tr.studio.copy_custom).unwrap();
+    app.wait_for("id:custom-create").unwrap();
+    app.wait_for(tr.studio.copy_custom).unwrap();
+    app.press(tr.studio.back).unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
@@ -291,6 +296,10 @@ fn edit_local_and_navigate() {
         app.press(page).unwrap();
         app.wait_for(expected).unwrap();
         if page == p.home {
+            app.press(tr.probes.tab_traffic).unwrap();
+            app.wait_for(tr.dashboard.history_title).unwrap();
+            app.press(tr.studio.back).unwrap();
+            app.wait_for(tr.dashboard.traffic).unwrap();
             let bounds = app
                 .screen()
                 .layout("id:home-scroll")
@@ -298,6 +307,9 @@ fn edit_local_and_navigate() {
                 .unwrap()
                 .bounds;
             assert!((bounds.origin.x.0 + bounds.size.width.0 - 1450.).abs() <= 1.);
+        }
+        if page == p.proxy {
+            assert!(!app.shows(tr.studio.nodes));
         }
         if page == p.rules {
             app.press(tr.smart.title).unwrap();
@@ -314,6 +326,11 @@ fn edit_local_and_navigate() {
             app.wait_for(tr.smart.abroad_hint).unwrap();
             app.press(tr.smart.original).unwrap();
             app.wait_for(tr.smart.off).unwrap();
+            app.press(tr.studio.back).unwrap();
+            app.press(tr.custom.rules_title).unwrap();
+            app.press(tr.custom.sets_title).unwrap();
+            app.press(tr.studio.back).unwrap();
+            app.wait_for(tr.custom.match_title).unwrap();
             app.press(tr.rules.title).unwrap();
         }
         if page == p.test {
@@ -331,10 +348,13 @@ fn edit_local_and_navigate() {
                 assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
             }
             app.press(tr.probes.tab_speed).unwrap();
+            app.wait_for(tr.probes.speed_title).unwrap();
+            assert!(!app.shows(tr.probes.local_title));
+            app.press(tr.probes.tab_diagnose).unwrap();
             app.wait_for(tr.probes.local_title).unwrap();
-            let speed = bounds(&app, tr.probes.speed_title);
-            let local = bounds(&app, tr.probes.local_title);
-            assert!(local.origin.x > speed.origin.x);
+            app.press(p.home).unwrap();
+            app.press(tr.dashboard.sites).unwrap();
+            app.wait_for(tr.probes.sites).unwrap();
         }
         if page == p.settings {
             assert!(app.shows(tr.language.title));
@@ -1012,6 +1032,7 @@ fn isolated_welcome_opens_native_library_and_settings() {
         .unwrap();
     app.press(t().pages.files).unwrap();
     app.wait_for(t().studio.profiles).unwrap();
+    app.wait_for(t().studio.nodes).unwrap();
     app.wait_for(t().studio.enhance).unwrap();
     app.press(t().studio.enhance).unwrap();
     let tr = crate::features::enhance::i18n::tr;
@@ -1020,13 +1041,26 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.press(tr("enhance.ui.new_script")).unwrap();
     app.wait_for("id:enhance-editor").unwrap();
     app.wait_for("JavaScript").unwrap();
+    app.press(t().studio.back).unwrap();
+    app.wait_for(t().studio.enhance).unwrap();
     app.press(t().pages.settings).unwrap();
+    if !app.shows(t().studio.network) {
+        app.press(t().settings.network.title).unwrap();
+    }
+    if !app.shows(t().studio.migration) {
+        app.press(t().settings.folders.title).unwrap();
+    }
     app.wait_for(t().studio.network).unwrap();
     app.wait_for(t().studio.migration).unwrap();
     app.wait_for("id:settings-search").unwrap();
     app.press(t().studio.network).unwrap();
     app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
         .unwrap();
+    app.press(t().studio.back).unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.press(t().studio.migration).unwrap();
+    app.wait_for(t().studio.back).unwrap();
+    app.press(t().studio.back).unwrap();
     app.press(t().studio.onboarding).unwrap();
     app.wait_for("id:onboarding-begin").unwrap();
     app.press(t().pages.home).unwrap();
