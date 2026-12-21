@@ -151,12 +151,8 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         .px_3()
                         .py_2()
                         .rounded(px(CONTROL_RADIUS))
-                        .bg(rgba((danger_color() << 8) | 22))
-                        .child(
-                            text(e)
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(rgb(danger_color())),
-                        ),
+                        .bg(with_alpha(danger_color(), 22))
+                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())),
                 )
             },
         )
@@ -212,7 +208,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         }
                     })
                     .number_of_lines(2)
-                    .text_color(rgb(muted()))
+                    .text_color(muted())
                     .text_size(px(TEXT_CAPTION)),
                 )
             },
@@ -288,9 +284,9 @@ pub(in crate::ui) fn system_proxy_status(
     view()
         .p_3()
         .rounded(px(CONTROL_RADIUS))
-        .bg(rgb(if warn { warn_soft() } else { control() }))
+        .bg(if warn { warn_soft() } else { control() })
         .border_1()
-        .border_color(rgb(if warn { warn_edge() } else { edge() }))
+        .border_color(if warn { warn_edge() } else { edge() })
         .flex_row()
         .gap_2()
         .items_start()
@@ -303,12 +299,12 @@ pub(in crate::ui) fn system_proxy_status(
                     text(label)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(TEXT_SMALL))
-                        .text_color(rgb(if warn { warn_color() } else { ink() })),
+                        .text_color(if warn { warn_color() } else { ink() }),
                 )
                 .child(
                     text(detail)
                         .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted()))
+                        .text_color(muted())
                         .number_of_lines(2),
                 ),
         )

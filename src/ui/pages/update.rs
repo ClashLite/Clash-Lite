@@ -94,35 +94,27 @@ pub(super) fn update_controls() -> impl IntoElement {
         s.update.as_ref(),
         State::Downloading { .. } | State::Verifying(_)
     );
+    let mut actions = view().flex_row().items_center().gap_2().flex_wrap();
     if package(&s.update).is_some() || processing {
-        update = update.child(
-            view()
-                .flex_row()
-                .gap_2()
-                .flex_wrap()
-                .child(action(
-                    if processing { u.progress } else { u.notes },
-                    true,
-                    || session::send(Message::Update(Update::Details)),
-                ))
-                .when(!processing, |v| {
-                    v.child(action(u.check, true, || {
-                        session::send(Message::Update(Update::Check))
-                    }))
-                }),
-        );
+        actions = actions.child(action(
+            if processing { u.progress } else { u.notes },
+            true,
+            || session::send(Message::Update(Update::Details)),
+        ));
+        if !processing {
+            actions = actions.child(action(u.check, true, || {
+                session::send(Message::Update(Update::Check))
+            }));
+        }
     }
-    update.child(
-        view()
-            .flex_row()
-            .gap_2()
-            .child(action(u.releases, true, || {
-                crate::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
-            }))
-            .child(action(u.repository, true, || {
-                crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
-            })),
-    )
+    actions = actions
+        .child(action(u.releases, true, || {
+            crate::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
+        }))
+        .child(action(u.repository, true, || {
+            crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
+        }));
+    update.child(actions)
 }
 fn package(state: &State) -> Option<&Package> {
     match state {
@@ -149,12 +141,12 @@ fn progress(received: u64, speed: Option<u64>, package: &Package) -> impl IntoEl
     view()
         .gap_2()
         .child(
-            view().h(px(6.)).rounded(px(3.)).bg(rgb(edge())).child(
+            view().h(px(6.)).rounded(px(3.)).bg(edge()).child(
                 view()
                     .w(relative(percent))
                     .h(px(6.))
                     .rounded(px(3.))
-                    .bg(rgb(accent())),
+                    .bg(accent()),
             ),
         )
         .child(subtle(format!(
@@ -219,6 +211,8 @@ fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElemen
 }
 /// Our release notes end almost every item with this; only platform-specific notes keep theirs.
 const EVERY_PLATFORM: [&str; 2] = ["适用于 Windows 和 Linux。", "Applies to Windows and Linux."]; // l10n: data
+/// Five titled notes fit; anything longer scrolls inside the dialog.
+const NOTES_MAX_HEIGHT: f32 = 400.;
 
 /// Splits release notes into (title, detail) items; the updater already turned `**title**：` into `title：`.
 fn note_items(notes: &str) -> Vec<(Option<&str>, &str)> {
@@ -253,6 +247,7 @@ fn note_items(notes: &str) -> Vec<(Option<&str>, &str)> {
 fn release_notes(notes: &str) -> impl IntoElement {
     let mut list = view();
     for (n, (heading, detail)) in note_items(notes).into_iter().enumerate() {
+        let number = n + 1;
         if n > 0 {
             list = list.child(divider());
         }
@@ -262,12 +257,17 @@ fn release_notes(notes: &str) -> impl IntoElement {
                 .gap_1()
                 .when_some(heading, |v, h| {
                     v.child(
-                        text(h.to_owned())
+                        text(format!("{number}. {h}"))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(TEXT_BODY)),
                     )
                 })
-                .when(!detail.is_empty(), |v| v.child(subtle(detail.to_owned()))),
+                .when(heading.is_none() && !detail.is_empty(), |v| {
+                    v.child(subtle(format!("{number}. {detail}")))
+                })
+                .when(heading.is_some() && !detail.is_empty(), |v| {
+                    v.child(subtle(detail.to_owned()))
+                }),
         );
     }
     list
@@ -410,6 +410,7 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
         view()
             .gap_3()
             .flex_shrink(1.)
+            .min_h(px(0.))
             .child(header)
             .when_some(notes, |v, notes| {
                 v.child(divider())
@@ -417,6 +418,8 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
                         scroll()
                             .test_id("update-details")
                             .flex_shrink(1.)
+                            .min_h(px(0.))
+                            .max_h(px(NOTES_MAX_HEIGHT))
                             .scrollbar(true)
                             .child(release_notes(notes)),
                     )

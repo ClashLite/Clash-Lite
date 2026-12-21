@@ -104,11 +104,30 @@ impl SidebarAnim {
 fn header_actions(current: Page, inputs: Inputs, status: &crate::service::Status) -> AnyElement {
     let dash = status.prefs.dashboard;
     match current {
-        Page::Settings => view()
-            .w(px(240.))
-            .flex_row()
-            .child(field(inputs.settings_query, t().shell.search_settings))
-            .into_element(),
+        Page::Settings => {
+            let cards = inputs.settings_cards.get();
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(segmented_bar(vec![
+                    segment_button(t().settings.view_cards, cards, true, move || {
+                        inputs.set_settings_cards(true);
+                    })
+                    .into_element(),
+                    segment_button(t().settings.view_fold, !cards, true, move || {
+                        inputs.set_settings_cards(false);
+                    })
+                    .into_element(),
+                ]))
+                .child(
+                    view()
+                        .w(px(240.))
+                        .flex_row()
+                        .child(field(inputs.settings_query, t().shell.search_settings)),
+                )
+                .into_element()
+        }
         Page::Home => compact(t().shell.edit_cards, true, move || {
             inputs.dashboard.set(Some(dash))
         })
@@ -152,9 +171,9 @@ fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> imp
                                 .px_2()
                                 .py(px(2.))
                                 .rounded(px(CHIP_RADIUS))
-                                .bg(rgb(control()))
+                                .bg(control())
                                 .text_size(px(TEXT_CAPTION))
-                                .text_color(rgb(muted())),
+                                .text_color(muted()),
                         )
                     }),
             )
@@ -197,7 +216,9 @@ pub(super) fn shell(
                     // Update each page's breakpoint signal independently so dragging
                     // or gliding the sidebar never triggers pixel-by-pixel page rebuilds.
                     set_bool(inputs.home_two_col, dashboard::is_two_columns(width));
-                    set_bool(inputs.home_top_split, width >= 1000);
+                    // Keep the service and traffic cards side by side a little earlier so
+                    // small windows do not stack two wide, sparse cards.
+                    set_bool(inputs.home_top_split, width >= 940);
                     set_usize(inputs.probe_cols, pages::site_columns(width));
                     set_usize(inputs.profile_cols, pages::profile_columns(width));
                     // Keep the compact process column switch below the 860px
@@ -209,15 +230,21 @@ pub(super) fn shell(
                     set_bool(inputs.rules_wide, width >= 980);
                 })
                 .child(dynamic(move || {
-                    let _ = rev.get();
                     let current = page.get();
-                    let status = session::status();
+                    // Settings has its own per-section revisions and keeps its
+                    // mounted controls across service updates; rebuilding the
+                    // whole page here would make every label flicker.
+                    if current != Page::Settings {
+                        let _ = rev.get();
+                    }
+                    let _ = inputs.locale_rev.get();
+                    let save_failed = inputs.save_failed.get();
                     let content = if current == Page::Home {
                         home(page, inputs).into_element()
                     } else {
-                        page_body(page, inputs)
+                        page_body(page, inputs, rev)
                     };
-                    page_content(current, content, status.save_failed)
+                    page_content(current, content, save_failed)
                 })),
         )
     };
@@ -241,7 +268,7 @@ pub(super) fn shell(
             .h(px(TITLE_BAR_HEIGHT))
             .flex_row()
             .items_center()
-            .bg(rgb(rail()))
+            .bg(rail())
             .pl(px(86.))
             .child(toggle)
             .child(view().flex_1());
@@ -251,7 +278,7 @@ pub(super) fn shell(
             .h(px(TITLE_BAR_HEIGHT))
             .flex_row()
             .items_center()
-            .bg(rgb(rail()))
+            .bg(rail())
             // 22px padding + 22px logo / 2 = 33px, matching the nav icon column axis.
             .pl(px(22.))
             .child(
@@ -259,7 +286,7 @@ pub(super) fn shell(
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .text_color(rgb(accent()))
+                    .text_color(accent())
                     .child(
                         svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
                             .w(px(22.))
@@ -270,7 +297,7 @@ pub(super) fn shell(
                             .number_of_lines(1)
                             .text_size(px(TEXT_SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(ink())),
+                            .text_color(ink()),
                     ),
             )
             .child(view().pl_2().child(toggle))
@@ -282,10 +309,10 @@ pub(super) fn shell(
         let pane = view()
             .test_id("content-pane")
             .flex_1()
-            .bg(rgb(backdrop()))
+            .bg(backdrop())
             .border_t_1()
             .border_l_1()
-            .border_color(rgb(edge()))
+            .border_color(edge())
             .rounded_tl(px(14.))
             .child(
                 view().items_center().px_5().pt_4().pb_2().child(
@@ -298,7 +325,7 @@ pub(super) fn shell(
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
         let frame = view().flex_1();
         #[cfg(not(windows))]
-        let frame = frame.bg(rgb(rail()));
+        let frame = frame.bg(rail());
         // NSH on Windows clips disjoint damage (sidebar speed and plot) through
         // a Direct2D layer spanning both. Repaint one opaque background instead.
         // Only this leaf changes identity; the controls and scroll view stay mounted.
@@ -319,10 +346,10 @@ pub(super) fn shell(
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::None)
-                .bg(rgb(rail()))
+                .bg(rail())
         }));
         frame
-            .text_color(rgb(ink()))
+            .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
                 if frame.size.width.0 <= 0. {
@@ -351,13 +378,11 @@ pub(super) fn shell(
                     .child(pane),
             )
     };
-    // Colors are read when an element is built. The frame is kept out of the
-    // page rebuilds for the sidebar glide, so rebuild it when the theme flips,
-    // including the dark preference applied right after the first build.
-    view().flex_1().child(dynamic(move || {
-        let _ = dark();
-        with_overlays(make_root(), page, rev, inputs)
-    }))
+    // Palette colors are adaptive, so flipping the theme patches styles in
+    // place without rebuilding the frame or the mounted page.
+    view()
+        .flex_1()
+        .child(with_overlays(make_root(), page, rev, inputs))
 }
 
 fn with_overlays(root: View, page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> View {
@@ -390,13 +415,13 @@ fn with_overlays(root: View, page: Signal<Page>, rev: Signal<u64>, inputs: Input
                     .items_center()
                     .child(
                         view()
-                            .bg(rgb(surface_alt()))
+                            .bg(surface_alt())
                             .rounded(px(PILL_RADIUS))
                             .border_1()
-                            .border_color(rgb(edge()))
+                            .border_color(edge())
                             .px_4()
                             .py_2()
-                            .child(text(msg).text_color(rgb(ink())).text_size(px(TEXT_SMALL))),
+                            .child(text(msg).text_color(ink()).text_size(px(TEXT_SMALL))),
                     ),
             )
         })
@@ -411,10 +436,10 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
                     .px_4()
                     .py_3()
                     .rounded(px(CONTROL_RADIUS))
-                    .bg(rgba((danger_color() << 8) | 24))
+                    .bg(with_alpha(danger_color(), 24))
                     .border_1()
-                    .border_color(rgb(danger_color()))
-                    .child(text(t().shell.save_failed).text_color(rgb(danger_color()))),
+                    .border_color(danger_color())
+                    .child(text(t().shell.save_failed).text_color(danger_color())),
             )
         })
     };
@@ -434,12 +459,9 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
             .into_element();
     }
     let frame = view().flex_1().px_5().items_center();
-    let panel = view()
-        .flex_1()
-        .w_full()
-        .max_w(px(CONTENT_MAX_WIDTH))
-        .rounded(px(SUBCARD_RADIUS))
-        .overflow_hidden();
+    // No outer clip here: pages start their own cards and toolbars flush with
+    // this box, and rounding the wrapper cut the first control's top-left corner.
+    let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
     // Connection and log lists scroll their own rows so the toolbar above them stays put.
     if matches!(current, Page::Links | Page::Logs) {
         return frame
@@ -471,70 +493,72 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
     } else {
         muted()
     };
-    let label = commands::phase_label(&status);
-    let prefix = t().phase.running_warning("");
-    let label = label
-        .strip_prefix(prefix.as_str())
-        .unwrap_or(&label)
-        .to_owned();
+    let row = |id: &'static str, label: &'static str| {
+        view()
+            .test_id(id)
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(text(label).text_size(px(TEXT_CAPTION)).text_color(ink()))
+    };
+    let mode = |id, label, enabled| {
+        let value = if enabled {
+            t().common.on
+        } else {
+            t().common.off
+        };
+        row(id, label).child(
+            text(value)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(if enabled { mint() } else { muted() }),
+        )
+    };
+    let speed = |id, label, down: bool| {
+        row(id, label).child(
+            text(move || {
+                let _ = home_tick.get();
+                match session::rate() {
+                    Some(rate) if running => {
+                        dashboard::rate(if down { rate.down } else { rate.up })
+                    }
+                    _ => "—".to_owned(),
+                }
+            })
+            .number_of_lines(1)
+            .text_size(px(TEXT_CAPTION))
+            .text_color(if down { accent() } else { upload_tint() }),
+        )
+    };
     button()
         .cursor_pointer()
         .active(|s| s.opacity(PRESSED_OPACITY))
-        .accessibility_label(label.clone())
+        .accessibility_label(commands::phase_label(&status))
         .on_press(move || navigate(page, Page::Home))
         .flex_row()
         .items_center()
-        .gap_2()
         .min_h(px(36.))
         .rounded(px(CONTROL_RADIUS))
-        .when(small, |b| b.justify_center())
-        .when(!small, |b| b.px_3().py(px(6.)).bg(rgba((color << 8) | 24)))
-        .child(
-            view()
-                .w(px(18.))
-                .items_center()
-                .justify_center()
-                .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse())),
-        )
+        .when(small, |b| {
+            b.justify_center()
+                .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
+        })
         .when(!small, |b| {
-            b.child(
+            b.px_3().py_2().bg(with_alpha(color, 24)).child(
                 view()
                     .flex_1()
-                    .gap(px(2.))
-                    .child(
-                        text(label)
-                            .number_of_lines(2)
-                            .text_size(px(TEXT_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(color)),
-                    )
-                    .when_some(status.rate.filter(|_| running), |v, r| {
-                        let figure = |icon, down: bool| {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(symbol(icon, 12., muted()))
-                                .child(
-                                    text(move || {
-                                        let _ = home_tick.get();
-                                        let rate = session::rate().unwrap_or(r);
-                                        dashboard::rate(if down { rate.down } else { rate.up })
-                                    })
-                                    .number_of_lines(1)
-                                    .text_size(px(TEXT_CAPTION))
-                                    .text_color(rgb(muted())),
-                                )
-                        };
-                        v.child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .gap_x(px(8.))
-                                .child(figure(ARROW_DOWN, true))
-                                .child(figure(ARROW_UP, false)),
-                        )
-                    }),
+                    .gap_1()
+                    .child(mode(
+                        "sidebar-tun",
+                        t().common.tun_mode,
+                        status.network.tun(),
+                    ))
+                    .child(mode(
+                        "sidebar-system",
+                        t().common.system_proxy,
+                        status.network.system(),
+                    ))
+                    .child(speed("sidebar-upload", t().links.up_speed, false))
+                    .child(speed("sidebar-download", t().links.down_speed, true)),
             )
         })
 }
@@ -565,18 +589,9 @@ fn sidebar_overlay(
             items
         })
     };
-    // Mount the speed row only when its availability changes. Update its text in place.
-    let has_rate = computed(move || {
-        let _ = home_tick.get();
-        let _ = rev.get();
-        session::rate().is_some()
-    });
     let footer_status = move |small: bool| {
         dynamic(move || {
             let _ = rev.get();
-            if !small {
-                let _ = has_rate.get();
-            }
             service_status(page, small, home_tick)
         })
     };
@@ -600,7 +615,7 @@ fn sidebar_overlay(
         .bottom_0()
         .left_0()
         .overflow_hidden()
-        .bg(rgb(rail()))
+        .bg(rail())
         .child(dynamic(move || {
             let small = anim.shown_small.get();
             let body = view()
@@ -614,7 +629,7 @@ fn sidebar_overlay(
                 .pt_2()
                 .pb_3()
                 .gap_3()
-                .bg(rgb(rail()));
+                .bg(rail());
             #[cfg(target_os = "macos")]
             let body = body.child(
                 view()
@@ -630,7 +645,7 @@ fn sidebar_overlay(
                             .h(px(18.))
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(accent()))
+                            .text_color(accent())
                             .child(
                                 svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
                                     .w(px(18.))
@@ -643,7 +658,7 @@ fn sidebar_overlay(
                                 .number_of_lines(1)
                                 .text_size(px(TEXT_TITLE))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(ink()))
+                                .text_color(ink())
                                 .flex_1(),
                         )
                     }),
@@ -655,7 +670,7 @@ fn sidebar_overlay(
         }))
 }
 
-fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
+fn page_body(page: Signal<Page>, inputs: Inputs, rev: Signal<u64>) -> AnyElement {
     match page.get() {
         Page::Home => unreachable!(),
         Page::Proxy => proxies(inputs, page).into_element(),
@@ -664,7 +679,7 @@ fn page_body(page: Signal<Page>, inputs: Inputs) -> AnyElement {
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => logs(inputs).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Settings => settings(inputs).into_element(),
+        Page::Settings => settings(inputs, rev).into_element(),
     }
 }
 
@@ -696,15 +711,15 @@ fn window_buttons() -> impl IntoElement {
                 .h_full()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(muted()))
+                .text_color(muted())
                 .transition()
                 .duration(MOTION_FAST)
                 .hover(move |s| {
-                    let s = s.bg(rgb(hover));
+                    let s = s.bg(hover);
                     if close {
                         s.text_color(rgb(0xffffff))
                     } else {
-                        s.text_color(rgb(ink()))
+                        s.text_color(ink())
                     }
                 })
                 .child(

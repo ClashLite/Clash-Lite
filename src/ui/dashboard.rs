@@ -57,9 +57,9 @@ pub(super) fn rate(value: u64) -> String {
 
 /// The chart sits in an inset panel with its legend and time axis; live rates and
 /// totals follow in a strip of equal columns.
-fn traffic(s: &session::HomeTraffic) -> View {
+fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
     let d = &t().dashboard;
-    let legend = |color: u32, label: &str| {
+    let legend = |color: AdaptiveColor, label: &str| {
         view()
             .flex_row()
             .items_center()
@@ -68,18 +68,18 @@ fn traffic(s: &session::HomeTraffic) -> View {
             .child(
                 text(label.to_owned())
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
     };
     let chart = if s.samples.is_empty() {
         view()
-            .h(px(CHART_HEIGHT))
+            .h(px(CHART_EMPTY_HEIGHT))
             .items_center()
             .justify_center()
             .child(subtle(d.waiting))
             .into_element()
     } else {
-        let plot = traffic_plot(&s.samples, edge(), accent(), upload_tint());
+        let plot = traffic_plot(&s.samples, edge_hex(), accent_hex(), upload_tint_hex());
         // Live frames rarely repeat. Use the same SVG drawing without retaining
         // each plot in the shared image cache.
         canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
@@ -87,11 +87,7 @@ fn traffic(s: &session::HomeTraffic) -> View {
             .h(px(CHART_HEIGHT))
             .into_element()
     };
-    let axis = |label: String| {
-        text(label)
-            .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(muted()))
-    };
+    let axis = |label: String| text(label).text_size(px(TEXT_CAPTION)).text_color(muted());
     let plot = inset(
         view().gap_2().child(chart).child(
             view()
@@ -105,17 +101,21 @@ fn traffic(s: &session::HomeTraffic) -> View {
     let live = |label: &'static str, value: Option<u64>| {
         figure(label, text(value.map_or("—".into(), rate)).into_element())
     };
+    // In the split card the four columns are narrow, so totals stack their two
+    // directions instead of overflowing into the next figure.
+    let pair_min = if compact { 200. } else { 280. };
     let strip = inset(
         view()
+            .test_id("home-traffic-summary")
             .flex_row()
             .flex_wrap()
-            .gap_y(px(12.))
+            .gap(px(12.))
             // Pairs wrap together, so a narrow card shows two rows of two.
             .child(
                 view()
                     .flex_row()
                     .flex_1()
-                    .min_w(px(240.))
+                    .min_w(px(pair_min))
                     .child(live(d.live_down, s.rate.map(|r| r.down)))
                     .child(live(d.live_up, s.rate.map(|r| r.up))),
             )
@@ -123,9 +123,9 @@ fn traffic(s: &session::HomeTraffic) -> View {
                 view()
                     .flex_row()
                     .flex_1()
-                    .min_w(px(240.))
-                    .child(figure(d.today, totals(s.traffic.today)))
-                    .child(figure(d.month, totals(s.traffic.month))),
+                    .min_w(px(pair_min))
+                    .child(figure(d.today, totals(s.traffic.today, compact)))
+                    .child(figure(d.month, totals(s.traffic.month, compact))),
             ),
     );
     view()
@@ -147,6 +147,8 @@ fn traffic(s: &session::HomeTraffic) -> View {
 }
 
 const CHART_HEIGHT: f32 = 112.;
+/// An empty chart keeps the waiting label and axis without a large blank plot.
+const CHART_EMPTY_HEIGHT: f32 = 56.;
 /// The chart keeps 61 one-second samples.
 const CHART_SECONDS: usize = 60;
 /// Content width at which the summary grid gets two columns.
@@ -164,7 +166,7 @@ pub(super) fn inset(content: impl IntoElement) -> View {
     view()
         .p_3()
         .rounded(px(SUBCARD_RADIUS))
-        .bg(rgb(surface_alt()))
+        .bg(surface_alt())
         .child(content)
 }
 
@@ -179,7 +181,7 @@ pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
             text(label.to_owned())
                 .number_of_lines(1)
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(
             view()
@@ -190,8 +192,8 @@ pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
 }
 
 /// Downloaded and uploaded bytes over one period.
-fn totals((down, up): (u64, u64)) -> AnyElement {
-    let amount = |arrow: &'static str, value: u64, color: u32| {
+fn totals((down, up): (u64, u64), stacked: bool) -> AnyElement {
+    let amount = |arrow: &'static str, value: u64, color: AdaptiveColor| {
         view()
             .flex_row()
             .items_center()
@@ -199,12 +201,23 @@ fn totals((down, up): (u64, u64)) -> AnyElement {
             .child(symbol(arrow, 14., color))
             .child(text(bytes(value)).number_of_lines(1))
     };
-    view()
-        .flex_row()
-        .gap_3()
-        .child(amount(ARROW_DOWN, down, accent()))
-        .child(amount(ARROW_UP, up, upload_tint()))
-        .into_element()
+    let down = amount(ARROW_DOWN, down, accent());
+    let up = amount(ARROW_UP, up, upload_tint());
+    if stacked {
+        view()
+            .gap_1()
+            .items_center()
+            .child(down)
+            .child(up)
+            .into_element()
+    } else {
+        view()
+            .flex_row()
+            .gap_3()
+            .child(down)
+            .child(up)
+            .into_element()
+    }
 }
 
 /// The last 30 days of traffic recorded on this device.
@@ -218,7 +231,7 @@ pub(super) fn history(s: &Status) -> impl IntoElement + use<> {
         let (_, m, d) = crate::logs::civil(day);
         format!("{m}/{d}")
     };
-    let plot = history_plot(days, edge(), accent(), upload_tint());
+    let plot = history_plot(days, edge_hex(), accent_hex(), upload_tint_hex());
     card(
         view()
             .gap_3()
@@ -262,7 +275,7 @@ fn heading(page: Signal<Page>, id: Page, label: &'static str) -> impl IntoElemen
         .cursor_pointer()
         .on_press(move || navigate(page, id))
         .hover(|v| v.opacity(PRESSED_OPACITY))
-        .child(view().text_color(rgb(accent())).child(glyph(id)))
+        .child(view().text_color(accent()).child(glyph(id)))
         .child(title(label))
         .child(view().flex_1())
         .child(chevron(false))
@@ -299,7 +312,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     } else {
         body = body.child(subtle(d.manage_hint));
     }
-    card(body).flex_1().into_element()
+    card(body).test_id("home-subscription").into_element()
 }
 
 /// Follows the selection from the first visible group down to the server that carries traffic.
@@ -332,7 +345,7 @@ fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
             .px_3()
             .py_2()
             .rounded(px(SUBCARD_RADIUS))
-            .bg(rgb(surface_alt()))
+            .bg(surface_alt())
             .child(
                 view()
                     .flex_row()
@@ -351,7 +364,7 @@ fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
                             text(format!("{ms} ms"))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(TEXT_SMALL))
-                                .text_color(rgb(pages::latency(ms))),
+                                .text_color(pages::latency(ms)),
                         )
                     }),
             )
@@ -359,7 +372,7 @@ fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
                 text(t().dashboard.exit_via(path.join(" → ")))
                     .number_of_lines(1)
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .into_element(),
     )
@@ -390,27 +403,31 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
                     view().flex_1().items_end().child(
                         text(if node.is_empty() { d.auto.into() } else { node })
                             .number_of_lines(1)
-                            .text_color(rgb(accent()))
+                            .text_color(accent())
                             .text_size(px(TEXT_SMALL)),
                     ),
                 ),
         );
     }
-    card(body).flex_1().into_element()
+    card(body).test_id("home-groups").into_element()
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct IpLookup {
     result: Signal<Option<Result<crate::ipinfo::IpInfo, String>>>,
     busy: Signal<bool>,
-    key: Signal<String>,
+    key: Signal<Option<String>>,
+    generation: Signal<u64>,
+    pub(super) fetch: fn(Route) -> Result<crate::ipinfo::IpInfo, String>,
 }
 impl IpLookup {
     pub(super) fn new() -> Self {
         Self {
             result: signal(None),
             busy: signal(false),
-            key: signal(String::new()),
+            key: signal(None),
+            generation: signal(0),
+            fetch: crate::ipinfo::lookup,
         }
     }
 
@@ -419,20 +436,21 @@ impl IpLookup {
             return;
         }
         self.busy.set(true);
-        let key = self.key.get_untracked();
+        let generation = self.generation.get_untracked();
+        let fetch = self.fetch;
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(crate::ipinfo::lookup(route));
+            let _ = tx.send_blocking(fetch(route));
         });
         run_task(owner, async move {
             let result = rx
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err(t().probes.test_interrupted.into()));
-            if key == self.key.get_untracked() {
+            if generation == self.generation.get_untracked() {
                 self.result.set(Some(result));
+                self.busy.set(false);
             }
-            self.busy.set(false);
         });
     }
 }
@@ -441,19 +459,30 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
     let it = &t().exit_ip;
     let lookup = i.ip;
     let route = Route::current(s);
-    let key = format!(
-        "{:?}|{}|{}|{:?}|{:?}",
-        route,
-        s.started_at,
-        s.yaml,
-        s.mode,
-        session::groups()
-            .and_then(|g| exit_node(&g, s.mode))
-            .map(|(_, node)| node)
-    );
+    let key = route.map(|route| match route {
+        Route::Local => "local".to_owned(),
+        Route::Proxy(port) => format!(
+            "{port}|{:?}|{}|{}|{:?}|{:?}",
+            s.network,
+            s.started_at,
+            s.yaml,
+            s.mode,
+            session::groups()
+                .and_then(|g| exit_node(&g, s.mode))
+                .map(|(_, node)| node)
+        ),
+    });
     if key != lookup.key.get_untracked() {
+        // A direct → proxy → direct switch can leave two requests for the same route.
+        lookup
+            .generation
+            .set(lookup.generation.get_untracked().wrapping_add(1));
         lookup.key.set(key);
         lookup.result.set(None);
+        lookup.busy.set(false);
+        if let Some(route) = route {
+            lookup.refresh(i.owner, route);
+        }
     }
     let result = lookup.result.get();
     let header = view()
@@ -482,7 +511,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
         (None, _) => body.child(subtle(it.unavailable)),
         (Some(Route::Local), None) => body.child(subtle(it.local_hint)),
         (Some(_), None) => body.child(subtle(it.hint)),
-        (_, Some(Err(e))) => body.child(text(e).text_color(rgb(danger_color()))),
+        (_, Some(Err(e))) => body.child(text(e).text_color(danger_color())),
         (_, Some(Ok(info))) => {
             let (kind, tint) = if info.hosting == Some(true) {
                 (it.hosting, accent())
@@ -501,22 +530,24 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                     .gap_2()
                     .child(
                         view()
-                            .gap_1()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .flex_shrink(1.)
+                            .when_some(regions::country_flag(&info.country), |v, flag| {
+                                v.child(emoji(flag, 44.))
+                            })
                             .child(
                                 view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .when_some(regions::country_flag(&info.country), |v, flag| {
-                                        v.child(emoji(flag, 18.))
-                                    })
+                                    .flex_shrink(1.)
+                                    .gap_1()
                                     .child(
                                         text(info.ip.to_string())
                                             .text_size(px(TEXT_TITLE))
                                             .font_weight(FontWeight::BOLD),
-                                    ),
-                            )
-                            .child(subtle(location)),
+                                    )
+                                    .child(subtle(location)),
+                            ),
                     )
                     .child(
                         view()
@@ -528,7 +559,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
             )
         }
     };
-    card(body).into_element()
+    card(body).test_id("home-ip").into_element()
 }
 
 fn ip_risk(score: Option<u8>) -> impl IntoElement {
@@ -548,12 +579,12 @@ fn ip_risk(score: Option<u8>) -> impl IntoElement {
     ip_badge(label, color)
 }
 
-fn ip_badge(label: impl Into<String>, color: u32) -> impl IntoElement {
+fn ip_badge(label: impl Into<String>, color: AdaptiveColor) -> impl IntoElement {
     text(label.into())
         .text_size(px(TEXT_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
-        .bg(rgba((color << 8) | 20))
+        .text_color(color)
+        .bg(with_alpha(color, 20))
         .rounded(px(PILL_RADIUS))
         .px_2()
         .py_1()
@@ -573,9 +604,7 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                 .items_center()
                 .h(px(28.))
                 .disabled(!ready)
-                .when(ready, |b| {
-                    b.cursor_pointer().hover(|v| v.bg(rgb(surface_alt())))
-                })
+                .when(ready, |b| b.cursor_pointer().hover(|v| v.bg(surface_alt())))
                 .on_press(move || i.checks.run(index))
                 .child(icons::mark(i, "", "", host, 18.))
                 .child(text(name))
@@ -587,11 +616,53 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                         label
                     })
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(color)),
+                    .text_color(color),
                 ),
         );
     }
-    card(body).into_element()
+    card(body).test_id("home-sites").into_element()
+}
+
+/// Approximate card heights used to balance the two home columns. Like the
+/// Settings grid they stay fixed so resizing or live updates never remount cards.
+const SERVICE_WEIGHT: f32 = 260.;
+const TRAFFIC_WEIGHT: f32 = 310.;
+const IP_WEIGHT: f32 = 110.;
+const GROUPS_WEIGHT: f32 = 110.;
+const SUBSCRIPTION_WEIGHT: f32 = 120.;
+const SITES_WEIGHT: f32 = 160.;
+const PROTECTION_WEIGHT: f32 = 170.;
+
+/// Stacks cards into balanced columns by content weight, each column flowing
+/// independently so no row-height blank appears under shorter cards.
+fn card_columns(cards: Vec<(f32, AnyElement)>) -> View {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let (mut lh, mut rh) = (0f32, 0f32);
+    for (weight, card) in cards {
+        if lh <= rh {
+            left.push(card);
+            lh += weight;
+        } else {
+            right.push(card);
+            rh += weight;
+        }
+    }
+    let mut lcol = view().flex_1().min_w(px(0.)).gap_4();
+    for card in left {
+        lcol = lcol.child(card);
+    }
+    let mut rcol = view().flex_1().min_w(px(0.)).gap_4();
+    for card in right {
+        rcol = rcol.child(card);
+    }
+    view()
+        .w_full()
+        .flex_row()
+        .gap_4()
+        .items_start()
+        .child(lcol)
+        .child(rcol)
 }
 
 pub(super) fn layout(
@@ -602,24 +673,42 @@ pub(super) fn layout(
     status: AnyElement,
 ) -> AnyElement {
     let running = s.phase == Phase::Running;
-    let mut items = Vec::new();
+    let mut top = vec![(
+        SERVICE_WEIGHT,
+        card(status).test_id("home-service").into_element(),
+    )];
+    if prefs.traffic {
+        let chart = card(dynamic(move || {
+            let _ = i.home_tick.get();
+            let _ = dark();
+            let compact = i.home_top_split.get();
+            traffic(&session::home_traffic(), compact)
+        }))
+        .test_id("home-traffic");
+        top.push((TRAFFIC_WEIGHT, chart.into_element()));
+    }
+    let mut items: Vec<(f32, AnyElement)> = Vec::new();
     if prefs.ip {
-        items.push(ip(i, s));
+        items.push((IP_WEIGHT, ip(i, s)));
     }
     if prefs.groups {
-        items.push(groups(page, running, s.mode));
+        items.push((GROUPS_WEIGHT, groups(page, running, s.mode)));
     }
     if prefs.subscription {
-        items.push(subscription(page, s));
+        items.push((SUBSCRIPTION_WEIGHT, subscription(page, s)));
     }
     if prefs.sites {
-        items.push(sites(page, i, running && s.http_port.is_some()));
+        items.push((
+            SITES_WEIGHT,
+            sites(page, i, running && s.http_port.is_some()),
+        ));
     }
     if prefs.protection {
         let on = |v| if v { t().common.on } else { t().common.off };
         let d = &t().dashboard;
         let sys = &t().settings.system;
-        items.push(
+        items.push((
+            PROTECTION_WEIGHT,
             card(
                 view()
                     .gap_3()
@@ -633,51 +722,20 @@ pub(super) fn layout(
             )
             .test_id("home-protection")
             .into_element(),
-        );
+        ));
     }
-    let service = card(status).test_id("home-service");
+    if i.home_top_split.get() && (top.len() + items.len()) > 1 {
+        top.extend(items);
+        return card_columns(top).into_element();
+    }
     let mut grid = view().gap_4();
-    if prefs.traffic {
-        let chart = card(dynamic(move || {
-            let _ = i.home_tick.get();
-            traffic(&session::home_traffic())
-        }))
-        .test_id("home-traffic");
-        grid = if i.home_top_split.get() {
-            grid.child(
-                view()
-                    .flex_row()
-                    .gap_4()
-                    .child(service.flex_1().min_w(px(0.)))
-                    .child(chart.flex_1().min_w(px(0.))),
-            )
-        } else {
-            grid.child(service).child(chart)
-        };
-    } else {
-        grid = grid.child(service);
+    for (_, card) in top {
+        grid = grid.child(card);
     }
     if i.home_two_col.get() && items.len() > 1 {
-        // Each column follows its own content height, even when the other side grows.
-        let mut left = view().flex_1().gap_4();
-        let mut right = view().flex_1().gap_4();
-        for (index, item) in items.into_iter().enumerate() {
-            if index % 2 == 0 {
-                left = left.child(item);
-            } else {
-                right = right.child(item);
-            }
-        }
-        grid = grid.child(
-            view()
-                .flex_row()
-                .gap_4()
-                .items_start()
-                .child(left)
-                .child(right),
-        );
+        grid = grid.child(card_columns(items));
     } else {
-        for item in items {
+        for (_, item) in items {
             grid = grid.child(item);
         }
     }

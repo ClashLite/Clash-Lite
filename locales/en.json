@@ -82,6 +82,34 @@
     "invalid_server": "Invalid DNS server.",
     "invalid_policy": "Invalid domain policy."
   },
+  "smart": {
+    "title": "Smart routing",
+    "original": "Original rules",
+    "mainland": "Mainland China",
+    "overseas": "Access China",
+    "off": "Keep subscription rules and current DNS. No preset updates.",
+    "cn_hint": "Connect directly to mainland services. Use the selected proxy for other traffic.",
+    "abroad_hint": "Use a mainland exit for Chinese services. Other traffic connects directly.",
+    "target": "Proxy group or node",
+    "missing": "Required. A group follows its selection on the Proxies page. A node stays fixed.",
+    "follow": "Follows this group’s selection or automatic policy on the Proxies page.",
+    "fixed": "Always uses this node, regardless of changes to proxy groups.",
+    "unavailable": "This target is missing from the current subscription. Choose another.",
+    "dns": "Use preset DNS",
+    "dns_hint": "Use AliDNS and DNSPod for mainland domains, Cloudflare and Google for others.",
+    "dns_override": "Custom or encrypted DNS in Settings takes precedence. Turn it off to use preset DNS.",
+    "auto": "Update rules automatically",
+    "auto_hint": "Check GitHub daily. Keep using local rules if an update fails.",
+    "priority": "Rule mode only. Manual and specific subscription rules take precedence. The preset replaces the final fallback. Changes may restart the service.",
+    "apply": "Apply routing",
+    "update": "Check for rule updates",
+    "builtin": "Bundled rules",
+    "cached": "Cached rules",
+    "failed": "Could not check for updates. Local rules are still in use.",
+    "invalid": "Preset validation failed. Check the rules source.",
+    "last_check": "Last checked {date}",
+    "checked": "Rules are up to date"
+  },
   "routing": {
     "process_name": "Enter a process file name, such as chrome.exe.",
     "missing_target": "The routing target does not exist or its name is unusable. Change it under Rules.",
@@ -460,6 +488,8 @@
   },
   "settings": {
     "no_match": "No matching settings",
+    "view_cards": "Cards",
+    "view_fold": "Collapse",
     "system": {
       "tun": "Virtual network adapter (TUN)",
       "vault": "Protect subscription links",
@@ -582,10 +612,11 @@
     },
     "about": {
       "title": "About",
-      "keywords": "version license notices website community about",
+      "keywords": "version license notices website community about nsh",
       "tagline": "A lightweight desktop proxy client.",
       "version": "Version {version}",
       "core": "Core",
+      "ui": "UI framework",
       "license": "License",
       "license_note": "Personal use, study and changes are welcome; don't use the original code for profit without separate permission. The Concord core is a separate program under GPL-3.0-or-later.",
       "source": "Source code",
@@ -899,6 +930,7 @@
     "stale": "{error} Showing the last successful snapshot. Node delays may be out of date. Click Refresh to retry."
   },
   "macos_tun": {
+    "no_dns": "No usable system DNS server found. Configure custom DNS or enable encrypted DNS and try again.",
     "ipc": "Unable to establish a secure Concord session. Check the core version.",
     "auth": "TUN authorization was not completed. Try again with an administrator account.",
     "parse": "Unable to parse the Concord response.",

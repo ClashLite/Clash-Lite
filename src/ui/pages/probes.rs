@@ -192,7 +192,7 @@ impl Checks {
             self.diagnosing.set(false);
         });
     }
-    pub(in crate::ui) fn summary(self, index: usize) -> (String, u32) {
+    pub(in crate::ui) fn summary(self, index: usize) -> (String, AdaptiveColor) {
         if self.busy.get()[index] {
             return (t().probes.testing.into(), accent());
         }
@@ -288,9 +288,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .p_3()
                 .gap_2()
                 .rounded(px(SUBCARD_RADIUS))
-                .bg(rgb(surface_alt()))
+                .bg(surface_alt())
                 .border_1()
-                .border_color(rgb(edge()))
+                .border_color(edge())
                 .child(
                     view()
                         .flex_row()
@@ -310,7 +310,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .child(
                                     text(*host)
                                         .text_size(px(TEXT_CAPTION))
-                                        .text_color(rgb(muted()))
+                                        .text_color(muted())
                                         .number_of_lines(1),
                                 ),
                         )
@@ -418,9 +418,10 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     } else {
         rows = rows.child(subtle(p.no_groups));
     }
-    rows = rows.when(!s.bandwidth.message.is_empty(), |v| {
-        v.child(subtle(s.bandwidth.message.clone()))
-    });
+    rows = rows.when(
+        s.bandwidth.running && !s.bandwidth.message.is_empty(),
+        |v| v.child(subtle(s.bandwidth.message.clone())),
+    );
     if s.bandwidth.running {
         rows = rows.child(danger_action(t().common.stop, true, || {
             session::send(Message::Bandwidth(None))
@@ -440,7 +441,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             text(p.scope)
                 .w_full()
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(view().flex_row().child(action(p.webrtc, true, move || {
             if !open_diagnostics() {
@@ -486,7 +487,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         text(p.media_hint)
             .w_full()
             .text_size(px(TEXT_SMALL))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     let local = card(
         view()
@@ -539,7 +540,14 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(local.when(split, |v| v.w(px(350.))))
             .into_element(),
         2 => diagnosis(i).into_element(),
-        3 => crate::ui::dashboard::history(&s).into_element(),
+        3 => {
+            let status = s.clone();
+            dynamic(move || {
+                let _ = dark();
+                crate::ui::dashboard::history(&status).into_element()
+            })
+            .into_element()
+        }
         _ => view()
             .gap_4()
             .child(card(sites))

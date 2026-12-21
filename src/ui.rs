@@ -51,6 +51,7 @@ struct Inputs {
     links: Filter,
     rules: Filter,
     rules_view: Signal<usize>,
+    smart_draft: Signal<Option<(u64, Option<crate::smart::Settings>)>>,
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
@@ -77,9 +78,19 @@ struct Inputs {
     rules_wide: Signal<bool>,
     narrow: Signal<bool>,
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
+    /// Incremented when translations change, independently of service updates.
+    locale_rev: Signal<u64>,
+    /// Mirrors `Status::save_failed` so the settings page can stay mounted
+    /// across service updates instead of waiting for `rev`.
+    save_failed: Signal<bool>,
     settings_query: Signal<String>,
-    /// Bitmask of expanded Settings sections; defaults to General (0) and About (9).
+    /// Bitmask of expanded Settings sections; persisted like the other choices.
     settings_open: Signal<u16>,
+    /// `true` shows every settings group as an open card, like the home dashboard.
+    settings_cards: Signal<bool>,
+    /// Per-section revision: only the affected section body rebuilds when service
+    /// data changes, keeping the rest of the page and its controls intact.
+    settings_section_rev: [Signal<u64>; SETTINGS_SECTIONS],
     speed_group: Signal<String>,
     test_view: Signal<usize>,
     sort: Signal<(usize, bool)>,
@@ -124,6 +135,9 @@ const NARROW_WINDOW: f32 = 860.;
 const MIN_WINDOW_WIDTH: f32 = 680.;
 const MIN_WINDOW_HEIGHT: f32 = 520.;
 const CONTENT_MAX_WIDTH: f32 = 1160.;
+/// Sections on the Settings page: general, startup, network, security, DNS, geo,
+/// advanced, folders, update and about. Shared with the persisted open mask.
+pub(super) const SETTINGS_SECTIONS: usize = 10;
 
 fn pages() -> [(Page, &'static str); 8] {
     let p = &t().pages;
@@ -181,6 +195,9 @@ pub fn App() -> impl IntoElement {
             .collect();
         if crate::i18n::apply(language.get(), system.iter().map(String::as_str)) {
             rev.set(rev.get_untracked().wrapping_add(1));
+            inputs
+                .locale_rev
+                .set(inputs.locale_rev.get_untracked().wrapping_add(1));
             set_tray(menu(open, page, show_panel, inputs));
         }
     });
@@ -259,12 +276,13 @@ pub fn App() -> impl IntoElement {
     let rev_task = rev;
     spawn(async move {
         let mut started = false;
-        let mut previous: Option<(crate::preferences::Preferences, bool, bool)> = None;
+        let mut previous: Option<(crate::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
         let mut last_dns = crate::dns::Settings::default();
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
+        let mut last_settings: Option<SettingsSnapshot> = None;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -302,7 +320,7 @@ pub fn App() -> impl IntoElement {
             }
             let sample = session::take_home_sample();
             if !session::take_shell_change() {
-                if sample && open_task.get_untracked() && page_task.get_untracked() == Page::Home {
+                if sample && open_task.get_untracked() {
                     inputs
                         .home_tick
                         .set(inputs.home_tick.get_untracked().wrapping_add(1));
@@ -355,20 +373,43 @@ pub fn App() -> impl IntoElement {
                 inputs.reset_dns(&status.dns);
                 last_dns = status.dns.clone();
             }
-            if let Some((prefs, failed, busy)) = previous {
+            if status.save_failed != inputs.save_failed.get_untracked() {
+                inputs.save_failed.set(status.save_failed);
+            }
+            if started {
+                if status.prefs.settings_cards != inputs.settings_cards.get_untracked() {
+                    inputs.settings_cards.set(status.prefs.settings_cards);
+                }
+                if status.prefs.settings_open != inputs.settings_open.get_untracked() {
+                    inputs.settings_open.set(status.prefs.settings_open);
+                }
+                // Only poll section revisions while Settings is on screen: a
+                // fresh mount reads the current snapshot itself.
+                if open_task.get_untracked() && page_task.get_untracked() == Page::Settings {
+                    let snapshot = SettingsSnapshot::from(&status);
+                    if let Some(previous) = &last_settings {
+                        let dirty = previous.dirty(&snapshot);
+                        for (k, rev) in inputs.settings_section_rev.iter().enumerate() {
+                            if dirty & (1 << k) != 0 {
+                                rev.set(rev.get_untracked().wrapping_add(1));
+                            }
+                        }
+                    }
+                    last_settings = Some(snapshot);
+                } else {
+                    last_settings = None;
+                }
+            }
+            if let Some(msg) = session::take_toast() {
+                inputs.notify(&msg);
+            } else if let Some((prefs, failed)) = previous {
                 if status.save_failed && !failed {
                     inputs.notify(t().shell.settings_save_failed);
                 } else if prefs.chosen() != status.prefs.chosen() && !status.save_failed {
                     inputs.notify(t().shell.settings_saved);
-                } else if busy
-                    && !status.library.busy
-                    && !status.library.automatic
-                    && let Some(Ok(msg)) = &status.library.result
-                {
-                    inputs.notify(msg);
                 }
             }
-            previous = Some((status.prefs, status.save_failed, status.library.busy));
+            previous = Some((status.prefs, status.save_failed));
             inputs.files.complete(&status);
             let key = (status.yaml.clone(), status.http_port);
             if key != last_check {
@@ -446,6 +487,118 @@ fn main_window_attributes() -> WindowAttributes {
     attrs
 }
 
+#[derive(Clone, PartialEq)]
+struct SettingsSnapshot {
+    phase: Phase,
+    network: crate::network::Mode,
+    prefs: crate::preferences::Preferences,
+    dns: crate::dns::Settings,
+    bypass: Vec<String>,
+    http_port: Option<u16>,
+    endpoint: String,
+    proxy_authorizing: bool,
+    tun_authorizing: bool,
+    recovery: bool,
+    library_busy: bool,
+    geo: crate::service::GeoState,
+    version: String,
+    update: crate::updater::State,
+    testing: bool,
+}
+impl SettingsSnapshot {
+    fn from(status: &crate::service::Status) -> Self {
+        Self {
+            phase: status.phase,
+            network: status.network,
+            prefs: status.prefs,
+            dns: status.dns.clone(),
+            bypass: status.bypass.clone(),
+            http_port: status.http_port,
+            endpoint: status.endpoint.clone(),
+            proxy_authorizing: status.proxy_authorizing,
+            tun_authorizing: status.tun_authorizing,
+            recovery: status.recovery,
+            library_busy: status.library.busy,
+            geo: status.geo.clone(),
+            version: status.version.clone(),
+            update: (*status.update).clone(),
+            testing: status.testing(),
+        }
+    }
+    /// Bitmask of Settings sections whose inputs or service data changed.
+    fn dirty(&self, next: &Self) -> u32 {
+        let (old, new) = (&self.prefs, &next.prefs);
+        let mut mask = 0u32;
+        if old.language != new.language
+            || old.page != new.page
+            || old.dark != new.dark
+            || old.global_shortcuts != new.global_shortcuts
+            || old.keep_in_dock != new.keep_in_dock
+        {
+            mask |= 1 << 0;
+        }
+        if old.silent_start != new.silent_start
+            || old.startup_proxy != new.startup_proxy
+            || old.auto_restart != new.auto_restart
+        {
+            mask |= 1 << 1;
+        }
+        if self.phase != next.phase
+            || self.network != next.network
+            || self.http_port != next.http_port
+            || self.endpoint != next.endpoint
+            || self.bypass != next.bypass
+            || self.proxy_authorizing != next.proxy_authorizing
+            || self.tun_authorizing != next.tun_authorizing
+            || self.recovery != next.recovery
+            || self.library_busy != next.library_busy
+            || old.allow_lan != new.allow_lan
+            || old.fallback != new.fallback
+            || old.ipv6 != new.ipv6
+            || old.mixed_port != new.mixed_port
+        {
+            mask |= 1 << 2;
+        }
+        if self.phase != next.phase
+            || self.library_busy != next.library_busy
+            || self.dns != next.dns
+            || old.fail_closed != new.fail_closed
+            || old.secure_dns != new.secure_dns
+            || old.vault != new.vault
+        {
+            mask |= 1 << 3;
+        }
+        if self.phase != next.phase
+            || self.library_busy != next.library_busy
+            || self.dns != next.dns
+        {
+            mask |= 1 << 4;
+        }
+        if self.geo != next.geo {
+            mask |= 1 << 5;
+        }
+        if self.phase != next.phase
+            || self.library_busy != next.library_busy
+            || self.testing != next.testing
+            || old.core_log != new.core_log
+            || old.probe_target != new.probe_target
+            || old.probe_timeout_ms != new.probe_timeout_ms
+        {
+            mask |= 1 << 6;
+        }
+        if old.auto_update_check != new.auto_update_check
+            || old.update_channel != new.update_channel
+            || self.update != next.update
+        {
+            mask |= 1 << 8;
+        }
+        if self.version != next.version {
+            mask |= 1 << 9;
+        }
+        mask
+    }
+}
+
 // A click can immediately replace its own button. Keep work that updates
 // app state alive until the application is disposed, across page rebuilds.
 fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
@@ -459,6 +612,18 @@ fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
     window_open || keep_in_dock
 }
 impl Inputs {
+    pub(in crate::ui) fn set_settings_cards(self, next: bool) {
+        if next == self.settings_cards.get_untracked() {
+            return;
+        }
+        self.settings_cards.set(next);
+        session::send(Message::Set(Change::SettingsCards(next)));
+    }
+    pub(in crate::ui) fn toggle_settings_section(self, k: usize) {
+        let next = self.settings_open.get_untracked() ^ (1 << k);
+        self.settings_open.set(next);
+        session::send(Message::Set(Change::SettingsOpen(next)));
+    }
     fn notify(self, msg: &str) {
         let id = self.toast.get_untracked().0.wrapping_add(1);
         animate_next(false);
@@ -510,6 +675,7 @@ impl Inputs {
             links: Filter::new(),
             rules: Filter::new(),
             rules_view: signal(0),
+            smart_draft: signal(None),
             custom: CustomForm::new(),
             logs: Filter::new(),
             log_core: signal(false),
@@ -534,8 +700,12 @@ impl Inputs {
             rules_wide: signal(false),
             narrow: signal(false),
             dashboard: signal(None),
+            locale_rev: signal(0),
+            save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
-            settings_open: signal((1 << 0) | (1 << 9)),
+            settings_open: signal(session::status().prefs.settings_open),
+            settings_cards: signal(session::status().prefs.settings_cards),
+            settings_section_rev: std::array::from_fn(|_| signal(0)),
             speed_group: signal(String::new()),
             test_view: signal(0),
             sort: signal((0, true)),

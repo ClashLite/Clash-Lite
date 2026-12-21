@@ -1,4 +1,5 @@
 use super::*;
+mod smart;
 fn is_website(name: &str) -> bool {
     name == crate::routing::GITHUB
         || (!name.to_ascii_lowercase().ends_with(".exe") && crate::routing::domain(name).is_some())
@@ -77,6 +78,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             t().rules.title,
             t().custom.rules_title,
             t().custom.sets_title,
+            t().smart.title,
         ]
         .into_iter()
         .enumerate()
@@ -92,6 +94,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     match shown {
         1 => return out.child(tabs).child(custom::rules_card(i, ready)),
         2 => return out.child(tabs).child(custom::sets_card(i, ready)),
+        3 => return out.child(tabs).child(smart::panel(i, profile, ready)),
         _ => {}
     }
     let site = i.site.get();
@@ -309,9 +312,9 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     out = out
         .p_5()
         .rounded(px(CARD_RADIUS))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(edge()))
+        .border_color(edge())
         .gap_3()
         .child(header)
         .when(
@@ -471,7 +474,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         text(rule.index.to_string())
                             .w(px(24.))
                             .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
+                            .text_color(muted()),
                     )
                     .child(tag(kind, muted()))
                     .when(rule.process().is_some(), |v| {

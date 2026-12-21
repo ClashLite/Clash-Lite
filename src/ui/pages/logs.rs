@@ -139,14 +139,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     text(crate::traffic::clock(time))
                         .w(px(64.))
                         .text_size(px(TEXT_SMALL))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 )
                 .child(
                     view().w(px(52.)).child(
                         text(level)
                             .text_size(px(TEXT_SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(level_color)),
+                            .text_color(level_color),
                     ),
                 )
                 .child(text(msg).flex_1().text_size(px(TEXT_SMALL))),
@@ -172,9 +172,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         view()
             .flex_1()
             .rounded(px(CARD_RADIUS))
-            .bg(rgb(surface()))
+            .bg(surface())
             .border_1()
-            .border_color(rgb(edge()))
+            .border_color(edge())
             .overflow_hidden()
             .child(scroll().flex_1().child(list)),
     )

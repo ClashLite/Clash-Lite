@@ -3,6 +3,7 @@
 .env
 .env.*
 /target/
+/vendor/nsh-platform-windows/target/
 __pycache__/
 .claude/
 .cursor/

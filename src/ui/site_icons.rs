@@ -67,14 +67,14 @@ pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
     })
 }
 
-pub(super) fn probe_mark(target: crate::proxy::ProbeTarget) -> Option<ImageSrc> {
+pub(super) fn probe_host(target: crate::proxy::ProbeTarget) -> &'static str {
     use crate::proxy::ProbeTarget::*;
-    lookup(match target {
+    match target {
         Google => "www.google.com",
         Cloudflare => "cloudflare.com",
         Apple => "www.apple.com",
         Microsoft => "www.microsoft.com",
-    })
+    }
 }
 
 fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
@@ -117,6 +117,21 @@ mod tests {
             assert!(lookup(host).is_some(), "{host}");
         }
         assert_eq!(MARKS.len(), crate::ui::pages::SITES.len() + 1);
+    }
+
+    #[test]
+    fn probe_targets_map_to_their_vendor_marks() {
+        use crate::proxy::ProbeTarget;
+        for (target, expected) in [
+            (ProbeTarget::Google, "www.google.com"),
+            (ProbeTarget::Cloudflare, "cloudflare.com"),
+            (ProbeTarget::Apple, "www.apple.com"),
+            (ProbeTarget::Microsoft, "www.microsoft.com"),
+        ] {
+            let host = probe_host(target);
+            assert_eq!(host, expected);
+            assert!(lookup(host).is_some(), "{}: {host}", target.label());
+        }
     }
 
     #[test]

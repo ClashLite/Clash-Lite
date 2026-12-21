@@ -146,7 +146,7 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
                 .into_element()
         } else {
             container
-                .text_color(rgb(muted()))
+                .text_color(muted())
                 .child(glyph(Page::Links))
                 .into_element()
         };
@@ -177,10 +177,15 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
                 .rounded(px(size * 0.28))
                 .child(image(src).w(px(size * 0.76)).h(px(size * 0.76)))
         } else {
-            container.text_color(rgb(muted())).child(glyph(Page::Links))
+            container.text_color(muted()).child(glyph(Page::Links))
         }
     })
     .into_element()
+}
+/// Fixed vendor mark for a connectivity test target, using the same cached
+/// offline asset and container as the Test page site tiles.
+pub(super) fn probe_mark(i: Inputs, target: crate::proxy::ProbeTarget, size: f32) -> AnyElement {
+    mark(i, "", "", site_icons::probe_host(target), size)
 }
 #[cfg(target_os = "macos")]
 pub(super) fn mac_tray_rgba(on: bool) -> &'static (u32, u32, Vec<u8>) {
