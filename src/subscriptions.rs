@@ -976,6 +976,13 @@ impl Catalog {
                 let _ = fs::remove_file(&p.path);
             }
         }
+        crate::smart::prune_unused(
+            dir,
+            kept.profiles
+                .items
+                .iter()
+                .filter_map(|p| p.routes.smart.as_ref()),
+        );
     }
 }
 

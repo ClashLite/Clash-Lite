@@ -406,3 +406,103 @@ fn application_refresh_checks_platform_integrity_and_rolls_back() {
             > 2
     );
 }
+
+#[test]
+fn prefer_mode_places_subscription_geo_after_preset_geo_and_keeps_reject_variants() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = active(Preset::Overseas);
+    a.settings.prefer = true;
+    let original = [
+        "DOMAIN,ads.test,reject",
+        "DOMAIN,pixel.test,REJECT-TINYGIF,no-resolve",
+        "DOMAIN,custom.test,DIRECT",
+        "GEOSITE,cn,DIRECT",
+        "GEOIP,CN,DIRECT,no-resolve",
+        "GEOSITE,geolocation-!cn,DIRECT",
+        "MATCH,DIRECT",
+    ]
+    .map(Value::from);
+    let mut rules = Vec::new();
+    a.append(dir.path(), &mut rules, &original, &[]).unwrap();
+    let lines: Vec<&str> = rules.iter().map(|v| v.as_str().unwrap()).collect();
+    let pos = |needle: &str| lines.iter().position(|&l| l == needle).unwrap();
+
+    // Case-insensitive reject policies stay ahead of preset rules.
+    assert_eq!(
+        &lines[..2],
+        [
+            "DOMAIN,ads.test,reject",
+            "DOMAIN,pixel.test,REJECT-TINYGIF,no-resolve"
+        ]
+    );
+    // Specific subscription rules stay before preset GEOSITE/GEOIP fallback.
+    assert!(pos("DOMAIN,custom.test,DIRECT") < pos("GEOSITE,cn,Pick"));
+    // Preset GEOSITE/GEOIP beats broad subscription GEOSITE/GEOIP, which stays before MATCH.
+    assert!(pos("GEOSITE,cn,Pick") < pos("GEOSITE,cn,DIRECT"));
+    assert!(pos("GEOIP,CN,Pick") < pos("GEOIP,CN,DIRECT,no-resolve"));
+    assert!(pos("GEOSITE,geolocation-!cn,DIRECT") < pos("MATCH,DIRECT"));
+    assert_eq!(lines.last(), Some(&"MATCH,DIRECT"));
+}
+
+#[test]
+fn legacy_manifest_clears_stale_cache_and_prune_removes_unreferenced_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = active(Preset::Mainland);
+    let raw = a.settings.preset.builtin().replace("qq.com", "stale.test");
+    let count = Some((raw.lines().count() - 1) as u64);
+    let old_hash = digest(raw.as_bytes());
+    a.install(dir.path(), raw.as_bytes(), &old_hash, count)
+        .unwrap();
+    assert_eq!(a.revision, old_hash);
+
+    // Legacy v0.5.2 manifest (missing or null `applications`) must clear stale revision.
+    for apps_field in [None, Some(serde_json::Value::Null)] {
+        a.revision = old_hash.clone();
+        let mut manifest = serde_json::json!({
+            "schema": 1,
+            "presets": {
+                "mainland": {
+                    "path": "presets/mainland.yaml",
+                    "sha256": old_hash,
+                    "count": count
+                }
+            }
+        });
+        if let Some(val) = apps_field {
+            manifest["applications"] = val;
+        }
+        a.refresh_from(dir.path(), &manifest, |_| panic!("must not download"))
+            .unwrap();
+        assert!(a.revision.is_empty());
+    }
+
+    // `prune_unused` drops orphaned `smart-<hash>.yaml` while keeping active & unrelated files.
+    let keep_hash = digest(b"keep-domain");
+    let keep_app = digest(b"keep-app");
+    let orphan_hash = digest(b"orphan");
+    for h in [&keep_hash, &keep_app, &orphan_hash] {
+        fs::write(dir.path().join(format!("smart-{h}.yaml")), b"rules: []").unwrap();
+    }
+    fs::write(dir.path().join("smart-custom.yaml"), b"keep").unwrap();
+    a.revision = keep_hash.clone();
+    a.app_revision = keep_app.clone();
+    prune_unused(dir.path(), [&a]);
+    assert!(dir.path().join(format!("smart-{keep_hash}.yaml")).exists());
+    assert!(dir.path().join(format!("smart-{keep_app}.yaml")).exists());
+    assert!(
+        !dir.path()
+            .join(format!("smart-{orphan_hash}.yaml"))
+            .exists()
+    );
+    assert!(dir.path().join("smart-custom.yaml").exists());
+}
+
+#[test]
+fn unix_application_lists_omit_ambiguous_et_binary() {
+    let linux = include_str!("../../assets/smart/linux.yaml");
+    let macos = include_str!("../../assets/smart/macos.yaml");
+    let windows = include_str!("../../assets/smart/windows.yaml");
+    assert!(!linux.lines().any(|l| l.trim() == "- et"));
+    assert!(!macos.lines().any(|l| l.trim() == "- et"));
+    assert!(windows.lines().any(|l| l.trim() == "- et.exe"));
+}

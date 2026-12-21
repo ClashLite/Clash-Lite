@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn lite_ui_free(ptr: *mut c_void);
     fn lite_set_dock_visible(visible: i32, activate: i32);
     fn lite_set_tray_speed(
+        icon_state: i32,
         icon_rgba: *const u8,
         icon_w: u32,
         icon_h: u32,
@@ -34,6 +35,7 @@ pub(super) fn set_dock_visible(visible: bool, activate: bool) {
 }
 
 pub(super) fn set_tray_speed(
+    on: bool,
     icon_rgba: &[u8],
     icon_w: u32,
     icon_h: u32,
@@ -42,17 +44,29 @@ pub(super) fn set_tray_speed(
     if cfg!(test) {
         return;
     }
+    let state = i32::from(on);
     let ptr = icon_rgba.as_ptr();
     match lines {
         Some((up, down)) => {
             let Ok(up) = CString::new(up) else { return };
             let Ok(down) = CString::new(down) else { return };
             // SAFETY: pointers and lengths are valid for the synchronous FFI copy.
-            unsafe { lite_set_tray_speed(ptr, icon_w, icon_h, up.as_ptr(), down.as_ptr()) };
+            unsafe {
+                lite_set_tray_speed(state, ptr, icon_w, icon_h, up.as_ptr(), down.as_ptr());
+            }
         }
         None => {
             // SAFETY: NULL strings restore the plain status bar icon.
-            unsafe { lite_set_tray_speed(ptr, icon_w, icon_h, std::ptr::null(), std::ptr::null()) };
+            unsafe {
+                lite_set_tray_speed(
+                    state,
+                    ptr,
+                    icon_w,
+                    icon_h,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
         }
     }
 }

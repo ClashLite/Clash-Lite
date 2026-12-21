@@ -25,7 +25,12 @@ use nsh_base::button;
 use nsh_base::title_bar;
 pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
-    nsh_base::registry_of([parts::core as parts::Part, parts::select, parts::editor])
+    nsh_base::registry_of([
+        parts::core as parts::Part,
+        parts::menu,
+        parts::select,
+        parts::editor,
+    ])
 }
 use pages::*;
 use shell::shell;
@@ -55,17 +60,20 @@ struct Inputs {
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
-    node_sort: Signal<usize>,
-    hide_timeouts: Signal<bool>,
-    region: Signal<Option<String>>,
-    probe_open: Signal<bool>,
+    proxy_search_open: Signal<bool>,
+    proxy_search_focus: Signal<u64>,
+    group_open: Signal<std::collections::HashSet<String>>,
+    group_sort: Signal<std::collections::HashSet<String>>,
+    group_hide_timeouts: Signal<std::collections::HashSet<String>>,
+    group_queries: Signal<std::collections::HashMap<String, String>>,
+    group_regions: Signal<std::collections::HashMap<String, String>>,
+    node_detail: Signal<Option<(String, String)>>,
     dns_main: Signal<String>,
     dns_fallback: Signal<String>,
     dns_policy: Signal<String>,
     dns_error: Signal<String>,
     geo_site: Signal<String>,
     geo_mmdb: Signal<String>,
-    flips: Signal<std::collections::HashSet<String>>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
     /// Discrete layout breakpoints updated only when a threshold is crossed,
@@ -241,6 +249,9 @@ pub fn App() -> impl IntoElement {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
         }
+        if !visible || page.get() != Page::Proxy {
+            inputs.node_detail.set(None);
+        }
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
@@ -262,8 +273,7 @@ pub fn App() -> impl IntoElement {
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
             session::release_ui_caches();
-            // After AppKit/CoreAnimation finishes tearing down the closed window,
-            // evict unleased image/SVG caches and return free malloc pages to the OS.
+            // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
                 set_timeout(std::time::Duration::from_millis(400), move || {
                     if !open.get_untracked() {
@@ -744,17 +754,20 @@ impl Inputs {
             custom: CustomForm::new(),
             logs: Filter::new(),
             log_core: signal(false),
-            node_sort: signal(0),
-            hide_timeouts: signal(false),
-            region: signal(None),
-            probe_open: signal(false),
+            proxy_search_open: signal(false),
+            proxy_search_focus: signal(0),
+            group_open: signal(Default::default()),
+            group_sort: signal(Default::default()),
+            group_hide_timeouts: signal(Default::default()),
+            group_queries: signal(Default::default()),
+            group_regions: signal(Default::default()),
+            node_detail: signal(None),
             dns_main: signal(String::new()),
             dns_fallback: signal(String::new()),
             dns_policy: signal(String::new()),
             dns_error: signal(String::new()),
             geo_site: signal(String::new()),
             geo_mmdb: signal(String::new()),
-            flips: signal(Default::default()),
             more: signal(Default::default()),
             columns: signal(4),
             home_two_col: signal(true),
@@ -814,7 +827,9 @@ impl Inputs {
             let _ = tx.send_blocking(apps::discover());
         });
         run_task(self.owner, async move {
-            if let Ok(items) = rx.recv().await {
+            if let Ok(items) = rx.recv().await
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 self.catalog.set(std::rc::Rc::new(items));
             }
             self.scanning.set(false);

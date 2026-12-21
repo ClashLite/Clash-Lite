@@ -144,6 +144,7 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
                 st.advanced.title,
                 st.advanced.keywords,
                 t().logs.record_level,
+                t().groups.probe_settings,
                 t().groups.probe_target,
                 t().groups.timeout,
             ]),
