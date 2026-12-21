@@ -443,3 +443,56 @@ fn prefer_mode_places_subscription_geo_after_preset_geo_and_keeps_reject_variant
     assert!(pos("GEOSITE,geolocation-!cn,DIRECT") < pos("MATCH,DIRECT"));
     assert_eq!(lines.last(), Some(&"MATCH,DIRECT"));
 }
+
+#[test]
+fn legacy_manifest_clears_stale_cache_and_prune_removes_unreferenced_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = active(Preset::Mainland);
+    let raw = a.settings.preset.builtin().replace("qq.com", "stale.test");
+    let count = Some((raw.lines().count() - 1) as u64);
+    let old_hash = digest(raw.as_bytes());
+    a.install(dir.path(), raw.as_bytes(), &old_hash, count)
+        .unwrap();
+    assert_eq!(a.revision, old_hash);
+
+    // Legacy v0.5.2 manifest (missing or null `applications`) must clear stale revision.
+    for apps_field in [None, Some(serde_json::Value::Null)] {
+        a.revision = old_hash.clone();
+        let mut manifest = serde_json::json!({
+            "schema": 1,
+            "presets": {
+                "mainland": {
+                    "path": "presets/mainland.yaml",
+                    "sha256": old_hash,
+                    "count": count
+                }
+            }
+        });
+        if let Some(val) = apps_field {
+            manifest["applications"] = val;
+        }
+        a.refresh_from(dir.path(), &manifest, |_| panic!("must not download"))
+            .unwrap();
+        assert!(a.revision.is_empty());
+    }
+
+    // `prune_unused` drops orphaned `smart-<hash>.yaml` while keeping active & unrelated files.
+    let keep_hash = digest(b"keep-domain");
+    let keep_app = digest(b"keep-app");
+    let orphan_hash = digest(b"orphan");
+    for h in [&keep_hash, &keep_app, &orphan_hash] {
+        fs::write(dir.path().join(format!("smart-{h}.yaml")), b"rules: []").unwrap();
+    }
+    fs::write(dir.path().join("smart-custom.yaml"), b"keep").unwrap();
+    a.revision = keep_hash.clone();
+    a.app_revision = keep_app.clone();
+    prune_unused(dir.path(), [&a]);
+    assert!(dir.path().join(format!("smart-{keep_hash}.yaml")).exists());
+    assert!(dir.path().join(format!("smart-{keep_app}.yaml")).exists());
+    assert!(
+        !dir.path()
+            .join(format!("smart-{orphan_hash}.yaml"))
+            .exists()
+    );
+    assert!(dir.path().join("smart-custom.yaml").exists());
+}
