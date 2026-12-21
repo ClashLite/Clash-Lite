@@ -4,6 +4,7 @@
 use crate::features::migration::model::{hex_decode, hex_encode};
 use std::path::Path;
 
+#[cfg(windows)]
 pub(crate) const DPAPI_PREFIX: &str = "dpapi:v1:";
 #[cfg(unix)]
 pub(crate) const AES_PREFIX: &str = "aesgcm:v1:";

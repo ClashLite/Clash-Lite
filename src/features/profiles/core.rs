@@ -1,6 +1,8 @@
 //! Data model, content validation, masking and canonical previews for profiles.
 pub(crate) use crate::features::common::sha256_hex;
-use crate::features::common::{Diagnostic, Severity, hex_decode, hex_encode};
+use crate::features::common::{Diagnostic, Severity};
+#[cfg(windows)]
+use crate::features::common::{hex_decode, hex_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -395,11 +397,11 @@ pub(crate) fn unseal(sealed: &str) -> Result<String, String> {
     linux_secret::unseal_with_program(std::ffi::OsStr::new("secret-tool"), sealed)
 }
 
-#[cfg(all(not(windows), not(target_os = "linux")))]
+#[cfg(all(not(test), not(windows), not(target_os = "linux")))]
 pub(crate) fn seal(_secret: &str) -> Result<String, String> {
     Err("secrets.unavailable".into())
 }
-#[cfg(all(not(windows), not(target_os = "linux")))]
+#[cfg(all(not(test), not(windows), not(target_os = "linux")))]
 pub(crate) fn unseal(_sealed: &str) -> Result<String, String> {
     Err("secrets.unavailable".into())
 }
