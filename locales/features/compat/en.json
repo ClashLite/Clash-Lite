@@ -132,5 +132,11 @@
   "raw_stage": "Original input",
   "enhanced_stage": "After client enforcement",
   "normalized_stage": "Final tree (secret redacted)",
-  "copy_empty": "Nothing to copy yet."
+  "copy_empty": "Nothing to copy yet.",
+  "request_timeout": "No matching reply arrived in time. Refresh status before retrying.",
+  "use_current": "Use current config",
+  "no_current_config": "No current configuration is available yet.",
+  "current_loaded": "Loaded the current configuration for review.",
+  "copy_candidate": "Copy candidate YAML",
+  "ack_list_label": "Acknowledgements found in this review (select each one you accept):"
 }

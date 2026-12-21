@@ -51,6 +51,19 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// Probe the current machine. The candidate list and validation use this
+    /// same source so a name shown in the picker is never rejected as unknown.
+    pub fn probe_os() -> Self {
+        let mut names = os_interface_names();
+        names.sort();
+        names.dedup();
+        let mut caps = Self::probe(names);
+        // Pure module validation must agree with the shared DNS writer about
+        // which enhanced modes can actually be emitted on this host.
+        caps.fake_ip = crate::dns::FAKE_IP_SUPPORTED;
+        caps
+    }
+
     pub fn probe(known_interfaces: Vec<String>) -> Self {
         let platform = if cfg!(target_os = "windows") {
             "windows"
@@ -79,6 +92,127 @@ impl Capabilities {
             known_interfaces,
         }
     }
+}
+
+#[cfg(unix)]
+fn os_interface_names() -> Vec<String> {
+    use std::ffi::CStr;
+    let mut names = Vec::new();
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs initializes `list` on success; entries are walked
+    // until null and freed once, and names are copied before freeing.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return names;
+        }
+        let mut cur = list;
+        while !cur.is_null() {
+            let item = &*cur;
+            if !item.ifa_name.is_null()
+                && !item.ifa_addr.is_null()
+                && item.ifa_flags & libc::IFF_LOOPBACK as u32 == 0
+            {
+                let name = CStr::from_ptr(item.ifa_name).to_string_lossy();
+                if !name.is_empty() {
+                    names.push(name.into_owned());
+                }
+            }
+            cur = item.ifa_next;
+        }
+        libc::freeifaddrs(list);
+    }
+    names
+}
+
+#[cfg(windows)]
+fn os_interface_names() -> Vec<String> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct AdapterAddresses {
+        length: u32,
+        if_index: u32,
+        next: *const AdapterAddresses,
+        adapter_name: *const std::ffi::c_char,
+        first_unicast: *const c_void,
+        first_anycast: *const c_void,
+        first_multicast: *const c_void,
+        first_dns: *const c_void,
+        dns_suffix: *const u16,
+        description: *const u16,
+        friendly_name: *const u16,
+        if_type: u32,
+        oper_status: u32,
+    }
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetAdaptersAddresses(
+            family: u32,
+            flags: u32,
+            reserved: *mut c_void,
+            addresses: *mut u8,
+            size: *mut u32,
+        ) -> u32;
+    }
+    std::thread_local! {
+        static CACHE: std::cell::RefCell<Option<(std::time::Instant, Vec<String>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with(|cache| {
+        if let Some((at, list)) = cache.borrow().as_ref()
+            && at.elapsed() < std::time::Duration::from_secs(5)
+        {
+            return list.clone();
+        }
+        let mut names = Vec::new();
+        let mut size = 16 * 1024u32;
+        let mut buf = vec![0u8; size as usize];
+        // SAFETY: buf is large enough for the current reported size; overflow
+        // grows it and only parsing happens after ERROR_SUCCESS. Struct layout
+        // matches IP_ADAPTER_ADDRESSES up through IfType on 32/64-bit Windows.
+        unsafe {
+            let mut rc =
+                GetAdaptersAddresses(0, 0x1E, std::ptr::null_mut(), buf.as_mut_ptr(), &mut size);
+            if rc == 111 {
+                buf = vec![0u8; size as usize];
+                rc = GetAdaptersAddresses(
+                    0,
+                    0x1E,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr(),
+                    &mut size,
+                );
+            }
+            if rc == 0 {
+                let mut ptr = buf.as_ptr() as *const AdapterAddresses;
+                while !ptr.is_null() {
+                    let a = &*ptr;
+                    if a.if_type != 24 {
+                        const LOOPBACK: u32 = 0x0100_0000; // ADAPTER_FLAG_... not used; filter by name below
+                        let _ = LOOPBACK;
+                        if !a.friendly_name.is_null() {
+                            let mut len = 0;
+                            while *a.friendly_name.add(len) != 0 {
+                                len += 1;
+                            }
+                            let slice = std::slice::from_raw_parts(a.friendly_name, len);
+                            let name = String::from_utf16_lossy(slice);
+                            if !name.is_empty() && !name.contains("Loopback") {
+                                names.push(name);
+                            }
+                        }
+                    }
+                    ptr = a.next;
+                }
+            }
+        }
+        CACHE.with(|c| *c.borrow_mut() = Some((std::time::Instant::now(), names.clone())));
+        names
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_interface_names() -> Vec<String> {
+    Vec::new()
 }
 
 pub fn default_filter() -> Vec<Value> {

@@ -116,6 +116,10 @@ impl MockHost {
             restore_error_code: None,
             takeover_available: false,
             undo_available: true,
+            activated: true,
+            profile_id: Some("fixture-profile".into()),
+            profile_digest: Some("fixture-digest".into()),
+            profile_revision: 1,
         };
         Self {
             state: Arc::new(Mutex::new(MockState {
@@ -232,6 +236,10 @@ impl OnboardingHost for MockHost {
             return Err(e);
         }
         Ok(s.undo.clone())
+    }
+    fn discard_transaction(&mut self, tx_id: &str) -> Result<(), HostError> {
+        self.with(|s| s.calls.push(format!("discard:{tx_id}")));
+        Ok(())
     }
 }
 
@@ -477,6 +485,7 @@ fn interrupted_setup_resumes_at_source_and_clears_stale_selection() {
         tx: None,
         result: None,
         seen: vec!["old".into()],
+        error: None,
     };
     write_state(tmp.path(), &p);
     start(tmp.path(), &host, true);
@@ -1221,6 +1230,7 @@ fn resume_failure_keeps_commit_marker_and_can_be_resumed_again() {
         }),
         result: None,
         seen: Vec::new(),
+        error: None,
     };
     write_state(tmp.path(), &tx_state);
     host.with(|s| s.resume_error = Some(HostError::new("fixture_resume_busy", true)));
@@ -1407,4 +1417,202 @@ fn back_navigation_only_moves_one_completed_step_at_a_time() {
     assert_eq!(snapshot_value().stage, Stage::Select);
     let digest = snapshot_value().review.map(|r| r.digest);
     assert!(digest.is_none());
+}
+
+#[test]
+fn failed_commit_error_survives_restart_and_error_can_leave_to_source() {
+    let _g = lock();
+    let tmp = tempdir().unwrap();
+    let host = MockHost::new();
+    start(tmp.path(), &host, true);
+    let digest = validate_default();
+    host.with(|s| s.commit_error = Some(HostError::new("fixture_commit_busy", true)));
+    assert_code(
+        &send("commit", json!({ "digest": digest })),
+        "fixture_commit_busy",
+    );
+    assert_eq!(
+        snapshot_value().error.as_ref().map(|e| e.code.as_str()),
+        Some("fixture_commit_busy")
+    );
+    start(tmp.path(), &host, true);
+    let s = snapshot_value();
+    assert_eq!(
+        (s.stage, s.tx_status),
+        (Stage::Error, Some(TxStatus::Failed))
+    );
+    assert_eq!(s.error.as_ref().unwrap().code, "fixture_commit_busy");
+    assert!(s.error.as_ref().unwrap().retryable);
+    let tx = s.tx_id.clone();
+    // Leaving Error is allowed only after leaving the failed transaction; no new commit happens.
+    assert!(send("back", json!({})).ok);
+    let s = snapshot_value();
+    assert_eq!(s.stage, Stage::Source);
+    assert!(s.tx_id.is_none() && s.error.is_none());
+    let calls = host.calls();
+    assert_eq!(calls.iter().filter(|c| c.starts_with("commit:")).count(), 1);
+    assert_eq!(calls.iter().filter(|c| c.starts_with("retry:")).count(), 0);
+    assert!(tx.is_some());
+    start(tmp.path(), &host, true);
+    let s = snapshot_value();
+    assert_eq!((s.stage, s.error.is_none()), (Stage::Source, true));
+}
+
+#[test]
+fn completion_pending_can_save_again_without_repeating_import_or_resume() {
+    let _g = lock();
+    let tmp = tempdir().unwrap();
+    let host = MockHost::new();
+    start(tmp.path(), &host, true);
+    let digest = validate_default();
+    host.with(|s| s.fail_completion_save = true);
+    assert!(send("commit", json!({ "digest": digest })).ok);
+    let s = snapshot_value();
+    assert_eq!(s.notice.as_deref(), Some("completion_pending"));
+    assert!(s.completion_pending);
+    let disk: Persisted =
+        serde_json::from_slice(&std::fs::read(store::state_path(tmp.path())).unwrap()).unwrap();
+    assert_eq!(disk.stage, Stage::Commit);
+    assert_code(&send("begin", json!({})), "invalid_transition");
+    assert_code(&send("undo", json!({})), "invalid_transition");
+    let r = send("retry_completion", json!({}));
+    assert!(r.ok, "{}", code(&r));
+    let s = snapshot_value();
+    assert!(!s.completion_pending);
+    assert_eq!(s.notice.as_deref(), Some("imported"));
+    let disk: Persisted =
+        serde_json::from_slice(&std::fs::read(store::state_path(tmp.path())).unwrap()).unwrap();
+    assert_eq!(disk.stage, Stage::Result);
+    start(tmp.path(), &host, true);
+    let s = snapshot_value();
+    assert_eq!(s.stage, Stage::Result);
+    assert_eq!(s.startup, Some(StartupKind::Resumed));
+    let calls = host.calls();
+    assert_eq!(calls.iter().filter(|c| c.starts_with("commit:")).count(), 1);
+    assert_eq!(calls.iter().filter(|c| c.starts_with("resume:")).count(), 0);
+    assert_code(&send("retry_completion", json!({})), "invalid_transition");
+}
+
+#[test]
+fn recovery_reset_only_resets_onboarding_state_and_preserves_broken_preferences() {
+    let _g = lock();
+    let tmp = tempdir().unwrap();
+    let host = MockHost::new();
+    let prefs = tmp.path().join("files.json");
+    std::fs::write(&prefs, b"{not valid").unwrap();
+    start(tmp.path(), &host, true);
+    assert_eq!(snapshot_value().stage, Stage::Recovery);
+    assert_eq!(
+        snapshot_value().data_dir,
+        tmp.path().to_string_lossy().to_string()
+    );
+    assert!(send("reset", json!({})).ok);
+    let s = snapshot_value();
+    assert_eq!(
+        (s.stage, s.recovery, s.notice.as_deref()),
+        (Stage::Source, None, Some("reset_done"))
+    );
+    assert_eq!(std::fs::read(&prefs).unwrap(), b"{not valid");
+    let disk: Persisted =
+        serde_json::from_slice(&std::fs::read(store::state_path(tmp.path())).unwrap()).unwrap();
+    assert_eq!(disk.stage, Stage::Source);
+    start(tmp.path(), &host, true);
+    assert_eq!(snapshot_value().stage, Stage::Source);
+    // Broken state bytes can be replaced because only onboarding-owned state is reset.
+    std::fs::write(store::state_path(tmp.path()), b"{broken").unwrap();
+    start(tmp.path(), &host, true);
+    assert_eq!(snapshot_value().stage, Stage::Recovery);
+    assert!(send("reset", json!({})).ok);
+    assert_eq!(snapshot_value().stage, Stage::Source);
+    assert_eq!(std::fs::read(&prefs).unwrap(), b"{not valid");
+}
+
+#[test]
+fn unfinished_recovery_resets_only_own_journal_and_skip_stays_blocked() {
+    let _g = lock();
+    let tmp = tempdir().unwrap();
+    let host = MockHost::new();
+    let tx_state = Persisted {
+        schema: types::SCHEMA,
+        revision: 20,
+        stage: Stage::Commit,
+        presented: true,
+        skipped: false,
+        completion_version: 0,
+        source: None,
+        selection: Vec::new(),
+        tx: Some(TxRecord {
+            id: "tx-reset-guard".into(),
+            status: TxStatus::Committing,
+            result: None,
+        }),
+        result: None,
+        seen: Vec::new(),
+        error: None,
+    };
+    write_state(tmp.path(), &tx_state);
+    host.with(|s| s.resume_error = Some(HostError::new("fixture_resume_busy", true)));
+    start(tmp.path(), &host, true);
+    let s = snapshot_value();
+    assert_eq!(s.recovery, Some(RecoveryKind::UnfinishedTransaction));
+    assert!(s.error.is_some());
+    assert_code(&send("skip", json!({})), "invalid_transition");
+    assert!(send("recheck", json!({})).ok);
+    let s = snapshot_value();
+    assert_eq!(s.stage, Stage::Recovery);
+    assert_eq!(s.notice.as_deref(), Some("recovery_still_blocked"));
+    let disk: Persisted =
+        serde_json::from_slice(&std::fs::read(store::state_path(tmp.path())).unwrap()).unwrap();
+    assert_eq!(disk.tx.as_ref().unwrap().status, TxStatus::Committing);
+    assert!(send("reset", json!({})).ok);
+    let s = snapshot_value();
+    assert_eq!((s.stage, s.recovery), (Stage::Source, None));
+    assert_eq!(s.notice.as_deref(), Some("reset_done"));
+    assert!(host.calls().iter().any(|c| c == "discard:tx-reset-guard"));
+    let disk: Persisted =
+        serde_json::from_slice(&std::fs::read(store::state_path(tmp.path())).unwrap()).unwrap();
+    assert!(disk.tx.is_none() && disk.stage == Stage::Source);
+    start(tmp.path(), &host, true);
+    let s = snapshot_value();
+    assert_eq!(s.stage, Stage::Source);
+    assert!(s.tx_id.is_none());
+}
+
+#[test]
+fn leaving_error_undoes_failed_transaction_and_keeps_handle_when_undo_fails() {
+    let _g = lock();
+    let tmp = tempdir().unwrap();
+    let host = MockHost::new();
+    start(tmp.path(), &host, true);
+    let digest = validate_default();
+    host.with(|s| s.commit_error = Some(HostError::new("fixture_commit_busy", true)));
+    assert_code(
+        &send("commit", json!({ "digest": digest })),
+        "fixture_commit_busy",
+    );
+    let tx_id = snapshot_value().tx_id.expect("failed tx survives");
+    host.with(|s| s.undo_error = Some(HostError::new("fixture_undo_busy", true)));
+    assert_code(&send("skip", json!({})), "fixture_undo_busy");
+    let s = snapshot_value();
+    assert_eq!(
+        (s.stage, s.tx_id.as_deref()),
+        (Stage::Error, Some(tx_id.as_str()))
+    );
+    assert_eq!(s.notice.as_deref(), Some("leave_cleanup_failed"));
+    assert!(s.error.is_some());
+    host.with(|s| s.undo_error = None);
+    assert!(send("skip", json!({})).ok);
+    let calls = host.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == format!("undo:{tx_id}"))
+            .count(),
+        2
+    );
+    let s = snapshot_value();
+    assert_eq!(s.stage, Stage::Skipped);
+    assert!(s.tx_id.is_none());
+    start(tmp.path(), &host, true);
+    assert_eq!(snapshot_value().stage, Stage::Skipped);
 }

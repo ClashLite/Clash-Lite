@@ -1,4 +1,5 @@
 //! Feature editors stage changes. The service alone publishes them to the live catalog.
+#[derive(Clone)]
 pub(crate) struct Draft {
     pub key: String,
     pub name: String,
@@ -45,9 +46,20 @@ pub(crate) fn window_presented() -> bool {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
             let pending = ONBOARDING_NAVIGATE.swap(false, Ordering::AcqRel);
-            return pending || fresh;
+            return (pending || fresh) && onboarding::has_other_client_files();
         }
-        ONBOARDING_NAVIGATE.swap(false, Ordering::AcqRel)
+        ONBOARDING_NAVIGATE.swap(false, Ordering::AcqRel) && onboarding::has_other_client_files()
+    }
+    #[cfg(not(any(test, feature = "experimental-workbenches")))]
+    {
+        false
+    }
+}
+
+pub(crate) fn other_clients_detected() -> bool {
+    #[cfg(any(test, feature = "experimental-workbenches"))]
+    {
+        onboarding::has_other_client_files()
     }
     #[cfg(not(any(test, feature = "experimental-workbenches")))]
     {

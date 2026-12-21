@@ -150,7 +150,12 @@ pub(super) fn animate_next(moves: bool) {
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = include_str!("../../assets/ui/arrow-down.svg");
-const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
+pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
+pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
+pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
+pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
+pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
+pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
 const CHEVRON_RIGHT: &str = include_str!("../../assets/ui/chevron-right.svg");
@@ -390,15 +395,6 @@ pub(super) fn section_header(
                 .when_some(trailing, |v, right| v.child(right)),
         )
         .when_some(below, |v, m| v.child(caption(m)))
-}
-
-/// Buttons that belong together stay on one line when the toolbar wraps.
-pub(super) fn button_group(children: Vec<AnyElement>) -> impl IntoElement {
-    let mut row = view().flex_row().items_center().gap_2();
-    for child in children {
-        row = row.child(child);
-    }
-    row
 }
 
 /// Dialog actions sit at the bottom right with the confirming action last.
@@ -1134,6 +1130,11 @@ mod tests {
         check_svg("toggle", TOGGLE);
         check_svg("plus", PLUS);
         check_svg("loader", LOADER);
+        check_svg("zap", ZAP);
+        check_svg("sort", SORT);
+        check_svg("eye", EYE);
+        check_svg("eye-off", EYE_OFF);
+        check_svg("search", SEARCH);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

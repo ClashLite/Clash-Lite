@@ -1668,3 +1668,223 @@ fn kernel_classifier_is_simulated_and_untrusted_executable_is_never_run() {
     let missing = verify_candidate(&d.path().join("absent.exe"), "port: 7890\n", "x", "1.19.0");
     assert!(!missing.ok && !missing.attempted && missing.code == "kernel_unavailable");
 }
+
+struct RecordingApplier {
+    fail_commit: bool,
+    fail_rollback: bool,
+    calls: Mutex<Vec<&'static str>>,
+}
+impl engine::ApplyPort for RecordingApplier {
+    fn prepare(&self, _: &engine::ApplyRequest) -> Result<engine::ApplyTicket, String> {
+        self.calls.lock().unwrap().push("prepare");
+        Ok(engine::ApplyTicket {
+            token: "rollback-token".into(),
+        })
+    }
+    fn commit(&self, _: &engine::ApplyTicket, _: &engine::ApplyRequest) -> Result<(), String> {
+        self.calls.lock().unwrap().push("commit");
+        if self.fail_commit {
+            Err("kernel rejected".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn rollback(&self, _: &engine::ApplyTicket, _: &engine::ApplyRequest) -> Result<(), String> {
+        self.calls.lock().unwrap().push("rollback");
+        if self.fail_rollback {
+            Err("restore failed".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn confirm_without_host_applier_never_claims_applied() {
+    let _g = lock();
+    let d = tempfile::tempdir().unwrap();
+    engine::init(d.path());
+    let _hold = engine::hold_for_test();
+    let fin = call("finalize", 0, json!({"yaml": BASE, "options": opts()}));
+    assert!(fin.ok, "{fin:?}");
+    let c = call(
+        "confirm",
+        0,
+        json!({
+            "digest": fin.digest, "state_revision": fin.data["state_revision"], "profile_id": null
+        }),
+    );
+    assert!(!c.ok);
+    assert_eq!(codes(&c)[0], "compat_apply_prepare_failed");
+    let s = snapshot();
+    assert_eq!(s["revision"], json!(0));
+    assert_eq!(s["active"], Value::Null);
+    assert_eq!(s["state_revision"], fin.data["state_revision"]);
+    assert!(
+        s["pending"].is_object(),
+        "failed apply must keep candidate for retry"
+    );
+    assert!(!d.path().join(engine::BASELINE_FILE).exists());
+}
+
+#[test]
+fn confirm_commit_failure_rolls_back_and_reports_not_applied() {
+    let fake = std::sync::Arc::new(RecordingApplier {
+        fail_commit: true,
+        fail_rollback: false,
+        calls: Mutex::new(Vec::new()),
+    });
+    let _g = lock();
+    let d = tempfile::tempdir().unwrap();
+    let _hold = engine::hold_for_test();
+    engine::init_with_applier_held_for_test(d.path(), fake.clone());
+    let fin = call("finalize", 0, json!({"yaml": BASE, "options": opts()}));
+    assert!(fin.ok, "{fin:?}");
+    let c = call(
+        "confirm",
+        0,
+        json!({
+            "digest": fin.digest, "state_revision": fin.data["state_revision"], "profile_id": null
+        }),
+    );
+    assert!(!c.ok);
+    assert_eq!(codes(&c)[0], "compat_apply_commit_failed");
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["prepare", "commit", "rollback"]
+    );
+    let s = snapshot();
+    assert_eq!(s["revision"], json!(0));
+    assert_eq!(s["active"], Value::Null);
+    assert!(s["pending"].is_object());
+    assert!(!d.path().join(engine::BASELINE_FILE).exists());
+}
+
+#[test]
+fn confirm_rollback_failure_is_not_reported_as_applied() {
+    let fake = std::sync::Arc::new(RecordingApplier {
+        fail_commit: true,
+        fail_rollback: true,
+        calls: Mutex::new(Vec::new()),
+    });
+    let _g = lock();
+    let d = tempfile::tempdir().unwrap();
+    let _hold = engine::hold_for_test();
+    engine::init_with_applier_held_for_test(d.path(), fake);
+    let fin = call("finalize", 0, json!({"yaml": BASE, "options": opts()}));
+    assert!(fin.ok, "{fin:?}");
+    let c = call(
+        "confirm",
+        0,
+        json!({
+            "digest": fin.digest, "state_revision": fin.data["state_revision"], "profile_id": null
+        }),
+    );
+    assert!(!c.ok);
+    assert_eq!(codes(&c)[0], "compat_apply_rollback_failed");
+    assert_eq!(snapshot()["active"], Value::Null);
+    assert_eq!(snapshot()["revision"], json!(0));
+}
+
+#[test]
+fn confirm_ledger_persist_failure_rolls_back_host_and_baseline() {
+    let fake = std::sync::Arc::new(RecordingApplier {
+        fail_commit: false,
+        fail_rollback: false,
+        calls: Mutex::new(Vec::new()),
+    });
+    let _g = lock();
+    let d = tempfile::tempdir().unwrap();
+    let _hold = engine::hold_for_test();
+    engine::init_with_applier_held_for_test(d.path(), fake.clone());
+    let fin = call("finalize", 0, json!({"yaml": BASE, "options": opts()}));
+    assert!(fin.ok, "{fin:?}");
+    let ledger = d.path().join(engine::STATE_FILE);
+    std::fs::remove_file(&ledger).unwrap();
+    std::fs::create_dir(&ledger).unwrap();
+    let c = call(
+        "confirm",
+        0,
+        json!({
+            "digest": fin.digest, "state_revision": fin.data["state_revision"], "profile_id": null
+        }),
+    );
+    assert!(!c.ok);
+    assert_eq!(codes(&c)[0], "compat_state_persist_failed");
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["prepare", "commit", "rollback"]
+    );
+    let s = snapshot();
+    assert_eq!(s["revision"], json!(0));
+    assert_eq!(s["active"], Value::Null);
+    assert!(s["pending"].is_object());
+    assert!(!d.path().join(engine::BASELINE_FILE).exists());
+}
+
+#[test]
+fn applied_baseline_restores_restart_diff_and_rejects_missing_baseline() {
+    let _g = lock();
+    let d = tempfile::tempdir().unwrap();
+    let _hold = engine::hold_for_test();
+    engine::init_held_for_test(d.path());
+    let options = json!({"api_port": 7897, "control_secret": "synthetic-control-secret"});
+    let f1 = call("finalize", 0, json!({"yaml": BASE, "options": options}));
+    assert!(f1.ok, "{f1:?}");
+    let c1 = call(
+        "confirm",
+        0,
+        json!({
+            "digest": f1.digest, "state_revision": f1.data["state_revision"], "profile_id": null
+        }),
+    );
+    assert!(c1.ok, "{c1:?}");
+    assert!(d.path().join(engine::BASELINE_FILE).exists());
+    engine::init_held_for_test(d.path());
+    let s = snapshot();
+    assert_eq!(s["baseline_ok"], json!(true));
+    assert_eq!(s["state_error"], Value::Null);
+    let same = call("finalize", 1, json!({"yaml": BASE, "options": options}));
+    assert!(same.ok, "{same:?}");
+    assert_eq!(
+        same.data["summary"]["counts"]["diff_entries"],
+        json!(0),
+        "{same:?}"
+    );
+    let changed = BASE.replace("port: 7890", "port: 7891");
+    let f2 = call("finalize", 1, json!({"yaml": changed, "options": options}));
+    assert!(f2.ok, "{f2:?}");
+    assert_eq!(
+        f2.data["summary"]["counts"]["diff_entries"],
+        json!(1),
+        "{f2:?}"
+    );
+    assert_eq!(f2.data["summary"]["diff"][0]["path"], json!("port"));
+    std::fs::write(d.path().join(engine::BASELINE_FILE), b"{}").unwrap();
+    engine::init_held_for_test(d.path());
+    assert_eq!(snapshot()["baseline_ok"], json!(false));
+    let refused = call("finalize", 1, json!({"yaml": changed, "options": options}));
+    assert!(!refused.ok);
+    assert_eq!(codes(&refused)[0], "compat_baseline_unavailable");
+    assert_eq!(refused.data["stage"], json!("baseline"));
+}
+
+#[test]
+fn counts_and_capabilities_stay_consistent_after_status_refresh() {
+    let _d = temp_state();
+    let st = snapshot();
+    let counts = &st["capabilities"];
+    for key in ["by_classification", "by_decision", "by_verification"] {
+        assert!(counts.get(key).is_some(), "missing capability group {key}");
+    }
+    let table = &st["capability_table"];
+    assert!(table["fields"].as_array().is_some_and(|f| f.len() >= 45));
+    let refreshed = call("status", 0, json!({}));
+    assert!(refreshed.ok, "{refreshed:?}");
+    let after = snapshot();
+    assert!(
+        after["capability_table"]["fields"]
+            .as_array()
+            .is_some_and(|f| f.len() >= 45)
+    );
+}

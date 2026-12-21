@@ -8,6 +8,11 @@ use super::common::{FeatureCommand, FeatureReply};
 
 #[cfg(test)]
 pub(crate) use engine::{install_host, set_observer};
+#[allow(
+    unused_imports,
+    reason = "the service bootstrap installs activation hooks; isolated modules use it in integration"
+)]
+pub(crate) use host::{install_service_activation, install_service_draft_cleanup};
 pub(crate) use types::{
     Category, ChoiceView, ErrorView, LoopbackStatus, RecoveryKind, Snapshot, SourceKind, Stage,
     TxStatus,
@@ -18,9 +23,9 @@ pub(crate) use types::{
     reason = "adapter contract is used by host implementations outside this module"
 )]
 pub(crate) use types::{
-    Choice, CommitReport, HostError, ImportResult, OnboardingHost, ReviewView, SourceCandidate,
-    SourceRequest, StartupKind, SummaryRow, UndoReport, ValidationProgress, ValidationReport,
-    ValidationView,
+    ActivationTarget, Choice, CommitReport, HostError, ImportResult, OnboardingHost, ReviewView,
+    SourceCandidate, SourceRequest, StartupKind, SummaryRow, UndoReport, ValidationProgress,
+    ValidationReport, ValidationView,
 };
 
 pub(crate) fn init(dir: &std::path::Path) {
@@ -45,6 +50,10 @@ pub(crate) fn snapshot() -> serde_json::Value {
 
 pub(crate) fn snapshot_typed() -> Snapshot {
     engine::snapshot_typed()
+}
+
+pub(crate) fn has_other_client_files() -> bool {
+    store::has_other_client_files()
 }
 
 #[cfg(test)]

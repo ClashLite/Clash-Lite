@@ -48,6 +48,8 @@ struct ViewState {
     category: Signal<Option<Category>>,
     diag_filter: Signal<String>,
     expanded: Signal<bool>,
+    confirm_reset: Signal<bool>,
+    copy_status: Signal<String>,
 }
 
 thread_local! {
@@ -71,6 +73,8 @@ fn view_state() -> ViewState {
             category: signal(None::<Category>),
             diag_filter: signal(String::new()),
             expanded: signal(false),
+            confirm_reset: signal(false),
+            copy_status: signal(String::new()),
         });
         *cell.borrow_mut() = Some(state);
         state
@@ -107,6 +111,12 @@ fn dispatch(action: &'static str, payload: Value) {
     {
         crate::session::send(Message::Feature(command));
     }
+}
+
+fn spawn_dialog(fut: impl std::future::Future<Output = ()> + 'static) {
+    Owner::detached().run(move || {
+        spawn(fut);
+    });
 }
 
 #[cfg(test)]
@@ -351,7 +361,7 @@ fn render(snapshot: Snapshot, ui: ViewState) -> AnyElement {
         Stage::Validate => validate_view(&snapshot, ui),
         Stage::Commit => commit_view(),
         Stage::Result => result_view(&snapshot),
-        Stage::Recovery => recovery_view(&snapshot),
+        Stage::Recovery => recovery_view(&snapshot, ui),
         Stage::Error => error_view(&snapshot),
         Stage::Empty => empty_view(),
         Stage::CancelPending => cancel_pending_view(),
@@ -541,6 +551,14 @@ fn input_problem(value: &str) -> Option<String> {
     }
 }
 
+fn url_problem(value: &str) -> Option<String> {
+    input_problem(value).or_else(|| {
+        let trimmed = value.trim();
+        (!trimmed.starts_with("https://") && !trimmed.starts_with("http://"))
+            .then(|| tr("source.url_invalid"))
+    })
+}
+
 fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
     let active = if ui.source_touched.get() {
         ui.source.get()
@@ -574,24 +592,103 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             for kind in KINDS {
                 let label = tr(&format!("kinds.{}", kind_key(kind)));
                 let pressed = kind;
-                // Online fetching is not part of onboarding: a URL cannot be previewed safely.
-                let enabled = !busy && kind != SourceKind::Url;
+                let enabled = !busy;
                 kinds = kinds.child(
                     segment_button(&label, active == kind, enabled, move || {
                         ui.source.set(pressed);
                         ui.source_touched.set(true);
+                        ui.copy_status.set(String::new());
                     })
                     .test_id(&format!("onboarding-source-kind-{}", kind_key(kind)))
                     .accessibility_label(label),
                 );
             }
-            kinds.child(
-                text(tr("kinds.url_unavailable"))
+            kinds
+        });
+    if active == SourceKind::Url {
+        // URL download belongs to the subscription/profile engine. Keep the link
+        // in this guide so the user can paste the same value in Subscriptions
+        // instead of retyping it, and never leave a Continue button that cannot run.
+        card_body = card_body.child(
+            card_tinted(
+                selected_fill(),
+                selected_edge(),
+                text(tr("source.url_guide"))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(ink()),
+            )
+            .test_id("onboarding-url-guide"),
+        );
+        card_body = card_body
+            .child(
+                text(tr("source.url_input_label"))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(ink()),
+            )
+            .child(
+                input()
+                    .test_id("onboarding-url-input")
+                    .label(tr("source.url_input_label"))
+                    .value(move || ui.input.get())
+                    .on_change(move |v: &str| ui.input.set(v.to_owned()))
+                    .placeholder(tr("source.url_placeholder"))
+                    .flex_1()
+                    .w_full()
+                    .min_w(px(0.))
+                    .h(px(BTN_H))
+                    .rounded(px(CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(edge())
+                    .bg(control())
+                    .px_3(),
+            )
+            .child(
+                text(tr("source.url_copy_help"))
                     .text_size(px(TEXT_CAPTION))
                     .text_color(muted()),
             )
-        });
-    if active.needs_input() {
+            .child(
+                action(&tr("source.copy_url"), !busy, move || {
+                    let value = ui.input.get();
+                    let text = value.trim().to_string();
+                    if let Some(problem) = url_problem(&text) {
+                        ui.copy_status.set(problem);
+                        return;
+                    }
+                    ui.copy_status.set(String::new());
+                    spawn_dialog(async move {
+                        let result = nsh_core::element::set_clipboard_text(text).await;
+                        ui.copy_status.set(
+                            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                                tr("source.copy_failed")
+                            } else {
+                                tr("source.copied")
+                            },
+                        );
+                    });
+                })
+                .test_id("onboarding-copy-url"),
+            )
+            .child(
+                text(move || ui.copy_status.get())
+                    .test_id("onboarding-copy-status")
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            );
+    }
+    let needs_picker = active.needs_input() && active != SourceKind::Url;
+    let pick_file = matches!(
+        active,
+        SourceKind::VergeRev
+            | SourceKind::FlClash
+            | SourceKind::LiteBackup
+            | SourceKind::GenericYaml
+    );
+    let pick_folder = matches!(
+        active,
+        SourceKind::VergeRev | SourceKind::FlClash | SourceKind::LiteBackup | SourceKind::Folder
+    );
+    if needs_picker {
         // The input keeps its node while typing. Only the validation line and
         // footer below are a dynamic region that reads ui.input; rebuilding the
         // input on every character would drop focus and lose the pending edits.
@@ -629,6 +726,42 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                         .text_color(muted()),
                 ),
         );
+        if pick_file || pick_folder {
+            let mut pickers = view().flex_row().flex_wrap().items_center().gap_2();
+            if pick_file {
+                pickers = pickers.child(
+                    action(&tr("source.pick_file"), !busy, move || {
+                        spawn_dialog(async move {
+                            if let Ok(Some(path)) = file_dialog()
+                                .title(tr("source.pick_file"))
+                                .open_file()
+                                .await
+                            {
+                                ui.input.set(path.to_string_lossy().into_owned());
+                            }
+                        });
+                    })
+                    .test_id("onboarding-pick-file"),
+                );
+            }
+            if pick_folder {
+                pickers = pickers.child(
+                    action(&tr("source.pick_folder"), !busy, move || {
+                        spawn_dialog(async move {
+                            if let Ok(Some(path)) = file_dialog()
+                                .title(tr("source.pick_folder"))
+                                .open_folder()
+                                .await
+                            {
+                                ui.input.set(path.to_string_lossy().into_owned());
+                            }
+                        });
+                    })
+                    .test_id("onboarding-pick-folder"),
+                );
+            }
+            card_body = card_body.child(pickers);
+        }
     }
     let tail = dynamic(move || {
         let value = if active.needs_input() {
@@ -636,10 +769,14 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
         } else {
             String::new()
         };
-        let problem = active
-            .needs_input()
-            .then(|| input_problem(&value))
-            .flatten();
+        let problem = if active == SourceKind::Url {
+            url_problem(&value)
+        } else {
+            active
+                .needs_input()
+                .then(|| input_problem(&value))
+                .flatten()
+        };
         let mut region = view().flex_col().gap_2().w_full().min_w(px(0.));
         if active.needs_input() {
             region = region.child(
@@ -653,7 +790,7 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             );
         }
         let payload = json!({"source": active, "input": value});
-        let actions = footer(vec![
+        let buttons = vec![
             simple_button(
                 &tr("common.back"),
                 "onboarding-back",
@@ -673,12 +810,13 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             simple_button(
                 &tr("source.continue"),
                 "onboarding-continue",
-                problem.is_none() && !busy && active != SourceKind::Url,
+                problem.is_none() && !busy,
                 true,
                 "choose_source",
                 payload,
             ),
-        ]);
+        ];
+        let actions = footer(buttons);
         region.child(actions).into_element()
     });
     view()
@@ -1344,6 +1482,13 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
                 .text_size(px(TEXT_SMALL))
                 .text_color(muted()),
         );
+    if result.activated && !result.undone {
+        summary = summary.child(
+            text(tr("result.active"))
+                .text_size(px(TEXT_BODY))
+                .text_color(mint()),
+        );
+    }
     if result.undone {
         summary = summary.child(
             text(tr("result.undone"))
@@ -1380,6 +1525,16 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
         );
     }
     let mut actions: Vec<AnyElement> = Vec::new();
+    if snapshot.completion_pending {
+        actions.push(simple_button(
+            &tr("result.retry_completion"),
+            "onboarding-retry-completion",
+            !snapshot.busy,
+            true,
+            "retry_completion",
+            json!({}),
+        ));
+    }
     if result.restore_failed {
         actions.push(simple_button(
             &tr("result.retry_restore"),
@@ -1393,15 +1548,20 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
     if result.undo_available && !result.undone {
         let label = tr("result.undo");
         actions.push(
-            task_action(&label, !snapshot.busy, snapshot.busy, false, || {
-                dispatch("undo", json!({}))
-            })
+            task_action(
+                &label,
+                !snapshot.busy && !snapshot.completion_pending,
+                snapshot.busy,
+                false,
+                || dispatch("undo", json!({})),
+            )
             .test_id("onboarding-undo")
             .into_element(),
         );
     }
     let can_begin = !result.restore_failed
         && !snapshot.busy
+        && !snapshot.completion_pending
         && matches!(
             snapshot.tx_status,
             Some(TxStatus::Completed | TxStatus::Undone)
@@ -1430,7 +1590,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
     body.into_element()
 }
 
-fn recovery_view(snapshot: &Snapshot) -> AnyElement {
+fn recovery_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
     let kind = snapshot
         .recovery
         .unwrap_or(RecoveryKind::UnfinishedTransaction);
@@ -1440,63 +1600,133 @@ fn recovery_view(snapshot: &Snapshot) -> AnyElement {
         RecoveryKind::Unreadable => tr("recovery.unreadable"),
         RecoveryKind::UnfinishedTransaction => tr("recovery.unfinished_transaction"),
     };
+    let mut detail_card = view()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .min_w(px(0.))
+        .child(text(detail).text_size(px(TEXT_BODY)).text_color(ink()))
+        .child(
+            text(tr("recovery.note"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    if !snapshot.data_dir.is_empty() {
+        detail_card = detail_card.child(
+            text(trf("recovery.data_dir", &[("path", &snapshot.data_dir)]))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    }
     let mut body = view()
         .flex_col()
         .gap_3()
         .w_full()
         .min_w(px(0.))
         .child(title_line(tr("recovery.title"), None))
-        .child(
-            card(
-                view()
-                    .flex_col()
-                    .gap_2()
-                    .w_full()
-                    .min_w(px(0.))
-                    .child(text(detail).text_size(px(TEXT_BODY)).text_color(ink()))
-                    .child(
-                        text(tr("recovery.note"))
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(muted()),
-                    ),
-            )
-            .test_id("onboarding-recovery"),
-        );
+        .child(card(detail_card).test_id("onboarding-recovery"));
     let can_resume = snapshot.tx_status == Some(TxStatus::Committing) && snapshot.tx_id.is_some();
+    let mut buttons = Vec::new();
     if can_resume {
-        body = body.child(footer(vec![simple_button(
+        buttons.push(simple_button(
             &tr("recovery.resume"),
             "onboarding-retry",
             !snapshot.busy,
             true,
             "retry",
             json!({}),
-        )]));
+        ));
     } else {
-        body = body.child(footer(vec![simple_button(
+        buttons.push(simple_button(
             &tr("recovery.recheck"),
             "onboarding-recheck",
             !snapshot.busy,
             true,
             "recheck",
             json!({}),
-        )]));
+        ));
+    }
+    let can_skip = !snapshot.busy
+        && snapshot.tx_id.is_none()
+        && snapshot.recovery != Some(RecoveryKind::UnfinishedTransaction);
+    if can_skip {
+        buttons.push(simple_button(
+            &tr("common.skip"),
+            "onboarding-skip",
+            true,
+            false,
+            "skip",
+            json!({}),
+        ));
+    }
+    let data_dir = snapshot.data_dir.clone();
+    buttons.push(
+        action(&tr("recovery.open_data"), !data_dir.is_empty(), move || {
+            crate::commands::reveal_folder(std::path::Path::new(&data_dir));
+        })
+        .test_id("onboarding-open-data")
+        .into_element(),
+    );
+    body = body.child(footer(buttons));
+    if ui.confirm_reset.get() {
+        let confirm = action(&tr("recovery.reset_confirm"), !snapshot.busy, move || {
+            dispatch("reset", json!({}));
+            ui.confirm_reset.set(false);
+        })
+        .test_id("onboarding-reset-confirm")
+        .into_element();
+        let cancel = action(&tr("recovery.cancel"), true, move || {
+            ui.confirm_reset.set(false);
+        })
+        .test_id("onboarding-reset-cancel")
+        .into_element();
+        body = body.child(footer(vec![confirm, cancel]));
+    } else {
+        let reset = action(&tr("recovery.reset"), !snapshot.busy, move || {
+            ui.confirm_reset.set(true);
+        })
+        .test_id("onboarding-reset")
+        .into_element();
+        body = body.child(footer(vec![reset]));
     }
     body.into_element()
 }
 
 fn error_view(snapshot: &Snapshot) -> AnyElement {
-    let retry = snapshot.error.as_ref().is_some_and(|e| e.retryable) && snapshot.tx_id.is_some();
+    let mut actions = Vec::new();
+    let retryable = snapshot.error.as_ref().is_some_and(|e| e.retryable);
     let mut body = view().flex_col().gap_3().w_full().min_w(px(0.));
-    if retry {
-        body = body.child(footer(vec![simple_button(
+    if retryable && snapshot.tx_id.is_some() {
+        actions.push(simple_button(
             &tr("common.retry"),
             "onboarding-retry",
             !snapshot.busy,
             true,
             "retry",
             json!({}),
-        )]));
+        ));
+    }
+    let can_leave = snapshot.tx_id.is_none() || snapshot.tx_status == Some(TxStatus::Failed);
+    if can_leave {
+        actions.push(simple_button(
+            &tr("errors.back_source"),
+            "onboarding-error-back",
+            !snapshot.busy,
+            false,
+            "back",
+            json!({}),
+        ));
+        actions.push(simple_button(
+            &tr("common.skip"),
+            "onboarding-skip",
+            !snapshot.busy,
+            false,
+            "skip",
+            json!({}),
+        ));
+    }
+    if !actions.is_empty() {
+        body = body.child(footer(actions));
     }
     body.into_element()
 }

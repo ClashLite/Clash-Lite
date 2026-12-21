@@ -104,6 +104,12 @@ pub(super) struct ViewState {
     // repaint keeps sections folded and never alters the draft or revision.
     #[serde(default)]
     pub provenance_open: bool,
+    /// Optional technical detail rows stay folded so raw field paths and
+    /// backend codes are available for support without dominating the form.
+    #[serde(default)]
+    pub provenance_details: bool,
+    #[serde(default)]
+    pub diagnostics_details: bool,
     #[serde(default)]
     pub sim_open: bool,
     #[serde(default)]
@@ -188,6 +194,12 @@ pub(super) struct Profile {
     pub custom_explicit: Map<String, Value>,
     #[serde(default)]
     pub provenance_v2: bool,
+    /// Last host-saved DNS document handed over by integration. Keeping it
+    /// separate from user edits lets unchanged Apply return it byte-for-byte.
+    #[serde(default)]
+    pub host_settings: Option<Value>,
+    #[serde(default)]
+    pub host_baseline: Option<Value>,
 }
 
 impl Profile {
@@ -371,6 +383,8 @@ pub(super) fn new_profile(candidate: Value, inherited: Inherited, caps: &Capabil
         custom_draft: None,
         custom_explicit: Map::new(),
         provenance_v2: true,
+        host_settings: None,
+        host_baseline: None,
     };
     p.diagnostics = validate_with_caps(&p, caps);
     p
@@ -407,7 +421,7 @@ impl Backend {
         let caps_default =
             Capabilities::probe(SIM_INTERFACES.iter().map(|s| (*s).to_owned()).collect());
         #[cfg(not(test))]
-        let caps_default = Capabilities::probe(Vec::new());
+        let caps_default = Capabilities::probe_os();
         let mut state = match fs::read(&file) {
             Ok(bytes) => match serde_json::from_slice::<Persisted>(&bytes) {
                 Ok(mut s) if s.schema == SCHEMA => {
@@ -466,7 +480,7 @@ impl Backend {
         #[cfg(test)]
         let caps_migration = caps_for(&state.sim);
         #[cfg(not(test))]
-        let caps_migration = Capabilities::probe(Vec::new());
+        let caps_migration = Capabilities::probe_os();
         for profile in state.profiles.values_mut() {
             if profile.provenance_v2 {
                 continue;
@@ -538,9 +552,79 @@ impl Backend {
         }
         #[cfg(not(test))]
         {
-            Capabilities::probe(Vec::new())
+            Capabilities::probe_os()
         }
     }
+    /// Baseline document reconstructed from the host-saved DNS settings.
+    /// A valid advanced document is authoritative for its own fields; typed
+    /// fields are synced into it exactly like ordinary DNS edits do. When no
+    /// advanced document exists, typed custom DNS is laid over recommended
+    /// TUN defaults instead of being replaced by them.
+    pub(super) fn sync_host_baseline(&mut self, raw: Value, settings: &crate::dns::Settings) {
+        let caps = self.caps();
+        let custom = settings.custom;
+        let doc = if custom {
+            let mut fixed = settings.clone();
+            let valid_advanced = fixed.advanced.as_ref().is_some_and(|adv| {
+                adv.get("dns").is_some_and(Value::is_object)
+                    && adv.get("tun").is_some_and(Value::is_object)
+            });
+            if valid_advanced {
+                fixed.sync_advanced();
+            }
+            let had_advanced = valid_advanced;
+            let mut doc = match fixed.advanced.filter(|adv| {
+                adv.get("dns").is_some_and(Value::is_object)
+                    && adv.get("tun").is_some_and(Value::is_object)
+            }) {
+                Some(adv) => adv,
+                None => recommended(&caps),
+            };
+            if !had_advanced {
+                let d = doc["dns"].as_object_mut().expect("recommended dns");
+                d.insert("nameserver".into(), json!(fixed.nameserver));
+                d.insert("fallback".into(), json!(fixed.fallback));
+                d.insert(
+                    "policy".into(),
+                    Value::Array(
+                        fixed
+                            .policy
+                            .iter()
+                            .map(|(pattern, servers)| json!({"pattern": pattern, "servers": servers}))
+                            .collect(),
+                    ),
+                );
+                d.insert(
+                    "enhanced_mode".into(),
+                    if fixed.fake_ip {
+                        "fake-ip"
+                    } else {
+                        "redir-host"
+                    }
+                    .into(),
+                );
+            }
+            doc
+        } else {
+            recommended(&caps)
+        };
+        let explicit = explicit_from_settings(&doc);
+        let pid = self.state.active.clone();
+        let p = self.state.profiles.get_mut(&pid).expect("active profile");
+        p.host_settings = Some(raw);
+        p.host_baseline = custom.then(|| doc.clone());
+        p.draft = doc.clone();
+        p.saved = custom.then(|| doc.clone());
+        p.source = if custom { "custom" } else { "recommended" }.into();
+        p.saved_source = p.source.clone();
+        p.explicit = explicit.clone();
+        p.saved_explicit = explicit.clone();
+        p.custom_draft = custom.then(|| doc.clone());
+        p.custom_explicit = explicit;
+        p.bump();
+        p.diagnostics = validate_with_caps(p, &caps);
+    }
+
     pub(super) fn active(&self) -> &Profile {
         self.state
             .profiles
@@ -911,8 +995,11 @@ impl Backend {
                 .as_ref()
                 .is_some_and(|a| a.compat_expires_at > now && a.adopted.is_some())
         });
+        // Production Apply is delivered to the service as a saved DNS intent
+        // (native_settings -> Message::Dns); it never reaches the simulated
+        // host takeover, so simulation-only authorization must not gate it.
         let can_apply = preview_valid
-            && preview_authorized
+            && (preview_authorized || !cfg!(test))
             && !host_pending
             && degraded.is_none()
             && !is_dirty
@@ -977,9 +1064,9 @@ impl Backend {
                     "preview.expired"
                 } else if p.preview.is_none() {
                     "preview.missing"
-                } else if !preview_bound {
+                } else if cfg!(test) && !preview_bound {
                     "compat.authorization_required"
-                } else if !preview_authorized {
+                } else if cfg!(test) && !preview_authorized {
                     "compat.adoption_required"
                 } else {
                     "preview.stale"

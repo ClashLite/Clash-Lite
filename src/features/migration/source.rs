@@ -595,6 +595,187 @@ fn classify(blobs: Vec<Blob>, label: String) -> Result<Loaded, String> {
         }
     }
 
+    // 3b. Newer FlClash releases store profiles in `database.sqlite` alongside
+    // `config.json`, `profiles/<id>.yaml` and optional `scripts/<id>.js`.
+    if let Some(db_blob) = blobs
+        .iter()
+        .find(|b| b.rel.rsplit('/').next() == Some("database.sqlite"))
+    {
+        let db = super::sqlite::SqliteDb::open(&db_blob.bytes)?;
+        if !db.has_table("profiles") {
+            return Err("flclash_db_invalid".into());
+        }
+        let dir_prefix = db_blob
+            .rel
+            .rsplit_once('/')
+            .map(|(d, _)| format!("{d}/"))
+            .unwrap_or_default();
+        let config_val: Option<Value> = blobs
+            .iter()
+            .find(|b| b.rel == format!("{dir_prefix}config.json"))
+            .or_else(|| {
+                blobs
+                    .iter()
+                    .find(|b| b.rel.rsplit('/').next() == Some("config.json"))
+            })
+            .and_then(|cb| serde_json::from_slice::<Value>(&cb.bytes).ok());
+        let current_id = config_val
+            .as_ref()
+            .and_then(|cv| cv.get("currentProfileId"))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            });
+        let mut loaded = Loaded {
+            head: SourceHead {
+                format: "flclash".into(),
+                version: "database.sqlite/v1".into(),
+                ..base
+            },
+            ..Default::default()
+        };
+        let mut rows = db.read_table("profiles")?;
+        rows.sort_by_key(|row| {
+            let order = row.get("order").and_then(super::sqlite::SqlValue::as_i64);
+            let id = row
+                .get("id")
+                .and_then(super::sqlite::SqlValue::as_i64)
+                .unwrap_or(i64::MAX);
+            (order.is_none(), order.unwrap_or(i64::MAX), id)
+        });
+        for (i, row) in rows.iter().enumerate() {
+            let id = row
+                .get("id")
+                .and_then(super::sqlite::SqlValue::as_i64)
+                .unwrap_or((i + 1) as i64);
+            let raw_name = row
+                .get("label")
+                .and_then(super::sqlite::SqlValue::as_str)
+                .or_else(|| row.get("name").and_then(super::sqlite::SqlValue::as_str))
+                .unwrap_or("");
+            let name = sanitize_name(raw_name).unwrap_or_else(|| format!("profile-{}", i + 1));
+            let file_name = format!("{id}.yaml");
+            let source_ref = format!("{dir_prefix}profiles/{file_name}");
+            let found = blobs
+                .iter()
+                .find(|b| b.rel == source_ref)
+                .or_else(|| {
+                    blobs
+                        .iter()
+                        .find(|b| b.rel == format!("{dir_prefix}{file_name}"))
+                })
+                .or_else(|| {
+                    blobs
+                        .iter()
+                        .find(|b| b.rel.rsplit('/').next() == Some(file_name.as_str()))
+                });
+            let (config, invalid) = match found {
+                Some(b) => match String::from_utf8(b.bytes.clone()) {
+                    Ok(t) => (t, None),
+                    Err(_) => (String::new(), Some("config_invalid".to_string())),
+                },
+                None => (String::new(), Some("missing_source_file".to_string())),
+            };
+            let link = row
+                .get("url")
+                .and_then(super::sqlite::SqlValue::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let auto_update = row
+                .get("auto_update")
+                .and_then(super::sqlite::SqlValue::as_i64)
+                .map(|v| v != 0)
+                .unwrap_or(true);
+            let interval_raw = if auto_update {
+                row.get("auto_update_duration_millis")
+                    .and_then(super::sqlite::SqlValue::as_i64)
+                    .filter(|&ms| ms > 0)
+                    .map(|ms| (ms as f64) / 60_000.0)
+            } else {
+                None
+            };
+            let (iv, changed) = normalize_interval(interval_raw);
+            let active = current_id.is_some_and(|cid| cid == id);
+            loaded.candidates.push(Candidate {
+                stable: format!("flclash:{id}"),
+                origin: if link.is_some() {
+                    "subscription".into()
+                } else {
+                    "local".into()
+                },
+                name,
+                config,
+                link,
+                interval: iv,
+                interval_changed: changed,
+                active,
+                source_ref,
+                invalid,
+                notes: if changed && interval_raw.is_some() {
+                    vec!["interval_clamped".into()]
+                } else {
+                    Vec::new()
+                },
+                converted: true,
+                input_kind: "flclash".into(),
+            });
+        }
+        if db.has_table("scripts")
+            && let Ok(mut scripts) = db.read_table("scripts")
+        {
+            scripts.sort_by_key(|row| {
+                let order = row.get("order").and_then(super::sqlite::SqlValue::as_i64);
+                let id = row
+                    .get("id")
+                    .and_then(super::sqlite::SqlValue::as_i64)
+                    .unwrap_or(i64::MAX);
+                (order.is_none(), order.unwrap_or(i64::MAX), id)
+            });
+            for (i, row) in scripts.iter().enumerate() {
+                let id = row
+                    .get("id")
+                    .and_then(super::sqlite::SqlValue::as_i64)
+                    .unwrap_or((i + 1) as i64);
+                let raw_name = row
+                    .get("label")
+                    .and_then(super::sqlite::SqlValue::as_str)
+                    .unwrap_or("");
+                let name = sanitize_name(raw_name).unwrap_or_else(|| format!("script-{id}"));
+                let file_name = format!("{id}.js");
+                let source_ref = format!("{dir_prefix}scripts/{file_name}");
+                let size = blobs
+                    .iter()
+                    .find(|b| b.rel == source_ref)
+                    .or_else(|| {
+                        blobs
+                            .iter()
+                            .find(|b| b.rel.rsplit('/').next() == Some(file_name.as_str()))
+                    })
+                    .map(|b| b.bytes.len() as u64)
+                    .unwrap_or(0);
+                loaded.enhancements.push(Enhancement {
+                    stable: format!("flclash:script:{id}"),
+                    name,
+                    kind: "script".into(),
+                    source_ref,
+                    size,
+                });
+            }
+        }
+        if let Some(cv) = config_val.as_ref() {
+            if let Some(obj) = map_prefs(cv) {
+                loaded.prefs = Some(Value::Object(obj));
+                loaded.head.has_prefs = true;
+            }
+            loaded.head.tun_detected = has_tun_keys(cv);
+        }
+        if loaded.candidates.is_empty() && loaded.enhancements.is_empty() {
+            return Err("source_empty".into());
+        }
+        return Ok(loaded);
+    }
+
     // 4. Generic YAML files (single file or directory).
     let mut loaded = Loaded {
         head: SourceHead {

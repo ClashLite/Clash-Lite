@@ -26,7 +26,12 @@ use nsh_base::button;
 use nsh_base::title_bar;
 pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
-    nsh_base::registry_of([parts::core as parts::Part, parts::select, parts::editor])
+    nsh_base::registry_of([
+        parts::core as parts::Part,
+        parts::menu,
+        parts::select,
+        parts::editor,
+    ])
 }
 
 use pages::*;
@@ -58,19 +63,22 @@ struct Inputs {
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
-    node_sort: Signal<usize>,
-    hide_timeouts: Signal<bool>,
-    only_favorites: Signal<bool>,
+    proxy_search_open: Signal<bool>,
+    proxy_search_focus: Signal<u64>,
+    group_open: Signal<std::collections::HashSet<String>>,
+    group_sort: Signal<std::collections::HashSet<String>>,
+    group_hide_timeouts: Signal<std::collections::HashSet<String>>,
+    group_only_favorites: Signal<std::collections::HashSet<String>>,
+    group_queries: Signal<std::collections::HashMap<String, String>>,
+    group_regions: Signal<std::collections::HashMap<String, String>>,
+    node_detail: Signal<Option<(String, String)>>,
     traffic_window: Signal<usize>,
-    region: Signal<Option<String>>,
-    probe_open: Signal<bool>,
     dns_main: Signal<String>,
     dns_fallback: Signal<String>,
     dns_policy: Signal<String>,
     dns_error: Signal<String>,
     geo_site: Signal<String>,
     geo_mmdb: Signal<String>,
-    flips: Signal<std::collections::HashSet<String>>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
     /// Discrete layout breakpoints updated only when a threshold is crossed,
@@ -83,6 +91,7 @@ struct Inputs {
     rules_wide: Signal<bool>,
     narrow: Signal<bool>,
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
+    onboarding_open: Signal<bool>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
     /// Incremented only when the sidebar service-status card's inputs change.
@@ -249,6 +258,9 @@ pub fn App() -> impl IntoElement {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
         }
+        if !visible || page.get() != Page::Proxy {
+            inputs.node_detail.set(None);
+        }
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
@@ -351,15 +363,17 @@ pub fn App() -> impl IntoElement {
                 started = true;
                 page_task.set(status.prefs.page);
             }
-            // The service initializes onboarding before its first status publish. Read its
-            // one-shot request after marking startup complete so the first status cannot win.
+            // The service initializes onboarding before its first status publish. Only open
+            // the onboarding modal popup when no subscriptions exist yet AND another proxy
+            // client's config files are detected on this machine.
             if started
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 && crate::features::window_presented()
                 && status.library.cards.is_empty()
+                && crate::features::other_clients_detected()
             {
-                // The request is consumed once; switching tools later is user-owned.
-                page_task.set(Page::Welcome);
+                // The request is consumed once; closing or reopening later is user-owned.
+                inputs.onboarding_open.set(true);
             }
             // A restored backup changes these outside the controls that normally edit them.
             if started && last_port != Some(status.prefs.mixed_port) {
@@ -763,19 +777,22 @@ impl Inputs {
             custom: CustomForm::new(),
             logs: Filter::new(),
             log_core: signal(false),
-            node_sort: signal(0),
-            hide_timeouts: signal(false),
-            only_favorites: signal(false),
+            proxy_search_open: signal(false),
+            proxy_search_focus: signal(0),
+            group_open: signal(Default::default()),
+            group_sort: signal(Default::default()),
+            group_hide_timeouts: signal(Default::default()),
+            group_only_favorites: signal(Default::default()),
+            group_queries: signal(Default::default()),
+            group_regions: signal(Default::default()),
+            node_detail: signal(None),
             traffic_window: signal(60),
-            region: signal(None),
-            probe_open: signal(false),
             dns_main: signal(String::new()),
             dns_fallback: signal(String::new()),
             dns_policy: signal(String::new()),
             dns_error: signal(String::new()),
             geo_site: signal(String::new()),
             geo_mmdb: signal(String::new()),
-            flips: signal(Default::default()),
             more: signal(Default::default()),
             columns: signal(4),
             home_two_col: signal(true),
@@ -786,6 +803,7 @@ impl Inputs {
             rules_wide: signal(false),
             narrow: signal(false),
             dashboard: signal(None),
+            onboarding_open: signal(false),
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),

@@ -12,6 +12,58 @@ fn has_warning(diagnostics: &[Diagnostic], code: &str) -> bool {
         .any(|d| d.code == code && matches!(d.severity, Severity::Warning | Severity::Info))
 }
 
+#[test]
+fn service_hooks_drive_production_backend_activation_and_deactivation() {
+    let _guard = engine_tests::lock();
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let activated = Arc::clone(&calls);
+    let deactivated = Arc::clone(&calls);
+    install_service_activation(
+        Arc::new(move |target: &ActivationTarget| {
+            activated.lock().unwrap().push(format!(
+                "activate:{}:{:?}:{}",
+                target.profile_id, target.digest, target.revision
+            ));
+            if target.profile_id == "missing" {
+                Err(HostError::new("profile_not_found", false))
+            } else {
+                Ok(())
+            }
+        }),
+        Arc::new(move |profile_id: &str| {
+            deactivated
+                .lock()
+                .unwrap()
+                .push(format!("deactivate:{profile_id}"));
+            Ok(())
+        }),
+    );
+    let mut backend = SystemBackend;
+    let target = ActivationTarget {
+        profile_id: "p1".into(),
+        digest: Some("digest-1".into()),
+        revision: 2,
+    };
+    backend.activate(&target).unwrap();
+    let missing = ActivationTarget {
+        profile_id: "missing".into(),
+        ..target.clone()
+    };
+    assert_eq!(
+        backend.activate(&missing).unwrap_err().code,
+        "profile_not_found"
+    );
+    backend.deactivate("p1").unwrap();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            "activate:p1:Some(\"digest-1\"):2".to_string(),
+            "activate:missing:Some(\"digest-1\"):2".to_string(),
+            "deactivate:p1".to_string(),
+        ]
+    );
+}
+
 fn write_yaml(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
     fs::write(&p, body).unwrap();
@@ -21,9 +73,16 @@ fn write_yaml(dir: &Path, name: &str, body: &str) -> PathBuf {
 #[derive(Default)]
 struct FakeState {
     records: Vec<Value>,
+    /// Catalog draft/card keys, e.g. `profile:old`; onboarding undo must remove
+    /// only the card staged by this transaction, never all `profile:*` cards.
+    cards: Vec<String>,
     calls: Vec<String>,
     fail_import_once: bool,
     lose_after_import_once: bool,
+    fail_activate_once: bool,
+    fail_delete_once: bool,
+    fail_discard_once: bool,
+    url_responses: HashMap<String, Result<(String, Option<String>), String>>,
     migration: FakeMigrationState,
 }
 
@@ -194,6 +253,10 @@ impl Backend for FakeBackend {
             }
             "delete" => {
                 let id = c.payload.get("id").and_then(Value::as_str).unwrap();
+                if st.fail_delete_once {
+                    st.fail_delete_once = false;
+                    return FeatureReply::error(c.envelope, "profiles", "persist.failed", "failed");
+                }
                 let Some(pos) = st.records.iter().position(|r| r["id"] == id) else {
                     return FeatureReply::error(
                         c.envelope,
@@ -349,10 +412,66 @@ impl Backend for FakeBackend {
             _ => FeatureReply::error(c.envelope, "migration", "unexpected", "unexpected action"),
         }
     }
+    fn activate(&mut self, target: &ActivationTarget) -> Result<(), HostError> {
+        let mut st = self.state.lock().unwrap();
+        st.calls.push(format!("activate:{}", target.profile_id));
+        if st.fail_activate_once {
+            st.fail_activate_once = false;
+            return Err(HostError::new("profiles_activate_failed", true));
+        }
+        let Some(pos) = st
+            .records
+            .iter()
+            .position(|r| r["id"].as_str() == Some(target.profile_id.as_str()))
+        else {
+            return Err(HostError::new("profile_not_found", false));
+        };
+        for (i, record) in st.records.iter_mut().enumerate() {
+            record["is_active"] = json!(i == pos);
+        }
+        let card = format!("profile:{}", target.profile_id);
+        if !st.cards.iter().any(|c| c == &card) {
+            st.cards.push(card);
+        }
+        Ok(())
+    }
+    fn deactivate(&mut self, profile_id: &str) -> Result<(), HostError> {
+        let mut st = self.state.lock().unwrap();
+        st.calls.push(format!("deactivate:{profile_id}"));
+        let Some(pos) = st
+            .records
+            .iter()
+            .position(|r| r["id"].as_str() == Some(profile_id))
+        else {
+            return Ok(());
+        };
+        st.records[pos]["is_active"] = json!(false);
+        Ok(())
+    }
+    fn discard_draft(&mut self, profile_id: &str) -> Result<(), HostError> {
+        let mut st = self.state.lock().unwrap();
+        st.calls.push(format!("discard:{profile_id}"));
+        if st.fail_discard_once {
+            st.fail_discard_once = false;
+            return Err(HostError::new("profiles_discard_failed", true));
+        }
+        let card = format!("profile:{profile_id}");
+        st.cards.retain(|c| c != &card);
+        Ok(())
+    }
+    fn fetch_url(&mut self, url: &str) -> Result<(String, Option<String>), HostError> {
+        let mut st = self.state.lock().unwrap();
+        st.calls.push(format!("fetch_url:{url}"));
+        match st.url_responses.get(url).cloned() {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(code)) => Err(HostError::new(&code, true)),
+            None => Err(HostError::new("host_url_fetch_failed", true)),
+        }
+    }
 }
 
 #[test]
-fn production_host_imports_an_inactive_profile_and_undoes_it() {
+fn production_host_imports_activates_and_undoes_it() {
     let _guard = engine_tests::lock();
     let dir = tempfile::tempdir().unwrap();
     configure(dir.path());
@@ -381,7 +500,9 @@ fn production_host_imports_an_inactive_profile_and_undoes_it() {
     assert!(!committed.takeover_available);
     assert!(committed.undo_available);
     assert_eq!(backend.state.lock().unwrap().records.len(), 1);
-    assert_eq!(backend.state.lock().unwrap().records[0]["is_active"], false);
+    assert!(committed.activated);
+    assert_eq!(committed.profile_id.as_deref(), Some("p1"));
+    assert_eq!(backend.state.lock().unwrap().records[0]["is_active"], true);
     let again = host.retry("tx-1").unwrap();
     assert_eq!(again.imported, 1);
     assert_eq!(
@@ -396,8 +517,10 @@ fn production_host_imports_an_inactive_profile_and_undoes_it() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("confirm") || c.contains("activate") || c.contains("select"))
+            .any(|c| c.contains("confirm") || c.contains("select"))
     );
+    assert!(calls.iter().any(|c| c == "activate:p1"));
+    assert!(calls.iter().any(|c| c == "deactivate:p1"));
     assert!(calls.contains(&"compat:parse".to_string()));
     assert!(
         !calls.iter().any(|c| c.ends_with("finalize")),
@@ -419,7 +542,7 @@ fn production_host_rejects_blocked_yaml_and_bad_file_without_leaking_paths() {
     let dir = tempfile::tempdir().unwrap();
     configure(dir.path());
     let backend = FakeBackend::new();
-    let mut host = ProductionHost::with_backend(Box::new(backend));
+    let mut host = ProductionHost::with_backend(Box::new(backend.clone()));
     let blocked = write_yaml(dir.path(), "blocked.yaml", "port: 7897\nBAD\n");
     let candidate = host
         .preview(&SourceRequest {
@@ -473,12 +596,48 @@ fn production_host_rejects_blocked_yaml_and_bad_file_without_leaking_paths() {
     assert_eq!(
         host.preview(&SourceRequest {
             source: SourceKind::Url,
-            input: Some("https://example.invalid".into())
+            input: Some("ftp://example.invalid/sub".into())
         })
         .unwrap_err()
         .code,
-        "host_source_unavailable"
+        "host_url_invalid"
     );
+    assert_eq!(
+        host.preview(&SourceRequest {
+            source: SourceKind::Url,
+            input: Some("https://example.invalid/sub".into())
+        })
+        .unwrap_err()
+        .code,
+        "host_url_fetch_failed"
+    );
+
+    // Valid URL fetches, parses, imports with link attached, activates, and can undo cleanly.
+    let sub_url = "https://example.test/my-sub.yaml".to_string();
+    backend.state.lock().unwrap().url_responses.insert(
+        sub_url.clone(),
+        Ok((yaml("remote-sub"), Some("Remote Sub".into()))),
+    );
+    let url_cand = host
+        .preview(&SourceRequest {
+            source: SourceKind::Url,
+            input: Some(sub_url.clone()),
+        })
+        .expect("url preview succeeds");
+    assert_eq!(url_cand.name, "Remote Sub");
+    assert_eq!(url_cand.source, SourceKind::Url);
+    let selected = vec![SUBSCRIPTION_CHOICE.to_string()];
+    let report = host
+        .validate(&url_cand, &selected, &mut |_| {})
+        .expect("url validate succeeds");
+    assert!(report.passed);
+    let committed = host
+        .commit("tx-url", &url_cand, &selected)
+        .expect("url commit succeeds");
+    assert_eq!(committed.imported, 1);
+    assert!(backend.calls().iter().any(|c| c == "profiles:set_link"));
+    let undone = host.undo("tx-url").expect("url undo succeeds");
+    assert_eq!(undone.undone, 1);
 }
 
 #[test]
@@ -536,7 +695,7 @@ fn production_host_retries_import_failure_and_resumes_after_journal_loss() {
 }
 
 #[test]
-fn production_host_refuses_to_undo_active_profile_and_survives_restart() {
+fn production_host_undoes_active_profile_across_restart_and_rolls_back_delete_failure() {
     let _guard = engine_tests::lock();
     let dir = tempfile::tempdir().unwrap();
     configure(dir.path());
@@ -550,17 +709,31 @@ fn production_host_refuses_to_undo_active_profile_and_survives_restart() {
         })
         .unwrap();
     let selected = vec!["subscription".to_string()];
-    host.commit("tx-active", &candidate, &selected).unwrap();
-    backend.state.lock().unwrap().records[0]["is_active"] = json!(true);
-    assert_eq!(
-        host.undo("tx-active").unwrap_err().code,
-        "host_undo_profile_active"
-    );
+    let committed = host.commit("tx-active", &candidate, &selected).unwrap();
+    assert!(committed.activated);
+    assert_eq!(backend.state.lock().unwrap().records[0]["is_active"], true);
     let mut restarted = ProductionHost::with_backend(Box::new(backend.clone()));
     let report = restarted.resume("tx-active").unwrap();
     assert_eq!(report.imported, 1);
-    backend.state.lock().unwrap().records[0]["is_active"] = json!(false);
+    assert!(report.activated);
+    assert_eq!(
+        backend
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("activate:"))
+            .count(),
+        1,
+        "resuming an activated journal must not activate or import again"
+    );
+    // Deactivation succeeds, delete fails once: the rollback must reactivate the profile.
+    backend.state.lock().unwrap().fail_delete_once = true;
+    assert_eq!(
+        restarted.undo("tx-active").unwrap_err().code,
+        "host_profile_delete_failed"
+    );
+    assert_eq!(backend.state.lock().unwrap().records[0]["is_active"], true);
     assert_eq!(restarted.undo("tx-active").unwrap().undone, 1);
+    assert!(backend.state.lock().unwrap().records.is_empty());
     assert_eq!(restarted.undo("tx-active").unwrap().undone, 0);
 }
 
@@ -596,6 +769,59 @@ fn production_host_rejects_stale_bridge_and_corrupt_journal() {
     assert_eq!(
         host.resume("tx-x").unwrap_err().code,
         "host_journal_corrupt"
+    );
+}
+
+#[test]
+fn activation_failure_retries_without_importing_or_creating_a_second_profile() {
+    let _guard = engine_tests::lock();
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path());
+    let source = write_yaml(dir.path(), "activate.yaml", &yaml("activate"));
+    let backend = FakeBackend::new();
+    let mut host = ProductionHost::with_backend(Box::new(backend.clone()));
+    let candidate = host
+        .preview(&SourceRequest {
+            source: SourceKind::GenericYaml,
+            input: Some(source.to_string_lossy().to_string()),
+        })
+        .unwrap();
+    let selected = vec!["subscription".to_string()];
+    backend.state.lock().unwrap().fail_activate_once = true;
+    assert_eq!(
+        host.commit("tx-activate", &candidate, &selected)
+            .unwrap_err()
+            .code,
+        "profiles_activate_failed"
+    );
+    {
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.records.len(), 1);
+        assert_eq!(st.records[0]["is_active"], false);
+    }
+    let journal = load_journal(&host, "tx-activate").unwrap().unwrap();
+    assert_eq!(journal.state, JournalState::Imported);
+    assert!(!journal.activated);
+
+    let mut restarted = ProductionHost::with_backend(Box::new(backend.clone()));
+    let report = restarted.retry("tx-activate").unwrap();
+    assert!(report.activated);
+    assert_eq!(backend.state.lock().unwrap().records.len(), 1);
+    assert_eq!(backend.state.lock().unwrap().records[0]["is_active"], true);
+    let calls = backend.calls();
+    assert_eq!(
+        calls.iter().filter(|c| *c == "profiles:import").count(),
+        1,
+        "retrying activation must not import the profile again"
+    );
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("activate:")).count(),
+        2
+    );
+    assert!(restarted.resume("tx-activate").unwrap().activated);
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("activate:")).count(),
+        2
     );
 }
 
@@ -654,7 +880,8 @@ fn production_host_migrates_profiles_then_undoes_and_retries_idempotently() {
     assert!(committed.undo_available);
     let records = backend.state.lock().unwrap().records.clone();
     assert_eq!(records.len(), 2);
-    assert!(records.iter().all(|r| r["is_active"] == false));
+    assert_eq!(records[0]["is_active"], false);
+    assert_eq!(records[1]["is_active"], true);
     assert!(
         records
             .iter()
@@ -725,4 +952,88 @@ fn production_host_resumes_migration_after_an_import_failure() {
     );
     assert_eq!(backend.state.lock().unwrap().records.len(), 2);
     assert_eq!(host.undo("tx-mig-fail").unwrap().undone, 2);
+}
+
+#[test]
+fn undo_removes_only_this_import_card_after_active_switches_to_old_profile() {
+    let _guard = engine_tests::lock();
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path());
+    let source = write_yaml(dir.path(), "synthetic.yaml", &yaml("undo-cards"));
+    let backend = FakeBackend::new();
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.records
+            .push(json!({"id": "old", "name": "Old", "is_active": true}));
+        st.cards.push("profile:old".to_string());
+    }
+    let mut host = ProductionHost::with_backend(Box::new(backend.clone()));
+    let request = SourceRequest {
+        source: SourceKind::GenericYaml,
+        input: Some(source.to_string_lossy().to_string()),
+    };
+    let candidate = host.preview(&request).unwrap();
+    let selected = vec!["subscription".to_string()];
+    host.commit("tx-cards", &candidate, &selected).unwrap();
+    let journal = load_journal(&host, "tx-cards").unwrap().unwrap();
+    let imported = journal.profile_id.clone().unwrap();
+    {
+        let mut st = backend.state.lock().unwrap();
+        // The host switched back to the old active entry after import.
+        for record in &mut st.records {
+            record["is_active"] = json!(record["id"].as_str() == Some("old"));
+        }
+        assert!(st.cards.contains(&"profile:old".to_string()));
+        assert!(st.cards.contains(&format!("profile:{imported}")));
+    }
+    assert_eq!(host.undo("tx-cards").unwrap().undone, 1);
+    let st = backend.state.lock().unwrap();
+    assert_eq!(st.records.len(), 1);
+    assert_eq!(st.records[0]["id"], "old");
+    assert_eq!(st.records[0]["is_active"], true);
+    assert_eq!(st.cards, vec!["profile:old".to_string()]);
+    assert!(st.calls.contains(&format!("discard:{imported}")));
+    assert!(!st.cards.iter().any(|c| c == &format!("profile:{imported}")));
+}
+
+#[test]
+fn undo_discard_failure_stays_retryable_without_touching_other_cards() {
+    let _guard = engine_tests::lock();
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path());
+    let source = write_yaml(dir.path(), "synthetic.yaml", &yaml("discard-retry"));
+    let backend = FakeBackend::new();
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.records
+            .push(json!({"id": "old", "name": "Old", "is_active": true}));
+        st.cards.push("profile:old".to_string());
+    }
+    let mut host = ProductionHost::with_backend(Box::new(backend.clone()));
+    let request = SourceRequest {
+        source: SourceKind::GenericYaml,
+        input: Some(source.to_string_lossy().to_string()),
+    };
+    let candidate = host.preview(&request).unwrap();
+    host.commit("tx-discard", &candidate, &["subscription".to_string()])
+        .unwrap();
+    let imported = load_journal(&host, "tx-discard")
+        .unwrap()
+        .unwrap()
+        .profile_id
+        .unwrap();
+    backend.state.lock().unwrap().fail_discard_once = true;
+    assert_eq!(
+        host.undo("tx-discard").unwrap_err().code,
+        "host_draft_cleanup_failed"
+    );
+    let st = backend.state.lock().unwrap();
+    assert!(st.cards.contains(&"profile:old".to_string()));
+    assert!(st.cards.contains(&format!("profile:{imported}")));
+    drop(st);
+    assert_eq!(host.undo("tx-discard").unwrap().undone, 0);
+    assert_eq!(
+        backend.state.lock().unwrap().cards,
+        vec!["profile:old".to_string()]
+    );
 }

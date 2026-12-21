@@ -41,7 +41,18 @@
     "selected_count": "已选择：{count}",
     "select_visible": "选择可见",
     "clear_selection": "清空选择",
-    "delete_replacement": "删除时的替换节点 ID（可选）",
+    "delete_replacement": "删除时的替换节点（可选）",
+    "keep_secret_hint": "密文字段留空表示保留已保存的值。",
+    "publish_status": "发布状态",
+    "publish_ok": "已于 {time} 发布",
+    "publish_failed": "发布失败：{error}",
+    "publish_stale": "发布结果对应较旧的合成版本",
+    "undo_delete": "撤销删除",
+    "undo_delete_banner": "已删除「{name}」，可立即撤销恢复。",
+    "preview_none": "无",
+    "preview_affected_groups": "将改写的代理组",
+    "preview_affected_rules": "将改写的规则数",
+    "preview_replacement": "替换节点",
     "local_override": "本地覆盖",
     "load_more": "加载更多",
     "array_required": "请输入 JSON 数组",
@@ -86,6 +97,7 @@
     "cancel": "取消",
     "add_local": "新增本地节点",
     "delete": "删除",
+    "duplicate": "复制",
     "disable": "禁用",
     "enable": "启用",
     "restore": "恢复",
@@ -106,6 +118,7 @@
     "title": "代理组",
     "new": "新建代理组",
     "edit": "编辑代理组",
+    "duplicate": "复制代理组",
     "delete": "删除代理组",
     "save": "保存代理组",
     "preview": "预览",
@@ -158,7 +171,13 @@
     "inspect": "查看",
     "cycle_path": "循环路径",
     "clear_selection": "清空选择",
-    "member_list": "成员"
+    "member_list": "成员",
+    "auto_selection_hint": "自动组由内核按延迟或策略调度，不保存手动选择。",
+    "source_help_hand": "节点或代理组名称，以逗号分隔（也可填 DIRECT / REJECT）",
+    "source_help_region": "地区代码，例如 US、JP、HK",
+    "source_help_keyword": "匹配名称中包含这段文字的节点",
+    "source_help_regex": "用正则表达式匹配节点名称",
+    "source_help_providers": "提供方名称，以逗号分隔"
   },
   "delay": {
     "title": "延迟测试",
@@ -304,9 +323,15 @@
     "extra_hint": "名称、类型、服务器和端口取自上方输入；此处填写的密文只发送给后端，之后不会回显。",
     "preview_add": "预览新增",
     "rules_title": "本地规则",
-    "rules_hint": "规则对象的 JSON 数组，保存前需预览。",
+    "rules_hint": "逐行添加规则并预览后再保存。高级 JSON 只用于批量修改或行编辑器未覆盖的字段。",
     "load_rules": "载入当前",
-    "preview_rules": "预览规则"
+    "preview_rules": "预览规则",
+    "rules_empty": "还没有规则。添加一条，或载入当前配置的规则。",
+    "rules_target_hint": "目标可填节点名称、分组名称、DIRECT 或 REJECT。",
+    "rules_advanced_hint": "高级 JSON：{kind, value, target} 数组。切回行编辑器时不是规则对象的项会被丢弃。",
+    "rules_json_invalid": "无法切回：请修正 JSON，使每一项都是规则对象，或清空编辑框。",
+    "advanced_rules": "用 JSON 编辑",
+    "structured_rules": "切回逐行编辑"
   },
   "diag": {
     "severity_info": "信息",
@@ -356,9 +381,12 @@
     "selection_readback": "读取选择",
     "selection_complete": "完成选择",
     "profile_select": "切换配置",
-    "node_delete": "删除节点"
+    "node_delete": "删除节点",
+    "group_duplicate": "复制代理组",
+    "undo_delete": "撤销删除"
   },
   "err": {
+    "duplicate_profile": "已有同名草稿，请换个名称或返回选择已有草稿。",
     "group_name_empty": "代理组名称为空",
     "group_name_too_long": "代理组名称过长（最多 {max}）",
     "group_name_chars": "代理组名称包含非法字符",
@@ -415,6 +443,9 @@
     "candidate_field_missing": "候选配置缺少字段 {field}",
     "candidate_field_type": "候选配置字段 {field} 类型错误",
     "candidate_revision_stale": "候选修订早于当前状态",
+    "source_digest_mismatch": "来源内容与提供的摘要不一致",
+    "source_value_required": "请填写每个代理组来源的值（名称、地区代码、关键词、正则或提供方）",
+    "node_field_masked": "该字段显示的是掩码，请改为输入真实值或留空以保留原值",
     "tree_not_object": "来源节点树必须是对象",
     "source_yaml_invalid": "来源 YAML 无效或与节点树不一致",
     "unsupported_source": "不支持的订阅来源格式",
@@ -462,6 +493,7 @@
     "bulk_empty": "没有节点匹配筛选条件",
     "selection_invalid": "选择无效",
     "selection_not_member": "成员 {name} 不属于代理组 {group}",
+    "selection_auto_group": "自动组 {group}（{kind}）由内核决定成员，不支持手动选择",
     "selection_member_missing": "成员 {name} 缺失",
     "group_not_found": "找不到代理组 {name}",
     "group_not_empty": "代理组不为空",
@@ -524,6 +556,7 @@
     "preview_stale": "预览已过期并被丢弃",
     "profile_not_found": "找不到配置",
     "batch_not_found": "找不到延迟测试批次",
-    "group_name_duplicate": "代理组 {name} 已存在"
+    "group_name_duplicate": "代理组 {name} 已存在",
+    "undo_delete_unavailable": "没有可撤销的删除操作"
   }
 }

@@ -229,6 +229,17 @@
   "ui.settings_title": "Download settings",
   "ui.source_paste": "Paste YAML",
   "ui.source_url": "Remote URL",
+  "ui.source_share": "Share link",
+  "ui.source_base64": "Base64",
+  "ui.source_snapshot": "Snapshot JSON",
+  "ui.share_hint": "Paste a vmess://, vless://, trojan://, ss:// or ssr:// share link.",
+  "ui.share_placeholder": "Paste a share link",
+  "ui.base64_hint": "Paste base64-encoded subscription content; whitespace is ignored.",
+  "ui.base64_placeholder": "Paste base64 subscription content",
+  "ui.snapshot_hint": "Paste a Clash-Lite profile snapshot JSON export.",
+  "ui.snapshot_placeholder": "Paste snapshot JSON",
+  "ui.import_pending": "Importing… your input stays here if the import request fails, so you can retry.",
+  "ui.editor_sync_pending": "Waiting for the service to confirm this change…",
   "ui.stay": "Stay",
   "ui.subtitle": "Import, validate, schedule and edit subscriptions. Secrets stay masked until you reveal them.",
   "ui.tab_diff": "Diff",
@@ -256,5 +267,9 @@
   "err.validation.failed": "The configuration needs fixes before this action.",
   "err.import.empty": "There is no valid content to import.",
   "err.unknown": "Request failed ({code}).",
-  "err.apply.unavailable": "Kernel apply is unavailable: the active profile was not changed."
+  "err.apply.unavailable": "Kernel apply is unavailable: the active profile was not changed.",
+  "err.override.rebuild": "The override could not be rebuilt from the saved profile content; nothing was changed.",
+  "err.delete.nothing_to_undo": "There is no deleted profile to restore.",
+  "ui.undo_delete": "Undo delete",
+  "ui.undo_delete_banner": "Deleted \"{name}\". You can undo to restore it."
 }

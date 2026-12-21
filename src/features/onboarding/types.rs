@@ -217,6 +217,19 @@ pub(crate) struct CommitReport {
     pub(crate) restore_error_code: Option<String>,
     pub(crate) takeover_available: bool,
     pub(crate) undo_available: bool,
+    /// True only after the host made the imported profile the active catalog entry.
+    pub(crate) activated: bool,
+    pub(crate) profile_id: Option<String>,
+    pub(crate) profile_digest: Option<String>,
+    pub(crate) profile_revision: u64,
+}
+
+/// Everything an adapter needs to activate exactly the profile it just imported.
+#[derive(Clone, Debug)]
+pub(crate) struct ActivationTarget {
+    pub(crate) profile_id: String,
+    pub(crate) digest: Option<String>,
+    pub(crate) revision: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -253,6 +266,12 @@ pub(crate) trait OnboardingHost: Send {
     /// Retry exactly the same transaction id. Adapters must make this idempotent.
     fn retry(&mut self, tx_id: &str) -> Result<CommitReport, HostError>;
     fn undo(&mut self, tx_id: &str) -> Result<UndoReport, HostError>;
+    /// Explicit recovery reset: forget onboarding's own unfinished transaction record.
+    /// Adapters must only remove their journal/stage files, never imported profiles or user
+    /// preferences. The default is safe for hosts that keep no recoverable transaction.
+    fn discard_transaction(&mut self, _tx_id: &str) -> Result<(), HostError> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -269,6 +288,15 @@ pub(crate) struct ImportResult {
     pub(crate) undone: bool,
     #[serde(default)]
     pub(crate) undo_error_code: Option<String>,
+    /// Persisted activation outcome. Older states default to false and must not claim success.
+    #[serde(default)]
+    pub(crate) activated: bool,
+    #[serde(default)]
+    pub(crate) profile_id: Option<String>,
+    #[serde(default)]
+    pub(crate) profile_digest: Option<String>,
+    #[serde(default)]
+    pub(crate) profile_revision: u64,
 }
 
 impl ImportResult {
@@ -283,6 +311,10 @@ impl ImportResult {
             undo_available: r.undo_available,
             undone: false,
             undo_error_code: None,
+            activated: r.activated,
+            profile_id: r.profile_id,
+            profile_digest: r.profile_digest,
+            profile_revision: r.profile_revision,
         }
     }
 }
@@ -321,6 +353,9 @@ pub(crate) struct Persisted {
     pub(crate) result: Option<ImportResult>,
     #[serde(default)]
     pub(crate) seen: Vec<String>,
+    /// Last user-facing failure, only a sanitized code; lets Error reopen after a restart.
+    #[serde(default)]
+    pub(crate) error: Option<ErrorView>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -398,4 +433,10 @@ pub(crate) struct Snapshot {
     pub(crate) notice: Option<String>,
     pub(crate) completion_version: u32,
     pub(crate) skipped: bool,
+    /// True while the in-memory Result has not yet been saved; retry_completion only saves.
+    #[serde(default)]
+    pub(crate) completion_pending: bool,
+    /// App data directory for the recovery "open data folder" action. No secrets.
+    #[serde(default)]
+    pub(crate) data_dir: String,
 }

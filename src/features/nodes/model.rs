@@ -283,6 +283,10 @@ pub struct Profile {
     pub composed_digest: String,
     /// Source tree (wire objects). Contains credentials; never snapshotted.
     pub source_tree: Value,
+    /// Catalog profile this custom editor was copied from. Refreshes update
+    /// only profiles still bound to the same stable source identity.
+    #[serde(default)]
+    pub source_binding: Option<SourceBinding>,
     /// Last successfully composed config tree/YAML; contains credentials and
     /// is persisted for the host but never included in snapshots.
     #[serde(default)]
@@ -303,6 +307,24 @@ pub struct Profile {
     pub delay_results: BTreeMap<String, DelayRecord>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceBinding {
+    pub source_id: String,
+    pub source_revision: u64,
+    pub source_digest: String,
+}
+
+/// Last publication attempt reported by the host service. Kept in memory so a
+/// failed publish never looks like a saved-but-live profile.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PublishOutcome {
+    pub profile_id: String,
+    pub digest: String,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub at_ms: u64,
+}
+
 impl Profile {
     pub fn new(profile_id: &str, name: &str) -> Self {
         Self {
@@ -318,6 +340,7 @@ impl Profile {
             source_digest: String::new(),
             composed_digest: String::new(),
             source_tree: Value::Object(serde_json::Map::new()),
+            source_binding: None,
             composed_tree: Value::Object(serde_json::Map::new()),
             composed_yaml: String::new(),
             nodes: BTreeMap::new(),

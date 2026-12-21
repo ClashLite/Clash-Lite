@@ -136,7 +136,11 @@ pub(crate) fn take_shell_change() -> bool {
 }
 pub(crate) fn poke() {
     SHELL_DIRTY.store(true, Ordering::Release);
-    let _ = wake_sender().try_send(());
+    // Mutation helpers are also exercised by isolated feature tests before a runtime is
+    // bound; waking is best-effort and must not turn a successful save into a panic.
+    if let Some(sender) = WAKE.get() {
+        let _ = sender.try_send(());
+    }
 }
 
 pub(crate) fn bind_commands(tx: Sender<Message>) {

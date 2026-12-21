@@ -8,7 +8,7 @@ use crate::ui::components as c;
 use nsh_core::prelude::*;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -89,26 +89,45 @@ pub(super) fn send_request(ui: Ui, action: &'static str, payload: Value) {
         .get("profile_id")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let envelope = RequestEnvelope::new(fresh_request_id(), profile, revision);
+    let request_id = fresh_request_id();
+    let envelope = RequestEnvelope::new(request_id.clone(), profile, revision);
     ui.busy.set(true);
     ui.notice.set(l("sent"));
     crate::session::send(Message::Feature(FeatureCommand::new(
         "compat", action, envelope, payload,
     )));
-    set_timeout(Duration::from_millis(300), move || {
-        let snap = compat::snapshot();
+    let started = Instant::now();
+    poll_request(ui, request_id, started);
+}
+
+/// Wait for this exact request's sanitized reply; unrelated/stale `last` values never complete it.
+/// Bounded so an unavailable service cannot leave the workbench permanently busy.
+fn poll_request(ui: Ui, request_id: String, started: Instant) {
+    let snap = compat::snapshot();
+    let matched = snap
+        .get("last")
+        .and_then(|v| v.get("request_id"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| id == request_id);
+    if matched || started.elapsed() >= Duration::from_secs(30) {
         let accepted = snap
             .get("last")
             .and_then(|v| v.get("ok"))
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         ui.snap.set(snap);
         ui.busy.set(false);
-        ui.notice.set(if accepted {
+        ui.notice.set(if !matched {
+            l("request_timeout")
+        } else if accepted {
             l("notice_ready")
         } else {
             l("request_failed")
         });
+        return;
+    }
+    set_timeout(Duration::from_millis(80), move || {
+        poll_request(ui, request_id, started);
     });
 }
 
@@ -204,6 +223,16 @@ fn handle_press(ui: Ui, action: &'static str) {
         }
         "refresh" => send_request(ui, "status", serde_json::json!({})),
         "capabilities" => send_request(ui, "capabilities", serde_json::json!({})),
+        "use_current" => {
+            let current = crate::session::status().yaml.clone();
+            if current.trim().is_empty() {
+                ui.notice.set(l("no_current_config"));
+            } else {
+                ui.yaml.set(current);
+                ui.acknowledged.set(String::new());
+                ui.notice.set(l("current_loaded"));
+            }
+        }
         _ => {}
     }
 }
@@ -666,7 +695,59 @@ fn hint(key: &str) -> &'static str {
     super::l_static(locale_key).unwrap_or("")
 }
 
-fn option_inputs(ui: Ui) -> AnyElement {
+pub(super) fn toggle_ack(current: &str, path: &str) -> String {
+    let mut items: Vec<&str> = current
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Some(pos) = items.iter().position(|p| *p == path) {
+        items.remove(pos);
+    } else {
+        items.push(path);
+    }
+    items.join(",")
+}
+
+pub(super) fn is_ack(current: &str, path: &str) -> bool {
+    current.split(',').map(str::trim).any(|p| p == path)
+}
+
+pub(super) fn ack_candidates(snap: &Value) -> Vec<String> {
+    let data = snap.get("last").and_then(|v| v.get("data"));
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |path: &str| {
+        let path = path.trim();
+        if !path.is_empty() && !out.iter().any(|p| p == path) {
+            out.push(path.to_string());
+        }
+    };
+    if let Some(items) = data
+        .and_then(|d| d.get("needs_confirmation"))
+        .and_then(Value::as_array)
+    {
+        for path in items.iter().filter_map(Value::as_str) {
+            push(path);
+        }
+    }
+    // Before the user acknowledges anything `needs_confirmation` is empty, but the diagnostics
+    // already identify every path that needs a decision. Build the checklist from them.
+    for diag in data
+        .and_then(|d| d.get("diagnostics"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if diag.get("code").and_then(Value::as_str) == Some("compat_needs_confirmation")
+            && let Some(path) = diag.get("path").and_then(Value::as_str)
+        {
+            push(path);
+        }
+    }
+    out
+}
+
+fn option_inputs(ui: Ui, snap: &Value) -> AnyElement {
     let busy = ui.busy.get();
     let mut col = view().gap_3().flex_col();
     col = col.child(c::setting_row(
@@ -712,6 +793,27 @@ fn option_inputs(ui: Ui) -> AnyElement {
         Some(l("acknowledged_hint")),
         c::field(ui.acknowledged, hint("acknowledged_hint")),
     ));
+    let pending_acks = ack_candidates(snap);
+    if !pending_acks.is_empty() {
+        let current = ui.acknowledged.get();
+        let mut list = view()
+            .gap_2()
+            .flex_col()
+            .child(caption(l("ack_list_label")));
+        for item in pending_acks.iter() {
+            let selected = is_ack(&current, item);
+            let label = format!("{} {item}", if selected { "✓" } else { "□" });
+            let path = item.to_string();
+            let sig = ui.acknowledged;
+            list = list.child(
+                c::segment_button(&label, selected, !busy, move || {
+                    sig.set(toggle_ack(&sig.get(), &path));
+                })
+                .into_element(),
+            );
+        }
+        col = col.child(list);
+    }
     col.child(
         text(l("secret_note"))
             .text_size(px(c::TEXT_CAPTION))
@@ -731,7 +833,13 @@ fn render_config(ui: Ui, snap: &Value) -> AnyElement {
     col = col.child(render_active(snap));
     let yaml_input = nsh_base::input()
         .value(move || ui.yaml.get())
-        .on_change(move |v: &str| ui.yaml.set(v.to_owned()))
+        .on_change(move |v: &str| {
+            if ui.yaml.get() != v {
+                ui.yaml.set(v.to_owned());
+                // Acknowledgements are bound to the reviewed text, not just a path name.
+                ui.acknowledged.set(String::new());
+            }
+        })
         .placeholder(l("yaml_placeholder"))
         .multiline(true)
         .min_h(px(170.))
@@ -751,6 +859,28 @@ fn render_config(ui: Ui, snap: &Value) -> AnyElement {
         .child(c::action(&l("sample"), !busy, move || {
             ui.yaml.set(SAMPLE.to_string())
         }))
+        .child(c::action(&l("use_current"), !busy, move || {
+            handle_press(ui, "use_current")
+        }))
+        .child(c::action(&l("copy_candidate"), !busy, move || {
+            let yaml = ui.yaml.get();
+            if yaml.trim().is_empty() {
+                ui.notice.set(l("need_yaml"));
+                return;
+            }
+            let ok_msg = l("copied");
+            let fail_msg = l("copy_failed");
+            spawn(async move {
+                let result = nsh_core::element::set_clipboard_text(yaml).await;
+                ui.notice.set(
+                    if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                        fail_msg
+                    } else {
+                        ok_msg
+                    },
+                );
+            });
+        }))
         .child(c::action(&l("clear"), !busy, move || {
             ui.yaml.set(String::new())
         }))
@@ -769,7 +899,7 @@ fn render_config(ui: Ui, snap: &Value) -> AnyElement {
         .child(yaml_tools)
         .into_element();
     col = col.child(yaml_card);
-    col = col.child(block(l("options_heading"), option_inputs(ui)));
+    col = col.child(block(l("options_heading"), option_inputs(ui, snap)));
     let enabled_yaml = !busy && !ui.yaml.get().trim().is_empty();
     let actions = view()
         .flex_row()
@@ -874,11 +1004,8 @@ fn capability_row(f: &Value) -> AnyElement {
 
 fn render_capabilities(ui: Ui, snap: &Value) -> AnyElement {
     let busy = ui.busy.get();
-    let last = snap.get("last");
-    let fields = last
-        .filter(|v| v.get("action").and_then(Value::as_str) == Some("capabilities"))
-        .and_then(|v| v.get("data"))
-        .and_then(|d| d.get("capabilities"))
+    let fields = snap
+        .get("capability_table")
         .and_then(|c| c.get("fields"))
         .and_then(Value::as_array)
         .cloned();

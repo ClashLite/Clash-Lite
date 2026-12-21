@@ -360,7 +360,8 @@ pub(in crate::ui) fn files(
                             crate::ui::features::nodes::open(None);
                             selected.set(Some(crate::ui::features::Tab::Nodes))
                         }))
-                        .child(action(t().studio.enhance, true, move || {
+                        .child(action(t().studio.enhance_global, true, move || {
+                            crate::ui::features::enhance::open(None);
                             selected.set(Some(crate::ui::features::Tab::Enhance))
                         }))
                         .child(action(f.qr_import, ready, move || pick_qr(i)))
@@ -634,6 +635,40 @@ pub(in crate::ui) fn files(
                     }));
                 }
                 let source_name = p.name.clone();
+                let applied = p
+                    .draft
+                    .as_ref()
+                    .is_some_and(|(key, _)| key.starts_with("enhanced:"));
+                // An applied copy points back to its original source for the
+                // next preview. Ordinary cards, active or not, address themselves.
+                let enhance_source = if applied {
+                    p.draft
+                        .as_ref()
+                        .and_then(|(key, _)| key.strip_prefix("enhanced:"))
+                        .map(|profile| profile.strip_prefix("native-").unwrap_or(profile))
+                        .and_then(|source| source.parse::<u64>().ok())
+                        .and_then(|source| {
+                            s.library.cards.iter().find(|c| {
+                                c.id == source
+                                    && !c
+                                        .draft
+                                        .as_ref()
+                                        .is_some_and(|(key, _)| key.starts_with("enhanced:"))
+                            })
+                        })
+                        .map(|c| (c.id.to_string(), c.name.clone()))
+                } else {
+                    Some((id.to_string(), source_name.clone()))
+                };
+                let enhance_label = if applied {
+                    crate::features::enhance::i18n::tr("enhance.ui.open_applied")
+                } else {
+                    t().studio.enhance
+                };
+                actions = actions.child(compact(enhance_label, true, move || {
+                    crate::ui::features::enhance::open(enhance_source.clone());
+                    selected.set(Some(crate::ui::features::Tab::Enhance))
+                }));
                 actions = actions.child(compact(t().studio.copy_custom, ready, move || {
                     crate::ui::features::nodes::open(Some((id, source_name.clone())));
                     selected.set(Some(crate::ui::features::Tab::Nodes))

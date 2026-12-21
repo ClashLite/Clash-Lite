@@ -132,5 +132,11 @@
   "raw_stage": "原始输入",
   "enhanced_stage": "客户端强制后",
   "normalized_stage": "最终配置树（密钥已脱敏）",
-  "copy_empty": "当前还没有可复制的内容。"
+  "copy_empty": "当前还没有可复制的内容。",
+  "request_timeout": "在限定时间内未收到匹配的回复。请先刷新状态再重试。",
+  "use_current": "载入当前配置",
+  "no_current_config": "当前还没有可用的配置。",
+  "current_loaded": "已载入当前配置供复查。",
+  "copy_candidate": "复制候选 YAML",
+  "ack_list_label": "本次复查需要确认的项目（请逐项选择你接受的内容）："
 }

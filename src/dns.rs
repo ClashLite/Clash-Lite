@@ -251,6 +251,14 @@ impl Settings {
             dns["enhanced-mode"] = "fake-ip".into();
             dns["fake-ip-range"] = "198.18.0.1/16".into();
             dns["fake-ip-filter"] = Value::Sequence(FAKE_IP_FILTER.map(Into::into).into());
+        } else if !self.fake_ip
+            && self
+                .advanced
+                .as_ref()
+                .and_then(|s| s["dns"]["enhanced_mode"].as_str())
+                == Some("redir-host")
+        {
+            dns["enhanced-mode"] = "redir-host".into();
         }
         v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
         if let Some(tree) = self
@@ -267,7 +275,7 @@ impl Settings {
                 "fake-ip-filter",
                 "fake-ip-range",
             ] {
-                if !self.fake_ip && key.starts_with("fake-ip") {
+                if !(self.fake_ip && FAKE_IP_SUPPORTED) && key.starts_with("fake-ip") {
                     continue;
                 }
                 let field = &tree["dns"][key];
@@ -282,9 +290,9 @@ impl Settings {
                 v["tun"] = tun;
             }
             v["tun"]["enable"] = false.into();
-            if tree["ipv6"] == false {
-                v["ipv6"] = false.into();
-                dns["ipv6"] = false.into();
+            if let Some(ipv6) = tree["ipv6"].as_bool() {
+                v["ipv6"] = ipv6.into();
+                dns["ipv6"] = ipv6.into();
             }
         }
         v["dns"] = dns;
@@ -360,5 +368,54 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn advanced_dns_writes_redir_host_and_explicit_ipv6_true() {
+        let mut v: Value = serde_yaml::from_str(
+            "ipv6: false\ndns: {enable: true, enhanced-mode: fake-ip, ipv6: false, nameserver: [system]}",
+        )
+        .unwrap();
+        let advanced = serde_json::json!({
+            "ipv6": true,
+            "dns": {
+                "enhanced_mode": "redir-host",
+                "nameserver": ["223.5.5.5"],
+                "fallback": ["1.1.1.1"],
+                "default_nameserver": ["223.5.5.5"],
+                "proxy_server_nameserver": [],
+                "direct_nameserver": [],
+                "respect_rules": false,
+                "policy": [],
+                "fallback_filter": {
+                    "geoip": true,
+                    "geoip_code": "CN",
+                    "ipcidr": [],
+                    "domain": []
+                },
+                "fake_ip_range": "198.18.0.1/16",
+                "fake_ip_filter": ["*.lan"]
+            },
+            "tun": {
+                "stack": "mixed",
+                "mtu": 1500,
+                "auto_route": true,
+                "auto_detect_interface": true,
+                "interface": "auto",
+                "strict_route": true,
+                "dns_hijack": ["any:53"],
+                "route_exclude_address": [],
+                "ipv6_route": false,
+                "device": "ClashLite"
+            }
+        });
+        let s = Settings::from_advanced(advanced).expect("valid advanced settings");
+        assert!(!s.fake_ip);
+        s.apply(&mut v);
+        assert_eq!(v["dns"]["enhanced-mode"], "redir-host");
+        assert_eq!(v["ipv6"], true);
+        assert_eq!(v["dns"]["ipv6"], true);
+        assert!(v["dns"].get("fake-ip-range").is_none());
+        assert!(v["dns"].get("fake-ip-filter").is_none());
     }
 }

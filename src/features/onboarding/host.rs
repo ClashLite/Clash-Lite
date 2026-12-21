@@ -1,14 +1,14 @@
 //! Production onboarding adapter for the local profile and compatibility backends.
 //!
-//! Onboarding only imports an inactive profile and stages a compatibility candidate. It never
-//! activates a profile, confirms a pending configuration or changes proxy/TUN/DNS state. The
-//! adapter owns a small transaction journal so a retried import cannot create a second profile.
+//! Onboarding imports a profile, then asks the host adapter to make exactly that profile the
+//! active catalog entry before reporting success. It never confirms a pending configuration or
+//! changes proxy/TUN/DNS state. The journal keeps activation idempotent across retries.
 use super::super::common::{
     Diagnostic, FeatureCommand, FeaturePhase, FeatureReply, RequestEnvelope, Severity,
 };
 use super::types::{
-    Choice, CommitReport, HostError, LoopbackStatus, OnboardingHost, SourceCandidate, SourceKind,
-    SourceRequest, UndoReport, ValidationProgress, ValidationReport,
+    ActivationTarget, Choice, CommitReport, HostError, LoopbackStatus, OnboardingHost,
+    SourceCandidate, SourceKind, SourceRequest, UndoReport, ValidationProgress, ValidationReport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 const SUBSCRIPTION_CHOICE: &str = "subscription";
@@ -28,9 +28,78 @@ pub(super) trait Backend: Send {
     fn profiles(&mut self, command: FeatureCommand) -> FeatureReply;
     fn compat(&mut self, command: FeatureCommand) -> FeatureReply;
     fn migration(&mut self, command: FeatureCommand) -> FeatureReply;
+    /// Publish the imported profile and make it the active catalog entry. Production wiring lives
+    /// in the service layer; without it onboarding must report `host_activation_unavailable`
+    /// instead of claiming the profile is usable.
+    fn activate(&mut self, target: &ActivationTarget) -> Result<(), HostError> {
+        let _ = target;
+        Err(HostError::new("host_activation_unavailable", true))
+    }
+    /// Deactivate one catalog entry before onboarding deletes it. Must be idempotent.
+    fn deactivate(&mut self, profile_id: &str) -> Result<(), HostError> {
+        let _ = profile_id;
+        Err(HostError::new("host_activation_unavailable", true))
+    }
+    /// Remove exactly the onboarding-imported profile's staged catalog card.
+    /// Implementations must match `profile:{profile_id}` only and must be idempotent;
+    /// clearing every `profile:*` draft would delete older workbench cards.
+    fn discard_draft(&mut self, profile_id: &str) -> Result<(), HostError> {
+        let _ = profile_id;
+        Err(HostError::new("host_draft_cleanup_unavailable", true))
+    }
+    /// Fetch a remote subscription URL and return its UTF-8 YAML body plus an
+    /// optional display title derived from HTTP headers.
+    fn fetch_url(&mut self, url: &str) -> Result<(String, Option<String>), HostError> {
+        let _ = url;
+        Err(HostError::new("host_url_fetch_failed", true))
+    }
 }
 
 struct SystemBackend;
+
+type ActivateHook = Arc<dyn Fn(&ActivationTarget) -> Result<(), HostError> + Send + Sync>;
+type DeactivateHook = Arc<dyn Fn(&str) -> Result<(), HostError> + Send + Sync>;
+type ServiceHooks = (ActivateHook, DeactivateHook);
+
+static SERVICE_ACTIVATION: OnceLock<Mutex<Option<ServiceHooks>>> = OnceLock::new();
+
+type DraftCleanup = Arc<dyn Fn(&str) -> Result<(), HostError> + Send + Sync>;
+static SERVICE_DRAFT_CLEANUP: OnceLock<Mutex<Option<DraftCleanup>>> = OnceLock::new();
+
+fn service_activation() -> &'static Mutex<Option<ServiceHooks>> {
+    SERVICE_ACTIVATION.get_or_init(|| Mutex::new(None))
+}
+
+fn service_draft_cleanup() -> &'static Mutex<Option<DraftCleanup>> {
+    SERVICE_DRAFT_CLEANUP.get_or_init(|| Mutex::new(None))
+}
+
+/// Installs the exact-draft cleanup hook used when onboarding undo must remove an
+/// imported catalog card without touching other `profile:*` cards or the active item.
+///
+/// Minimal service wiring: dispatch an exact `profile:{id}` draft removal against
+/// `catalog.discard_profile_draft(id)` (not `clear_active_profile_drafts`), never
+/// confirming pending configuration or touching proxy/TUN/DNS state. Repeated calls
+/// must be idempotent and preserve every other card.
+pub(crate) fn install_service_draft_cleanup(cleanup: DraftCleanup) {
+    *service_draft_cleanup()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(cleanup);
+}
+
+/// Installs the service-owned catalog publication transaction used by the production backend.
+///
+/// The service calls this after constructing its profile store and catalog. Both hooks must be
+/// synchronous and transaction-safe: `activate` publishes exactly `target` (id, digest and
+/// revision) and persists the active id; `deactivate` clears it if it is still the active one.
+/// They must not confirm pending configuration or touch proxy/TUN/DNS state. Repeated calls are
+/// allowed and replace the previous hooks; replacing them is how isolated service tests avoid
+/// carrying global state between cases.
+pub(crate) fn install_service_activation(activate: ActivateHook, deactivate: DeactivateHook) {
+    *service_activation()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((activate, deactivate));
+}
 
 impl Backend for SystemBackend {
     fn profiles(&mut self, command: FeatureCommand) -> FeatureReply {
@@ -41,6 +110,61 @@ impl Backend for SystemBackend {
     }
     fn migration(&mut self, command: FeatureCommand) -> FeatureReply {
         crate::features::migration::handle(command)
+    }
+    fn activate(&mut self, target: &ActivationTarget) -> Result<(), HostError> {
+        let hook = service_activation()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(activate, _)| Arc::clone(activate));
+        match hook {
+            Some(activate) => activate(target),
+            None => Err(HostError::new("host_activation_unavailable", true)),
+        }
+    }
+    fn deactivate(&mut self, profile_id: &str) -> Result<(), HostError> {
+        let hook = service_activation()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, deactivate)| Arc::clone(deactivate));
+        match hook {
+            Some(deactivate) => deactivate(profile_id),
+            None => Err(HostError::new("host_activation_unavailable", true)),
+        }
+    }
+    fn discard_draft(&mut self, profile_id: &str) -> Result<(), HostError> {
+        let hook = service_draft_cleanup()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match hook {
+            Some(cleanup) => cleanup(profile_id),
+            None => Err(HostError::new("host_draft_cleanup_unavailable", true)),
+        }
+    }
+    fn fetch_url(&mut self, url: &str) -> Result<(String, Option<String>), HostError> {
+        use crate::features::profiles::core::DownloadSettings;
+        use crate::features::profiles::transfer::{
+            CurlTransport, TransferError, fetch_with_redirects, profile_title,
+        };
+        use std::sync::atomic::AtomicBool;
+
+        let cancel = AtomicBool::new(false);
+        let settings = DownloadSettings::default();
+        let transport = CurlTransport;
+        let fetched = fetch_with_redirects(&transport, url, &settings, None, None, &[], &cancel)
+            .map_err(|e| match e {
+                TransferError::TooLarge => HostError::new("host_file_too_large", false),
+                _ => HostError::new("host_url_fetch_failed", true),
+            })?;
+        if (fetched.body.len() as u64) > MAX_SOURCE_BYTES {
+            return Err(HostError::new("host_file_too_large", false));
+        }
+        let raw = String::from_utf8(fetched.body)
+            .map_err(|_| HostError::new("host_file_not_utf8", false))?;
+        let title = profile_title(&fetched.headers);
+        Ok((raw, title))
     }
 }
 
@@ -143,6 +267,16 @@ struct Journal {
     imports: Vec<JournalImport>,
     #[serde(default)]
     migration: Option<MigrationJournal>,
+    /// True only after every imported profile was activated by the host adapter.
+    #[serde(default)]
+    activated: bool,
+    /// The active profile before this transaction imported anything; restored on undo
+    /// only when the imported profile is still the active one.
+    #[serde(default)]
+    prior_active: Option<String>,
+    /// Original subscription URL when imported from `SourceKind::Url`.
+    #[serde(default)]
+    source_url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +290,7 @@ struct Prepared {
     raw: String,
     fingerprint: String,
     source: SourceKind,
+    source_url: Option<String>,
     migration: Option<PreparedMigration>,
 }
 
@@ -223,6 +358,27 @@ impl ProductionHost {
             .and_then(Value::as_array)
             .cloned()
             .ok_or_else(backend_unavailable)
+    }
+
+    fn activate_record(&mut self, profile_id: &str, digest: Option<&str>) -> Result<(), HostError> {
+        let records = self.profile_records()?;
+        let record = records
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(profile_id))
+            .ok_or_else(|| HostError::new("host_profile_missing", false))?;
+        if record.get("is_active").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        let target = ActivationTarget {
+            profile_id: profile_id.to_string(),
+            digest: record
+                .get("digest")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| digest.map(str::to_string)),
+            revision: record.get("revision").and_then(Value::as_u64).unwrap_or(1),
+        };
+        self.backend.activate(&target)
     }
 
     fn remember(&mut self, token: String, prepared: Prepared) {
@@ -468,37 +624,73 @@ fn ensure_blocking(diagnostics: &mut Vec<Diagnostic>, code: &str) {
 }
 
 impl OnboardingHost for ProductionHost {
-    fn preview(&mut self, request: &SourceRequest) -> Result<SourceCandidate, HostError> {
-        if request.source == SourceKind::Url {
-            return Err(HostError::new("host_source_unavailable", false));
+    fn discard_transaction(&mut self, tx_id: &str) -> Result<(), HostError> {
+        for path in [self.tx_path(tx_id)?, self.stage_path(tx_id)?] {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(HostError::new("host_journal_failed", true)),
+            }
         }
-        if request.source != SourceKind::GenericYaml {
+        Ok(())
+    }
+
+    fn preview(&mut self, request: &SourceRequest) -> Result<SourceCandidate, HostError> {
+        if !matches!(request.source, SourceKind::GenericYaml | SourceKind::Url) {
             return self.preview_migration(request);
         }
         let input = request.input.as_deref().unwrap_or("").trim();
-        let path = Path::new(input);
-        let meta = fs::metadata(path).map_err(|e| {
-            let code = if e.kind() == std::io::ErrorKind::NotFound {
-                "host_file_not_found"
-            } else {
-                "host_file_unreadable"
-            };
-            HostError::new(code, false)
-        })?;
-        if !meta.is_file() {
-            return Err(HostError::new("host_file_not_file", false));
-        }
-        if meta.len() > MAX_SOURCE_BYTES {
-            return Err(HostError::new("host_file_too_large", false));
-        }
-        let bytes = fs::read(path).map_err(|_| HostError::new("host_file_unreadable", false))?;
-        let raw =
-            String::from_utf8(bytes).map_err(|_| HostError::new("host_file_not_utf8", false))?;
+        let (raw, display, source_url) = if request.source == SourceKind::Url {
+            let parsed = url::Url::parse(input)
+                .ok()
+                .filter(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.host_str().is_some_and(|h| !h.is_empty())
+                        && !input.chars().any(|c| c.is_control() || c.is_whitespace())
+                })
+                .ok_or_else(|| HostError::new("host_url_invalid", false))?;
+            let (raw, title) = self.backend.fetch_url(parsed.as_str())?;
+            if (raw.len() as u64) > MAX_SOURCE_BYTES {
+                return Err(HostError::new("host_file_too_large", false));
+            }
+            let display = title
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    parsed
+                        .path_segments()
+                        .and_then(|mut segs| segs.rfind(|s| !s.is_empty()))
+                        .map(str::to_string)
+                })
+                .or_else(|| parsed.host_str().map(str::to_string))
+                .unwrap_or_else(|| "subscription.yaml".to_string());
+            (raw, display, Some(parsed.to_string()))
+        } else {
+            let path = Path::new(input);
+            let meta = fs::metadata(path).map_err(|e| {
+                let code = if e.kind() == std::io::ErrorKind::NotFound {
+                    "host_file_not_found"
+                } else {
+                    "host_file_unreadable"
+                };
+                HostError::new(code, false)
+            })?;
+            if !meta.is_file() {
+                return Err(HostError::new("host_file_not_file", false));
+            }
+            if meta.len() > MAX_SOURCE_BYTES {
+                return Err(HostError::new("host_file_too_large", false));
+            }
+            let bytes =
+                fs::read(path).map_err(|_| HostError::new("host_file_unreadable", false))?;
+            let raw = String::from_utf8(bytes)
+                .map_err(|_| HostError::new("host_file_not_utf8", false))?;
+            let display = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "onboarding.yaml".to_string());
+            (raw, display, None)
+        };
         let fingerprint = sha256_hex(raw.as_bytes());
-        let display = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "onboarding.yaml".to_string());
         let mut name: String = display
             .chars()
             .filter(|c| !c.is_control())
@@ -562,6 +754,7 @@ impl OnboardingHost for ProductionHost {
                 raw,
                 fingerprint: fingerprint.clone(),
                 source: request.source,
+                source_url,
                 migration: None,
             },
         );
@@ -668,7 +861,7 @@ impl OnboardingHost for ProductionHost {
                 return Err(HostError::new("host_transaction_conflict", false));
             }
             match journal.state {
-                JournalState::Imported => return Ok(report_for(&journal)),
+                JournalState::Imported => return self.activate_single_import(journal),
                 JournalState::Undone => {
                     return Err(HostError::new("host_transaction_undone", false));
                 }
@@ -680,6 +873,7 @@ impl OnboardingHost for ProductionHost {
             .iter()
             .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
             .collect();
+        let prior_active = active_record_id(&records);
         let journal = Journal {
             schema: 1,
             tx_id: tx_id.to_string(),
@@ -691,6 +885,9 @@ impl OnboardingHost for ProductionHost {
             imported_digest: None,
             imports: Vec::new(),
             migration: None,
+            activated: false,
+            prior_active,
+            source_url: prepared.source_url.clone(),
         };
         write_stage(self, tx_id, &prepared.raw)?;
         if save_journal(self, &journal).is_err() {
@@ -707,7 +904,10 @@ impl OnboardingHost for ProductionHost {
         let journal = load_journal(self, tx_id)?
             .ok_or_else(|| HostError::new("host_transaction_lost", false))?;
         match journal.state {
-            JournalState::Imported => Ok(report_for(&journal)),
+            JournalState::Imported if journal.migration.is_some() => {
+                self.activate_migration_imports(journal)
+            }
+            JournalState::Imported => self.activate_single_import(journal),
             JournalState::Undone => Err(HostError::new("host_transaction_undone", false)),
             JournalState::Prepared if journal.migration.is_some() => {
                 self.resume_migration(&journal)
@@ -734,11 +934,17 @@ impl OnboardingHost for ProductionHost {
         let records = self.profile_records()?;
         let record = records
             .iter()
-            .find(|r| r.get("id").and_then(Value::as_str) == Some(profile_id.as_str()));
-        if let Some(record) = record {
-            if record.get("is_active").and_then(Value::as_bool) == Some(true) {
-                return Err(HostError::new("host_undo_profile_active", false));
-            }
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(profile_id.as_str()))
+            .cloned();
+        let was_active = record
+            .as_ref()
+            .and_then(|r| r.get("is_active"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if was_active {
+            self.backend.deactivate(&profile_id)?;
+        }
+        if record.is_some() {
             let reply = self.backend.profiles(command(
                 "profiles",
                 "delete",
@@ -747,10 +953,28 @@ impl OnboardingHost for ProductionHost {
                 json!({ "id": profile_id }),
             ));
             if !reply.ok && !matches!(code_of(&reply), "record.not_found" | "profile_not_found") {
+                if was_active {
+                    let digest = journal.imported_digest.as_deref();
+                    if self.activate_record(&profile_id, digest).is_err() {
+                        return Err(HostError::new("host_undo_restore_failed", true));
+                    }
+                }
                 return Err(HostError::new("host_profile_delete_failed", true));
             }
         }
+        // Remove only the card created for this import. Never use a catalog-wide
+        // `clear_active_profile_drafts`: older `profile:*` cards must survive even
+        // when the host has switched the active entry elsewhere.
+        if self.backend.discard_draft(&profile_id).is_err() {
+            let _ = self.restore_preimage(&journal);
+            return Err(HostError::new("host_draft_cleanup_failed", true));
+        }
+        // Restore the pre-import active profile only if the imported profile was
+        // still the active one (i.e. it was deactivated above). If the user or the
+        // host switched to another active entry, leave that newer choice alone.
+        self.restore_preimage(&journal)?;
         journal.state = JournalState::Undone;
+        journal.activated = false;
         save_journal(self, &journal)?;
         let _ = fs::remove_file(self.stage_path(tx_id)?);
         Ok(UndoReport {
@@ -779,7 +1003,7 @@ impl ProductionHost {
             done.state = JournalState::Imported;
             save_journal(self, &done)?;
             let _ = fs::remove_file(self.stage_path(&journal.tx_id)?);
-            return Ok(report_for(&done));
+            return self.activate_single_import(done);
         }
         let stage = self.stage_path(&journal.tx_id)?;
         let raw = fs::read_to_string(&stage)
@@ -803,6 +1027,15 @@ impl ProductionHost {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| HostError::new("host_profile_import_failed", true))?;
+        if let Some(url) = journal.source_url.as_deref() {
+            let _ = self.backend.profiles(command(
+                "profiles",
+                "set_link",
+                Some(id.clone()),
+                0,
+                json!({ "id": id, "url": url }),
+            ));
+        }
         let mut done = journal.clone();
         done.profile_id = Some(id);
         done.imported_digest = reply
@@ -813,6 +1046,40 @@ impl ProductionHost {
         done.state = JournalState::Imported;
         save_journal(self, &done)?;
         let _ = fs::remove_file(&stage);
+        self.activate_single_import(done)
+    }
+
+    /// Activation is a separate idempotent step after the journal records `Imported`; a failure
+    /// leaves the imported record for `retry` to activate without importing it again.
+    fn activate_single_import(&mut self, journal: Journal) -> Result<CommitReport, HostError> {
+        if journal.activated {
+            return Ok(report_for(&journal));
+        }
+        let id = journal
+            .profile_id
+            .as_deref()
+            .ok_or_else(|| HostError::new("host_transaction_not_imported", false))?;
+        self.activate_record(id, journal.imported_digest.as_deref())?;
+        let mut done = journal;
+        done.activated = true;
+        save_journal(self, &done)?;
+        Ok(report_for(&done))
+    }
+
+    fn activate_migration_imports(&mut self, journal: Journal) -> Result<CommitReport, HostError> {
+        if journal.activated {
+            return Ok(report_for(&journal));
+        }
+        for import in &journal.imports {
+            let id = import
+                .profile_id
+                .as_deref()
+                .ok_or_else(|| HostError::new("host_transaction_not_imported", false))?;
+            self.activate_record(id, import.imported_digest.as_deref())?;
+        }
+        let mut done = journal;
+        done.activated = true;
+        save_journal(self, &done)?;
         Ok(report_for(&done))
     }
 }
@@ -935,6 +1202,7 @@ impl ProductionHost {
                 raw: String::new(),
                 fingerprint: fingerprint.clone(),
                 source: request.source,
+                source_url: None,
                 migration: Some(PreparedMigration { input, names }),
             },
         );
@@ -1038,7 +1306,7 @@ impl ProductionHost {
                 return Err(HostError::new("host_transaction_conflict", false));
             }
             return match journal.state {
-                JournalState::Imported => Ok(report_for(&journal)),
+                JournalState::Imported => self.activate_migration_imports(journal),
                 JournalState::Undone => Err(HostError::new("host_transaction_undone", false)),
                 JournalState::Prepared => self.resume_migration(&journal),
             };
@@ -1088,6 +1356,7 @@ impl ProductionHost {
             .iter()
             .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
             .collect();
+        let prior_active = active_record_id(&records);
         let mut journal = Journal {
             schema: 1,
             tx_id: tx_id.to_string(),
@@ -1105,6 +1374,9 @@ impl ProductionHost {
                 final_digest,
                 applied: false,
             }),
+            activated: false,
+            prior_active,
+            source_url: None,
         };
         if save_journal(self, &journal).is_err() {
             let _ = fs::remove_file(&target);
@@ -1288,38 +1560,58 @@ impl ProductionHost {
         save_journal(self, &journal)?;
         let _ = fs::remove_file(&target);
         let _ = fs::remove_file(self.preview_target()?);
-        Ok(report_for(&journal))
+        self.activate_migration_imports(journal)
     }
 
     fn undo_migration(&mut self, journal: &Journal) -> Result<UndoReport, HostError> {
-        if journal.imports.iter().any(|i| i.profile_id.is_none()) {
-            return Err(HostError::new("host_transaction_not_imported", false));
-        }
+        let ids: Vec<&str> = {
+            let mut ids = Vec::with_capacity(journal.imports.len());
+            for import in &journal.imports {
+                let Some(id) = import.profile_id.as_deref() else {
+                    return Err(HostError::new("host_transaction_not_imported", false));
+                };
+                ids.push(id);
+            }
+            ids
+        };
         let records = self.profile_records()?;
+        for id in &ids {
+            if records.iter().any(|r| {
+                r.get("id").and_then(Value::as_str) == Some(*id)
+                    && r.get("is_active").and_then(Value::as_bool) == Some(true)
+            }) {
+                self.backend.deactivate(id)?;
+            }
+        }
         let mut undone = 0u32;
-        for import in &journal.imports {
-            let Some(id) = import.profile_id.as_deref() else {
-                return Err(HostError::new("host_transaction_not_imported", false));
-            };
-            let Some(record) = records
+        for id in &ids {
+            let exists = records
                 .iter()
-                .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
-            else {
+                .any(|r| r.get("id").and_then(Value::as_str) == Some(*id));
+            if !exists {
                 continue;
-            };
-            if record.get("is_active").and_then(Value::as_bool) == Some(true) {
-                return Err(HostError::new("host_undo_profile_active", false));
             }
             let reply =
                 self.backend
                     .profiles(command("profiles", "delete", None, 0, json!({ "id": id })));
             if !reply.ok && !matches!(code_of(&reply), "record.not_found" | "profile_not_found") {
+                if self.restore_preimage(journal).is_err() {
+                    return Err(HostError::new("host_undo_restore_failed", true));
+                }
                 return Err(HostError::new("host_profile_delete_failed", true));
             }
             undone += u32::from(reply.ok);
         }
+        for id in &ids {
+            if self.backend.discard_draft(id).is_err() {
+                let _ = self.restore_preimage(journal);
+                return Err(HostError::new("host_draft_cleanup_failed", true));
+            }
+        }
+        self.restore_preimage(journal)?;
         let mut done = journal.clone();
         done.state = JournalState::Undone;
+        done.activated = false;
         save_journal(self, &done)?;
         let _ = fs::remove_file(self.tx_target(&journal.tx_id)?);
         Ok(UndoReport {
@@ -1327,6 +1619,33 @@ impl ProductionHost {
             restore_failed: false,
         })
     }
+
+    /// Restore the active profile recorded before the transaction only when undo
+    /// left no active entry. A newer active selection made after import is kept.
+    fn restore_preimage(&mut self, journal: &Journal) -> Result<(), HostError> {
+        let records = self.profile_records()?;
+        if active_record_id(&records).is_some() {
+            return Ok(());
+        }
+        let Some(previous) = journal.prior_active.as_deref() else {
+            return Ok(());
+        };
+        if !records
+            .iter()
+            .any(|r| r.get("id").and_then(Value::as_str) == Some(previous))
+        {
+            return Ok(());
+        }
+        self.activate_record(previous, None)
+            .map_err(|_| HostError::new("host_undo_restore_failed", true))
+    }
+}
+
+fn active_record_id(records: &[Value]) -> Option<String> {
+    records
+        .iter()
+        .find(|r| r.get("is_active").and_then(Value::as_bool) == Some(true))
+        .and_then(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
 }
 
 fn migration_item_usable(item: &Value) -> bool {
@@ -1405,6 +1724,22 @@ fn report_for(journal: &Journal) -> CommitReport {
     } else {
         1
     };
+    let (profile_id, profile_digest, profile_revision) = if journal.migration.is_some() {
+        (
+            journal.imports.last().and_then(|i| i.profile_id.clone()),
+            journal
+                .imports
+                .last()
+                .and_then(|i| i.imported_digest.clone()),
+            1,
+        )
+    } else {
+        (
+            journal.profile_id.clone(),
+            journal.imported_digest.clone(),
+            1,
+        )
+    };
     CommitReport {
         imported,
         skipped: 0,
@@ -1413,6 +1748,10 @@ fn report_for(journal: &Journal) -> CommitReport {
         restore_error_code: None,
         takeover_available: false,
         undo_available: true,
+        activated: journal.activated,
+        profile_id,
+        profile_digest,
+        profile_revision,
     }
 }
 

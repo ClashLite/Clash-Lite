@@ -25,6 +25,7 @@ pub(crate) mod native;
 #[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) mod plan;
 pub(crate) mod source;
+pub(crate) mod sqlite;
 #[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) mod txn;
 pub(crate) mod webdav;

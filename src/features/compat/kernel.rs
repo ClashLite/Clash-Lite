@@ -4,8 +4,70 @@
 use super::redact::{Scrubber, last_resort_scrub};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct BoundedOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    success: bool,
+    timed_out: bool,
+}
+
+/// Run a short-lived helper with concurrent pipe drains and a wall-clock limit.
+/// The child is killed and reaped before returning; readers are joined so no pipe handles leak.
+fn run_bounded(mut command: Command, timeout: Duration) -> Result<BoundedOutput, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|_| "spawn_failed".to_string())?;
+    let mut stdout = child.stdout.take().ok_or_else(|| "no_stdout".to_string())?;
+    let mut stderr = child.stderr.take().ok_or_else(|| "no_stderr".to_string())?;
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() >= timeout => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+    };
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    match status {
+        Some(status) => Ok(BoundedOutput {
+            stdout,
+            stderr,
+            success: status.success() && !timed_out,
+            timed_out,
+        }),
+        None => Err("wait_failed".into()),
+    }
+}
 
 pub const KERNEL_NAME: &str = "Concord";
 pub const KERNEL_LOCKED_VERSION: &str = "v0.1.0+3";
@@ -116,13 +178,11 @@ pub fn verify_candidate(
         check.detail = "executable hash is not a Concord build listed in scripts/concord.lock; nothing was executed".into();
         return check;
     }
-    let version_out = Command::new(exe)
-        .arg("-v")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output();
-    if let Ok(v) = version_out {
+    let mut version_cmd = Command::new(exe);
+    version_cmd.arg("-v").stderr(Stdio::null());
+    if let Ok(v) = run_bounded(version_cmd, VERSION_TIMEOUT)
+        && !v.timed_out
+    {
         let raw = String::from_utf8_lossy(&v.stdout).trim().to_string();
         check.version = Some(scrubber.scrub_text(&raw));
     }
@@ -144,15 +204,13 @@ pub fn verify_candidate(
         return check;
     }
     check.attempted = true;
-    let output = Command::new(exe)
+    let mut check_cmd = Command::new(exe);
+    check_cmd
         .arg("-t")
         .arg("-c")
         .arg(&cfg)
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
+        .current_dir(dir.path());
+    let output = run_bounded(check_cmd, CHECK_TIMEOUT);
     let _ = std::fs::remove_file(&cfg);
     let out = match output {
         Ok(o) => o,
@@ -162,9 +220,14 @@ pub fn verify_candidate(
             return check;
         }
     };
+    if out.timed_out {
+        check.code = "kernel_timeout".into();
+        check.detail = "kernel -t exceeded the bounded check time and was terminated; no acceptance was inferred".into();
+        return check;
+    }
     let (ok, code, warnings) = classify_kernel_output(
         &out.stdout,
-        out.status.success(),
+        out.success,
         check.version.as_deref(),
         expected_version,
         &scrubber,
@@ -177,10 +240,13 @@ pub fn verify_candidate(
         "kernel_version_mismatch" => {
             "kernel version does not match the locked compatibility table".into()
         }
+        "kernel_timeout" => {
+            "kernel -t timed out and was terminated; runtime behaviour is unproven".into()
+        }
         _ => "kernel -t accepted the candidate; runtime behaviour remains unproven".into(),
     };
     check.warnings = warnings;
-    if !out.status.success() {
+    if !out.success {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let scrubbed = last_resort_scrub(
             stderr.trim(),

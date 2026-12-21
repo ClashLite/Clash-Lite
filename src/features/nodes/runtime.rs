@@ -40,12 +40,15 @@ pub(crate) const MUTATING_ACTIONS: &[&str] = &[
     "preview",
     "confirm",
     "group_save",
+    "group_duplicate",
     "group_delete",
     "rules_save",
     "local_add",
     "local_edit",
+    "local_duplicate",
     "local_transition",
     "node_delete",
+    "undo_delete",
     "bulk_apply",
     "selection_save",
     "selection_complete",
@@ -92,6 +95,48 @@ struct PendingSelection {
     member_kind: String,
     source_revision: u64,
     module_revision: u64,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct RefreshProfileReport {
+    pub profile_id: String,
+    /// `updated`, `unchanged`, `stale` or `failed`.
+    pub status: String,
+    pub error_code: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SourceRefreshReport {
+    pub source_id: String,
+    pub source_revision: u64,
+    pub source_digest: String,
+    pub ok: bool,
+    /// `updated`, `unchanged`, `stale`, `unbound`, `partial` or `failed`.
+    pub status: String,
+    pub error_code: Option<String>,
+    pub profiles: Vec<RefreshProfileReport>,
+}
+
+#[cfg(test)]
+impl SourceRefreshReport {
+    fn failed(source_id: &str, source_revision: u64, code: &str) -> Self {
+        Self {
+            source_id: source_id.to_owned(),
+            source_revision,
+            source_digest: String::new(),
+            ok: false,
+            status: "failed".into(),
+            error_code: Some(code.into()),
+            profiles: Vec::new(),
+        }
+    }
+
+    pub(crate) fn not_initialized(source_id: &str, source_revision: u64) -> Self {
+        Self::failed(source_id, source_revision, "not_initialized")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +243,14 @@ struct DelayBatch {
     rx: Receiver<ProbeMsg>,
 }
 
+#[derive(Clone, Debug)]
+struct DeleteUndo {
+    profile_id: String,
+    kind: String,
+    label: String,
+    before: Profile,
+}
+
 pub(crate) struct Runtime {
     dir: PathBuf,
     initialized: bool,
@@ -217,6 +270,8 @@ pub(crate) struct Runtime {
     // derived tree/YAML/digest materialization to the next read or compose.
     dirty_composed: BTreeSet<String>,
     derived_error: Option<String>,
+    publish_outcomes: BTreeMap<String, PublishOutcome>,
+    last_delete_undo: Option<DeleteUndo>,
 }
 
 fn now_ms() -> u64 {
@@ -304,6 +359,8 @@ impl Runtime {
             eval_cache: BTreeMap::new(),
             dirty_composed: BTreeSet::new(),
             derived_error: None,
+            publish_outcomes: BTreeMap::new(),
+            last_delete_undo: None,
         };
         if let Err(e) = std::fs::create_dir_all(dir) {
             rt.load_error = Some("store_unavailable".to_string());
@@ -430,6 +487,211 @@ impl Runtime {
         self.last_persist_error = None;
         self.previews.clear();
         Ok(())
+    }
+
+    pub(crate) fn record_publication(
+        &mut self,
+        profile_id: &str,
+        digest: &str,
+        result: Result<(), String>,
+    ) -> bool {
+        if !self.initialized
+            || self.load_error.is_some()
+            || !self.state.profiles.contains_key(profile_id)
+        {
+            return false;
+        }
+        let error = result.err().map(|raw| {
+            raw.chars()
+                .filter(|c| !c.is_control())
+                .take(400)
+                .collect::<String>()
+        });
+        self.publish_outcomes.insert(
+            profile_id.to_owned(),
+            PublishOutcome {
+                profile_id: profile_id.to_owned(),
+                digest: digest.to_owned(),
+                ok: error.is_none(),
+                error,
+                at_ms: now_ms(),
+            },
+        );
+        true
+    }
+
+    /// Reapply one subscription snapshot to every custom profile bound to it.
+    /// Overlays are preserved by `apply_candidate`; each profile commits only
+    /// after its composed output validates, and a failed profile stays intact.
+    #[cfg(test)]
+    pub(crate) fn refresh_source(
+        &mut self,
+        source_id: &str,
+        source_revision: u64,
+        source_digest: &str,
+        raw_yaml: &str,
+    ) -> SourceRefreshReport {
+        let source_id = source_id.trim();
+        if !self.initialized || self.load_error.is_some() {
+            return SourceRefreshReport::not_initialized(source_id, source_revision);
+        }
+        if source_id.is_empty() {
+            return SourceRefreshReport::failed(source_id, source_revision, "source_id_missing");
+        }
+        let actual_digest = super::model::sha256_hex(raw_yaml.as_bytes());
+        if source_digest != actual_digest {
+            return SourceRefreshReport::failed(
+                source_id,
+                source_revision,
+                "source_digest_mismatch",
+            );
+        }
+        let tree: Value = match serde_yaml::from_str(raw_yaml) {
+            Ok(tree @ Value::Object(_)) => tree,
+            _ => {
+                return SourceRefreshReport::failed(
+                    source_id,
+                    source_revision,
+                    "source_yaml_invalid",
+                );
+            }
+        };
+        if let Err(diags) = self.flush_dirty_composed() {
+            let mut report =
+                SourceRefreshReport::failed(source_id, source_revision, "source_refresh_failed");
+            report.error_code = diags.first().map(|d| d.code.clone());
+            return report;
+        }
+        let bound: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|(_, p)| {
+                p.source_binding
+                    .as_ref()
+                    .is_some_and(|b| b.source_id == source_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut report = SourceRefreshReport {
+            source_id: source_id.to_owned(),
+            source_revision,
+            source_digest: actual_digest.clone(),
+            ok: true,
+            status: if bound.is_empty() {
+                "unbound"
+            } else {
+                "unchanged"
+            }
+            .into(),
+            error_code: None,
+            profiles: Vec::new(),
+        };
+        let mut any_updated = false;
+        let mut any_failed = false;
+        for pid in bound {
+            let Some(old) = self.state.profiles.get(&pid) else {
+                continue;
+            };
+            let previous = old.source_binding.clone().unwrap_or(SourceBinding {
+                source_id: source_id.to_owned(),
+                source_revision: 0,
+                source_digest: String::new(),
+            });
+            if source_revision < previous.source_revision {
+                report.profiles.push(RefreshProfileReport {
+                    profile_id: pid,
+                    status: "stale".into(),
+                    error_code: Some("source_revision_stale".into()),
+                    diagnostics: Vec::new(),
+                });
+                continue;
+            }
+            if source_revision == previous.source_revision
+                && actual_digest == previous.source_digest
+                && actual_digest == old.source_digest
+            {
+                report.profiles.push(RefreshProfileReport {
+                    profile_id: pid,
+                    status: "unchanged".into(),
+                    error_code: None,
+                    diagnostics: Vec::new(),
+                });
+                continue;
+            }
+            let payload = json!({
+                "profile_id": pid,
+                "revision": source_revision,
+                "origin": old.origin,
+                "stage": old.stage,
+                "name": old.name,
+                "enhanced": old.enhanced,
+                "network_planned": old.network_planned,
+                "raw_yaml": raw_yaml,
+                "tree": tree,
+                "source_binding": {
+                    "source_id": source_id,
+                    "source_revision": source_revision,
+                    "source_digest": actual_digest,
+                },
+                "activate": false,
+            });
+            let mut next = self.state.clone();
+            match compose::apply_candidate(&next, &payload) {
+                Ok(outcome) => {
+                    next.profiles.insert(pid.clone(), outcome.profile);
+                    next.global_revision = next.global_revision.saturating_add(1);
+                    match self.persist_and_publish(next) {
+                        Ok(()) => {
+                            self.invalidate_runtime_for_commit();
+                            self.dirty_composed.remove(&pid);
+                            self.derived_error = None;
+                            any_updated = true;
+                            report.profiles.push(RefreshProfileReport {
+                                profile_id: pid,
+                                status: "updated".into(),
+                                error_code: None,
+                                diagnostics: outcome.warnings,
+                            });
+                        }
+                        Err(diags) => {
+                            self.last_persist_error = Some("store_io".into());
+                            any_failed = true;
+                            report.profiles.push(RefreshProfileReport {
+                                profile_id: pid,
+                                status: "failed".into(),
+                                error_code: Some("store_io".into()),
+                                diagnostics: diags,
+                            });
+                        }
+                    }
+                }
+                Err(diags) => {
+                    any_failed = true;
+                    report.profiles.push(RefreshProfileReport {
+                        profile_id: pid,
+                        status: "failed".into(),
+                        error_code: diags.first().map(|d| d.code.clone()),
+                        diagnostics: diags,
+                    });
+                }
+            }
+        }
+        if any_failed {
+            report.ok = false;
+            report.status = if any_updated { "partial" } else { "failed" }.into();
+            report.error_code = report
+                .profiles
+                .iter()
+                .find(|p| p.status == "failed")
+                .and_then(|p| p.error_code.clone());
+        } else if any_updated {
+            report.status = "updated".into();
+        } else if !report.profiles.is_empty() && report.profiles.iter().all(|p| p.status == "stale")
+        {
+            report.status = "stale".into();
+        }
+        report
     }
 
     fn base_revision_ok(&self, envelope: &RequestEnvelope) -> bool {
@@ -774,8 +1036,10 @@ impl Runtime {
                 &[],
             );
         }
+        let pending_undo = self.capture_delete_undo(&preview.intent, &plan);
         match self.persist_and_publish(plan.next) {
             Ok(()) => {
+                self.apply_delete_undo_transition(&preview.intent, pending_undo);
                 self.previews.clear();
                 self.invalidate_runtime_for_commit();
                 let mut diags = plan.warnings;
@@ -992,6 +1256,7 @@ impl Runtime {
                 }),
             );
         }
+        let pending_undo = self.capture_delete_undo(action, &plan);
         let persisted = if action == "selection_save" {
             self.persist_selections_and_publish(plan.next)
         } else {
@@ -999,6 +1264,7 @@ impl Runtime {
         };
         match persisted {
             Ok(()) => {
+                self.apply_delete_undo_transition(action, pending_undo);
                 self.invalidate_runtime_for_commit();
                 ok_reply(envelope, Some(plan.digest), plan.warnings, plan.data)
             }
@@ -1053,18 +1319,33 @@ impl Runtime {
                 &[("field", "group".into())],
             );
         }
-        if !self
+        let Some(group_kind) = self
             .state
             .profiles
             .get(&pid)
-            .is_some_and(|p| p.groups.contains_key(&group_name))
-        {
+            .and_then(|p| p.groups.get(&group_name))
+            .map(|g| g.kind.clone())
+        else {
             return fail(
                 envelope,
                 "group_not_found",
                 "group",
                 "err.group_not_found",
                 &[("name", group_name.clone())],
+            );
+        };
+        // Only select groups own a manual choice. url-test, fallback and
+        // load-balance are driven by the kernel's scheduling policy; storing
+        // a "selected" member for them would present state that is never
+        // honored. Clearing a legacy record remains allowed.
+        let clear_requested = payload.get("clear").and_then(Value::as_bool) == Some(true);
+        if group_kind != "select" && !clear_requested {
+            return fail(
+                envelope,
+                "selection_auto_group",
+                "group",
+                "err.selection_auto_group",
+                &[("group", group_name.clone()), ("kind", group_kind)],
             );
         }
         // Evaluate once per module revision; both membership validation and
@@ -1672,9 +1953,16 @@ impl Runtime {
         {
             return None;
         }
+        self.draft_for_active()
+    }
+
+    fn draft_for_active(&mut self) -> Option<crate::features::Draft> {
         self.flush_dirty_composed().ok()?;
         let id = self.state.active_profile.as_deref()?;
         let p = self.state.profiles.get(id)?;
+        if p.stage == "custom" && p.providers.is_empty() && !p.nodes.values().any(|n| n.active()) {
+            return None;
+        }
         let digest = super::model::sha256_hex(p.composed_yaml.as_bytes());
         if digest != p.composed_digest || p.composed_yaml.is_empty() {
             return None;
@@ -1712,6 +2000,32 @@ impl Runtime {
             .and_then(|id| self.state.profiles.get(id))
             .map(group::unmanaged_groups)
             .unwrap_or_default();
+        let publish = active.as_deref().and_then(|id| {
+            let outcome = self.publish_outcomes.get(id)?;
+            let stale = self
+                .state
+                .profiles
+                .get(id)
+                .is_none_or(|p| p.composed_digest != outcome.digest);
+            Some(json!({
+                "profile_id": outcome.profile_id,
+                "digest": outcome.digest,
+                "ok": outcome.ok,
+                "error": outcome.error,
+                "at_ms": outcome.at_ms,
+                "stale": stale,
+            }))
+        });
+        let undo_delete = active.as_deref().and_then(|id| {
+            let entry = self.last_delete_undo.as_ref()?;
+            (entry.profile_id == id).then(|| {
+                json!({
+                    "profile_id": entry.profile_id,
+                    "kind": entry.kind,
+                    "label": entry.label,
+                })
+            })
+        });
         json!({
             "schema_version": SCHEMA_VERSION,
             "initialized": self.initialized,
@@ -1720,6 +2034,8 @@ impl Runtime {
             "derived_error": self.derived_error,
             "global_revision": self.state.global_revision,
             "active_profile": self.state.active_profile,
+            "publish": publish,
+            "undo_delete": undo_delete,
             "profiles": profiles,
             "unmanaged_groups": groups_unmanaged,
             "node_kinds": localnode::kinds(),
@@ -1860,6 +2176,7 @@ impl Runtime {
             "source_revision": p.source_revision,
             "module_revision": p.module_revision,
             "source_digest": p.source_digest,
+            "source_binding": p.source_binding,
             "composed_digest": p.composed_digest,
             "providers": p.providers,
             "nodes": nodes,
@@ -1869,6 +2186,16 @@ impl Runtime {
             "group_count": p.groups.len(),
             "selections": p.selections,
             "rules": p.local_rules,
+            "rules_editable": p
+                .local_rules
+                .iter()
+                .map(|r| json!({
+                    "kind": r.kind,
+                    "value": r.value,
+                    "target": localnode::rule_target_name(p, &r.target)
+                        .unwrap_or_else(|| r.target.clone()),
+                }))
+                .collect::<Vec<_>>(),
             "local": {
                 "added": p.local.added_order.len(),
                 "edits": p.local.edits.len(),
@@ -1921,6 +2248,19 @@ impl Runtime {
                     "invalid_action_context",
                     "profile_id",
                     "err.profile_id_mismatch",
+                    &[],
+                )]);
+            }
+            if payload["stage"] == "custom"
+                && next
+                    .profiles
+                    .iter()
+                    .any(|(id, p)| id != &pid && p.stage == "custom" && payload["name"] == p.name)
+            {
+                return Err(vec![error(
+                    "duplicate_name",
+                    "name",
+                    "err.duplicate_profile",
                     &[],
                 )]);
             }
@@ -2037,6 +2377,11 @@ impl Runtime {
                             }
                             rewrite_group_name_refs(group, &old_name, &def.name);
                         }
+                        localnode::rewrite_rule_target(
+                            profile,
+                            &format!("g:{old_name}"),
+                            &format!("g:{}", def.name),
+                        );
                         profile.groups.remove(&old_name);
                         for name in &mut profile.group_order {
                             if *name == old_name {
@@ -2066,7 +2411,104 @@ impl Runtime {
                             &[("path", cycle.join(" -> "))],
                         )]);
                     }
-                    data = json!({"group": def.name, "kind": def.kind, "saved": true, "updated": existed, "renamed": old_name != def.name});
+                    let eval = group::evaluate_group(&def, profile);
+                    let matched: usize = eval.source_stats.iter().map(|s| s.matched).sum();
+                    data = json!({
+                        "group": def.name,
+                        "kind": def.kind,
+                        "saved": true,
+                        "updated": existed,
+                        "renamed": old_name != def.name,
+                        "matched": eval.members.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+                        "matched_total": matched,
+                        "excluded": eval.excluded.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+                        "empty_reason": eval.empty_reason,
+                    });
+                }
+                "group_duplicate" => {
+                    let name = payload
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            vec![error(
+                                "payload_invalid",
+                                "name",
+                                "err.candidate_field_missing",
+                                &[("field", "name".into())],
+                            )]
+                        })?
+                        .to_owned();
+                    let Some(mut cloned) = profile.groups.get(&name).cloned() else {
+                        return Err(vec![error(
+                            "group_not_found",
+                            "name",
+                            "err.group_not_found",
+                            &[("name", name.clone())],
+                        )]);
+                    };
+                    let explicit = payload
+                        .get("new_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let new_name = explicit.unwrap_or_else(|| next_group_copy_name(profile, &name));
+                    if profile.groups.contains_key(&new_name)
+                        || group::unmanaged_groups(profile)
+                            .iter()
+                            .any(|(n, _)| n == &new_name)
+                    {
+                        return Err(vec![error(
+                            "group_name_duplicate",
+                            "name",
+                            "err.group_name_duplicate",
+                            &[("name", new_name)],
+                        )]);
+                    }
+                    if RESERVED_GROUP_NAMES.contains(&new_name.as_str()) {
+                        return Err(vec![error(
+                            "group_name_reserved",
+                            "name",
+                            "err.group_name_reserved",
+                            &[("name", new_name)],
+                        )]);
+                    }
+                    if profile.nodes.values().any(|r| r.name == new_name) {
+                        return Err(vec![error(
+                            "group_name_conflict",
+                            "name",
+                            "err.group_name_conflict",
+                            &[("name", new_name)],
+                        )]);
+                    }
+                    cloned.name = new_name.clone();
+                    profile.groups.insert(new_name.clone(), cloned);
+                    profile.group_order.push(new_name.clone());
+                    data = json!({"group": new_name, "source": name, "duplicated": true});
+                }
+                "undo_delete" => {
+                    let Some(entry) = self
+                        .last_delete_undo
+                        .as_ref()
+                        .filter(|e| e.profile_id == profile.profile_id)
+                    else {
+                        return Err(vec![error(
+                            "undo_delete_unavailable",
+                            "undo_delete",
+                            "err.undo_delete_unavailable",
+                            &[],
+                        )]);
+                    };
+                    let current_rev = profile.module_revision;
+                    *profile = entry.before.clone();
+                    profile.module_revision = current_rev;
+                    data = json!({
+                        "restored": true,
+                        "kind": entry.kind,
+                        "label": entry.label,
+                    });
                 }
                 "group_delete" => {
                     let name = payload
@@ -2092,6 +2534,7 @@ impl Runtime {
                         )]);
                     }
                     let mut referrers = Vec::new();
+                    let rule_refs = localnode::rules_referencing_group(profile, &name);
                     for group in profile.groups.values() {
                         if group.name == name {
                             continue;
@@ -2110,6 +2553,9 @@ impl Runtime {
                         if refers {
                             referrers.push(group.name.clone());
                         }
+                    }
+                    if rule_refs > 0 {
+                        referrers.push(format!("rules:{rule_refs}"));
                     }
                     if !referrers.is_empty() {
                         return Err(vec![error(
@@ -2139,6 +2585,16 @@ impl Runtime {
                     warnings.append(&mut extra);
                     data = json!({"node_id": payload.get("node_id").cloned().unwrap_or(Value::Null), "edited": true});
                 }
+                "local_duplicate" => {
+                    let (node_id, mut extra) = localnode::duplicate_local_node(profile, payload)?;
+                    warnings.append(&mut extra);
+                    let name = profile
+                        .nodes
+                        .get(&node_id)
+                        .map(|r| r.name.clone())
+                        .unwrap_or_default();
+                    data = json!({"node_id": node_id, "name": name, "duplicated": true});
+                }
                 "local_transition" => {
                     localnode::transition_node(profile, payload)?;
                     data = json!({"node_id": payload.get("node_id").cloned().unwrap_or(Value::Null), "transition": payload.get("transition").cloned().unwrap_or(Value::Null)});
@@ -2159,9 +2615,27 @@ impl Runtime {
                         )]);
                     }
                     let replacement = payload.get("replacement_node_id").and_then(Value::as_str);
+                    let node_name = profile
+                        .nodes
+                        .get(&node_id)
+                        .map(|r| r.name.clone())
+                        .unwrap_or_default();
+                    let affected_groups = localnode::groups_referencing_node(profile, &node_id);
+                    let affected_rules = localnode::rules_referencing_node(profile, &node_id);
                     let rewritten =
                         localnode::delete_node_with_replacement(profile, &node_id, replacement)?;
-                    data = json!({"node_id": node_id, "deleted": true, "references_rewritten": rewritten});
+                    let replacement_name = replacement
+                        .and_then(|id| profile.nodes.get(id))
+                        .map(|r| r.name.clone());
+                    data = json!({
+                        "node_id": node_id,
+                        "node_name": node_name,
+                        "deleted": true,
+                        "references_rewritten": rewritten,
+                        "affected_groups": affected_groups,
+                        "affected_rules": affected_rules,
+                        "replacement_name": replacement_name,
+                    });
                 }
                 "bulk_apply" => {
                     let report = localnode::bulk_apply(profile, payload)?;
@@ -2184,18 +2658,27 @@ impl Runtime {
                             &[("field", "group".into())],
                         )]);
                     }
-                    if !profile.groups.contains_key(&group_name) {
+                    let Some(group_kind) = profile.groups.get(&group_name).map(|g| g.kind.clone())
+                    else {
                         return Err(vec![error(
                             "group_not_found",
                             "group",
                             "err.group_not_found",
                             &[("name", group_name.clone())],
                         )]);
-                    }
+                    };
                     if payload.get("clear").and_then(Value::as_bool) == Some(true) {
                         profile.selections.remove(&group_name);
                         data = json!({"group": group_name, "cleared": true});
                     } else {
+                        if group_kind != "select" {
+                            return Err(vec![error(
+                                "selection_auto_group",
+                                "group",
+                                "err.selection_auto_group",
+                                &[("group", group_name.clone()), ("kind", group_kind)],
+                            )]);
+                        }
                         let member_id = payload
                             .get("member_id")
                             .and_then(Value::as_str)
@@ -2271,6 +2754,69 @@ impl Runtime {
             digest,
         })
     }
+
+    fn capture_delete_undo(&self, intent: &str, plan: &Plan) -> Option<DeleteUndo> {
+        if !matches!(intent, "node_delete" | "group_delete") {
+            return None;
+        }
+        let pid = plan.profile_id.as_ref()?;
+        let before = self.state.profiles.get(pid)?.clone();
+        let (kind, label) = if intent == "node_delete" {
+            (
+                "node".to_owned(),
+                plan.data
+                    .get("node_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        } else {
+            (
+                "group".to_owned(),
+                plan.data
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        };
+        Some(DeleteUndo {
+            profile_id: pid.clone(),
+            kind,
+            label,
+            before,
+        })
+    }
+
+    fn apply_delete_undo_transition(&mut self, intent: &str, pending: Option<DeleteUndo>) {
+        if let Some(entry) = pending {
+            self.last_delete_undo = Some(entry);
+        } else if intent == "undo_delete" || intent == "compose" {
+            self.last_delete_undo = None;
+        }
+    }
+}
+
+fn next_group_copy_name(profile: &Profile, base: &str) -> String {
+    let unmanaged = group::unmanaged_groups(profile);
+    for n in 1u32.. {
+        let suffix = if n == 1 {
+            " (copy)".to_owned()
+        } else {
+            format!(" (copy {n})")
+        };
+        let budget = super::model::MAX_GROUP_NAME_CHARS.saturating_sub(suffix.chars().count());
+        let stem: String = base.chars().take(budget).collect();
+        let candidate = format!("{}{}", stem.trim_end(), suffix);
+        let taken = RESERVED_GROUP_NAMES.contains(&candidate.as_str())
+            || profile.groups.contains_key(&candidate)
+            || unmanaged.iter().any(|(u, _)| u == &candidate)
+            || profile.nodes.values().any(|r| r.name == candidate);
+        if !taken {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 
 struct Plan {

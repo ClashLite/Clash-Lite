@@ -2,9 +2,75 @@
 use super::types::{Persisted, SCHEMA};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const STATE_FILE: &str = "onboarding.json";
+
+/// Relative marker files of other Clash/Mihomo desktop clients under standard
+/// user config/data/home roots. Detection checks path existence only and never
+/// reads file contents.
+const OTHER_CLIENT_MARKERS: &[&str] = &[
+    "io.github.clash-verge-rev.clash-verge-rev/profiles.yaml",
+    "io.github.clash-verge-rev.clash-verge-rev/verge.yaml",
+    "clash-verge/profiles.yaml",
+    "clash-verge/verge.yaml",
+    "com.follow.clash/database.sqlite",
+    "com.follow.clash/profiles.json",
+    "com.follow.clash/config.json",
+    "FlClash/database.sqlite",
+    "FlClash/profiles.json",
+    "FlClash/config.json",
+    "clash-nyanpasu/profiles.yaml",
+    "nyanpasu/profiles.yaml",
+    "mihomo-party/profile.yaml",
+    "mihomo-party/config.yaml",
+    "clashmi/profiles.json",
+    "clashmi/config.json",
+    "clash/config.yaml",
+    "clash/profiles/list.yml",
+    "mihomo/config.yaml",
+    ".config/clash/config.yaml",
+    ".config/clash/profiles/list.yml",
+    ".config/mihomo/config.yaml",
+];
+
+fn other_client_search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for dir in [
+        dirs::config_dir(),
+        dirs::data_local_dir(),
+        dirs::data_dir(),
+        dirs::home_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !roots.contains(&dir) {
+            roots.push(dir);
+        }
+    }
+    roots
+}
+
+pub(crate) fn has_other_client_files_in(roots: &[PathBuf]) -> bool {
+    for root in roots {
+        for marker in OTHER_CLIENT_MARKERS {
+            let mut path = root.clone();
+            for part in marker.split('/') {
+                path.push(part);
+            }
+            if path.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Read-only presence check for other Clash/Mihomo clients on this machine.
+pub(crate) fn has_other_client_files() -> bool {
+    has_other_client_files_in(&other_client_search_roots())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppData {
@@ -107,4 +173,37 @@ pub(crate) fn save_state(dir: &Path, state: &Persisted) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod detect_tests {
+    use super::*;
+
+    #[test]
+    fn detects_other_clients_only_when_marker_files_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = vec![dir.path().to_path_buf()];
+        assert!(!has_other_client_files_in(&roots));
+
+        // Empty directory alone does not trigger onboarding.
+        fs::create_dir_all(dir.path().join("com.follow.clash")).unwrap();
+        assert!(!has_other_client_files_in(&roots));
+
+        // A real FlClash marker triggers detection.
+        fs::write(
+            dir.path().join("com.follow.clash").join("database.sqlite"),
+            b"",
+        )
+        .unwrap();
+        assert!(has_other_client_files_in(&roots));
+
+        // Verge Rev marker also triggers detection in an isolated root.
+        let verge_dir = tempfile::tempdir().unwrap();
+        let verge_root = verge_dir
+            .path()
+            .join("io.github.clash-verge-rev.clash-verge-rev");
+        fs::create_dir_all(&verge_root).unwrap();
+        fs::write(verge_root.join("profiles.yaml"), b"").unwrap();
+        assert!(has_other_client_files_in(&[verge_dir.path().to_path_buf()]));
+    }
 }

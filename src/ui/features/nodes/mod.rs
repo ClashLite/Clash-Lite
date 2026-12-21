@@ -39,6 +39,33 @@ struct PreviewInfo {
     summary: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct SourceRow {
+    kind: Signal<String>,
+    value: Signal<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RuleRow {
+    kind: Signal<String>,
+    value: Signal<String>,
+    target: Signal<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RuleDraft {
+    kind: String,
+    value: String,
+    target: String,
+}
+
+struct ProtocolBinding {
+    key: String,
+    input: String,
+    secret: bool,
+    sig: Signal<String>,
+}
+
 #[derive(Clone, Copy)]
 struct Ui {
     creating: Signal<bool>,
@@ -65,6 +92,8 @@ struct Ui {
     group_kind: Signal<String>,
     group_sources: Signal<String>,
     group_excludes: Signal<String>,
+    group_sources_rows: Signal<Vec<SourceRow>>,
+    group_excludes_rows: Signal<Vec<SourceRow>>,
     group_url: Signal<String>,
     group_interval: Signal<String>,
     group_tolerance: Signal<String>,
@@ -86,7 +115,12 @@ struct Ui {
     local_server: Signal<String>,
     local_port: Signal<String>,
     local_extra: Signal<String>,
+    protocol_fields: [Signal<String>; 8],
+    pending_node: Signal<String>,
+    advanced: Signal<bool>,
     rules_text: Signal<String>,
+    rule_rows: Signal<Vec<RuleRow>>,
+    rules_advanced: Signal<bool>,
 }
 
 thread_local! {
@@ -102,13 +136,12 @@ fn poll(u: Ui) {
         let previous = u.snap.get_untracked();
         if active_id(&fresh) != active_id(&previous) {
             // Never carry a pending node patch or credentials into a different profile.
-            u.tab.set(
-                if u.creating.get_untracked() && u.source.get_untracked().is_none() {
+            u.tab
+                .set(if active_profile(&fresh).is_some_and(needs_node) {
                     4
                 } else {
                     0
-                },
-            );
+                });
             u.creating.set(false);
             u.preview.set(None);
             u.reply.set(None);
@@ -124,8 +157,10 @@ fn poll(u: Ui) {
             u.local_name.set(String::new());
             u.local_server.set(String::new());
             u.local_port.set("8388".into());
-            u.local_extra.set("{}".into());
+            reset_protocol(u);
             u.rules_text.set("[]".into());
+            u.rule_rows.set(Vec::new());
+            u.rules_advanced.set(false);
         }
         if fresh != previous {
             u.snap.set(fresh);
@@ -159,10 +194,14 @@ fn poll(u: Ui) {
                             if let (Some(id), Some(digest)) =
                                 (data["preview_id"].as_str(), data["digest"].as_str())
                             {
-                                let summary = data
-                                    .get("summary")
-                                    .map(|v| serde_json::to_string(v).unwrap_or_default())
-                                    .unwrap_or_default();
+                                let summary = if data["intent"] == "local_add" {
+                                    u.pending_node.get_untracked()
+                                } else {
+                                    preview_text(
+                                        data["intent"].as_str().unwrap_or_default(),
+                                        &data["summary"],
+                                    )
+                                };
                                 u.preview.set(Some(PreviewInfo {
                                     preview_id: id.to_owned(),
                                     digest: digest.to_owned(),
@@ -188,7 +227,8 @@ fn poll(u: Ui) {
                                         u.local_name.set(String::new());
                                         u.local_server.set(String::new());
                                         u.local_port.set(String::new());
-                                        u.local_extra.set("{}".into());
+                                        reset_protocol(u);
+                                        u.tab.set(0);
                                         u.form_error.set(String::new());
                                     }
                                     "local_edit" => {
@@ -236,6 +276,8 @@ thread_local! {
     static UI_STATE: UiState = {
         let (owner, ui) = nsh_core::element::create_root(|| Ui {
         creating: signal(false), source: signal(None), custom_name: signal(String::new()),
+        protocol_fields: std::array::from_fn(|_| signal(String::new())), advanced: signal(false),
+        pending_node: signal(String::new()),
         tab: signal(0), snap: signal(crate::features::nodes::snapshot()), reply: signal(None), preview: signal(None),
         last_request: signal((String::new(), String::new())), form_error: signal(String::new()),
         query: signal(String::new()), page: signal(0), sort: signal("default".into()), region: signal(String::new()),
@@ -243,6 +285,7 @@ thread_local! {
         edit_id: signal(String::new()), edit_patch: signal(String::new()),
         group_open: signal(false), group_original: signal(String::new()), group_name: signal(String::new()),
         group_kind: signal("select".into()), group_sources: signal("[]".into()), group_excludes: signal("[]".into()),
+        group_sources_rows: signal(Vec::new()), group_excludes_rows: signal(Vec::new()),
         group_url: signal(String::new()), group_interval: signal(String::new()), group_tolerance: signal(String::new()), group_strategy: signal(String::new()),
         inspect_group: signal(String::new()), member_query: signal(String::new()),
         delay_timeout: signal("2000".into()), delay_scope: signal("all".into()), delay_group: signal(String::new()),
@@ -251,6 +294,7 @@ thread_local! {
         node_replacement: signal(String::new()),
         local_kind: signal("ss".into()), local_name: signal(String::new()), local_server: signal(String::new()), local_port: signal("8388".into()), local_extra: signal("{}".into()),
         rules_text: signal("[]".into()),
+        rule_rows: signal(Vec::new()), rules_advanced: signal(false),
         });
         UiState { owner, ui }
     };
@@ -271,12 +315,125 @@ fn active_id(snap: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
 }
+fn needs_node(p: &Value) -> bool {
+    p["stage"] == "custom"
+        && p["node_count"] == 0
+        && p["providers"].as_object().is_none_or(|m| m.is_empty())
+}
+
+fn reset_protocol(u: Ui) {
+    for field in u.protocol_fields {
+        field.set(String::new());
+    }
+    u.local_extra.set("{}".into());
+    u.advanced.set(false);
+}
+
+/// Switching protocol replaces the typed protocol fields, but the optional JSON
+/// escape hatch belongs to the user: keep its text and open state instead of
+/// silently discarding what they wrote for another protocol.
+fn switch_protocol(u: Ui, kind: String) {
+    if u.local_kind.get_untracked() == kind {
+        return;
+    }
+    for field in u.protocol_fields {
+        field.set(String::new());
+    }
+    u.local_kind.set(kind);
+}
+
 fn active_profile(snap: &Value) -> Option<&Value> {
     let id = active_id(snap)?;
     snap.get("profiles")?
         .as_array()?
         .iter()
         .find(|p| p["profile_id"].as_str() == Some(id.as_str()))
+}
+
+fn source_terms(raw: &str) -> Vec<String> {
+    raw.split([',', '，', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn preview_text(intent: &str, summary: &Value) -> String {
+    match intent {
+        "group_save" => {
+            let names = |v: Option<&Value>| {
+                v.and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default()
+            };
+            let matched = names(summary.get("matched"));
+            let total = summary["matched_total"].as_u64().unwrap_or(0);
+            let excluded = names(summary.get("excluded"));
+            format!(
+                "{}: {} ({})\n{} ({}): {}\n{}: {}",
+                tr("group.name_label"),
+                vstr(summary, "group"),
+                vstr(summary, "kind"),
+                tr("group.members"),
+                total,
+                if matched.is_empty() {
+                    tr("group.empty")
+                } else {
+                    matched
+                },
+                tr("group.excluded"),
+                if excluded.is_empty() {
+                    tr("ui.preview_none")
+                } else {
+                    excluded
+                }
+            )
+        }
+        "node_delete" => {
+            let groups = summary["affected_groups"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let rules = summary["affected_rules"].as_u64().unwrap_or(0);
+            let replacement = summary["replacement_name"].as_str().unwrap_or("");
+            format!(
+                "{}: {}\n{}: {}\n{}: {}\n{}: {}",
+                tr("node.delete"),
+                vstr(summary, "node_name"),
+                tr("ui.preview_affected_groups"),
+                if groups.is_empty() {
+                    tr("ui.preview_none")
+                } else {
+                    groups
+                },
+                tr("ui.preview_affected_rules"),
+                rules,
+                tr("ui.preview_replacement"),
+                if replacement.is_empty() {
+                    tr("ui.preview_none")
+                } else {
+                    replacement.to_owned()
+                }
+            )
+        }
+        "local_duplicate" => {
+            format!("{}: {}", tr("node.duplicate"), vstr(summary, "name"))
+        }
+        "group_duplicate" => {
+            format!("{}: {}", tr("group.duplicate"), vstr(summary, "group"))
+        }
+        _ => serde_json::to_string_pretty(summary).unwrap_or_default(),
+    }
 }
 fn send(action: &str, payload: Value) {
     let snap = crate::features::nodes::snapshot();
@@ -335,6 +492,9 @@ pub(in crate::ui) fn open(source: Option<(u64, String)>) {
     let snap = crate::features::nodes::snapshot();
     u.creating
         .set(source.is_some() || active_id(&snap).is_none());
+    if active_profile(&snap).is_some_and(needs_node) {
+        u.tab.set(4);
+    }
     u.snap.set(snap);
     u.custom_name.set(String::new());
     u.source.set(source);
@@ -360,6 +520,16 @@ fn creation(u: Ui, existing: bool) -> AnyElement {
             let name = value.trim();
             if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
                 u.form_error.set(labels.invalid_custom_name.into());
+                return;
+            }
+            if u.snap.get_untracked()["profiles"]
+                .as_array()
+                .is_some_and(|list| {
+                    list.iter()
+                        .any(|p| p["stage"] == "custom" && p["name"] == name)
+                })
+            {
+                u.form_error.set(tr("err.duplicate_profile"));
                 return;
             }
             clear_error(u);
@@ -436,6 +606,29 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
         ));
     }
     box_ = box_.child(row);
+    if let Some(publish) = snap.get("publish").filter(|p| p.is_object()) {
+        let (message, ok) = if publish["stale"] == true {
+            (tr("ui.publish_stale"), None)
+        } else if publish["ok"] == true {
+            (
+                tr("ui.publish_ok").replace(
+                    "{time}",
+                    &publish["at_ms"].as_u64().unwrap_or(0).to_string(),
+                ),
+                Some(true),
+            )
+        } else {
+            (
+                tr("ui.publish_failed")
+                    .replace("{error}", publish["error"].as_str().unwrap_or_default()),
+                Some(false),
+            )
+        };
+        box_ = box_.child(
+            text(format!("{}: {message}", tr("ui.publish_status")))
+                .text_color(ok.map(badge_color).unwrap_or_else(muted)),
+        );
+    }
     let status = session::status();
 
     let labels = &crate::i18n::t().studio;
@@ -452,15 +645,23 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
         }))
         .child(primary_action(
             labels.publish,
-            active_id(snap).is_some() && !status.library.busy,
+            active_profile(snap).is_some_and(|p| !needs_node(p))
+                && u.preview.get().is_none()
+                && !status.library.busy,
             move || send("activate", json!({})),
         ));
 
     box_ = box_.child(text(labels.draft_hint).text_color(muted()));
     if let Some(list) = snap["profiles"].as_array() {
+        let mut seen = std::collections::HashMap::new();
         for p in list {
             let id = p["profile_id"].as_str().unwrap_or_default().to_owned();
-            let name = p["name"].as_str().unwrap_or(&id).to_owned();
+            let mut name = p["name"].as_str().unwrap_or(&id).to_owned();
+            let count = seen.entry(name.clone()).or_insert(0usize);
+            *count += 1;
+            if *count > 1 {
+                name = format!("{name} ({count})");
+            }
             let is_active = p["active"].as_bool().unwrap_or(false);
             let pick = id.clone();
             profiles = profiles.child(segment_button(&name, is_active, true, move || {
@@ -494,7 +695,32 @@ fn feedback(u: Ui) -> AnyElement {
                 .into_element(),
         );
     }
-    if let Some(r) = u.reply.get() {
+    let snap = u.snap.get();
+    if let Some(undo) = snap["undo_delete"].as_object() {
+        let label = undo.get("label").and_then(Value::as_str).unwrap_or("");
+        box_ = box_.child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .p_2()
+                .rounded(px(8.))
+                .bg(surface_alt())
+                .border_1()
+                .border_color(edge())
+                .child(
+                    text(tr("ui.undo_delete_banner").replace("{name}", label))
+                        .text_size(px(TEXT_SMALL))
+                        .flex_1(),
+                )
+                .child(compact(&tr("ui.undo_delete"), true, move || {
+                    send("undo_delete", json!({}));
+                }))
+                .into_element(),
+        );
+    }
+    if let Some(r) = u.reply.get().filter(|r| !r.ok || !r.diagnostics.is_empty()) {
         let color = badge_color(r.ok);
         let action_label = tr(&format!("action.{}", r.action));
         let mut card_view = view()
@@ -565,18 +791,8 @@ fn feedback(u: Ui) -> AnyElement {
             .border_1()
             .border_color(warn_color())
             .child(
-                text(format!(
-                    "{}: {} · {}",
-                    tr("ui.preview_banner"),
-                    intent_label,
-                    p.preview_id
-                ))
-                .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                text(format!("{} {}", tr("ui.digest"), p.digest))
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
+                text(format!("{} · {}", tr("ui.preview_banner"), intent_label))
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 text(tr("ui.preview_summary"))
@@ -624,11 +840,120 @@ fn tabs(u: Ui) -> AnyElement {
     segmented_bar(bar).into_element()
 }
 
-fn node_editor(u: Ui) -> AnyElement {
+fn protocol_fields_view(u: Ui, snap: &Value) -> (AnyElement, Vec<ProtocolBinding>) {
+    let mut box_ = view().flex_col().gap_2();
+    let current = u.local_kind.get();
+    let mut bindings = Vec::new();
+    if let Some(fields) = snap["node_kinds"]
+        .as_array()
+        .and_then(|kinds| kinds.iter().find(|spec| spec["kind"] == current))
+        .and_then(|spec| spec["fields"].as_array())
+    {
+        for (spec, input) in fields
+            .iter()
+            .filter(|f| !matches!(f["key"].as_str(), Some("server" | "port" | "name")))
+            .zip(u.protocol_fields)
+        {
+            let key = vstr(spec, "key");
+            let label = tr(&vstr(spec, "label_key"));
+            let input_kind = vstr(spec, "input");
+            let secret = spec["secret"] == true;
+            if input_kind == "select" {
+                let mut choices = view().flex_row().flex_wrap().gap_1();
+                for option in spec["options"].as_array().into_iter().flatten() {
+                    let value = option.as_str().unwrap_or_default().to_owned();
+                    let selected = input.get() == value;
+                    let v = value.clone();
+                    choices = choices.child(segment_button(&value, selected, true, move || {
+                        input.set(v.clone())
+                    }));
+                }
+                box_ = box_.child(text(label)).child(choices);
+            } else if input_kind == "bool" {
+                let mut choices = view().flex_row().flex_wrap().gap_1();
+                for (value, label) in [("true", tr("group.yes")), ("false", tr("group.no"))] {
+                    let selected = input.get() == value;
+                    let v = value.to_owned();
+                    choices = choices.child(segment_button(&label, selected, true, move || {
+                        input.set(v.clone())
+                    }));
+                }
+                box_ = box_.child(text(label)).child(choices);
+            } else {
+                box_ = box_.child(labeled_input(label, input, secret));
+            }
+            bindings.push(ProtocolBinding {
+                key,
+                input: input_kind,
+                secret,
+                sig: input,
+            });
+        }
+    }
+    if bindings.iter().any(|b| b.secret) {
+        box_ = box_.child(
+            text(tr("ui.keep_secret_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    }
+    (box_.into_element(), bindings)
+}
+
+fn apply_bindings(
+    node: &mut Value,
+    bindings: &[ProtocolBinding],
+    form_error: Signal<String>,
+) -> bool {
+    for binding in bindings {
+        let raw = binding.sig.get_untracked();
+        if raw.is_empty() {
+            continue;
+        }
+        let value = match binding.input.as_str() {
+            "bool" => Value::Bool(raw == "true"),
+            "port" | "number" => match raw.trim().parse::<u64>() {
+                Ok(n) => json!(n),
+                Err(_) => {
+                    form_error.set(format!("{}: {}", binding.key, tr("ui.number_invalid")));
+                    return false;
+                }
+            },
+            _ => Value::String(raw),
+        };
+        node[&binding.key] = value;
+    }
+    true
+}
+
+fn kind_selector(snap: &Value, u: Ui) -> AnyElement {
+    let mut kinds = view().flex_row().flex_wrap().gap_1();
+    if let Some(specs) = snap["node_kinds"].as_array() {
+        let current = u.local_kind.get();
+        for spec in specs {
+            let kind = vstr(spec, "kind");
+            let k = kind.clone();
+            let label_key = vstr(spec, "label_key");
+            let label = if label_key.is_empty() {
+                kind.clone()
+            } else {
+                tr(&label_key)
+            };
+            kinds = kinds.child(segment_button(&label, current == kind, true, move || {
+                switch_protocol(u, k.clone());
+                clear_error(u);
+            }));
+        }
+    }
+    kinds.into_element()
+}
+
+fn node_editor(u: Ui, snap: &Value) -> AnyElement {
     if u.edit_id.get().is_empty() {
         return view().into_element();
     }
-    let id = u.edit_id.get();
+    let display_name = u.local_name.get();
+    let (fields_box, bindings) = protocol_fields_view(u, snap);
     view()
         .flex_col()
         .gap_2()
@@ -643,21 +968,43 @@ fn node_editor(u: Ui) -> AnyElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(text(tr("ui.edit_node")).font_weight(FontWeight::SEMIBOLD))
-                .child(tag(id.clone(), accent()))
+                .child(
+                    text(format!("{}: {}", tr("ui.edit_node"), display_name))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
                 .child(view().flex_1())
                 .child(compact(&tr("group.cancel"), true, move || {
                     u.edit_id.set(String::new());
                     u.edit_patch.set(String::new());
+                    reset_protocol(u);
+                    u.local_name.set(String::new());
+                    u.local_server.set(String::new());
+                    u.local_port.set(String::new());
                     clear_error(u);
                 })),
         )
         .child(
-            text(tr("ui.edit_hint"))
+            text(tr("local.kind"))
                 .text_size(px(TEXT_CAPTION))
                 .text_color(muted()),
         )
-        .child(field(u.edit_patch, ""))
+        .child(kind_selector(snap, u))
+        .child(labeled_input(tr("local.name"), u.local_name, false))
+        .when(u.local_kind.get() != "direct", |row| {
+            row.child(labeled_input(tr("local.server"), u.local_server, false))
+                .child(labeled_input(tr("local.port"), u.local_port, false))
+        })
+        .child(fields_box)
+        .child(action(&tr("local.extra"), true, move || {
+            u.advanced.set(!u.advanced.get_untracked())
+        }))
+        .when(u.advanced.get(), |col| {
+            col.child(field(u.local_extra, "")).child(
+                text(tr("local.extra_hint"))
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        })
         .child(
             view().flex_row().gap_2().child(
                 primary_action(&tr("group.preview"), true, move || {
@@ -666,7 +1013,12 @@ fn node_editor(u: Ui) -> AnyElement {
                     if raw_id.is_empty() {
                         return;
                     }
-                    let patch = match parse_value(u, &u.edit_patch.get_untracked(), "patch") {
+                    let name = u.local_name.get_untracked().trim().to_owned();
+                    if name.is_empty() {
+                        u.form_error.set(tr("err.node_name_empty"));
+                        return;
+                    }
+                    let extra = match parse_value(u, &u.local_extra.get_untracked(), "extra") {
                         Some(v) if v.is_object() => v,
                         _ => {
                             if u.form_error.get_untracked().is_empty() {
@@ -675,6 +1027,33 @@ fn node_editor(u: Ui) -> AnyElement {
                             return;
                         }
                     };
+                    let kind = u.local_kind.get_untracked();
+                    let mut patch = extra;
+                    patch["name"] = Value::String(name);
+                    patch["type"] = Value::String(kind.clone());
+                    if !apply_bindings(&mut patch, &bindings, u.form_error) {
+                        return;
+                    }
+                    let server = u.local_server.get_untracked().trim().to_owned();
+                    if !server.is_empty() && kind != "direct" {
+                        patch["server"] = Value::String(server);
+                    }
+                    let port = u.local_port.get_untracked().trim().to_owned();
+                    if !port.is_empty() && kind != "direct" {
+                        match port.parse::<u64>() {
+                            Ok(n) => patch["port"] = json!(n),
+                            Err(_) => {
+                                u.form_error
+                                    .set(format!("port: {}", tr("ui.number_invalid")));
+                                return;
+                            }
+                        }
+                    }
+                    if kind == "direct" {
+                        patch.as_object_mut().unwrap().remove("port");
+                        patch.as_object_mut().unwrap().remove("server");
+                    }
+                    u.edit_patch.set(String::new());
                     preview_intent("local_edit", json!({"node_id": raw_id, "patch": patch}));
                 })
                 .into_element(),
@@ -683,24 +1062,50 @@ fn node_editor(u: Ui) -> AnyElement {
         .into_element()
 }
 
-fn start_edit(u: Ui, node: &Value) {
-    let mut seed = serde_json::Map::new();
+fn start_edit(u: Ui, node: &Value, snap: &Value) {
+    reset_protocol(u);
     let name = node["name"].as_str().unwrap_or_default();
     let kind = node["kind"].as_str().unwrap_or_default();
-    seed.insert("name".into(), Value::String(name.to_owned()));
-    seed.insert("type".into(), Value::String(kind.to_owned()));
-    if let Some(fields) = node["fields"].as_object() {
-        for key in ["server", "port"] {
-            if let Some(v) = fields.get(key)
-                && !v.is_null()
-            {
-                seed.insert(key.into(), v.clone());
+    let fields = node["fields"].as_object();
+    let text = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    u.local_name.set(name.to_owned());
+    u.local_kind.set(kind.to_owned());
+    u.local_server.set(
+        fields
+            .and_then(|f| f.get("server"))
+            .map(text)
+            .unwrap_or_default(),
+    );
+    u.local_port.set(
+        fields
+            .and_then(|f| f.get("port"))
+            .map(text)
+            .unwrap_or_default(),
+    );
+    if let Some(specs) = snap["node_kinds"]
+        .as_array()
+        .and_then(|kinds| kinds.iter().find(|spec| spec["kind"] == kind))
+        .and_then(|spec| spec["fields"].as_array())
+    {
+        for (spec, input) in specs
+            .iter()
+            .filter(|f| !matches!(f["key"].as_str(), Some("server" | "port" | "name")))
+            .zip(u.protocol_fields)
+        {
+            if spec["secret"] == true {
+                input.set(String::new());
+            } else if let Some(v) = fields.and_then(|f| f.get(vstr(spec, "key").as_str())) {
+                input.set(text(v));
             }
         }
     }
     u.edit_id
         .set(node["node_id"].as_str().unwrap_or_default().to_owned());
-    u.edit_patch.set(Value::Object(seed).to_string());
+    u.edit_patch.set(String::new());
     clear_error(u);
 }
 fn filtered_nodes(u: Ui, nodes: &[Value]) -> Vec<&Value> {
@@ -762,6 +1167,16 @@ fn filtered_nodes(u: Ui, nodes: &[Value]) -> Vec<&Value> {
 }
 
 fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
+    if needs_node(p) {
+        return view()
+            .flex_col()
+            .gap_2()
+            .child(text(crate::i18n::t().studio.load_hint))
+            .child(primary_action(&tr("local.add_title"), true, move || {
+                u.tab.set(4)
+            }))
+            .into_element();
+    }
     let nodes = p["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let list = filtered_nodes(u, nodes);
     let total = list.len();
@@ -892,24 +1307,12 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 },
             )),
     );
-    box_ = box_.child(
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(
-                text(tr("ui.delete_replacement"))
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-            .child(
-                view()
-                    .min_w(px(160.))
-                    .max_w(px(220.))
-                    .child(field(u.node_replacement, "")),
-            ),
-    );
+    box_ = box_.child(replacement_selector(
+        tr("ui.delete_replacement"),
+        u.node_replacement,
+        p,
+        None,
+    ));
     if nodes.is_empty() {
         box_ = box_.child(text(tr("ui.empty_nodes")).text_color(muted()));
     }
@@ -991,9 +1394,10 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         top = top.child(delay_badge(n));
         top = top.child(view().flex_1());
         let edit_node = (*n).clone();
+        let edit_snap = snap.clone();
         let euid = u;
         top = top.child(compact(&tr("node.edit"), true, move || {
-            start_edit(euid, &edit_node);
+            start_edit(euid, &edit_node, &edit_snap);
         }));
         card_row = card_row.child(top);
         // Transitions and delete. Keep direct commands explicit; destructive actions go through preview+confirm.
@@ -1036,10 +1440,16 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             }));
         }
         let nid4 = node_id.clone();
+        if !deleted {
+            let nid_dup = node_id.clone();
+            actions_row = actions_row.child(compact(&tr("node.duplicate"), true, move || {
+                preview_intent("local_duplicate", json!({"node_id": nid_dup}));
+            }));
+        }
         actions_row = actions_row.child(compact(&tr("node.delete"), !deleted, move || {
             let mut payload = json!({"node_id": nid4});
             let rep = u.node_replacement.get_untracked().trim().to_owned();
-            if !rep.is_empty() {
+            if !rep.is_empty() && rep != nid4 {
                 payload["replacement_node_id"] = Value::String(rep);
             }
             preview_intent("node_delete", payload);
@@ -1114,7 +1524,310 @@ fn vstr(v: &Value, key: &str) -> String {
         Some(other) => other.to_string(),
     }
 }
-fn load_group_form(u: Ui, def: &Value) {
+
+fn source_row(kind: &str, value: String) -> SourceRow {
+    SourceRow {
+        kind: signal(kind.to_owned()),
+        value: signal(value),
+    }
+}
+
+fn display_member_ref(p: &Value, raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some(id) = raw.strip_prefix("n:") {
+        return p["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|n| n["node_id"].as_str() == Some(id)))
+            .and_then(|n| n["name"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| raw.to_owned());
+    }
+    raw.strip_prefix("g:")
+        .or_else(|| raw.strip_prefix("b:"))
+        .unwrap_or(raw)
+        .to_owned()
+}
+
+fn source_rows_from(p: &Value, def: &Value, key: &str) -> Vec<SourceRow> {
+    def.get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let kind = item["kind"].as_str()?;
+                    let value = match kind {
+                        "hand" => item["members"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|raw| display_member_ref(p, raw))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        "region" => item["region"].as_str()?.to_owned(),
+                        "keyword" => item["keyword"].as_str()?.to_owned(),
+                        "regex" => item["pattern"].as_str()?.to_owned(),
+                        "providers" => item["names"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        _ => return None,
+                    };
+                    Some(source_row(kind, value))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn build_source_rows(
+    rows: Vec<SourceRow>,
+    allow_hand: bool,
+    section: &str,
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let kind = row.kind.get_untracked();
+        let raw = row.value.get_untracked();
+        let value = raw.trim();
+        let source = match kind.as_str() {
+            "hand" if allow_hand => {
+                let members = source_terms(&raw);
+                if members.is_empty() {
+                    return Err(format!(
+                        "{}: {section}[{index}] {}",
+                        tr("group.sources"),
+                        tr("err.source_value_required")
+                    ));
+                }
+                json!({"kind": "hand", "members": members})
+            }
+            "region" if !value.is_empty() => json!({"kind": "region", "region": value}),
+            "keyword" if !value.is_empty() => json!({"kind": "keyword", "keyword": value}),
+            "regex" if !value.is_empty() => json!({"kind": "regex", "pattern": value}),
+            "providers" => {
+                let names = source_terms(&raw);
+                if names.is_empty() {
+                    return Err(format!(
+                        "{}: {section}[{index}] {}",
+                        tr("group.sources"),
+                        tr("err.source_value_required")
+                    ));
+                }
+                json!({"kind": "providers", "names": names})
+            }
+            _ => {
+                return Err(format!(
+                    "{}: {section}[{index}] {}",
+                    tr("group.sources"),
+                    tr("err.source_value_required")
+                ));
+            }
+        };
+        out.push(source);
+    }
+    Ok(out)
+}
+
+fn remove_source_row(rows: Signal<Vec<SourceRow>>, index: usize) {
+    let mut current = rows.get_untracked();
+    if index < current.len() {
+        current.remove(index);
+        rows.set(current);
+    }
+}
+
+fn rule_row(kind: &str, value: &str, target: &str) -> RuleRow {
+    RuleRow {
+        kind: signal(kind.to_owned()),
+        value: signal(value.to_owned()),
+        target: signal(target.to_owned()),
+    }
+}
+
+fn rule_drafts_from_value(value: &Value) -> Option<Vec<RuleDraft>> {
+    let items = value.as_array()?;
+    let mut drafts = Vec::with_capacity(items.len());
+    for item in items {
+        let kind = item.get("kind")?.as_str()?;
+        let target = item.get("target")?.as_str()?;
+        let value = item
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        drafts.push(RuleDraft {
+            kind: kind.to_owned(),
+            value: value.to_owned(),
+            target: target.to_owned(),
+        });
+    }
+    Some(drafts)
+}
+
+/// Prefer the display-name form so the structured editor never shows `n:`/`g:`
+/// internal references to the user. Older snapshots fall back to the raw list.
+fn rule_drafts_from_profile(p: &Value) -> Vec<RuleDraft> {
+    p.get("rules_editable")
+        .or_else(|| p.get("rules"))
+        .and_then(rule_drafts_from_value)
+        .unwrap_or_default()
+}
+
+fn rule_rows_from_drafts(drafts: Vec<RuleDraft>) -> Vec<RuleRow> {
+    drafts
+        .iter()
+        .map(|d| rule_row(&d.kind, &d.value, &d.target))
+        .collect()
+}
+
+fn rule_drafts_from_rows(rows: &[RuleRow]) -> Vec<RuleDraft> {
+    rows.iter()
+        .map(|row| RuleDraft {
+            kind: row.kind.get_untracked(),
+            value: row.value.get_untracked(),
+            target: row.target.get_untracked(),
+        })
+        .collect()
+}
+
+/// Serialize rows into the rule objects the backend already normalizes. MATCH
+/// takes no match value, so anything typed there is dropped before sending.
+fn rules_value_from_drafts(drafts: &[RuleDraft]) -> Value {
+    Value::Array(
+        drafts
+            .iter()
+            .map(|draft| {
+                let kind = draft.kind.trim().to_ascii_uppercase();
+                let value = if kind == "MATCH" {
+                    String::new()
+                } else {
+                    draft.value.trim().to_owned()
+                };
+                json!({"kind": kind, "value": value, "target": draft.target.trim()})
+            })
+            .collect(),
+    )
+}
+
+fn source_editor(
+    rows_sig: Signal<Vec<SourceRow>>,
+    allow_hand: bool,
+    add_label: String,
+) -> AnyElement {
+    let mut box_ = view().flex_col().gap_2().w_full();
+    let kinds: &[&str] = if allow_hand {
+        &["hand", "region", "keyword", "regex", "providers"]
+    } else {
+        &["region", "keyword", "regex", "providers"]
+    };
+    let snapshot = rows_sig.get_untracked();
+    for (index, row) in snapshot.iter().copied().enumerate() {
+        let mut line = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .w_full();
+        for kind in kinds {
+            let k = (*kind).to_owned();
+            let k2 = k.clone();
+            line = line.child(segment_button(
+                &tr(&format!("group.source_{}", kind.replace('-', "_"))),
+                row.kind.get() == *kind,
+                true,
+                move || row.kind.set(k2.clone()),
+            ));
+        }
+        line = line
+            .child(view().flex_1().min_w(px(180.)).child(field(row.value, "")))
+            .child(compact(&tr("group.remove"), true, move || {
+                remove_source_row(rows_sig, index);
+            }));
+        box_ = box_.child(line);
+        let hint_kind = row.kind.get();
+        let hint_key = if hint_kind == "providers" {
+            "group.source_help_providers".to_owned()
+        } else {
+            format!("group.source_help_{hint_kind}")
+        };
+        box_ = box_.child(
+            text(tr(&hint_key))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    }
+    box_ = box_.child(compact(&add_label, true, move || {
+        let mut current = rows_sig.get_untracked();
+        let first = if allow_hand { "hand" } else { "region" };
+        current.push(source_row(first, String::new()));
+        rows_sig.set(current);
+    }));
+    box_.into_element()
+}
+
+fn replacement_selector(
+    label: String,
+    sig: Signal<String>,
+    p: &Value,
+    exclude: Option<&str>,
+) -> AnyElement {
+    let selected_id = sig.get();
+    let selected_name = p["nodes"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|n| n["node_id"].as_str() == Some(selected_id.as_str()))
+        })
+        .and_then(|n| n["name"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let box_ = view().flex_col().gap_1().w_full().child(
+        text(format!(
+            "{label}: {}",
+            if selected_name.is_empty() {
+                tr("ui.preview_none")
+            } else {
+                selected_name
+            }
+        ))
+        .text_size(px(TEXT_CAPTION))
+        .text_color(muted()),
+    );
+    let mut row = view().flex_row().flex_wrap().gap_1().w_full();
+    for n in p["nodes"].as_array().into_iter().flatten() {
+        let id = vstr(n, "node_id");
+        let valid = !id.is_empty()
+            && n["present"].as_bool().unwrap_or(true)
+            && !n["deleted"].as_bool().unwrap_or(false)
+            && !n["disabled"].as_bool().unwrap_or(false)
+            && n["active"].as_bool().unwrap_or(true);
+        if !valid || exclude == Some(id.as_str()) {
+            continue;
+        }
+        let pick = id.clone();
+        row = row.child(compact(
+            &format!(
+                "{}{}",
+                if selected_id == id { "✓ " } else { "" },
+                vstr(n, "name")
+            ),
+            true,
+            move || {
+                if sig.get_untracked() == pick {
+                    sig.set(String::new());
+                } else {
+                    sig.set(pick.clone());
+                }
+            },
+        ));
+    }
+    box_.child(row).into_element()
+}
+
+fn load_group_form(u: Ui, def: &Value, p: &Value) {
     u.group_original.set(vstr(def, "name"));
     u.group_name.set(vstr(def, "name"));
     u.group_kind.set(
@@ -1136,6 +1849,10 @@ fn load_group_form(u: Ui, def: &Value) {
         serde_json::to_string_pretty(def.get("excludes").unwrap_or(&json!([])))
             .unwrap_or_else(|_| "[]".into()),
     );
+    u.group_sources_rows
+        .set(source_rows_from(p, def, "sources"));
+    u.group_excludes_rows
+        .set(source_rows_from(p, def, "excludes"));
     for (sig, key) in [
         (&u.group_url, "url"),
         (&u.group_interval, "interval"),
@@ -1157,6 +1874,8 @@ fn open_new_group(u: Ui) {
     u.group_kind.set("select".into());
     u.group_sources.set("[]".into());
     u.group_excludes.set("[]".into());
+    u.group_sources_rows.set(Vec::new());
+    u.group_excludes_rows.set(Vec::new());
     for sig in [
         u.group_url,
         u.group_interval,
@@ -1175,26 +1894,34 @@ fn save_group_form(u: Ui) {
         u.form_error.set(tr("err.group_name_empty"));
         return;
     }
-    let Some(sources) = parse_value(u, &u.group_sources.get_untracked(), "sources") else {
-        return;
+    let sources = match build_source_rows(u.group_sources_rows.get_untracked(), true, "sources") {
+        Ok(rows) => rows,
+        Err(message) => {
+            u.form_error.set(message);
+            return;
+        }
     };
-    let Some(excludes) = parse_value(u, &u.group_excludes.get_untracked(), "excludes") else {
-        return;
+    let excludes = match build_source_rows(u.group_excludes_rows.get_untracked(), false, "excludes")
+    {
+        Ok(rows) => rows,
+        Err(message) => {
+            u.form_error.set(message);
+            return;
+        }
     };
-    if !sources.is_array() || !excludes.is_array() {
-        u.form_error.set(tr("ui.array_required"));
-        return;
-    }
     let kind = u.group_kind.get_untracked();
     let mut group = json!({"name": name, "type": kind, "sources": sources, "excludes": excludes});
     let url = u.group_url.get_untracked().trim().to_owned();
-    if !url.is_empty() {
+    if group_field_applicable(&kind, "url") && !url.is_empty() {
         group["url"] = Value::String(url);
     }
     for (key, raw) in [
         ("interval", u.group_interval.get_untracked()),
         ("tolerance", u.group_tolerance.get_untracked()),
     ] {
+        if !group_field_applicable(&kind, key) {
+            continue;
+        }
         let raw = raw.trim().to_owned();
         if raw.is_empty() {
             continue;
@@ -1209,7 +1936,7 @@ fn save_group_form(u: Ui) {
         }
     }
     let strategy = u.group_strategy.get_untracked().trim().to_owned();
-    if !strategy.is_empty() {
+    if group_field_applicable(&kind, "strategy") && !strategy.is_empty() {
         group["strategy"] = Value::String(strategy);
     }
     let original = u.group_original.get_untracked();
@@ -1218,6 +1945,13 @@ fn save_group_form(u: Ui) {
         payload["old_name"] = Value::String(original);
     }
     preview_intent("group_save", payload);
+}
+/// The backend drops fields that the selected group kind does not use. The form mirrors
+/// that capability table so a value typed before switching kinds is neither shown nor sent.
+fn group_field_applicable(kind: &str, field: &str) -> bool {
+    crate::features::nodes::group::capabilities(kind)
+        .iter()
+        .any(|c| c.field == field && c.applicable)
 }
 fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     let groups = p["groups"].as_array().cloned().unwrap_or_default();
@@ -1311,52 +2045,52 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     .flex_col()
                     .gap_1()
                     .child(
-                        text(tr("group.sources_json"))
+                        text(tr("group.sources"))
                             .text_size(px(TEXT_CAPTION))
                             .text_color(muted()),
                     )
-                    .child(field(u.group_sources, "")),
+                    .child(source_editor(
+                        u.group_sources_rows,
+                        true,
+                        tr("group.add_source"),
+                    )),
             )
             .child(
                 view()
                     .flex_col()
                     .gap_1()
                     .child(
-                        text(tr("group.excludes_json"))
+                        text(tr("group.excludes"))
                             .text_size(px(TEXT_CAPTION))
                             .text_color(muted()),
                     )
-                    .child(field(u.group_excludes, "")),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(labeled_input(tr("group.field_url"), u.group_url, false))
-                    .child(labeled_input(
-                        tr("group.field_interval"),
-                        u.group_interval,
+                    .child(source_editor(
+                        u.group_excludes_rows,
                         false,
-                    ))
-                    .child(labeled_input(
-                        tr("group.field_tolerance"),
-                        u.group_tolerance,
-                        false,
-                    ))
-                    .child(labeled_input(
-                        tr("group.field_strategy"),
-                        u.group_strategy,
-                        false,
+                        tr("group.add_exclude"),
                     )),
-            )
-            .child(view().flex_row().gap_2().child(primary_action(
-                &tr("group.preview"),
-                true,
-                move || {
-                    save_group_form(u);
-                },
-            )));
+            );
+        {
+            let mut fields = view().flex_row().flex_wrap().gap_2();
+            for (field, sig, label) in [
+                ("url", u.group_url, "group.field_url"),
+                ("interval", u.group_interval, "group.field_interval"),
+                ("tolerance", u.group_tolerance, "group.field_tolerance"),
+                ("strategy", u.group_strategy, "group.field_strategy"),
+            ] {
+                if group_field_applicable(&u.group_kind.get(), field) {
+                    fields = fields.child(labeled_input(tr(label), sig, false));
+                }
+            }
+            form = form.child(fields);
+        }
+        form = form.child(view().flex_row().gap_2().child(primary_action(
+            &tr("group.preview"),
+            true,
+            move || {
+                save_group_form(u);
+            },
+        )));
         box_ = box_.child(form);
     }
     if groups.is_empty() {
@@ -1389,6 +2123,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .border_1()
             .border_color(if expanded { accent() } else { edge() })
             .w_full();
+        let selectable = kind == "select";
         let mut top = view().flex_row().flex_wrap().items_center().gap_2();
         top = top.child(text(name.clone()).font_weight(FontWeight::SEMIBOLD));
         top = top.child(tag(
@@ -1405,7 +2140,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                 warn_color(),
             ));
         }
-        if let Some(sel) = selection {
+        if let Some(sel) = selection.filter(|_| selectable) {
             top = top.child(status_badge(
                 format!("{}: {}", tr("group.selected"), vstr(sel, "member_name")),
                 upload_tint(),
@@ -1424,8 +2159,9 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         }
         top = top.child(view().flex_1());
         let dclone = def.clone();
+        let p_load = p.clone();
         top = top.child(compact(&tr("group.edit"), true, move || {
-            load_group_form(u, &dclone);
+            load_group_form(u, &dclone, &p_load);
         }));
         let n1 = name.clone();
         top = top.child(compact(&tr("group.inspect"), true, move || {
@@ -1435,6 +2171,11 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                 u.member_query.set(String::new());
                 u.inspect_group.set(n1.clone());
             }
+        }));
+        let n_dup = name.clone();
+        top = top.child(compact(&tr("group.duplicate"), true, move || {
+            clear_error(u);
+            preview_intent("group_duplicate", json!({"name": n_dup}));
         }));
         let n2 = name.clone();
         top = top.child(action(&tr("group.delete"), true, move || {
@@ -1468,7 +2209,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     .text_size(px(TEXT_SMALL)),
             );
         }
-        if let Some(sel) = selection {
+        if let Some(sel) = selection.filter(|_| selectable) {
             let gname = name.clone();
             let state = vstr(sel, "state");
             let mut selrow = view().flex_row().flex_wrap().items_center().gap_2();
@@ -1528,10 +2269,29 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     vstr(m, "region"),
                     vstr(m, "provider")
                 );
-                mem_box = mem_box.child(segment_button(&label, active, true, move || {
-                    clear_error(u);
-                    send("selection_save", json!({"group": gname, "member_id": pid}));
-                }));
+                if selectable {
+                    mem_box = mem_box.child(segment_button(&label, active, true, move || {
+                        clear_error(u);
+                        send("selection_save", json!({"group": gname, "member_id": pid}));
+                    }));
+                } else {
+                    mem_box = mem_box.child(
+                        text(if active {
+                            format!("✓ {label}")
+                        } else {
+                            label
+                        })
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted()),
+                    );
+                }
+            }
+            if !selectable {
+                mem_box = mem_box.child(
+                    text(tr("group.auto_selection_hint"))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                );
             }
             if filtered_members.len() > 120 {
                 mem_box = mem_box.child(
@@ -1778,7 +2538,7 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     box_.into_element()
 }
 
-fn bulk_tab(u: Ui, _snap: &Value, _p: &Value) -> AnyElement {
+fn bulk_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(
         text(tr("bulk.title"))
@@ -1887,10 +2647,11 @@ fn bulk_tab(u: Ui, _snap: &Value, _p: &Value) -> AnyElement {
             form = form.child(labeled_input(tr("bulk.affix"), u.bulk_value, false));
         }
         "delete" => {
-            form = form.child(labeled_input(
+            form = form.child(replacement_selector(
                 tr("bulk.replacement"),
                 u.bulk_replacement,
-                false,
+                p,
+                None,
             ));
         }
         _ => {}
@@ -2009,7 +2770,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 tr(&label_key)
             };
             kinds = kinds.child(segment_button(&label, current == kind, true, move || {
-                u.local_kind.set(k.clone());
+                switch_protocol(u, k.clone());
                 clear_error(u);
             }));
         }
@@ -2031,25 +2792,24 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .flex_wrap()
             .gap_2()
             .child(labeled_input(tr("local.name"), u.local_name, false))
-            .child(labeled_input(tr("local.server"), u.local_server, false))
-            .child(labeled_input(tr("local.port"), u.local_port, false)),
+            .when(u.local_kind.get() != "direct", |row| {
+                row.child(labeled_input(tr("local.server"), u.local_server, false))
+                    .child(labeled_input(tr("local.port"), u.local_port, false))
+            }),
     );
-    form = form.child(
-        view()
-            .flex_col()
-            .gap_1()
-            .child(
-                text(tr("local.extra"))
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-            .child(field(u.local_extra, "")),
-    );
-    form = form.child(
-        text(tr("local.extra_hint"))
-            .text_size(px(TEXT_CAPTION))
-            .text_color(muted()),
-    );
+    let (fields_box, bindings) = protocol_fields_view(u, snap);
+    form = form.child(fields_box);
+    form = form.child(action(&tr("local.extra"), true, move || {
+        u.advanced.set(!u.advanced.get_untracked())
+    }));
+    if u.advanced.get() {
+        form = form.child(field(u.local_extra, ""));
+        form = form.child(
+            text(tr("local.extra_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    }
     form = form.child(primary_action(&tr("local.preview_add"), true, move || {
         clear_error(u);
         let name = u.local_name.get_untracked().trim().to_owned();
@@ -2068,6 +2828,9 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             }
         };
         let mut node = extra;
+        if !apply_bindings(&mut node, &bindings, u.form_error) {
+            return;
+        }
         node["name"] = Value::String(name);
         node["type"] = Value::String(kind);
         let server = u.local_server.get_untracked().trim().to_owned();
@@ -2075,7 +2838,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             node["server"] = Value::String(server);
         }
         let port = u.local_port.get_untracked().trim().to_owned();
-        if !port.is_empty() {
+        if node["type"] != "direct" && !port.is_empty() {
             match port.parse::<u64>() {
                 Ok(n) => node["port"] = json!(n),
                 Err(_) => {
@@ -2085,6 +2848,12 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 }
             }
         }
+        if node["type"] == "direct" {
+            node.as_object_mut().unwrap().remove("port");
+            node.as_object_mut().unwrap().remove("server");
+        }
+        u.pending_node
+            .set(format!("{} · {}", vstr(&node, "name"), vstr(&node, "type")));
         preview_intent("local_add", json!({"node": node}));
     }));
     box_ = box_.child(form);
@@ -2111,63 +2880,139 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .text_size(px(TEXT_CAPTION))
             .text_color(muted()),
     );
-    rules = rules.child(field(u.rules_text, ""));
-    let p_rules = serde_json::to_string_pretty(p.get("rules").unwrap_or(&json!([])))
-        .unwrap_or_else(|_| "[]".into());
-    rules = rules.child(
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(compact(&tr("local.load_rules"), true, move || {
-                let raw = serde_json::to_string_pretty(
-                    u.snap
-                        .get_untracked()
-                        .get("active_profile")
-                        .and(None)
-                        .unwrap_or(&Value::Null),
+    if u.rules_advanced.get() {
+        rules = rules.child(field(u.rules_text, ""));
+        rules = rules.child(
+            text(tr("local.rules_advanced_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    } else {
+        let rows = u.rule_rows.get();
+        if rows.is_empty() {
+            rules = rules.child(text(tr("local.rules_empty")).text_color(muted()));
+        }
+        for (index, row) in rows.into_iter().enumerate() {
+            let mut line = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .w_full();
+            let kinds: Vec<nsh_base::SelectItem> = crate::features::nodes::localnode::RULE_KINDS
+                .iter()
+                .map(|k| nsh_base::SelectItem::new((*k).to_owned(), (*k).to_owned()))
+                .collect();
+            let picker = dropdown(move || row.kind.get())
+                .items(kinds)
+                .value(move || Some(row.kind.get().into()))
+                .on_change(move |v: &Option<SharedString>| {
+                    let next: String = v.as_deref().unwrap_or_default().to_owned();
+                    row.kind.set(next)
+                });
+            line = line
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text(tr("local.rule_type"))
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(muted()),
+                        )
+                        .child(picker),
                 )
-                .unwrap_or_default();
-                let _ = raw;
-                let s = crate::features::nodes::snapshot();
-                let pid = active_id(&s);
-                let rs = pid
-                    .and_then(|id| {
-                        s["profiles"]
-                            .as_array()
-                            .and_then(|a| {
-                                a.iter()
-                                    .find(|p| p["profile_id"].as_str() == Some(id.as_str()))
-                            })
-                            .and_then(|p| p.get("rules"))
-                            .cloned()
-                    })
-                    .unwrap_or(json!([]));
-                u.rules_text
-                    .set(serde_json::to_string_pretty(&rs).unwrap_or_else(|_| "[]".into()));
-                clear_error(u);
-            }))
-            .child(primary_action(
-                &tr("local.preview_rules"),
-                true,
-                move || {
-                    clear_error(u);
-                    let rules_value = match parse_value(u, &u.rules_text.get_untracked(), "rules") {
-                        Some(v) if v.is_array() => v,
-                        _ => {
-                            if u.form_error.get_untracked().is_empty() {
-                                u.form_error.set(tr("ui.array_required"));
-                            }
-                            return;
+                .child(labeled_input(tr("local.rule_value"), row.value, false))
+                .child(labeled_input(tr("local.rule_target"), row.target, false))
+                .child(compact(&tr("local.remove_rule"), true, move || {
+                    let mut current = u.rule_rows.get_untracked();
+                    if index < current.len() {
+                        current.remove(index);
+                        u.rule_rows.set(current);
+                    }
+                }));
+            rules = rules.child(line);
+        }
+        rules = rules.child(
+            text(tr("local.rules_target_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    }
+    let mut buttons = view().flex_row().flex_wrap().gap_2().items_center();
+    if !u.rules_advanced.get() {
+        buttons = buttons.child(compact(&tr("local.add_rule"), true, move || {
+            let mut current = u.rule_rows.get_untracked();
+            current.push(rule_row("DOMAIN", "", ""));
+            u.rule_rows.set(current);
+        }));
+    }
+    let advanced_label = if u.rules_advanced.get() {
+        tr("local.structured_rules")
+    } else {
+        tr("local.advanced_rules")
+    };
+    buttons = buttons.child(compact(&advanced_label, true, move || {
+        let next = !u.rules_advanced.get_untracked();
+        if next {
+            // Carry the structured rows into the JSON editor so both views edit the same rules.
+            let value =
+                rules_value_from_drafts(&rule_drafts_from_rows(&u.rule_rows.get_untracked()));
+            u.rules_text
+                .set(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "[]".into()));
+        } else {
+            let parsed = serde_json::from_str::<Value>(&u.rules_text.get_untracked()).ok();
+            match parsed.as_ref().and_then(rule_drafts_from_value) {
+                Some(drafts) => u.rule_rows.set(rule_rows_from_drafts(drafts)),
+                None => {
+                    u.form_error.set(tr("local.rules_json_invalid"));
+                    return;
+                }
+            }
+        }
+        clear_error(u);
+        u.rules_advanced.set(next);
+    }));
+    buttons = buttons.child(compact(&tr("local.load_rules"), true, move || {
+        let s = crate::features::nodes::snapshot();
+        let rs = active_id(&s)
+            .and_then(|id| {
+                s["profiles"].as_array().and_then(|a| {
+                    a.iter()
+                        .find(|p| p["profile_id"].as_str() == Some(id.as_str()))
+                })
+            })
+            .map(rule_drafts_from_profile)
+            .unwrap_or_default();
+        let value = rules_value_from_drafts(&rs);
+        u.rules_text
+            .set(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "[]".into()));
+        u.rule_rows.set(rule_rows_from_drafts(rs));
+        clear_error(u);
+    }));
+    buttons = buttons.child(primary_action(
+        &tr("local.preview_rules"),
+        true,
+        move || {
+            clear_error(u);
+            let rules_value = if u.rules_advanced.get_untracked() {
+                match parse_value(u, &u.rules_text.get_untracked(), "rules") {
+                    Some(v) if v.is_array() => v,
+                    _ => {
+                        if u.form_error.get_untracked().is_empty() {
+                            u.form_error.set(tr("ui.array_required"));
                         }
-                    };
-                    preview_intent("rules_save", json!({"rules": rules_value}));
-                },
-            )),
-    );
+                        return;
+                    }
+                }
+            } else {
+                rules_value_from_drafts(&rule_drafts_from_rows(&u.rule_rows.get_untracked()))
+            };
+            preview_intent("rules_save", json!({"rules": rules_value}));
+        },
+    ));
+    rules = rules.child(buttons);
     box_ = box_.child(rules);
-    let _ = p_rules;
     box_.into_element()
 }
 
@@ -2295,8 +3140,11 @@ fn render(u: Ui) -> AnyElement {
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(header(u, &snap));
     box_ = box_.child(feedback(u));
+    if u.preview.get().is_some_and(|p| p.intent == "local_add") {
+        return box_.into_element();
+    }
     if active_profile(&snap).is_some() {
-        box_ = box_.child(node_editor(u)).child(tabs(u));
+        box_ = box_.child(node_editor(u, &snap)).child(tabs(u));
     }
     let body = if snap.is_null() {
         view()
@@ -2333,6 +3181,37 @@ pub(crate) fn panel() -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn EmptyDraftProbe() -> impl IntoElement {
+        let mut state = UI_STATE.with(|s| s.ui);
+        state.snap = signal(json!({
+            "active_profile":"one",
+            "profiles":[{"profile_id":"one","name":"demo","stage":"custom","node_count":0,"providers":{}}],
+            "node_kinds":crate::features::nodes::localnode::kinds()
+        }));
+        dynamic(move || render(state))
+    }
+
+    #[test]
+    fn empty_draft_opens_protocol_fields_without_json() {
+        let _session = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(980.), px(1100.)),
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EmptyDraftProbe>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for(&tr("local.add_title")).unwrap();
+        assert!(!app.shows(&tr("ui.delete_replacement")));
+        app.press(&tr("local.add_title")).unwrap();
+        app.wait_for("aes-128-gcm").unwrap();
+        app.wait_for(&tr("local.secret")).unwrap();
+        app.press(&tr("local.kind_vless")).unwrap();
+        app.wait_for(&tr("local.uuid")).unwrap();
+        assert!(!app.shows("aes-128-gcm"));
+        assert!(!app.shows(&tr("local.extra_hint")));
+    }
 
     #[component]
     fn ReentryProbe() -> impl IntoElement {

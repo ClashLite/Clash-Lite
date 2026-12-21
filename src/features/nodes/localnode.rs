@@ -512,7 +512,8 @@ fn field_value(
     path: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Value> {
-    let missing = raw.is_none() || matches!(raw, Some(Value::String(s)) if s.is_empty());
+    let missing = raw.is_none()
+        || matches!(raw, Some(Value::String(s)) if s.is_empty() || (spec.secret && s.trim().is_empty()));
     if missing {
         if let Some(old) = current
             && editing
@@ -541,6 +542,15 @@ fn field_value(
         return None;
     }
     let value = raw.unwrap();
+    if spec.secret && matches!(value, Value::String(s) if s.trim() == MASK) {
+        diags.push(error(
+            "node_field_masked",
+            path,
+            "err.node_field_masked",
+            &[("field", spec.key.to_owned())],
+        ));
+        return None;
+    }
     match spec.input {
         "bool" => match value {
             Value::Bool(b) => Some(Value::Bool(*b)),
@@ -1138,6 +1148,106 @@ pub fn add_local_with_warnings(
     Ok((id, warnings))
 }
 
+/// Duplicate a node (local or subscription) as a fresh local node under a new
+/// name and id. When the caller omits `name`, a free "(copy)" suffix is chosen;
+/// an explicit name that already exists is rejected instead of silently renamed.
+pub fn duplicate_local_node(
+    profile: &mut Profile,
+    payload: &Value,
+) -> Result<(String, Vec<Diagnostic>), Vec<Diagnostic>> {
+    if profile.local.added.len() >= MAX_LOCAL_NODES {
+        return Err(vec![error(
+            "local_limit",
+            "local",
+            "err.local_limit",
+            &[("max", MAX_LOCAL_NODES.to_string())],
+        )]);
+    }
+    let Some(node_id) = payload
+        .get("node_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(vec![error(
+            "payload_invalid",
+            "node_id",
+            "err.candidate_field_missing",
+            &[("field", "node_id".into())],
+        )]);
+    };
+    let Some(record) = profile.nodes.get(node_id) else {
+        return Err(node_not_found(node_id));
+    };
+    if record.deleted {
+        return Err(vec![error(
+            "node_deleted",
+            "node_id",
+            "err.node_deleted",
+            &[("name", record.name.clone())],
+        )]);
+    }
+    let mut node = profile
+        .local
+        .added
+        .get(node_id)
+        .cloned()
+        .unwrap_or_else(|| record.object.clone());
+    let explicit = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let name = explicit.unwrap_or_else(|| next_copy_name(profile, &record.name));
+    if let Some(obj) = node.as_object_mut() {
+        obj.insert("name".into(), Value::String(name));
+    }
+    let (name, kind, wire, warnings) = validate_new_node_detailed(&node, profile)?;
+    if let Some(diag) = name_conflict(profile, &name, None) {
+        return Err(vec![diag]);
+    }
+    let id = new_local_id(&name, &profile.nodes);
+    let region = node_region(&name, Some(kind.as_str())).unwrap_or_default();
+    let record = NodeRecord {
+        node_id: id.clone(),
+        name,
+        kind,
+        provider: None,
+        source_id: None,
+        fp: fingerprint(&None, &wire),
+        origin: NodeOrigin::Local,
+        region,
+        object: wire.clone(),
+        baseline: None,
+        present: true,
+        deleted: false,
+        disabled: false,
+    };
+    profile.local.added.insert(id.clone(), wire);
+    profile.local.added_order.push(id.clone());
+    profile.nodes.insert(id.clone(), record);
+    profile.node_order.push(id.clone());
+    Ok((id, warnings))
+}
+
+fn next_copy_name(profile: &Profile, base: &str) -> String {
+    for n in 1u32.. {
+        let suffix = if n == 1 {
+            " (copy)".to_owned()
+        } else {
+            format!(" (copy {n})")
+        };
+        let budget = MAX_NODE_NAME_CHARS.saturating_sub(suffix.chars().count());
+        let stem: String = base.chars().take(budget).collect();
+        let candidate = format!("{}{}", stem.trim_end(), suffix);
+        if name_conflict(profile, &candidate, None).is_none() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 fn node_not_found(node_id: &str) -> Vec<Diagnostic> {
     vec![error(
         "node_not_found",
@@ -1237,6 +1347,50 @@ pub fn groups_referencing_node(profile: &Profile, node_id: &str) -> Vec<String> 
     out
 }
 
+/// Number of saved rules whose target is this node. Rules store canonical
+/// references, so a deleted node must be rewritten here just like a group.
+pub fn rules_referencing_node(profile: &Profile, node_id: &str) -> usize {
+    let needle = format!("n:{node_id}");
+    profile
+        .local_rules
+        .iter()
+        .filter(|rule| rule.target == needle)
+        .count()
+}
+
+pub fn rules_referencing_group(profile: &Profile, name: &str) -> usize {
+    let needle = format!("g:{name}");
+    profile
+        .local_rules
+        .iter()
+        .filter(|rule| rule.target == needle)
+        .count()
+}
+
+/// Rewrite canonical rule targets as part of an atomic node/group rename or
+/// deletion. Returns the number of rewritten targets.
+pub fn rewrite_rule_target(profile: &mut Profile, from: &str, to: &str) -> usize {
+    let mut rewritten = 0usize;
+    for rule in &mut profile.local_rules {
+        if rule.target == from {
+            rule.target = to.to_owned();
+            rewritten += 1;
+        }
+    }
+    rewritten
+}
+
+fn reference_summary(groups: &[String], rules: usize) -> String {
+    let mut out = groups.join(", ");
+    if rules > 0 {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&format!("rules:{rules}"));
+    }
+    out
+}
+
 fn payload_optional_string(
     payload: &Value,
     key: &str,
@@ -1323,18 +1477,23 @@ pub fn delete_node_with_replacement(
         )]);
     }
     let refs = groups_referencing_node(profile, node_id);
+    let rule_refs = rules_referencing_node(profile, node_id);
     let mut rewritten = 0usize;
-    if !refs.is_empty() {
+    if !refs.is_empty() || rule_refs > 0 {
         let Some(rep) = replacement else {
             return Err(vec![error(
                 "node_reference_exists",
                 "groups",
                 "err.node_reference_exists",
-                &[("name", record.name.clone()), ("groups", refs.join(", "))],
+                &[
+                    ("name", record.name.clone()),
+                    ("groups", reference_summary(&refs, rule_refs)),
+                ],
             )]);
         };
         validate_replacement(profile, node_id, rep)?;
         rewritten = rewrite_group_references(profile, node_id, rep);
+        rewritten += rewrite_rule_target(profile, &format!("n:{node_id}"), &format!("n:{rep}"));
     } else if let Some(rep) = replacement {
         validate_replacement(profile, node_id, rep)?;
     }
@@ -1380,12 +1539,16 @@ fn restore_node(
         )]);
     }
     let refs = groups_referencing_node(profile, node_id);
-    if !refs.is_empty() {
+    let rule_refs = rules_referencing_node(profile, node_id);
+    if !refs.is_empty() || rule_refs > 0 {
         return Err(vec![error(
             "node_reference_exists",
             "groups",
             "err.node_reference_exists",
-            &[("name", record.name.clone()), ("groups", refs.join(", "))],
+            &[
+                ("name", record.name.clone()),
+                ("groups", reference_summary(&refs, rule_refs)),
+            ],
         )]);
     }
     profile.local.deleted.remove(node_id);
@@ -1514,13 +1677,14 @@ pub fn transition_node(profile: &mut Profile, payload: &Value) -> Result<(), Vec
 // Local routing rules
 // ---------------------------------------------------------------------------
 
-pub const RULE_KINDS: [&str; 11] = [
+pub const RULE_KINDS: [&str; 12] = [
     "DOMAIN",
     "DOMAIN-SUFFIX",
     "DOMAIN-KEYWORD",
     "IP-CIDR",
     "IP-CIDR6",
     "GEOIP",
+    "RULE-SET",
     "PROCESS-NAME",
     "DST-PORT",
     "SRC-PORT",
@@ -1691,6 +1855,22 @@ fn validate_rule_value(kind: &str, value: &str) -> Option<Diagnostic> {
                 && value
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !ok {
+                Some(error(
+                    "rule_invalid_value",
+                    "local_rules.value",
+                    "err.rule_invalid_value",
+                    &[],
+                ))
+            } else {
+                None
+            }
+        }
+        "RULE-SET" => {
+            let ok = !value.is_empty()
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
             if !ok {
                 Some(error(
                     "rule_invalid_value",
@@ -2157,16 +2337,24 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                     &[],
                 )]);
             }
-            for record in targets {
+            // Validate every target before restoring any of them so one
+            // referenced node cannot leave the batch half-applied.
+            for record in &targets {
                 let refs = groups_referencing_node(profile, &record.node_id);
-                if !refs.is_empty() {
+                let rule_refs = rules_referencing_node(profile, &record.node_id);
+                if !refs.is_empty() || rule_refs > 0 {
                     return Err(vec![error(
                         "node_reference_exists",
                         "groups",
                         "err.node_reference_exists",
-                        &[("name", record.name.clone()), ("groups", refs.join(", "))],
+                        &[
+                            ("name", record.name.clone()),
+                            ("groups", reference_summary(&refs, rule_refs)),
+                        ],
                     )]);
                 }
+            }
+            for record in targets {
                 profile.local.deleted.remove(&record.node_id);
                 if let Some(rec) = profile.nodes.get_mut(&record.node_id) {
                     rec.deleted = false;
@@ -2185,7 +2373,8 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
             let mut total_refs = 0usize;
             for record in &matched {
                 let refs = groups_referencing_node(profile, &record.node_id);
-                if refs.is_empty() {
+                let rule_refs = rules_referencing_node(profile, &record.node_id);
+                if refs.is_empty() && rule_refs == 0 {
                     continue;
                 }
                 let Some(rep) = replacement.as_deref() else {
@@ -2193,7 +2382,10 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                         "node_reference_exists",
                         "groups",
                         "err.node_reference_exists",
-                        &[("name", record.name.clone()), ("groups", refs.join(", "))],
+                        &[
+                            ("name", record.name.clone()),
+                            ("groups", reference_summary(&refs, rule_refs)),
+                        ],
                     )]);
                 };
                 if ids.iter().any(|id| id == rep) {
@@ -2205,7 +2397,7 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                     )]);
                 }
                 validate_replacement(profile, &record.node_id, rep)?;
-                total_refs += refs.len();
+                total_refs += refs.len() + rule_refs;
             }
             if let Some(rep) = replacement.as_deref()
                 && !ids.is_empty()
@@ -2216,9 +2408,12 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
             // deletions now run together without a failing intermediate state.
             for node_id in &ids {
                 if let Some(rep) = replacement.as_deref()
-                    && !groups_referencing_node(profile, node_id).is_empty()
+                    && (!groups_referencing_node(profile, node_id).is_empty()
+                        || rules_referencing_node(profile, node_id) > 0)
                 {
                     report.references_rewritten += rewrite_group_references(profile, node_id, rep);
+                    report.references_rewritten +=
+                        rewrite_rule_target(profile, &format!("n:{node_id}"), &format!("n:{rep}"));
                 }
             }
             for node_id in ids {

@@ -11,7 +11,7 @@ use super::{diff, js, merge, model, nodes};
 use model::{Candidate, Issue, Item, Kind, Limits, ScopeKind, StoredState, *};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 const STATE_FILE: &str = "enhance-state.json";
 const STATE_TMP: &str = ".enhance-state.json.tmp";
+const APPLIED_FILE: &str = "enhance-applied.json";
+const APPLIED_TMP: &str = ".enhance-applied.json.tmp";
 const MAX_STATE_BYTES: u64 = 48 * 1024 * 1024;
 const WORKER_ENV: &str = "CLASH_LITE_ENHANCE_WORKER";
 const WORKER_MARKER: &str = "@@CLASH-LITE-ENHANCE-WORKER@@";
@@ -83,6 +85,29 @@ struct Runtime {
     /// pending preview so the panel can still show what was applied after the
     /// preview is consumed; any list mutation invalidates it.
     last_applied: Option<Value>,
+    /// Last normal subscription snapshot observed by the host. Source-bound
+    /// previews are accepted only against this process-local fence; the host
+    /// refreshes it before preview, refresh and deletion.
+    sources: HashMap<String, ObservedSource>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct ObservedSource {
+    revision: u64,
+    tree_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AppliedRecord {
+    value: Value,
+    source: Option<SourceBinding>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct SourceBinding {
+    profile_id: String,
+    revision: u64,
+    tree_digest: String,
 }
 
 struct Pending {
@@ -98,6 +123,7 @@ struct Pending {
     steps: Vec<Value>,
     diff: Option<Value>,
     tree_digest: Option<String>,
+    source: Option<SourceBinding>,
 }
 
 struct Outcome {
@@ -371,10 +397,17 @@ fn cancel_pending(rt: &mut Runtime) {
         pending.cancel.store(true, Ordering::SeqCst);
     }
     rt.last_applied = None;
+    if let Some(dir) = &rt.dir {
+        let _ = fs::remove_file(dir.join(APPLIED_FILE));
+        let _ = fs::remove_file(dir.join(APPLIED_TMP));
+    }
 }
 
 fn reset_runtime(rt: &mut Runtime, dir: Option<PathBuf>) {
-    cancel_pending(rt);
+    // Initialization reloads the applied record below; do not delete it here.
+    if let Some(pending) = rt.preview.take() {
+        pending.cancel.store(true, Ordering::SeqCst);
+    }
     rt.dir = dir;
     rt.generation = rt.generation.wrapping_add(1);
     rt.job_seq = 0;
@@ -384,6 +417,98 @@ fn reset_runtime(rt: &mut Runtime, dir: Option<PathBuf>) {
     rt.state_notice = None;
     rt.last_event = None;
     rt.last_applied = None;
+}
+
+fn observed(rt: &Runtime, binding: &SourceBinding) -> bool {
+    rt.sources.get(&binding.profile_id).is_some_and(|source| {
+        source.revision == binding.revision && source.tree_digest == binding.tree_digest
+    })
+}
+
+fn applied_current(rt: &Runtime, applied: &Value) -> bool {
+    match applied.get("source_binding") {
+        None | Some(Value::Null) => true,
+        Some(value) => serde_json::from_value::<SourceBinding>(value.clone())
+            .is_ok_and(|binding| observed(rt, &binding)),
+    }
+}
+
+fn discard_invalid_applied(rt: &mut Runtime) {
+    // A different source snapshot can never revive the confirmation, so drop both the
+    // memory copy and the durable record. `forget_source` deliberately keeps them so a
+    // cold start can still report "saved output is stale" until the same source returns.
+    if rt
+        .last_applied
+        .as_ref()
+        .is_some_and(|applied| !applied_current(rt, applied))
+    {
+        rt.last_applied = None;
+        if let Some(dir) = &rt.dir {
+            let _ = fs::remove_file(dir.join(APPLIED_FILE));
+            let _ = fs::remove_file(dir.join(APPLIED_TMP));
+        }
+    }
+}
+
+fn binding_for(
+    rt: &Runtime,
+    profile_id: &str,
+    revision: u64,
+    digest: &str,
+) -> Option<SourceBinding> {
+    let source = rt.sources.get(profile_id)?;
+    (source.revision == revision && source.tree_digest == digest).then(|| SourceBinding {
+        profile_id: profile_id.to_owned(),
+        revision,
+        tree_digest: digest.to_owned(),
+    })
+}
+
+fn write_applied(dir: &Path, record: &AppliedRecord) -> Result<(), String> {
+    let bytes =
+        serde_json::to_vec(record).map_err(|_| "enhance.applied.write_failed".to_owned())?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err("enhance.applied.write_failed".to_owned());
+    }
+    let temp = dir.join(APPLIED_TMP);
+    let target = dir.join(APPLIED_FILE);
+    let result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temp)?;
+        file.write_all(&bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        return Err("enhance.applied.write_failed".to_owned());
+    }
+    Ok(())
+}
+
+fn load_applied(dir: &Path) -> Option<AppliedRecord> {
+    let bytes = fs::read(dir.join(APPLIED_FILE)).ok()?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return None;
+    }
+    let record: AppliedRecord = serde_json::from_slice(&bytes).ok()?;
+    let tree = &record.value["enhanced"];
+    let profile_id = tree["profile_id"].as_str().filter(|id| !id.is_empty())?;
+    if !tree["tree"].is_object() || tree_digest(&tree["tree"]) != record.value["tree_digest"] {
+        return None;
+    }
+    if let Some(binding) = &record.source {
+        let encoded = serde_json::to_value(binding).ok()?;
+        if binding.profile_id != profile_id || record.value["source_binding"] != encoded {
+            return None;
+        }
+    }
+    Some(record)
 }
 
 /// Load the module slice of a subscription storage directory.
@@ -398,6 +523,13 @@ pub(crate) fn init(dir: &Path) {
         Ok((state, notice)) => {
             rt.state = state;
             rt.state_notice = notice;
+            if let Some(record) = load_applied(dir) {
+                rt.last_applied = Some(record.value);
+                if let Some(binding) = record.source {
+                    rt.last_applied.as_mut().unwrap()["source_binding"] =
+                        serde_json::to_value(binding).unwrap_or(Value::Null);
+                }
+            }
         }
         Err(code) => {
             rt.load_error = Some(code);
@@ -453,6 +585,7 @@ fn preview_snapshot(pending: &Pending) -> Value {
         "steps": pending.steps,
         "diff": pending.diff,
         "tree_digest": pending.tree_digest,
+        "source": pending.source,
         "result": pending.result,
     })
 }
@@ -490,7 +623,15 @@ fn snapshot_locked(rt: &Runtime) -> Value {
         },
         "can_undo": rt.undo.is_some(),
         "last_event": rt.last_event,
-        "last_applied": rt.last_applied,
+        "last_applied": rt.last_applied.as_ref().filter(|applied| applied_current(rt, applied)),
+        "applied_stale": rt.last_applied.as_ref().is_some_and(|applied| !applied_current(rt, applied)),
+        // The UI shows invalidation on the source that owns the record. Do not
+        // expose the candidate tree here; the digests are enough to identify it.
+        "stale_applied": rt.last_applied.as_ref().filter(|applied| !applied_current(rt, applied)).map(|applied| json!({
+            "profile_id": applied["enhanced"]["profile_id"],
+            "tree_digest": applied["tree_digest"],
+            "chain_digest": applied["chain_digest"],
+        })),
     })
 }
 
@@ -1150,6 +1291,31 @@ fn action_preview(command: FeatureCommand) -> FeatureReply {
             );
         }
     }
+    let source = if candidate.value.get("origin").and_then(Value::as_str) == Some("profile") {
+        let digest = tree_digest(&candidate.tree);
+        if candidate.value.get("tree_digest").and_then(Value::as_str) != Some(digest.as_str()) {
+            return error_reply_raw(
+                envelope,
+                "enhance.source.digest_mismatch",
+                "The preview source digest is missing or does not match the original tree.",
+                true,
+                true,
+            );
+        }
+        let Some(binding) = binding_for(&rt, &candidate.profile_id, candidate.revision, &digest)
+        else {
+            return error_reply_raw(
+                envelope,
+                "enhance.source.stale",
+                "The subscription changed or has not been observed. Refresh the source and preview again.",
+                true,
+                true,
+            );
+        };
+        Some(binding)
+    } else {
+        None
+    };
     let limits = Limits::from_payload(&command.payload);
     let chain_digest = chain_digest(&chain);
     let chain_summary = chain_view(&chain);
@@ -1170,6 +1336,7 @@ fn action_preview(command: FeatureCommand) -> FeatureReply {
         steps: Vec::new(),
         diff: None,
         tree_digest: None,
+        source,
     });
     let thread_candidate = candidate.clone();
     let handle = std::thread::Builder::new()
@@ -1337,6 +1504,30 @@ fn action_confirm(command: FeatureCommand) -> FeatureReply {
             true,
         );
     }
+    if envelope
+        .profile_id
+        .as_deref()
+        .is_some_and(|id| id != pending.profile_id)
+    {
+        return error_reply_raw(
+            envelope,
+            "enhance.source.stale",
+            "The preview source no longer matches the requested subscription.",
+            true,
+            true,
+        );
+    }
+    if let Some(binding) = &pending.source
+        && !observed(&rt, binding)
+    {
+        return error_reply_raw(
+            envelope,
+            "enhance.source.stale",
+            "The subscription changed after this preview. Refresh the source and preview again.",
+            true,
+            true,
+        );
+    }
     let chain = chain_for(&rt.state, &pending.profile_id);
     if chain_digest(&chain) != pending.chain_digest {
         return error_reply_raw(
@@ -1365,15 +1556,29 @@ fn action_confirm(command: FeatureCommand) -> FeatureReply {
         "base_revision": rt.state.revision,
     });
     let digest = pending.chain_digest.clone();
+    let source_binding = pending.source.clone();
     let _ = &mut rt.preview.take();
-    rt.last_applied = Some(json!({
+    let mut applied = json!({
         "enhanced": data["enhanced"],
         "chain_digest": data["chain_digest"],
         "tree_digest": data["tree_digest"],
         "diff": data["diff"],
         "steps": data["steps"],
         "base_revision": data["base_revision"],
-    }));
+    });
+    if let Some(binding) = source_binding.clone() {
+        applied["source_binding"] = serde_json::to_value(&binding).unwrap_or(Value::Null);
+    }
+    let record = AppliedRecord {
+        value: applied.clone(),
+        source: source_binding,
+    };
+    if let Some(dir) = &rt.dir
+        && write_applied(dir, &record).is_err()
+    {
+        rt.state_notice = Some("enhance.applied.write_failed".to_owned());
+    }
+    rt.last_applied = Some(applied);
     let mut reply = FeatureReply::ok(envelope, MODULE, data);
     reply.digest = Some(digest);
     reply
@@ -1477,7 +1682,7 @@ fn action_recover(command: FeatureCommand) -> FeatureReply {
     rt.undo = None;
     rt.load_error = None;
     rt.state_notice = None;
-    rt.preview = None;
+    cancel_pending(&mut rt);
     FeatureReply::ok(
         envelope,
         MODULE,
@@ -2133,12 +2338,155 @@ fn worker_main() -> ! {
     std::process::exit(0);
 }
 
+/// Register the exact normal-source snapshot the host is about to preview,
+/// refresh or delete. `revision` is the subscription content revision and
+/// `tree` is the original, unenhanced tree. Call on every source refresh; call
+/// `forget_source` on deletion. The registry is process-local and is not
+/// restored from disk, so the host must populate it after startup.
+pub(crate) fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> bool {
+    if profile_id.trim().is_empty() || !tree.is_object() {
+        return false;
+    }
+    let mut rt = lock_runtime();
+    rt.sources.insert(
+        profile_id.to_owned(),
+        ObservedSource {
+            revision,
+            tree_digest: tree_digest(tree),
+        },
+    );
+    discard_invalid_applied(&mut rt);
+    true
+}
+
+/// Canonical digest of the original tree used by bound previews. Service code
+/// must put this value in the candidate's `tree_digest` field.
+pub(crate) fn source_tree_digest(tree: &Value) -> String {
+    tree_digest(tree)
+}
+
+pub(crate) fn forget_source(profile_id: &str) {
+    let mut rt = lock_runtime();
+    rt.sources.remove(profile_id);
+}
+
+/// Re-run only the enabled and trusted chain for a freshly loaded original
+/// source, then commit the result as the sole publishable applied candidate.
+/// The caller must invoke `observe_source` with the new snapshot first and pass
+/// the same revision/tree here. Returns `Ok(None)` when the source has no
+/// enabled extensions. The host owns the actual draft-file swap: replace its
+/// `enhanced:{id}` draft with the returned Draft only after Ok(Some), and
+/// remove/leave the original unchanged on Err. No result is committed on any
+/// error. This function is blocking (bounded by the chain timeout).
+pub(crate) fn recompute_authorized(
+    profile_id: &str,
+    revision: u64,
+    tree: &Value,
+) -> Result<Option<crate::features::Draft>, String> {
+    let mut rt = lock_runtime();
+    if rt.dir.is_none() {
+        return Err("enhance.storage.uninitialized".to_owned());
+    }
+    if let Some(error) = &rt.load_error {
+        return Err(error.clone());
+    }
+    if !tree.is_object() {
+        return Err("enhance.source.invalid".to_owned());
+    }
+    let original_digest = tree_digest(tree);
+    let Some(binding) = binding_for(&rt, profile_id, revision, &original_digest) else {
+        return Err("enhance.source.stale".to_owned());
+    };
+    let chain = chain_for(&rt.state, profile_id);
+    if chain.is_empty() {
+        if rt
+            .last_applied
+            .as_ref()
+            .is_some_and(|applied| applied["enhanced"]["profile_id"].as_str() == Some(profile_id))
+        {
+            cancel_pending(&mut rt);
+        }
+        return Ok(None);
+    }
+    for item in &chain {
+        if !validate_item(item).is_empty() || item_digest(item) != item.digest || !item.is_trusted()
+        {
+            return Err("enhance.item.untrusted".to_owned());
+        }
+    }
+    let candidate = Candidate {
+        value: json!({"profile_id": profile_id, "revision": revision,
+            "origin": "profile", "enhanced": false}),
+        tree: tree.clone(),
+        profile_id: profile_id.to_owned(),
+        revision,
+    };
+    let cancel = AtomicBool::new(false);
+    let outcome = run_chain(
+        &candidate,
+        &chain,
+        &Limits::default(),
+        &cancel,
+        worker_available(),
+    );
+    let Some(result) = outcome.result else {
+        return Err(outcome
+            .diagnostics
+            .first()
+            .and_then(|diagnostic| diagnostic.get("code"))
+            .and_then(Value::as_str)
+            .unwrap_or("enhance.preview.failed")
+            .to_owned());
+    };
+    let digest = tree_digest(&result["tree"]);
+    let applied = json!({
+        "enhanced": result,
+        "chain_digest": chain_digest(&chain),
+        "tree_digest": digest,
+        "diff": outcome.diff,
+        "steps": outcome.steps,
+        "base_revision": rt.state.revision,
+        "source_binding": serde_json::to_value(&binding).unwrap_or(Value::Null),
+    });
+    let Some(dir) = rt.dir.clone() else {
+        return Err("enhance.storage.uninitialized".to_owned());
+    };
+    write_applied(
+        &dir,
+        &AppliedRecord {
+            value: applied.clone(),
+            source: Some(binding),
+        },
+    )?;
+    rt.last_applied = Some(applied);
+    Ok(Some(crate::features::Draft {
+        key: format!("enhanced:{profile_id}"),
+        name: crate::i18n::t().studio.enhance.to_owned(),
+        yaml: serde_yaml::to_string(&result["tree"])
+            .map_err(|_| "enhance.applied.write_failed".to_owned())?,
+        digest,
+    }))
+}
+
 // Only publish the confirmed tree. A second script run could produce different output.
 pub(crate) fn publication(cmd: &FeatureCommand) -> Option<crate::features::Draft> {
     let rt = lock_runtime();
     let applied = rt.last_applied.as_ref()?;
+    if !applied_current(&rt, applied) {
+        return None;
+    }
     let candidate = &applied["enhanced"];
     let id = candidate["profile_id"].as_str()?;
+    if let Some(target) = cmd.envelope.profile_id.as_deref()
+        && target != id
+    {
+        return None;
+    }
+    if let Some(target) = cmd.payload.get("profile_id").and_then(Value::as_str)
+        && target != id
+    {
+        return None;
+    }
     let digest = tree_digest(&candidate["tree"]);
     if cmd.envelope.cancelled
         || cmd.envelope.base_revision != rt.state.revision

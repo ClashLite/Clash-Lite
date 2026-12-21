@@ -229,6 +229,17 @@
   "ui.settings_title": "下载设置",
   "ui.source_paste": "粘贴 YAML",
   "ui.source_url": "远程网址",
+  "ui.source_share": "分享链接",
+  "ui.source_base64": "Base64",
+  "ui.source_snapshot": "快照 JSON",
+  "ui.share_hint": "粘贴 vmess://、vless://、trojan://、ss:// 或 ssr:// 分享链接。",
+  "ui.share_placeholder": "粘贴分享链接",
+  "ui.base64_hint": "粘贴 Base64 编码的订阅内容，空白字符会被忽略。",
+  "ui.base64_placeholder": "粘贴 Base64 订阅内容",
+  "ui.snapshot_hint": "粘贴 Clash-Lite 导出的配置快照 JSON。",
+  "ui.snapshot_placeholder": "粘贴快照 JSON",
+  "ui.import_pending": "正在导入…若导入请求失败，输入会保留，可直接修改重试。",
+  "ui.editor_sync_pending": "正在等待服务确认此修改…",
   "ui.stay": "留下",
   "ui.subtitle": "导入、校验、调度并编辑订阅。密钥在显示前始终掩码。",
   "ui.tab_diff": "差异",
@@ -256,5 +267,9 @@
   "err.validation.failed": "请先修复配置再执行此操作。",
   "err.import.empty": "没有可导入的有效内容。",
   "err.unknown": "请求失败（{code}）。",
-  "err.apply.unavailable": "无法应用内核配置，当前生效配置未更改。"
+  "err.apply.unavailable": "无法应用内核配置，当前生效配置未更改。",
+  "err.override.rebuild": "无法用已保存的配置内容重建覆写，本次未做任何更改。",
+  "err.delete.nothing_to_undo": "没有可撤销的已删除配置。",
+  "ui.undo_delete": "撤销删除",
+  "ui.undo_delete_banner": "已删除「{name}」，可立即撤销恢复。"
 }

@@ -58,6 +58,7 @@ const REPORT_KEYS: &[&str] = &[
     "last",
     "capabilities",
     "kernel_runtime_verified",
+    "baseline_ok",
     "note",
 ];
 
@@ -100,6 +101,7 @@ fn pick_last(last: &Value) -> Value {
         "revised_at",
         "expires_at",
         "digest",
+        "request_id",
     ];
     let Some(obj) = last.as_object() else {
         return Value::Null;
@@ -110,6 +112,37 @@ fn pick_last(last: &Value) -> Value {
             let clean = crate::features::compat::redact::redact_value(key, value);
             out.insert((*key).to_string(), clean);
         }
+    }
+    // Engine replies carry report fields under `data`; whitelist that level too so copied
+    // reports retain the summary/counts while never copying final config text or arbitrary keys.
+    if let Some(data) = obj.get("data").and_then(Value::as_object) {
+        const DATA_KEYS: &[&str] = &[
+            "stage",
+            "summary",
+            "counts",
+            "needs_confirmation",
+            "accepted_unproven",
+            "applied_fields",
+            "applied",
+            "revision",
+            "state_revision",
+            "expires_at",
+            "diff",
+            "kernel_verification",
+            "diagnostics",
+            "blocked",
+            "baseline_ok",
+        ];
+        let mut clean = serde_json::Map::new();
+        for key in DATA_KEYS {
+            if let Some(value) = data.get(*key) {
+                clean.insert(
+                    (*key).to_string(),
+                    crate::features::compat::redact::redact_value(key, value),
+                );
+            }
+        }
+        out.insert("data".to_string(), Value::Object(clean));
     }
     Value::Object(out)
 }
@@ -122,7 +155,7 @@ pub(crate) fn panel() -> AnyElement {
         tab: signal("config".to_string()),
         cap_search: signal(String::new()),
         cap_review: signal(false),
-        yaml: signal(String::new()),
+        yaml: signal(crate::session::status().yaml.clone()),
         api_port: signal("7897".to_string()),
         allow_lan: signal(false),
         ipv6: signal(false),
@@ -238,6 +271,57 @@ mod tests {
         assert_eq!(
             lookup("zh-CN", "title").as_deref().map(|s| !s.is_empty()),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn acknowledgement_checklist_comes_from_diagnostics_and_toggles() {
+        use view::{ack_candidates, is_ack, toggle_ack};
+        let snap = json!({"last":{"data":{
+            "diagnostics":[
+                {"code":"compat_needs_confirmation","path":"tun.interface"},
+                {"code":"compat_needs_confirmation","path":"routing-mark"},
+                {"code":"compat_needs_confirmation","path":"tun.interface"},
+                {"code":"compat_dropped","path":"ignored"}
+            ]
+        }}});
+        let items = ack_candidates(&snap);
+        assert_eq!(items, vec!["tun.interface", "routing-mark"]);
+        let one = toggle_ack("", &items[0]);
+        assert!(is_ack(&one, "tun.interface"));
+        let two = toggle_ack(&one, &items[1]);
+        assert!(is_ack(&two, "tun.interface") && is_ack(&two, "routing-mark"));
+        let off = toggle_ack(&two, "tun.interface");
+        assert!(!is_ack(&off, "tun.interface") && is_ack(&off, "routing-mark"));
+    }
+
+    #[test]
+    fn copied_report_keeps_last_summary_counts_and_request_but_not_secrets() {
+        let snap = json!({
+            "initialized": true,
+            "capability_table": {"fields":[{"path":"mode"}]},
+            "last": {
+                "request_id": "r-42", "action": "finalize", "ok": true,
+                "data": {
+                    "stage": "confirm", "summary": {"counts":{"diff_entries":2}},
+                    "counts": {"traces":1}, "needs_confirmation":["tun.interface"],
+                    "final_yaml": "SHOULD_NOT_LEAK",
+                    "diagnostics":[{"code":"x","message":"safe","password":"SHOULD_NOT_LEAK"}]
+                }
+            }
+        });
+        let report = redacted_report(&snap);
+        assert!(!report.contains("SHOULD_NOT_LEAK"), "{report}");
+        assert!(!report.contains("capability_table"), "{report}");
+        let p: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(p["last"]["request_id"], json!("r-42"));
+        assert_eq!(
+            p["last"]["data"]["summary"]["counts"]["diff_entries"],
+            json!(2)
+        );
+        assert_eq!(
+            p["last"]["data"]["needs_confirmation"][0],
+            json!("tun.interface")
         );
     }
 }

@@ -195,6 +195,11 @@ pub enum Message {
 
     #[serde(skip)]
     Prepared(Result<Catalog, &'static str>),
+    #[serde(skip)]
+    #[cfg(any(test, feature = "experimental-workbenches"))]
+    Host(super::HostJob),
+    #[serde(skip)]
+    EnhanceDrafts(Vec<crate::features::Draft>),
     Proxy(crate::proxy::Request),
     Run(Action),
     Pick(PathBuf),

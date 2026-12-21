@@ -13,6 +13,7 @@ use crate::ui::components::{
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,7 @@ fn loc(key: &'static str) -> &'static str {
 struct Ctx {
     profile_id: Option<String>,
     revision: u64,
+    base: Arc<Value>,
 }
 
 impl Ctx {
@@ -31,10 +33,41 @@ impl Ctx {
         Self {
             profile_id: s["profile"]["id"].as_str().map(str::to_owned),
             revision: s["profile"]["revision"].as_u64().unwrap_or(0),
+            base: Arc::new(s["draft"].clone()),
         }
     }
     fn edit(&self, draft: Value) {
-        send(self, "edit", json!({ "settings": draft }));
+        let mut patch = Vec::new();
+        diff_leaves(&self.base, &draft, &mut Vec::new(), &mut patch);
+        if !patch.is_empty() {
+            send(self, "edit", json!({ "patch": patch }));
+        }
+    }
+}
+
+/// Send only leaves this render actually changed. The backend applies the
+/// patch to its latest draft, so fast keystrokes from an older snapshot cannot
+/// overwrite fields edited in another section.
+fn diff_leaves(base: &Value, next: &Value, path: &mut Vec<String>, out: &mut Vec<Value>) {
+    if let (Some(a), Some(b)) = (base.as_object(), next.as_object()) {
+        for (key, old) in a {
+            if let Some(new) = b.get(key) {
+                path.push(key.clone());
+                diff_leaves(old, new, path, out);
+                path.pop();
+            }
+        }
+        for (key, new) in b {
+            if !a.contains_key(key) {
+                path.push(key.clone());
+                out.push(json!({"path": path, "value": new, "base": Value::Null}));
+                path.pop();
+            }
+        }
+    } else if base != next {
+        // The backend compares this value with its latest draft, so a patch
+        // rendered from an older snapshot cannot silently replace newer data.
+        out.push(json!({"path": path, "value": next, "base": base}));
     }
 }
 
@@ -54,7 +87,16 @@ fn next_request_id() -> String {
 }
 
 fn send(ctx: &Ctx, action_name: &str, payload: Value) {
-    let envelope = RequestEnvelope::new(next_request_id(), ctx.profile_id.clone(), ctx.revision);
+    let fresh = crate::features::network::snapshot();
+    let same_profile = fresh["profile"]["id"].as_str() == ctx.profile_id.as_deref();
+    let revision = if same_profile {
+        fresh["profile"]["revision"]
+            .as_u64()
+            .unwrap_or(ctx.revision)
+    } else {
+        ctx.revision
+    };
+    let envelope = RequestEnvelope::new(next_request_id(), ctx.profile_id.clone(), revision);
     let cmd = FeatureCommand::new("network", action_name, envelope, payload);
     crate::session::send(Message::Feature(cmd));
 }
@@ -258,7 +300,7 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
 
     let can = &snap["can"];
     let enabled = |k: &str| can[k].as_bool().unwrap_or(false);
-    let can_apply = snap["preview_valid"] == true && snap["valid"] == true;
+    let can_apply = enabled("apply");
     let digest = snap["preview"]["digest"].as_str().unwrap_or("").to_owned();
     let load_ctx = ctx.clone();
 
@@ -366,6 +408,9 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
                 .text_color(danger_color()),
         );
     }
+    let technical = snap["view"]["diagnostics_details"]
+        .as_bool()
+        .unwrap_or(false);
     let host = &snap["host"];
     if host["degraded"].as_str().is_some() {
         body = body.child(
@@ -386,11 +431,18 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         );
     }
     if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
+        let code = scalar_text(&f["code"]);
+        let detail = if technical {
+            format!(" ({code})")
+        } else {
+            String::new()
+        };
         body = body.child(
             text(format!(
-                "{}: {} · {}",
+                "{}: {}{} · {}",
                 loc("last_failure"),
-                scalar_text(&f["code"]),
+                diagnostic_hint(&code),
+                detail,
                 loc("retry_hint"),
             ))
             .text_color(danger_color())
@@ -398,13 +450,130 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         );
     }
     for n in snap["notices"].as_array().into_iter().flatten() {
+        let code = scalar_text(n);
+        let detail = if technical {
+            format!(" ({code})")
+        } else {
+            String::new()
+        };
         body = body.child(
-            text(scalar_text(n))
+            text(format!("{}{}", diagnostic_hint(&code), detail))
                 .text_size(px(TEXT_CAPTION))
                 .text_color(warn_color()),
         );
     }
     card(body).into_element()
+}
+
+/// Human names for the structured field paths shown in provenance and
+/// diagnostics. Raw paths remain available in the folded technical details.
+fn field_label(path: &str) -> &'static str {
+    let base = path.split('[').next().unwrap_or(path);
+    match base {
+        "dns.nameserver" => loc("field_dns_nameserver"),
+        "dns.fallback" => loc("field_dns_fallback"),
+        "dns.policy" => loc("field_dns_policy"),
+        "dns.enhanced_mode" => loc("field_dns_enhanced_mode"),
+        "dns.fake_ip_range" => loc("field_dns_fake_ip_range"),
+        "dns.fake_ip_filter" => loc("field_dns_fake_ip_filter"),
+        "dns.default_nameserver" => loc("field_dns_default_nameserver"),
+        "dns.proxy_server_nameserver" => loc("field_dns_proxy_nameserver"),
+        "dns.direct_nameserver" => loc("field_dns_direct_nameserver"),
+        "dns.respect_rules" => loc("field_dns_respect_rules"),
+        "dns.fallback_filter" => loc("field_dns_fallback_filter"),
+        "dns.ipv6" | "ipv6" => loc("field_dns_ipv6"),
+        "tun.stack" => loc("field_tun_stack"),
+        "tun.auto_route" => loc("field_tun_auto_route"),
+        "tun.auto_detect_interface" => loc("field_tun_auto_detect"),
+        "tun.strict_route" => loc("field_tun_strict_route"),
+        "tun.dns_hijack" => loc("field_tun_dns_hijack"),
+        "tun.route_exclude_address" => loc("field_tun_route_exclude"),
+        "tun.mtu" => loc("field_tun_mtu"),
+        "tun.interface" => loc("field_tun_interface"),
+        "tun.ipv6_route" => loc("field_tun_ipv6_route"),
+        "tun.device" => loc("field_tun_device"),
+        _ => loc("field_other"),
+    }
+}
+
+/// Map backend diagnostic codes to a user-facing, localized action hint.
+/// The code and English engine text are kept only in folded technical details.
+fn diagnostic_hint(code: &str) -> &'static str {
+    match code {
+        "settings.invalid_type" | "settings.unknown_field" => loc("diag_settings"),
+        "dns.nameserver_empty" => loc("diag_dns_required"),
+        "dns.too_many" => loc("diag_dns_too_many"),
+        "dns.server_empty"
+        | "dns.server_scheme"
+        | "dns.server_port"
+        | "dns.server_userinfo"
+        | "dns.server_syntax"
+        | "dns.duplicate_server"
+        | "dns.default_server_not_ip" => loc("diag_dns_server"),
+        "dns.bootstrap_cycle" => loc("diag_dns_bootstrap"),
+        "dns.policy_pattern" => loc("diag_dns_policy_pattern"),
+        "dns.policy_empty" => loc("diag_dns_policy_empty"),
+        "dns.policy_duplicate" => loc("diag_dns_policy_duplicate"),
+        "dns.enhanced_mode" => loc("diag_dns_mode"),
+        "dns.fake_ip_range_invalid" => loc("diag_dns_fake_ip_range"),
+        "dns.fake_ip_conflict_route" | "dns.fake_ip_conflict_resolver" => {
+            loc("diag_dns_fake_ip_conflict")
+        }
+        "dns.fake_ip_filter_invalid" | "dns.duplicate_pattern" => loc("diag_dns_fake_ip_filter"),
+        "dns.fallback_filter_ipcidr"
+        | "dns.fallback_filter_domain"
+        | "dns.fallback_filter_geoip_code" => loc("diag_dns_fallback_filter"),
+        "dns.respect_rules_needs_server" => loc("diag_dns_respect_rules"),
+        "dns.ipv6_disabled_warning" => loc("diag_dns_ipv6_disabled"),
+        "dns.inherit_empty" => loc("diag_dns_inherit_empty"),
+        "tun.stack" => loc("diag_tun_stack"),
+        "tun.cidr_invalid" => loc("diag_tun_cidr_invalid"),
+        "tun.cidr_duplicate" => loc("diag_tun_cidr_duplicate"),
+        "tun.cidr_overlap" => loc("diag_tun_cidr_overlap"),
+        "tun.excludes_all" => loc("diag_tun_excludes_all"),
+        "tun.mtu_invalid" => loc("diag_tun_mtu"),
+        "tun.mtu_ipv6" => loc("diag_tun_mtu_ipv6"),
+        "tun.dns_hijack" => loc("diag_tun_dns_hijack"),
+        "tun.interface_conflict" => loc("diag_tun_interface_conflict"),
+        "tun.interface_auto_requires_detection" => loc("diag_tun_interface_auto"),
+        "tun.unknown_interface" => loc("diag_tun_unknown_interface"),
+        "tun.device" => loc("diag_tun_device"),
+        "tun.ipv6_route_disabled" => loc("diag_tun_ipv6_route_disabled"),
+        "platform.tun_unavailable" => loc("diag_platform_tun"),
+        "platform.fake_ip_unavailable" => loc("diag_platform_fake_ip"),
+        "platform.ipv6_unavailable" => loc("diag_platform_ipv6"),
+        "validation.failed" => loc("diag_validation_failed"),
+        "revision.conflict" | "edit.conflict" | "candidate.stale" | "candidate.conflict" => {
+            loc("diag_edit_conflict")
+        }
+        "preview.missing" => loc("diag_preview_missing"),
+        "preview.expired" => loc("diag_preview_expired"),
+        "preview.stale" | "preview.digest_mismatch" | "preview.digest_missing" => {
+            loc("diag_preview_stale")
+        }
+        "compat.authorization_required"
+        | "compat.authorization_expired"
+        | "compat.authorization_invalid"
+        | "compat.authorization_mismatch"
+        | "compat.host_only" => loc("diag_authorization"),
+        "compat.adoption_required" => loc("diag_adoption"),
+        "host.permission_denied" => loc("diag_host_permission"),
+        "host.interface_unavailable" => loc("diag_interface_unavailable"),
+        "host.recovery_required" => loc("diag_host_recovery"),
+        "host.external_conflict" | "host.external_preserved" => loc("diag_external_changed"),
+        "host.partial_failure" | "host.interrupted" => loc("diag_partial_failure"),
+        "draft.unsaved" => loc("diag_draft_unsaved"),
+        "state.write_failed" => loc("diag_state_write_failed"),
+        "profile.mismatch" => loc("diag_profile_mismatch"),
+        "invalid_payload" => loc("diag_invalid_payload"),
+        "plan.failed" => loc("diag_plan_failed"),
+        "retry.nothing" => loc("diag_retry_nothing"),
+        "request_id_conflict" => loc("diag_request_conflict"),
+        "migration.invalid_yaml" | "migration.invalid_legacy" | "migration.unsupported_shape" => {
+            loc("diag_migration")
+        }
+        _ => loc("diag_generic"),
+    }
 }
 
 fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
@@ -425,12 +594,31 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
         }),
     ));
     if !focus_path.is_empty() {
+        let label = field_label(&focus_path);
+        let shown = if snap["view"]["diagnostics_details"]
+            .as_bool()
+            .unwrap_or(false)
+        {
+            format!("{label} · {focus_path}")
+        } else {
+            label.to_owned()
+        };
         body = body.child(
-            text(format!("{}: {focus_path}", loc("focus_is")))
+            text(format!("{}: {shown}", loc("focus_is")))
                 .text_size(px(TEXT_CAPTION))
                 .text_color(warn_color()),
         );
     }
+    let details = snap["view"]["diagnostics_details"]
+        .as_bool()
+        .unwrap_or(false);
+    body = body.child(fold_toggle(
+        ctx,
+        "diagnostics_details",
+        details,
+        "diagnostics_details_open",
+        "diagnostics_details_close",
+    ));
     for d in diags {
         let severity = d["severity"].as_str().unwrap_or("info").to_owned();
         let color = if severity == "blocking" || severity == "error" {
@@ -439,6 +627,14 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
             warn_color()
         };
         let path = d["path"].as_str().unwrap_or("").to_owned();
+        let code = scalar_text(&d["code"]);
+        let hint = diagnostic_hint(&code);
+        let title = if path.is_empty() {
+            hint.to_owned()
+        } else {
+            format!("{hint} · {}", field_label(&path))
+        };
+        let raw_detail = format!("{code} · {path} · {}", scalar_text(&d["message"]));
         let locate = (!path.is_empty()).then(|| {
             let ctx2 = ctx.clone();
             let path2 = path.clone();
@@ -465,16 +661,18 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
                         .min_w(px(0.))
                         .gap_1()
                         .child(
-                            text(format!("{} · {}", scalar_text(&d["code"]), path))
+                            text(title)
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(TEXT_SMALL))
                                 .text_color(color),
                         )
-                        .child(
-                            text(scalar_text(&d["message"]))
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(ink()),
-                        ),
+                        .when(details, |v| {
+                            v.child(
+                                text(raw_detail)
+                                    .text_size(px(TEXT_CAPTION))
+                                    .text_color(muted()),
+                            )
+                        }),
                 )
                 .when_some(locate, |v, btn| v.child(btn)),
         );
@@ -484,14 +682,20 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
 
 fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
     let mut rows: Vec<AnyElement> = Vec::new();
-    let current_mode = draft["dns"]["enhanced_mode"].as_str().unwrap_or("fake-ip");
+    let current_mode = draft["dns"]["enhanced_mode"].as_str().unwrap_or("inherit");
     let mode_bar = segmented_bar(
-        ["fake-ip", "redir-host"]
+        ["inherit", "redir-host", "fake-ip"]
             .into_iter()
             .map(|mode| {
                 let c2 = ctx.clone();
                 let d2 = draft.clone();
-                segment_button(mode, current_mode == mode, true, move || {
+                let label = match mode {
+                    "inherit" => loc("mode_inherit"),
+                    "fake-ip" => loc("mode_fake_ip"),
+                    _ => loc("mode_redir_host"),
+                };
+                let enabled = mode != "fake-ip" || crate::dns::FAKE_IP_SUPPORTED;
+                segment_button(label, current_mode == mode, enabled, move || {
                     let mut d = d2.clone();
                     d["dns"]["enhanced_mode"] = json!(mode);
                     c2.edit(d);
@@ -500,7 +704,14 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
             })
             .collect(),
     );
-    rows.push(setting_row(loc("dns_enhanced"), None, mode_bar).into_element());
+    rows.push(
+        setting_row(
+            loc("dns_enhanced"),
+            (!crate::dns::FAKE_IP_SUPPORTED).then(|| loc("fake_ip_unsupported").to_owned()),
+            mode_bar,
+        )
+        .into_element(),
+    );
 
     let c2 = ctx.clone();
     let d2 = draft.clone();
@@ -526,11 +737,11 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
         setting_toggle(
             loc("dns_ipv6"),
             None,
-            draft["ipv6"].as_bool().unwrap_or(false),
+            draft["ipv6"].as_bool().unwrap_or(true),
             true,
             move || {
                 let mut d = d2.clone();
-                let next = !d["ipv6"].as_bool().unwrap_or(false);
+                let next = !d["ipv6"].as_bool().unwrap_or(true);
                 d["ipv6"] = json!(next);
                 c2.edit(d);
             },
@@ -679,7 +890,7 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             let mut d = d2.clone();
             let new_index = d["dns"]["policy"].as_array().map(Vec::len).unwrap_or(0);
             if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                arr.push(json!({ "pattern": "example.com", "servers": ["1.1.1.1"] }));
+                arr.push(json!({ "pattern": "", "servers": [] }));
             }
             c2.edit(d);
             send(
@@ -834,7 +1045,7 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             let d2 = draft.clone();
             text_field(
                 scalar_text(&row["pattern"]),
-                loc("policy_pattern"),
+                loc("policy_pattern_placeholder"),
                 false,
                 move |text| {
                     let mut d = d2.clone();
@@ -915,7 +1126,12 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             .map(|stack| {
                 let c2 = ctx.clone();
                 let d2 = draft.clone();
-                segment_button(stack, current_stack == stack, true, move || {
+                let label = match stack {
+                    "system" => loc("stack_system"),
+                    "gvisor" => loc("stack_gvisor"),
+                    _ => loc("stack_mixed"),
+                };
+                segment_button(label, current_stack == stack, true, move || {
                     let mut d = d2.clone();
                     d["tun"]["stack"] = json!(stack);
                     c2.edit(d);
@@ -1145,16 +1361,27 @@ fn diff_section(snap: &Value) -> Option<AnyElement> {
     Some(card(body).into_element())
 }
 
-fn provenance_card(snap: &Value) -> AnyElement {
+fn provenance_card(ctx: &Ctx, snap: &Value) -> AnyElement {
     let mut body = view().gap_2().child(section_header(
         loc("provenance_title"),
         Some(loc("provenance_hint").to_owned()),
         None,
     ));
+    let details = snap["view"]["provenance_details"]
+        .as_bool()
+        .unwrap_or(false);
+    body = body.child(fold_toggle(
+        ctx,
+        "provenance_details",
+        details,
+        "provenance_details_open",
+        "provenance_details_close",
+    ));
     if let Some(fields) = snap["provenance"].as_object() {
         let mut rows = Vec::new();
         for (path, source) in fields {
-            let label = match source.as_str().unwrap_or("") {
+            let source_code = source.as_str().unwrap_or("");
+            let label = match source_code {
                 "explicit" => loc("provenance_explicit"),
                 "inherited" => loc("provenance_inherited"),
                 "recommended" => loc("provenance_recommended"),
@@ -1167,13 +1394,25 @@ fn provenance_card(snap: &Value) -> AnyElement {
             } else {
                 muted()
             };
+            let mut name = view().gap_1().child(
+                text(field_label(path))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(ink()),
+            );
+            if details {
+                name = name.child(
+                    text(format!("{path} · {source_code}"))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                );
+            }
             rows.push(
                 view()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .py_1()
-                    .child(text(path.clone()).text_size(px(TEXT_SMALL)))
+                    .child(name)
                     .child(text(label).text_color(color).text_size(px(TEXT_CAPTION)))
                     .into_element(),
             );
@@ -1395,7 +1634,7 @@ pub(crate) fn panel() -> AnyElement {
         .child(tools);
 
     if provenance_open {
-        root = root.child(provenance_card(&snap));
+        root = root.child(provenance_card(&ctx, &snap));
     }
     if migrate_open {
         root = root.child(migrate_section(&ctx));
@@ -1428,6 +1667,34 @@ mod tests {
         assert_eq!(policy_index_from_path("dns.policy[x]"), None);
         let long = "x".repeat(200);
         assert_eq!(preview_value(&json!(long)).chars().count(), 141);
+    }
+
+    #[test]
+    fn ui_diff_sends_base_for_concurrent_array_merge() {
+        let base = json!({"dns": {"policy": [{"pattern": "a.example", "servers": ["1.1.1.1"]}], "fallback": ["1.1.1.1"]}});
+        let next = json!({"dns": {"policy": [{"pattern": "a.example", "servers": ["1.1.1.1"]}, {"pattern": "b.example", "servers": ["8.8.8.8"]}], "fallback": ["1.1.1.1"]}});
+        let mut out = Vec::new();
+        diff_leaves(&base, &next, &mut Vec::new(), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["path"], json!(["dns", "policy"]));
+        assert_eq!(out[0]["base"], base["dns"]["policy"]);
+        assert_eq!(out[0]["value"], next["dns"]["policy"]);
+        let added = json!({"dns": {"new_key": true}});
+        let mut added_out = Vec::new();
+        diff_leaves(&json!({"dns": {}}), &added, &mut Vec::new(), &mut added_out);
+        assert_eq!(added_out[0]["base"], Value::Null);
+    }
+
+    #[test]
+    fn ui_diagnostics_use_localized_field_and_hint_instead_of_raw_codes() {
+        assert_eq!(
+            field_label("dns.policy[2].pattern"),
+            loc("field_dns_policy")
+        );
+        assert_eq!(field_label("tun.stack"), loc("field_tun_stack"));
+        assert_ne!(field_label("tun.ipv6_route"), "tun.ipv6_route");
+        assert_eq!(diagnostic_hint("edit.conflict"), loc("diag_edit_conflict"));
+        assert_eq!(diagnostic_hint("no.such.code"), loc("diag_generic"));
     }
 
     #[test]

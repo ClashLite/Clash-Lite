@@ -41,7 +41,18 @@
     "selected_count": "Selected: {count}",
     "select_visible": "Select visible",
     "clear_selection": "Clear selection",
-    "delete_replacement": "Replacement node ID for deletion (optional)",
+    "delete_replacement": "Replacement node for deletion (optional)",
+    "keep_secret_hint": "Leave secret fields empty to keep the saved value.",
+    "publish_status": "Publish status",
+    "publish_ok": "Published at {time}",
+    "publish_failed": "Publish failed: {error}",
+    "publish_stale": "Publish result is for an older composition",
+    "undo_delete": "Undo delete",
+    "undo_delete_banner": "Deleted \"{name}\". You can undo to restore it.",
+    "preview_none": "none",
+    "preview_affected_groups": "Groups rewritten",
+    "preview_affected_rules": "Rules rewritten",
+    "preview_replacement": "Replacement node",
     "local_override": "Local override",
     "load_more": "Load more",
     "array_required": "Enter a JSON array",
@@ -86,6 +97,7 @@
     "cancel": "Cancel",
     "add_local": "Add local node",
     "delete": "Delete",
+    "duplicate": "Duplicate",
     "disable": "Disable",
     "enable": "Enable",
     "restore": "Restore",
@@ -106,6 +118,7 @@
     "title": "Proxy groups",
     "new": "New group",
     "edit": "Edit group",
+    "duplicate": "Duplicate group",
     "delete": "Delete group",
     "save": "Save group",
     "preview": "Preview",
@@ -158,7 +171,13 @@
     "inspect": "Inspect",
     "cycle_path": "Cycle path",
     "clear_selection": "Clear selection",
-    "member_list": "Members"
+    "member_list": "Members",
+    "auto_selection_hint": "Automatic groups are scheduled by the kernel by latency or policy; no manual choice is saved.",
+    "source_help_hand": "Comma-separated node or group names (or DIRECT / REJECT)",
+    "source_help_region": "Region code, for example US, JP or HK",
+    "source_help_keyword": "Include nodes whose name contains this text",
+    "source_help_regex": "Regular expression matched against node names",
+    "source_help_providers": "Comma-separated provider names"
   },
   "delay": {
     "title": "Delay test",
@@ -304,9 +323,15 @@
     "extra_hint": "Name, type, server and port are taken from the fields above. Secrets entered here are sent only to the backend and never shown again.",
     "preview_add": "Preview add",
     "rules_title": "Local rules",
-    "rules_hint": "JSON array of rule objects. Preview before saving.",
+    "rules_hint": "Add rules one row at a time and preview before saving. Advanced JSON is only for bulk edits or fields the rows do not cover.",
     "load_rules": "Load current",
-    "preview_rules": "Preview rules"
+    "preview_rules": "Preview rules",
+    "rules_empty": "No rules yet. Add one, or load the current profile's rules.",
+    "rules_target_hint": "Target accepts a node name, a group name, DIRECT or REJECT.",
+    "rules_advanced_hint": "Advanced JSON: array of {kind, value, target}. Switching back to rows discards anything that is not a rule object.",
+    "rules_json_invalid": "Cannot switch back: fix the JSON so every item is a rule object, or clear the editor.",
+    "advanced_rules": "Edit as JSON",
+    "structured_rules": "Back to rows"
   },
   "diag": {
     "severity_info": "Info",
@@ -356,9 +381,12 @@
     "selection_readback": "Read selection",
     "selection_complete": "Complete selection",
     "profile_select": "Select profile",
-    "node_delete": "Delete node"
+    "node_delete": "Delete node",
+    "group_duplicate": "Duplicate group",
+    "undo_delete": "Undo delete"
   },
   "err": {
+    "duplicate_profile": "A draft with this name exists. Choose another name or go back to the existing draft.",
     "group_name_empty": "Group name is empty",
     "group_name_too_long": "Group name is too long (max {max})",
     "group_name_chars": "Group name contains invalid characters",
@@ -415,6 +443,9 @@
     "candidate_field_missing": "Candidate field {field} is missing",
     "candidate_field_type": "Candidate field {field} has the wrong type",
     "candidate_revision_stale": "Candidate revision is older than the current state",
+    "source_digest_mismatch": "Source content does not match the supplied digest",
+    "source_value_required": "Fill in each group source (names, region code, keyword, regex or provider)",
+    "node_field_masked": "This field contains a mask; enter the real value or leave it empty to keep the current one",
     "tree_not_object": "Source tree must be an object",
     "source_yaml_invalid": "Source YAML is invalid or mismatched with tree",
     "unsupported_source": "Unsupported subscription source format",
@@ -462,6 +493,7 @@
     "bulk_empty": "No nodes match the filter",
     "selection_invalid": "Selection is invalid",
     "selection_not_member": "Member {name} is not part of group {group}",
+    "selection_auto_group": "Automatic group {group} ({kind}) is scheduled by the kernel and does not accept a manual choice",
     "selection_member_missing": "Member {name} is missing",
     "group_not_found": "Group {name} was not found",
     "group_not_empty": "Group is not empty",
@@ -524,6 +556,7 @@
     "preview_stale": "Preview is stale and was discarded",
     "profile_not_found": "Profile was not found",
     "batch_not_found": "Delay test batch was not found",
-    "group_name_duplicate": "A group named {name} already exists"
+    "group_name_duplicate": "A group named {name} already exists",
+    "undo_delete_unavailable": "There is no deleted node or group to undo"
   }
 }

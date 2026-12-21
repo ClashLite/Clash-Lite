@@ -1637,6 +1637,17 @@ fn custom_blank_adds_first_node_and_survives_restart() {
     ok(create("Private"));
     let id = snap()["active_profile"].as_str().unwrap().to_owned();
     assert_eq!(profile(&snap(), &id)["node_count"], 0);
+    assert!(!create(" Private ").ok);
+    assert_eq!(snap()["profiles"].as_array().unwrap().len(), 1);
+    assert!(
+        super::publication(&FeatureCommand::new(
+            "nodes",
+            "activate",
+            RequestEnvelope::new(req_id(), Some(id.clone()), rev()),
+            json!({})
+        ))
+        .is_none()
+    );
     let (_, confirmed) =
         preview_and_confirm(&id, "local_add", json!({"node":proxy("first","127.0.0.1")}));
     ok(confirmed);
@@ -1677,21 +1688,22 @@ fn custom_copy_uses_requested_inactive_snapshot_and_keeps_providers() {
     other["path"] = json!(path);
     catalog["items"].as_array_mut().unwrap().push(other);
     files.profiles = serde_json::from_value(catalog).unwrap();
-    let create = |id: u64| {
+    let create = |id: u64, name: &str| {
         super::load_native(
             FeatureCommand::new(
                 "nodes",
                 "load_native",
                 RequestEnvelope::new(req_id(), None, rev()),
-                json!({"name":"Independent","id":id}),
+                json!({"name":name,"id":id}),
             ),
             &files,
         )
     };
-    assert!(!create(99).ok);
-    ok(create(2));
+    assert!(!create(99, "Independent").ok);
+    ok(create(2, "Independent"));
     let first = snap()["active_profile"].clone();
-    ok(create(2));
+    assert!(!create(2, "Independent").ok);
+    ok(create(2, "Independent 2"));
     let second = snap()["active_profile"].clone();
     assert_ne!(first, second);
     assert_eq!(snap()["profiles"].as_array().unwrap().len(), 2);
@@ -1708,6 +1720,252 @@ fn custom_copy_uses_requested_inactive_snapshot_and_keeps_providers() {
     assert_eq!(yaml["proxy-groups"][0]["use"], json!(["pool"]));
     assert_eq!(files.profiles.current(), files.yaml);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+}
+
+#[test]
+fn phase2_structured_edit_masks_and_rule_references() {
+    let _guard = serial();
+    let dir = fresh("phase2-edit");
+    init(&dir);
+    let base = tree(vec![
+        proxy("订阅甲", "sub-a.test"),
+        proxy("订阅乙", "sub-b.test"),
+    ]);
+    ok(send_at(
+        Some("p1"),
+        "compose",
+        rev(),
+        &req_id(),
+        candidate("p1", 1, &base),
+    ));
+    let (pv, cf) = preview_and_confirm(
+        "p1",
+        "local_add",
+        json!({"node": {
+            "name": "本地甲", "type": "ss", "server": "127.0.0.1", "port": 8388,
+            "cipher": "aes-128-gcm", "password": "local-secret"
+        }}),
+    );
+    assert!(pv.ok);
+    ok(cf);
+    let local_id = node_id(&snap(), "p1", "本地甲");
+    // The mask shown by the editor is never accepted as a real secret.
+    let masked = call(
+        Some("p1"),
+        "local_edit",
+        json!({"node_id": local_id, "patch": {"password": "••••••••"}}),
+    );
+    assert!(!masked.ok);
+    assert!(codes(&masked).iter().any(|c| c == "node_field_masked"));
+    // Empty secret keeps the stored value while other fields update.
+    let blank = call(
+        Some("p1"),
+        "local_edit",
+        json!({"node_id": local_id, "patch": {"name": "本地乙", "password": ""}}),
+    );
+    ok(blank);
+    assert_eq!(snap()["active_profile"], "p1");
+    assert!(
+        profile(&snap(), "p1")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "本地乙" && n["fields"]["password"] == "••••••••")
+    );
+    // Rules and hand sources both keep the edited node reachable; deleting it
+    // without a replacement must fail without touching either the graph or the
+    // rule list.
+    ok(save_group(
+        "p1",
+        json!({"name": "手选组", "type": "select", "sources": [{"kind": "hand", "members": ["本地乙", "订阅甲"]}]}),
+    ));
+    ok(call(
+        Some("p1"),
+        "rules_save",
+        json!({"rules": [{"kind": "DOMAIN-SUFFIX", "value": "example.test", "target": "本地乙"}, {"kind": "MATCH", "target": "DIRECT"}]}),
+    ));
+    let denied = call(Some("p1"), "node_delete", json!({"node_id": local_id}));
+    assert!(!denied.ok);
+    assert!(codes(&denied).iter().any(|c| c == "node_reference_exists"));
+    assert!(
+        snap()["profiles"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "本地乙")
+    );
+    assert!(
+        profile(&snap(), "p1")["rules"][0]["target"]
+            .as_str()
+            .unwrap()
+            .starts_with("n:local:")
+    );
+    assert_eq!(node_id(&snap(), "p1", "本地乙"), local_id);
+    // A replacement rewrites both kinds of reference atomically.
+    let sub_b = node_id(&snap(), "p1", "订阅乙");
+    let removed = call(
+        Some("p1"),
+        "node_delete",
+        json!({"node_id": local_id, "replacement_node_id": sub_b}),
+    );
+    assert!(removed.ok, "{:?}", removed.diagnostics);
+    let s = snap();
+    assert_eq!(
+        profile(&s, "p1")["rules"][0]["target"],
+        format!("n:{sub_b}")
+    );
+    assert_eq!(
+        member_names(&group_json(&s, "p1", "手选组")),
+        vec!["订阅乙", "订阅甲"]
+    );
+    // Renaming a group updates rule targets, and the result survives restart.
+    ok(save_group(
+        "p1",
+        json!({"name": "目标组", "type": "select", "sources": [{"kind": "hand", "members": ["订阅甲"]}]}),
+    ));
+    ok(call(
+        Some("p1"),
+        "rules_save",
+        json!({"rules": [{"kind": "MATCH", "target": "目标组"}]}),
+    ));
+    let renamed = call(
+        Some("p1"),
+        "group_save",
+        json!({
+            "old_name": "目标组",
+            "group": {"name": "新目标组", "type": "select", "sources": [{"kind": "hand", "members": ["订阅甲"]}]}
+        }),
+    );
+    ok(renamed);
+    init(&dir);
+    assert_eq!(profile(&snap(), "p1")["rules"][0]["target"], "g:新目标组");
+}
+
+#[test]
+fn phase2_auto_groups_reject_manual_selection_for_all_kinds() {
+    let _guard = serial();
+    let dir = fresh("phase2-auto");
+    init(&dir);
+    let base = tree(vec![
+        proxy("订阅甲", "sub-a.test"),
+        proxy("订阅乙", "sub-b.test"),
+    ]);
+    ok(send_at(
+        Some("p1"),
+        "compose",
+        rev(),
+        &req_id(),
+        candidate("p1", 1, &base),
+    ));
+    let node_a = node_id(&snap(), "p1", "订阅甲");
+    for (kind, extra) in [
+        (
+            "url-test",
+            json!({"url": "https://example.test/ping", "interval": 300}),
+        ),
+        (
+            "fallback",
+            json!({"url": "https://example.test/ping", "interval": 300}),
+        ),
+        (
+            "load-balance",
+            json!({"url": "https://example.test/ping", "interval": 300, "strategy": "round-robin"}),
+        ),
+    ] {
+        let mut g = json!({"name": format!("自动-{kind}"), "type": kind, "sources": [{"kind": "hand", "members": ["订阅甲", "订阅乙"]}]});
+        for (k, v) in extra.as_object().unwrap() {
+            g[k] = v.clone();
+        }
+        let saved = save_group("p1", g);
+        assert!(saved.ok, "{kind}: {:?}", saved.diagnostics);
+        let chosen = select("p1", &format!("自动-{kind}"), &format!("n:{node_a}"));
+        assert!(!chosen.ok, "{kind} must reject a manual member");
+        assert!(codes(&chosen).iter().any(|c| c == "selection_auto_group"));
+        // The rejection leaves a non-select group without any selected record;
+        // the kernel evaluates its members from the sources alone.
+        let g = group_json(&snap(), "p1", &format!("自动-{kind}"));
+        assert!(g.get("selected").is_none_or(Value::is_null));
+    }
+    // Manual selection still works for a real select group.
+    ok(save_group(
+        "p1",
+        json!({"name": "手选组", "type": "select", "sources": [{"kind": "hand", "members": ["订阅甲", "订阅乙"]}]}),
+    ));
+    ok(select("p1", "手选组", &format!("n:{node_a}")));
+}
+
+#[test]
+fn phase2_load_native_and_source_refresh_binding() {
+    let _guard = serial();
+    let temp = tempfile::tempdir().unwrap();
+    init(temp.path());
+    let mut files = crate::core::Files {
+        yaml: temp.path().join("active.yaml"),
+        ..Default::default()
+    };
+    let initial = serde_yaml::to_string(&tree(vec![proxy("甲", "a.test")])).unwrap();
+    std::fs::write(&files.yaml, &initial).unwrap();
+    files.profiles.migrate(&files.yaml);
+    let created = super::load_native(
+        FeatureCommand::new(
+            "nodes",
+            "load_native",
+            RequestEnvelope::new(req_id(), None, rev()),
+            json!({"id": 1, "name": "订阅副本", "source_id": "sub-remote", "source_revision": 10}),
+        ),
+        &files,
+    );
+    ok(created);
+    let s = snap();
+    let pid = s["active_profile"].as_str().unwrap().to_owned();
+    let binding = profile(&s, &pid)["source_binding"].clone();
+    assert_eq!(binding["source_id"], "sub-remote");
+    assert_eq!(binding["source_revision"], 10);
+    let next_tree = tree(vec![proxy("乙", "b.test"), proxy("丙", "c.test")]);
+    let next_yaml = serde_yaml::to_string(&next_tree).unwrap();
+    let next_digest = sha256_hex(next_yaml.as_bytes());
+    let report = super::refresh_source("sub-remote", 11, &next_digest, &next_yaml);
+    assert_eq!(report.status, "updated", "{:?}", report);
+    assert!(report.ok);
+    let s = snap();
+    assert!(!node_id(&s, &pid, "乙").is_empty());
+    assert_eq!(profile(&s, &pid)["source_binding"]["source_revision"], 11);
+    assert_eq!(
+        profile(&s, &pid)["source_binding"]["source_digest"],
+        next_digest
+    );
+    // An older revision is reported as stale and never rewinds the profile.
+    let old_report =
+        super::refresh_source("sub-remote", 9, &sha256_hex(initial.as_bytes()), &initial);
+    assert_eq!(old_report.status, "stale");
+    assert_eq!(old_report.profiles[0].status, "stale");
+    assert_eq!(
+        profile(&snap(), &pid)["source_binding"]["source_revision"],
+        11
+    );
+    // Publication result is visible on the active profile snapshot.
+    let draft = super::publication(&FeatureCommand::new(
+        "nodes",
+        "activate",
+        RequestEnvelope::new(req_id(), Some(pid.clone()), rev()),
+        json!({}),
+    ))
+    .unwrap();
+    assert!(super::record_publication(
+        &pid,
+        &draft.digest,
+        Err("kernel busy".into())
+    ));
+    let s = snap();
+    assert_eq!(s["publish"]["ok"], false);
+    assert_eq!(s["publish"]["error"], "kernel busy");
+    assert!(super::record_publication(&pid, &draft.digest, Ok(())));
+    assert_eq!(snap()["publish"]["ok"], true);
+    init(temp.path());
+    assert_eq!(
+        profile(&snap(), &pid)["source_binding"]["source_revision"],
+        11
+    );
 }
 
 #[test]
@@ -1728,11 +1986,13 @@ fn custom_profile_concord_publish() {
         &files,
     ));
     let id = snap()["active_profile"].as_str().unwrap().to_owned();
-    ok(call(
-        Some(&id),
+    let (_, confirmed) = preview_and_confirm(
+        &id,
         "local_add",
         json!({"node":proxy("fixture","127.0.0.1")}),
-    ));
+    );
+    ok(confirmed);
+    init(temp.path());
     let draft = super::publication(&FeatureCommand::new(
         "nodes",
         "activate",
@@ -1749,4 +2009,158 @@ fn custom_profile_concord_publish() {
     assert_eq!(cards[0].name, "Local fixture");
     assert_eq!(cards[0].nodes, Some(1));
     assert!(cards[0].active);
+}
+
+#[test]
+fn phase3_rule_set_subscription_node_group_duplicate_and_delete_undo() {
+    let _guard = serial();
+    let dir = fresh("phase3-nodes");
+    init(&dir);
+    let base = tree(vec![
+        proxy("订阅甲", "sub-a.test"),
+        proxy("订阅乙", "sub-b.test"),
+    ]);
+    ok(send_at(
+        Some("p1"),
+        "compose",
+        rev(),
+        &req_id(),
+        candidate("p1", 1, &base),
+    ));
+
+    // 1. RULE-SET is accepted as a structured local rule and composed verbatim.
+    let saved_rules = call(
+        Some("p1"),
+        "rules_save",
+        json!({
+            "rules": [
+                {"kind": "RULE-SET", "value": "private_lan", "target": "DIRECT"},
+                {"kind": "DOMAIN-SUFFIX", "value": "example.test", "target": "订阅甲"},
+                {"kind": "MATCH", "target": "DIRECT"}
+            ]
+        }),
+    );
+    ok(saved_rules);
+    let p_rules = profile(&snap(), "p1")["rules"].as_array().unwrap().clone();
+    assert_eq!(p_rules.len(), 3);
+    assert_eq!(p_rules[0]["kind"], "RULE-SET");
+    assert_eq!(p_rules[0]["value"], "private_lan");
+    let bad_ruleset = call(
+        Some("p1"),
+        "rules_save",
+        json!({"rules": [{"kind": "RULE-SET", "value": "bad name!", "target": "DIRECT"}]}),
+    );
+    assert!(!bad_ruleset.ok);
+
+    // 2. Duplicating a subscription node creates an independent local node.
+    let sub_a_id = node_id(&snap(), "p1", "订阅甲");
+    let dup_sub = call(Some("p1"), "local_duplicate", json!({"node_id": sub_a_id}));
+    ok(dup_sub);
+    let dup_id = node_id(&snap(), "p1", "订阅甲 (copy)");
+    assert!(
+        profile(&snap(), "p1")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["node_id"] == dup_id && n["origin"] == "local")
+    );
+
+    // 3. Local node deletion can be undone immediately, restoring node and references.
+    ok(save_group(
+        "p1",
+        json!({"name": "测试组", "type": "select", "sources": [{"kind": "hand", "members": ["订阅甲 (copy)", "订阅乙"]}]}),
+    ));
+    let sub_b_id = node_id(&snap(), "p1", "订阅乙");
+    ok(call(
+        Some("p1"),
+        "node_delete",
+        json!({"node_id": dup_id, "replacement_node_id": sub_b_id}),
+    ));
+    assert_eq!(snap()["undo_delete"]["kind"], "node");
+    assert_eq!(snap()["undo_delete"]["label"], "订阅甲 (copy)");
+    assert!(
+        !profile(&snap(), "p1")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["node_id"] == dup_id)
+    );
+    ok(call(Some("p1"), "undo_delete", json!({})));
+    assert!(snap()["undo_delete"].is_null());
+    assert!(
+        profile(&snap(), "p1")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["node_id"] == dup_id)
+    );
+    assert_eq!(
+        member_names(&group_json(&snap(), "p1", "测试组")),
+        vec!["订阅甲 (copy)", "订阅乙"]
+    );
+
+    // 4. Duplicating a group creates an independent copy, and deleting a group can be undone.
+    let dup_group = call(Some("p1"), "group_duplicate", json!({"name": "测试组"}));
+    ok(dup_group);
+    assert!(
+        profile(&snap(), "p1")["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "测试组 (copy)")
+    );
+    ok(call(
+        Some("p1"),
+        "group_delete",
+        json!({"name": "测试组 (copy)"}),
+    ));
+    assert_eq!(snap()["undo_delete"]["kind"], "group");
+    assert_eq!(snap()["undo_delete"]["label"], "测试组 (copy)");
+    assert!(
+        !profile(&snap(), "p1")["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "测试组 (copy)")
+    );
+    ok(call(Some("p1"), "undo_delete", json!({})));
+    assert!(
+        profile(&snap(), "p1")["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "测试组 (copy)")
+    );
+
+    // 5. Optional protocol fields echo back and survive edit.
+    let added = call(
+        Some("p1"),
+        "local_add",
+        json!({
+            "node": {
+                "name": "VMess扩展",
+                "type": "vmess",
+                "server": "vmess.example.test",
+                "port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111",
+                "alterId": 0,
+                "cipher": "auto",
+                "network": "ws",
+                "tls": true,
+                "servername": "sni.example.test"
+            }
+        }),
+    );
+    ok(added);
+    let vm_node = profile(&snap(), "p1")["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "VMess扩展")
+        .cloned()
+        .unwrap();
+    assert_eq!(vm_node["fields"]["network"], "ws");
+    assert_eq!(vm_node["fields"]["tls"], true);
+    assert_eq!(vm_node["fields"]["servername"], "sni.example.test");
+    assert_eq!(vm_node["fields"]["cipher"], "auto");
 }

@@ -1841,3 +1841,266 @@ fn native_concord_loopback() {
     let _core = crate::core::Core::start(&files, tmp.path()).unwrap();
     std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
 }
+
+#[test]
+fn host_dns_baseline_roundtrips_unchanged_and_patch_edits_single_field() {
+    with_env(|_| {
+        let saved = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["https://1.1.1.1/dns-query".into()],
+            fallback: vec!["1.1.1.1".into()],
+            policy: vec![("corp.example".into(), vec!["10.0.0.53".into()])],
+            fake_ip: false,
+            advanced: None,
+        };
+        sync_host_dns(&saved);
+        let s = snap();
+        assert_eq!(s["source"], "custom");
+        assert_eq!(
+            s["draft"]["dns"]["nameserver"],
+            json!(["https://1.1.1.1/dns-query"])
+        );
+        assert_eq!(s["draft"]["tun"]["stack"], json!("mixed"));
+        save();
+        let digest = preview();
+        let cmd = FeatureCommand::new(
+            "network",
+            "apply",
+            RequestEnvelope::new(
+                next_id(),
+                s["profile"]["id"].as_str().map(str::to_owned),
+                snap()["profile"]["revision"].as_u64().unwrap(),
+            ),
+            json!({"digest": digest}),
+        );
+        assert_eq!(
+            native_settings(&cmd),
+            Some(saved.clone()),
+            "unchanged Apply must return the saved DNS document"
+        );
+
+        let rev = snap()["profile"]["revision"].as_u64().unwrap();
+        let pid = snap()["profile"]["id"].as_str().unwrap().to_owned();
+        let r = raw(
+            "edit",
+            json!({"patch": [{"path": ["tun", "mtu"], "value": 1400}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "patch: {:?}", r.diagnostics);
+        assert_eq!(
+            snap()["draft"]["dns"]["nameserver"],
+            json!(["https://1.1.1.1/dns-query"])
+        );
+        // A second patch from the same (now stale) UI snapshot still applies,
+        // because the backend merges leaves into its latest draft.
+        let r = raw(
+            "edit",
+            json!({"patch": [{"path": ["tun", "strict_route"], "value": false}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "stale patch: {:?}", r.diagnostics);
+        let d = snap()["draft"].clone();
+        assert_eq!(d["tun"]["mtu"], 1400);
+        assert_eq!(d["tun"]["strict_route"], false);
+        assert_eq!(d["dns"]["nameserver"], json!(["https://1.1.1.1/dns-query"]));
+        save();
+        let digest = preview();
+        let cmd = FeatureCommand::new(
+            "network",
+            "apply",
+            RequestEnvelope::new(
+                next_id(),
+                Some(pid),
+                snap()["profile"]["revision"].as_u64().unwrap(),
+            ),
+            json!({"digest": digest}),
+        );
+        let out = native_settings(&cmd).expect("changed TUN/respect_rules still applies");
+        assert_eq!(out.nameserver, saved.nameserver);
+        assert_eq!(out.fallback, saved.fallback);
+        assert_eq!(out.policy, saved.policy);
+        assert_eq!(out.fake_ip, saved.fake_ip);
+        let advanced = out
+            .advanced
+            .expect("changed draft emits explicit advanced doc");
+        assert_eq!(advanced["tun"]["mtu"], 1400);
+        assert_eq!(advanced["tun"]["strict_route"], false);
+    });
+}
+
+#[test]
+fn empty_policy_row_is_rejected_until_user_fills_placeholder() {
+    with_env(|_| {
+        let s = snap();
+        let rev = s["profile"]["revision"].as_u64().unwrap();
+        let pid = s["profile"]["id"].as_str().unwrap().to_owned();
+        let r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": [{"pattern": "", "servers": []}]}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "edit stores placeholder row: {:?}", r.diagnostics);
+        assert!(
+            snap()["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "dns.policy_pattern")
+        );
+        let r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": [{"pattern": "example.com", "servers": ["1.1.1.1"]}]}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok);
+        assert!(
+            !snap()["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "dns.policy_pattern")
+        );
+    });
+}
+
+#[test]
+fn os_probe_is_canonical_and_matches_interface_validation_source() {
+    let caps = super::model::Capabilities::probe_os();
+    let mut sorted = caps.known_interfaces.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(caps.known_interfaces, sorted);
+    assert_eq!(caps.fake_ip, crate::dns::FAKE_IP_SUPPORTED);
+    if let Some(name) = caps.known_interfaces.first() {
+        let mut s = super::model::recommended(&caps);
+        s["tun"]["auto_detect_interface"] = json!(false);
+        s["tun"]["interface"] = json!(name);
+        let d = validate::validate(&s, &caps);
+        assert!(
+            !d.iter().any(|x| x.code == "tun.unknown_interface"),
+            "{d:?}"
+        );
+    }
+}
+
+#[test]
+fn array_patch_keeps_a_concurrently_appended_row_and_edits_the_old_row() {
+    with_env(|_| {
+        let s = snap();
+        let rev = s["profile"]["revision"].as_u64().unwrap();
+        let pid = s["profile"]["id"].as_str().unwrap().to_owned();
+        let row = |pattern: &str, server: &str| json!({"pattern": pattern, "servers": [server]});
+        let first = row("first.example", "10.0.0.1");
+        let added = row("new.example", "10.0.0.2");
+        let edited = row("first.example", "10.0.0.3");
+        let mut r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": [first], "base": []}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+        r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": [first, added], "base": [first]}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+        // The first editor still holds the original one-row snapshot. Its edit
+        // merges with the newly appended row instead of replacing the array.
+        r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": [edited], "base": [first]}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+        assert_eq!(snap()["draft"]["dns"]["policy"], json!([edited, added]));
+        // A non-append divergence with the same length is a conflict, not a
+        // silent last-writer-wins overwrite.
+        let other = row("first.example", "10.0.0.4");
+        r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": [other], "base": [first]}]}),
+            rev,
+            Some(&pid),
+            false,
+        );
+        assert!(!r.ok);
+        assert_eq!(r.diagnostics[0].code, "edit.conflict");
+        assert_eq!(snap()["draft"]["dns"]["policy"], json!([edited, added]));
+        assert!(
+            snap()["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "edit.conflict")
+        );
+    });
+}
+
+#[test]
+fn old_preview_cannot_overwrite_a_new_policy_row_added_elsewhere() {
+    with_env(|_| {
+        save_preview();
+        let s = snap();
+        let old_rev = s["profile"]["revision"].as_u64().unwrap();
+        let pid = s["profile"]["id"].as_str().unwrap().to_owned();
+        let digest = s["preview"]["digest"].as_str().unwrap().to_owned();
+        let old_base = s["draft"]["dns"]["policy"].clone();
+        let mut next = old_base.as_array().unwrap().clone();
+        next.push(json!({"pattern": "old.example", "servers": ["10.0.0.1"]}));
+        let mut current = old_base.as_array().unwrap().clone();
+        current.push(json!({"pattern": "new.example", "servers": ["10.0.0.2"]}));
+        let r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": current, "base": old_base}]}),
+            old_rev,
+            Some(&pid),
+            false,
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+        let newest = snap()["draft"]["dns"]["policy"].clone();
+        let r = raw(
+            "apply",
+            json!({"digest": digest}),
+            old_rev,
+            Some(&pid),
+            false,
+        );
+        assert!(
+            !r.ok,
+            "an old preview must not apply after a concurrent edit"
+        );
+        assert_eq!(snap()["draft"]["dns"]["policy"], newest);
+        let r = raw(
+            "edit",
+            json!({"patch": [{"path": ["dns", "policy"], "value": next, "base": old_base}]}),
+            old_rev,
+            Some(&pid),
+            false,
+        );
+        assert!(!r.ok);
+        assert_eq!(r.diagnostics[0].code, "edit.conflict");
+        assert_eq!(snap()["draft"]["dns"]["policy"], newest);
+        assert!(
+            snap()["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "edit.conflict")
+        );
+    });
+}

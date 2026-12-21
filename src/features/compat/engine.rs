@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const STATE_SCHEMA: &str = "clashlite.compat.state/1";
@@ -20,6 +20,9 @@ pub const SUMMARY_SCHEMA: &str = "clashlite.compat.summary/1";
 pub const BINDING_SCHEMA: &str = "clashlite.compat.binding/1";
 pub const CAPABILITIES: &str = include_str!("capabilities.json");
 pub const STATE_FILE: &str = "compat-state.json";
+/// Contains the enforced tree (including the injected controller secret) so restart diffs use
+/// the real applied baseline. It is a sibling of the metadata ledger, never part of the report.
+pub const BASELINE_FILE: &str = "compat-baseline.json";
 pub const PENDING_TTL_MS: u64 = 15 * 60 * 1000;
 const CACHE_LIMIT: usize = 64;
 
@@ -29,6 +32,8 @@ pub struct PersistedActive {
     pub digest: String,
     pub applied_at: u64,
     pub summary: Value,
+    #[serde(default)]
+    pub tree_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +45,51 @@ pub struct PersistedState {
     pub platform: String,
     pub options_public: Value,
     pub active: Option<PersistedActive>,
+}
+
+/// Host seam for real application. `commit` returns Ok only after both durable persistence and
+/// kernel adoption succeeded. The host must not return a ticket whose rollback can no longer undo
+/// the operation. Methods run synchronously while the compat engine lock is held: they must not
+/// call back into `compat::handle`, block the UI, or log `request.final_yaml`.
+pub trait ApplyPort: Send + Sync {
+    fn prepare(&self, request: &ApplyRequest) -> Result<ApplyTicket, String>;
+    fn commit(&self, ticket: &ApplyTicket, request: &ApplyRequest) -> Result<(), String>;
+    /// Restore the pre-prepare durable configuration and, when commit partially changed it,
+    /// re-adopt the previous kernel configuration. Idempotent.
+    fn rollback(&self, ticket: &ApplyTicket, request: &ApplyRequest) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug)]
+pub struct ApplyRequest {
+    pub profile_id: Option<String>,
+    pub digest: String,
+    /// Final enforced YAML, including the injected control secret. Never log or persist it.
+    pub final_yaml: String,
+}
+
+impl std::fmt::Display for ApplyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "compat apply request for profile {:?}", self.profile_id)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ApplyTicket {
+    /// Host-owned token/backup identifier; must not contain configuration secrets.
+    pub token: String,
+}
+
+struct UnavailableApplier;
+impl ApplyPort for UnavailableApplier {
+    fn prepare(&self, _: &ApplyRequest) -> Result<ApplyTicket, String> {
+        Err("host_applier_not_configured".into())
+    }
+    fn commit(&self, _: &ApplyTicket, _: &ApplyRequest) -> Result<(), String> {
+        Err("host_applier_not_configured".into())
+    }
+    fn rollback(&self, _: &ApplyTicket, _: &ApplyRequest) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl PersistedState {
@@ -87,6 +137,23 @@ struct RuntimeState {
     cache_order: Vec<String>,
     last: Option<Value>,
     load_error: Option<String>,
+    applier: Arc<dyn ApplyPort>,
+    base_tree: Option<Value>,
+    base_digest: Option<String>,
+    baseline_ok: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BaselineFile {
+    schema: String,
+    digest: String,
+    tree: Value,
+}
+
+pub const BASELINE_SCHEMA: &str = "clashlite.compat.baseline/1";
+
+fn tree_digest(tree: &Value) -> String {
+    sha256_hex(tree.to_string().as_bytes())
 }
 
 static RUNTIME: Mutex<Option<RuntimeState>> = Mutex::new(None);
@@ -252,20 +319,25 @@ fn capability_counts() -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut by_class: Map<String, Value> = Map::new();
-    for f in &fields {
-        if let Some(c) = f.get("classification").and_then(Value::as_str) {
-            let n = by_class.get(c).and_then(Value::as_u64).unwrap_or(0) + 1;
-            by_class.insert(c.to_string(), json!(n));
+    let tally = |key: &str| {
+        let mut counts: Map<String, Value> = Map::new();
+        for f in &fields {
+            if let Some(c) = f.get(key).and_then(Value::as_str) {
+                let n = counts.get(c).and_then(Value::as_u64).unwrap_or(0) + 1;
+                counts.insert(c.to_string(), json!(n));
+            }
         }
-    }
+        Value::Object(counts)
+    };
     json!({
         "id": table.get("id").cloned().unwrap_or(Value::Null),
         "version": table.get("version").cloned().unwrap_or(Value::Null),
         "kernel": table.get("kernel").cloned().unwrap_or(Value::Null),
         "capabilities_sha256": sha256_hex(CAPABILITIES.as_bytes()),
         "fields": fields.len(),
-        "by_classification": Value::Object(by_class),
+        "by_classification": tally("classification"),
+        "by_decision": tally("decision"),
+        "by_verification": tally("verification"),
     })
 }
 
@@ -292,13 +364,67 @@ fn persist_file(dir: &Path, state: &PersistedState) -> Result<(), String> {
     })
 }
 
-pub(crate) fn init(dir: &Path) {
-    #[cfg(test)]
-    let _init_guard = TEST_GATE.write().unwrap_or_else(|e| e.into_inner());
-    init_inner(dir);
+fn persist_baseline(dir: &Path, tree: &Value) -> Result<String, String> {
+    let digest = tree_digest(tree);
+    let doc = BaselineFile {
+        schema: BASELINE_SCHEMA.into(),
+        digest: digest.clone(),
+        tree: tree.clone(),
+    };
+    let json = serde_json::to_vec(&doc).map_err(|_| "baseline serialization failed".to_string())?;
+    if json.len() > 8 * 1024 * 1024 {
+        return Err("baseline exceeds the size limit".into());
+    }
+    let target = dir.join(BASELINE_FILE);
+    let tmp = dir.join(format!("{BASELINE_FILE}.tmp-{}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|_| "baseline file could not be created".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(&json)
+            .map_err(|_| "baseline file could not be written".to_string())?;
+        f.sync_all()
+            .map_err(|_| "baseline file could not be flushed".to_string())?;
+    }
+    std::fs::rename(&tmp, &target).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        "baseline file could not be replaced atomically".to_string()
+    })?;
+    Ok(digest)
 }
 
-fn init_inner(dir: &Path) {
+fn restore_baseline(dir: &Path, previous: Option<&[u8]>) {
+    let target = dir.join(BASELINE_FILE);
+    match previous {
+        Some(bytes) => {
+            let tmp = dir.join(format!("{BASELINE_FILE}.restore-{}", std::process::id()));
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &target);
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(&target);
+        }
+    }
+}
+
+pub(crate) fn init(dir: &Path) {
+    init_with_applier(dir, Arc::new(UnavailableApplier));
+}
+
+/// Production hosts must inject an applier that owns durable config storage and kernel rollout.
+pub(crate) fn init_with_applier(dir: &Path, applier: Arc<dyn ApplyPort>) {
+    #[cfg(test)]
+    let _init_guard = TEST_GATE.write().unwrap_or_else(|e| e.into_inner());
+    init_inner(dir, applier);
+}
+
+fn init_inner(dir: &Path, applier: Arc<dyn ApplyPort>) {
     let platform = host_platform();
     let path = dir.join(STATE_FILE);
     let mut load_error: Option<String> = None;
@@ -327,6 +453,26 @@ fn init_inner(dir: &Path) {
             }
         },
     };
+    let mut baseline_ok = true;
+    let mut base_tree = None;
+    let mut base_digest = None;
+    if let Some(active) = persisted.active.as_ref() {
+        let expected = active.tree_digest.as_deref().unwrap_or("");
+        match std::fs::read(dir.join(BASELINE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<BaselineFile>(&b).ok())
+            .filter(|b| b.schema == BASELINE_SCHEMA && !expected.is_empty())
+        {
+            Some(b) if b.digest == expected && tree_digest(&b.tree) == b.digest => {
+                base_digest = Some(b.digest);
+                base_tree = Some(b.tree);
+            }
+            _ => {
+                baseline_ok = false;
+                load_error = Some("baseline_unavailable".into());
+            }
+        }
+    }
     let state = RuntimeState {
         dir: dir.to_path_buf(),
         persisted,
@@ -336,13 +482,42 @@ fn init_inner(dir: &Path) {
         cache_order: Vec::new(),
         last: None,
         load_error,
+        applier,
+        base_tree,
+        base_digest,
+        baseline_ok,
     };
     *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
 }
 
 #[cfg(test)]
 pub(crate) fn init_held_for_test(dir: &Path) {
-    init_inner(dir);
+    init_inner(dir, Arc::new(AcceptingTestApplier));
+}
+
+#[cfg(test)]
+pub(crate) fn init_with_applier_held_for_test(dir: &Path, applier: Arc<dyn ApplyPort>) {
+    init_inner(dir, applier);
+}
+
+/// Unit tests of the engine ledger use an explicit in-memory test double. Production init
+/// always uses `UnavailableApplier` until the host supplies an applier via `init_with_applier`.
+#[cfg(test)]
+struct AcceptingTestApplier;
+
+#[cfg(test)]
+impl ApplyPort for AcceptingTestApplier {
+    fn prepare(&self, _: &ApplyRequest) -> Result<ApplyTicket, String> {
+        Ok(ApplyTicket {
+            token: "unit-test".into(),
+        })
+    }
+    fn commit(&self, _: &ApplyTicket, _: &ApplyRequest) -> Result<(), String> {
+        Ok(())
+    }
+    fn rollback(&self, _: &ApplyTicket, _: &ApplyRequest) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn sanitize_last(action: &str, reply: &FeatureReply) -> Value {
@@ -380,6 +555,7 @@ fn sanitize_last(action: &str, reply: &FeatureReply) -> Value {
     }
     json!({
         "action": action,
+        "request_id": reply.envelope.request_id,
         "ok": reply.ok,
         "digest": reply.digest,
         "diagnostics": reply.diagnostics,
@@ -419,6 +595,10 @@ pub(crate) fn snapshot() -> Value {
         "pending": pending,
         "last": st.last,
         "capabilities": capability_counts(),
+        // Full table is static metadata (no config values); keeping it in the snapshot means a
+        // Refresh/status reply cannot erase the capability list from the workbench.
+        "capability_table": serde_json::from_str::<Value>(CAPABILITIES).unwrap_or(Value::Null),
+        "baseline_ok": st.baseline_ok,
         "state_persisted_ok": st.load_error.is_none(),
         "state_error": st.load_error,
         "kernel_runtime_verified": false,
@@ -721,7 +901,26 @@ fn act_finalize(st: &mut RuntimeState, env: &RequestEnvelope, payload: &Value) -
     let mut scrubber = Scrubber::new();
     scrubber.add_secret(&secret);
     scrubber.collect_from(&input);
-    let before = st.active_tree.clone().unwrap_or_else(|| json!({}));
+    if !st.baseline_ok
+        || (st.persisted.active.is_some() && (st.base_tree.is_none() || st.base_digest.is_none()))
+    {
+        let mut e = env.clone();
+        e.phase = FeaturePhase::Failed;
+        return FeatureReply {
+            module: "compat".into(),
+            envelope: e,
+            ok: false,
+            digest: None,
+            diagnostics: vec![Diagnostic::new(
+                "compat_baseline_unavailable",
+                "state",
+                Severity::Error,
+                "the applied baseline cannot be verified; refusing to diff against an empty tree",
+            )],
+            data: json!({ "stage": "baseline", "blocked": true, "baseline_ok": false }),
+        };
+    }
+    let before = st.base_tree.clone().unwrap_or_else(|| json!({}));
     let raw_diffs = diff_trees(
         "finalize",
         "apply",
@@ -995,23 +1194,100 @@ fn act_confirm(st: &mut RuntimeState, env: &RequestEnvelope, payload: &Value) ->
     next.state_revision = st.persisted.state_revision.saturating_add(1);
     next.profile_id = pending.profile_id.clone();
     next.options_public = pending.options.sanitized_public();
+    let baseline_digest = tree_digest(&pending.tree);
     next.active = Some(PersistedActive {
         revision,
         digest: pending.digest.clone(),
         applied_at: now,
         summary: persisted_active_summary(&pending.summary),
+        tree_digest: Some(baseline_digest.clone()),
     });
-    if persist_file(&st.dir, &next).is_err() {
-        return error_reply(
-            env,
-            "compat_state_persist_failed",
-            "compatibility state could not be persisted; the candidate was not applied",
-            "state",
-        );
+    // Real application is host-owned and two-phase. A successful reply means the host has
+    // durably saved and adopted the configuration and our ledger/baseline are consistent.
+    let request = ApplyRequest {
+        profile_id: pending.profile_id.clone(),
+        digest: pending.digest.clone(),
+        final_yaml,
+    };
+    let mut scrubber = Scrubber::new();
+    scrubber.add_secret(&pending.secret);
+    let host_message = |e: String| scrubber.scrub_text(&e);
+    let ticket = match st.applier.prepare(&request) {
+        Ok(t) if !t.token.is_empty() && t.token.len() <= 256 => t,
+        Ok(_) => {
+            return error_reply(
+                env,
+                "compat_apply_prepare_failed",
+                "host applier returned an invalid ticket; nothing was applied",
+                "applier",
+            );
+        }
+        Err(e) => {
+            return error_reply(
+                env,
+                "compat_apply_prepare_failed",
+                &format!(
+                    "host could not prepare persistence or adoption: {}",
+                    host_message(e)
+                ),
+                "applier",
+            );
+        }
+    };
+    if let Err(e) = st.applier.commit(&ticket, &request) {
+        let msg = host_message(e);
+        return match st.applier.rollback(&ticket, &request) {
+            Ok(()) => error_reply(
+                env,
+                "compat_apply_commit_failed",
+                &format!(
+                    "host did not confirm persistence and kernel adoption; rolled back: {msg}"
+                ),
+                "applier",
+            ),
+            Err(r) => error_reply(
+                env,
+                "compat_apply_rollback_failed",
+                &format!(
+                    "host did not confirm application ({msg}) and rollback was not confirmed ({}); retry or reconcile the host configuration",
+                    host_message(r)
+                ),
+                "applier",
+            ),
+        };
+    }
+    let previous_baseline = std::fs::read(st.dir.join(BASELINE_FILE)).ok();
+    let baseline_result = persist_baseline(&st.dir, &pending.tree);
+    let ledger_result = if baseline_result.is_ok() {
+        persist_file(&st.dir, &next)
+    } else {
+        Err("baseline_persist_failed".into())
+    };
+    if let Err(e) = ledger_result {
+        restore_baseline(&st.dir, previous_baseline.as_deref());
+        let rollback = st.applier.rollback(&ticket, &request);
+        let code = if rollback.is_ok() {
+            "compat_state_persist_failed"
+        } else {
+            "compat_apply_rollback_failed"
+        };
+        let msg = if rollback.is_ok() {
+            format!(
+                "compatibility state could not be persisted ({e}); host application was rolled back"
+            )
+        } else {
+            format!(
+                "compatibility state could not be persisted ({e}) and host rollback was not confirmed; reconcile before retrying"
+            )
+        };
+        return error_reply(env, code, &msg, "state");
     }
     let state_revision = next.state_revision;
     st.persisted = next;
+    st.base_tree = Some(pending.tree.clone());
+    st.base_digest = Some(baseline_digest);
     st.active_tree = Some(pending.tree.clone());
+    st.baseline_ok = true;
     st.pending = None;
     let mut e = env.clone();
     e.phase = FeaturePhase::Done;
@@ -1027,13 +1303,13 @@ fn act_confirm(st: &mut RuntimeState, env: &RequestEnvelope, payload: &Value) ->
             "revision": revision,
             "state_revision": state_revision,
             "digest": pending.digest,
-            "final_yaml": final_yaml,
+            "final_yaml": request.final_yaml,
             "summary": pending.summary,
             "applied_fields": screened.applied_fields,
             "kernel_verification": pending.kernel_verification,
             "kernel_runtime_verified": false,
             "redacted_metadata": true,
-            "note": "final_yaml is the enforced kernel candidate for the service to start or validate. It contains the injected control secret; never log or persist it from this reply.",
+            "note": "The host applier confirmed durable persistence and kernel adoption. final_yaml contains the injected control secret; never log or persist it from this reply.",
         }),
     }
 }

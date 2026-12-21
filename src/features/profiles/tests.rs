@@ -2236,3 +2236,433 @@ fn native_publication_checks_revision_and_blob() {
     .unwrap();
     assert!(publication(&cmd).is_none());
 }
+
+#[test]
+fn host_active_sync_survives_restart_and_rejects_unknown_ids() {
+    let _lock = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = MockClock::new(1_700_000_000_000);
+    let transport = fake(|_, _| Err(TransferError::Timeout));
+    init_at(tmp.path(), transport.clone(), clock.clone());
+    let id = import_local("桥接生效配置", &local_yaml());
+
+    assert!(sync_host_active(Some("missing")).is_err());
+    assert!(snapshot()["active"].is_null());
+    sync_host_active(Some(&id)).unwrap();
+    assert_eq!(snapshot()["active"], id);
+    assert_eq!(record_of(&snapshot(), &id)["digest"], pv(&local_yaml()));
+
+    // A fresh module instance reads the same directory: active must survive.
+    super::init_for_test(tmp.path(), transport.clone(), clock.clone());
+    set_apply_adapter(Arc::new(AcceptApply));
+    assert_eq!(snapshot()["active"], id);
+    assert_eq!(record_of(&snapshot(), &id)["digest"], pv(&local_yaml()));
+
+    sync_host_active(None).unwrap();
+    assert!(snapshot()["active"].is_null());
+    super::init_for_test(tmp.path(), transport, clock);
+    set_apply_adapter(Arc::new(AcceptApply));
+    assert!(snapshot()["active"].is_null());
+}
+
+#[test]
+fn host_apply_bridge_receives_committed_digest_and_previous() {
+    let _lock = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    init_at(
+        tmp.path(),
+        fake(|_, _| Err(TransferError::Timeout)),
+        MockClock::new(1_700_000_000_000),
+    );
+    let id = import_local("桥接应用配置", &local_yaml());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    install_apply_bridge(Arc::new(move |profile, digest, previous| {
+        sink.lock().unwrap().push((
+            profile.to_string(),
+            digest.map(str::to_string),
+            previous.map(str::to_string),
+        ));
+        Ok(())
+    }));
+
+    ok("activate", Some(&id), json!({}));
+    assert_eq!(snapshot()["active"], id);
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        &[(id.clone(), Some(pv(&local_yaml())), None)]
+    );
+    assert!(host_active().as_deref() == Some(id.as_str()));
+}
+
+#[test]
+fn host_apply_bridge_installed_before_init_is_not_replaced_by_the_fallback() {
+    let _lock = guard();
+    FAIL_STATE_WRITE.store(false, Ordering::SeqCst);
+    FAIL_BLOB_WRITE.store(false, Ordering::SeqCst);
+    FAIL_BLOB_RENAME.store(false, Ordering::SeqCst);
+    let tmp = tempfile::tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    install_apply_bridge(Arc::new(move |profile, digest, previous| {
+        sink.lock().unwrap().push((
+            profile.to_string(),
+            digest.map(str::to_string),
+            previous.map(str::to_string),
+        ));
+        Ok(())
+    }));
+    let transport = fake(|_, _| Err(TransferError::Timeout));
+    super::init_for_test(tmp.path(), transport, MockClock::new(1_700_000_000_000));
+
+    let id = import_local("启动前安装桥接", &local_yaml());
+    ok("activate", Some(&id), json!({}));
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        &[(id, Some(pv(&local_yaml())), None)]
+    );
+}
+
+#[test]
+fn override_rebuild_commit_failure_restores_kernel_before_memory_changes() {
+    let _lock = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    init_at(
+        tmp.path(),
+        fake(|_, _| Err(TransferError::Timeout)),
+        MockClock::new(1_700_000_000_000),
+    );
+    let rec = Arc::new(RecordingApply::default());
+    set_apply_adapter(rec.clone());
+    let id = import_local("覆写回滚", &local_yaml());
+    ok("activate", Some(&id), json!({}));
+    let old = pv(&local_yaml());
+    let overlay = "mixed-port: 7891\n";
+    let new = core::preview(&local_yaml(), Some(overlay), false).digest;
+    assert_ne!(old, new);
+    rec.calls.lock().unwrap().clear();
+
+    FAIL_STATE_WRITE.store(true, Ordering::SeqCst);
+    let reply = request(
+        "set_global_settings",
+        None,
+        json!({"override_yaml": overlay}),
+    );
+    FAIL_STATE_WRITE.store(false, Ordering::SeqCst);
+    assert!(!reply.ok);
+    assert_eq!(reply.diagnostics[0].code, "persist.failed");
+    let after = snapshot();
+    assert!(after["settings"]["override_yaml"].is_null());
+    assert_eq!(record_of(&after, &id)["digest"], old.as_str());
+    assert_eq!(record_of(&after, &id)["revision"], 1);
+    assert_eq!(after["active"], id.as_str());
+    assert_eq!(
+        rec.list(),
+        vec![
+            (id.clone(), Some(new.clone()), Some(old.clone())),
+            (id, Some(old), Some(new)),
+        ]
+    );
+}
+
+#[test]
+fn override_rebuild_blob_failure_changes_nothing_and_never_applies() {
+    let _lock = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    init_at(
+        tmp.path(),
+        fake(|_, _| Err(TransferError::Timeout)),
+        MockClock::new(1_700_000_000_000),
+    );
+    let rec = Arc::new(RecordingApply::default());
+    set_apply_adapter(rec.clone());
+    let id = import_local("覆写写入失败", &local_yaml());
+    ok("activate", Some(&id), json!({}));
+    rec.calls.lock().unwrap().clear();
+    let before = snapshot();
+    FAIL_BLOB_WRITE.store(true, Ordering::SeqCst);
+    let reply = request(
+        "set_global_settings",
+        None,
+        json!({"override_yaml": "mixed-port: 7891\n"}),
+    );
+    FAIL_BLOB_WRITE.store(false, Ordering::SeqCst);
+    assert!(!reply.ok);
+    assert!(rec.list().is_empty());
+    let after = snapshot();
+    assert_eq!(after["settings"], before["settings"]);
+    assert_eq!(after["records"], before["records"]);
+    assert_eq!(record_of(&after, &id)["digest"], pv(&local_yaml()));
+}
+
+#[test]
+fn rollback_rebuilds_archived_raw_with_current_override_after_restart() {
+    let _g = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = MockClock::new(1_700_300_000_000);
+    init_at(
+        tmp.path(),
+        fake(|_, _| Err(TransferError::Timeout)),
+        clock.clone(),
+    );
+    let raw1 = local_yaml();
+    let raw2 = local_yaml().replace("Local Node", "Edited Node");
+    let raw1_sha = core::sha256_hex(raw1.as_bytes());
+    let raw2_sha = core::sha256_hex(raw2.as_bytes());
+    let overlay1 = "mixed-port: 7991\n";
+    let overlay2 = "mixed-port: 7992\n";
+    let d1_1 = core::preview(&raw1, Some(overlay1), false).digest;
+    let d2_1 = core::preview(&raw2, Some(overlay1), false).digest;
+    let d2_2 = core::preview(&raw2, Some(overlay2), false).digest;
+    let d1_2 = core::preview(&raw1, Some(overlay2), false).digest;
+    assert_ne!(d1_1, d2_1);
+    assert_ne!(
+        d2_1, d2_2,
+        "archived final must not be reused under a new override"
+    );
+
+    let id = import_local("raw 历史", &raw1);
+    select(&id);
+    ok("activate", Some(&id), json!({}));
+    assert_eq!(
+        ok(
+            "set_global_settings",
+            None,
+            json!({"override_yaml": overlay1})
+        )["rebuilt"],
+        1
+    );
+    assert_eq!(record_of(&snapshot(), &id)["digest"], d1_1.as_str());
+    ok("edit_open", Some(&id), json!({}));
+    ok("edit_update", Some(&id), json!({"text": raw2}));
+    assert_eq!(ok("edit_save", Some(&id), json!({}))["revision"], 3);
+    assert_eq!(
+        ok(
+            "set_global_settings",
+            None,
+            json!({"override_yaml": overlay2})
+        )["rebuilt"],
+        1
+    );
+    let before = snapshot();
+    let rec = record_of(&before, &id);
+    assert_eq!(rec["digest"], d2_2.as_str());
+    assert_eq!(rec["revision"], 4);
+    let history = rec["history"].as_array().unwrap();
+    let raws: Vec<_> = history
+        .iter()
+        .map(|h| h["raw_digest"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        raws,
+        vec![
+            raw1_sha.as_str(),
+            raw1_sha.as_str(),
+            raw2_sha.as_str(),
+            raw2_sha.as_str()
+        ]
+    );
+
+    // The oldest entry's final was derived without the current override. Rollback
+    // must reapply the current override to its raw bytes instead.
+    let rolled = ok("rollback", Some(&id), json!({"revision": 1}));
+    assert_eq!(rolled["digest"], d1_2.as_str());
+    assert_eq!(rolled["revision"], 5);
+    assert_eq!(rolled["changed"], true);
+    let s = snapshot();
+    assert_eq!(record_of(&s, &id)["digest"], d1_2.as_str());
+    assert_eq!(s["detail"]["raw_text"], raw1);
+    assert_eq!(s["detail"]["raw_digest"], raw1_sha.as_str());
+    let expected = core::preview(&raw1, Some(overlay2), false);
+    assert_eq!(s["detail"]["preview"]["final_yaml"], expected.final_yaml);
+    assert!(
+        s["detail"]["preview"]["final_yaml"]
+            .as_str()
+            .unwrap()
+            .contains("7992")
+    );
+    assert!(
+        !s["detail"]["preview"]["final_yaml"]
+            .as_str()
+            .unwrap()
+            .contains("7991")
+    );
+
+    // Archived raw blobs survive restart; rolling forward to raw2 uses it rather
+    // than the old final archived with revision 3.
+    init_at(tmp.path(), fake(|_, _| Err(TransferError::Timeout)), clock);
+    let again = ok("rollback", Some(&id), json!({"revision": 3}));
+    assert_eq!(again["digest"], d2_2.as_str());
+    assert_eq!(again["revision"], 6);
+    let s = snapshot();
+    assert_eq!(record_of(&s, &id)["digest"], d2_2.as_str());
+    assert_eq!(s["detail"]["raw_text"], raw2);
+    assert_eq!(s["detail"]["raw_digest"], raw2_sha.as_str());
+}
+
+#[test]
+fn rollback_accepts_legacy_history_without_raw_digest() {
+    let _g = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = MockClock::new(1_700_300_100_000);
+    init_at(
+        tmp.path(),
+        fake(|_, _| Err(TransferError::Timeout)),
+        clock.clone(),
+    );
+    let raw1 = local_yaml();
+    let raw2 = local_yaml().replace("Local Node", "Legacy Edited Node");
+    let id = import_local("旧历史", &raw1);
+    let d1 = pv(&raw1);
+    let d2 = pv(&raw2);
+    ok("edit_open", Some(&id), json!({}));
+    ok("edit_update", Some(&id), json!({"text": raw2.clone()}));
+    ok("edit_save", Some(&id), json!({}));
+    assert_eq!(record_of(&snapshot(), &id)["digest"], d2.as_str());
+
+    // Emulate a state file from before HistEntry learned about raw blobs.
+    let state_file = tmp.path().join("feature-profiles").join("state.json");
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    for rec in stored["records"].as_array_mut().unwrap() {
+        for entry in rec["history"].as_array_mut().unwrap() {
+            entry.as_object_mut().unwrap().remove("raw_digest");
+        }
+    }
+    fs::write(&state_file, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    let root = tmp.path().join("feature-profiles");
+    let raw_blob = blob_path(
+        &root,
+        &id,
+        &raw_blob_name(&core::sha256_hex(raw1.as_bytes())),
+    );
+    fs::remove_file(raw_blob).unwrap();
+
+    init_at(tmp.path(), fake(|_, _| Err(TransferError::Timeout)), clock);
+    let legacy_final = fs::read_to_string(blob_path(&root, &id, &d1)).unwrap();
+    let rolled = ok("rollback", Some(&id), json!({"revision": 1}));
+    assert_eq!(rolled["digest"], pv(&legacy_final));
+    assert_eq!(rolled["revision"], 3);
+    assert_eq!(snapshot()["detail"]["raw_text"], legacy_final);
+}
+
+#[test]
+fn rollback_write_and_commit_failures_restore_kernel_and_metadata() {
+    let _g = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = MockClock::new(1_700_300_200_000);
+    init_at(tmp.path(), fake(|_, _| Err(TransferError::Timeout)), clock);
+    let rec = Arc::new(RecordingApply::default());
+    set_apply_adapter(rec.clone());
+    let raw1 = local_yaml();
+    let raw2 = local_yaml().replace("Local Node", "Failure Target");
+    let d1 = pv(&raw1);
+    let d2 = pv(&raw2);
+    let id = import_local("回滚失败", &raw1);
+    select(&id);
+    ok("activate", Some(&id), json!({}));
+    ok("edit_open", Some(&id), json!({}));
+    ok("edit_update", Some(&id), json!({"text": raw2.clone()}));
+    ok("edit_save", Some(&id), json!({}));
+    assert_eq!(
+        rec.list().last().unwrap(),
+        &(id.clone(), Some(d2.clone()), Some(d1.clone()))
+    );
+    rec.calls.lock().unwrap().clear();
+
+    // A blob write failure happens before apply, so the running digest is never
+    // switched and no compensating call is necessary.
+    FAIL_BLOB_WRITE.store(true, Ordering::SeqCst);
+    let failed = call("rollback", Some(&id), json!({"revision": 1}));
+    FAIL_BLOB_WRITE.store(false, Ordering::SeqCst);
+    assert!(!failed.ok);
+    assert_eq!(failed.diagnostics[0].code, "persist.failed");
+    let s = snapshot();
+    let current = record_of(&s, &id);
+    assert_eq!(current["digest"], d2.as_str());
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["history"].as_array().unwrap().len(), 2);
+    assert_eq!(s["detail"]["raw_text"], raw2);
+    assert!(
+        rec.list().is_empty(),
+        "a failed blob write reached apply: {:?}",
+        rec.list()
+    );
+
+    // A state commit failure after apply must re-apply the previous digest; both
+    // the in-memory snapshot and the persisted state remain at revision 2.
+    FAIL_STATE_WRITE.store(true, Ordering::SeqCst);
+    let failed = call("rollback", Some(&id), json!({"revision": 1}));
+    FAIL_STATE_WRITE.store(false, Ordering::SeqCst);
+    assert!(!failed.ok);
+    assert_eq!(failed.diagnostics[0].code, "persist.failed");
+    assert_eq!(
+        rec.list(),
+        vec![
+            (id.clone(), Some(d1.clone()), Some(d2.clone())),
+            (id.clone(), Some(d2.clone()), Some(d1.clone())),
+        ]
+    );
+    let s = snapshot();
+    let current = record_of(&s, &id);
+    assert_eq!(current["digest"], d2.as_str());
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["history"].as_array().unwrap().len(), 2);
+    assert_eq!(s["active"], id.as_str());
+    assert_eq!(s["detail"]["raw_text"], raw2);
+    let state_file = tmp.path().join("feature-profiles").join("state.json");
+    let stored: Value = serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    let persisted = stored["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(persisted["current_digest"], d2.as_str());
+    assert_eq!(persisted["revision"], 2);
+    assert_eq!(persisted["history"].as_array().unwrap().len(), 2);
+
+    // Retrying after the injected faults heal is an ordinary successful rollback.
+    let rolled = ok("rollback", Some(&id), json!({"revision": 1}));
+    assert_eq!(rolled["digest"], d1.as_str());
+    assert_eq!(rolled["revision"], 3);
+    assert_eq!(
+        rec.list().last().unwrap(),
+        &(id.clone(), Some(d1.clone()), Some(d2.clone()))
+    );
+    let s = snapshot();
+    assert_eq!(record_of(&s, &id)["digest"], d1.as_str());
+    assert_eq!(s["detail"]["raw_text"], raw1);
+}
+
+#[test]
+fn delete_can_be_undone_and_restores_blobs_and_record() {
+    let _g = guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = MockClock::new(1_700_400_000_000);
+    init_at(tmp.path(), fake(|_, _| Err(TransferError::Timeout)), clock);
+    let raw = local_yaml();
+    let id = import_local("Undoable", &raw);
+    select(&id);
+    let expected_digest = record_of(&snapshot(), &id)["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok("delete", Some(&id), json!({}));
+    assert!(snapshot()["records"].as_array().unwrap().is_empty());
+    assert_eq!(snapshot()["undo_delete"]["id"], id.as_str());
+    assert_eq!(snapshot()["undo_delete"]["name"], "Undoable");
+
+    let restored = ok("undo_delete", None, json!({}));
+    assert_eq!(restored["id"], id.as_str());
+    assert_eq!(restored["restored"], true);
+    let s = snapshot();
+    assert!(s["undo_delete"].is_null());
+    assert_eq!(record_of(&s, &id)["digest"], expected_digest.as_str());
+    assert_eq!(s["detail"]["raw_text"], raw);
+
+    // Second undo fails cleanly because the entry was consumed.
+    let again = call("undo_delete", None, json!({}));
+    assert!(!again.ok);
+    assert_eq!(again.diagnostics[0].code, "delete.nothing_to_undo");
+}

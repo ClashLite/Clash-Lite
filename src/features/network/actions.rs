@@ -224,7 +224,14 @@ impl Backend {
                     (false, true, Vec::new(), FeaturePhase::Failed),
                 );
             }
-            if action != "view" && env.base_revision != self.active().revision {
+            // These commands act on the latest backend draft/state and carry
+            // no stale preview binding. Newer UI edits may have advanced the
+            // revision before an older-render Save/Preview click is dequeued.
+            let latest_state_only = matches!(
+                action,
+                "view" | "edit" | "save" | "preview" | "source" | "reset" | "discard" | "cancel"
+            );
+            if !latest_state_only && env.base_revision != self.active().revision {
                 return self.reply_fail(
                     env,
                     "revision.conflict",
@@ -307,6 +314,8 @@ impl Backend {
             custom_draft: Some(settings.clone()),
             custom_explicit: Default::default(),
             provenance_v2: true,
+            host_settings: None,
+            host_baseline: None,
         };
         let concrete = concretize(&temp, &settings);
         let caps = self.caps();
@@ -359,6 +368,31 @@ impl Backend {
     }
 
     fn act_context(&mut self, env: &RequestEnvelope, payload: &Value) -> FeatureReply {
+        if payload.get("candidate").is_none() && payload.get("tree").is_none() {
+            let Some(raw) = payload.get("files_dns") else {
+                return self.reply_fail(
+                    env,
+                    "invalid_payload",
+                    "A candidate is required.",
+                    (false, false, Vec::new(), FeaturePhase::Failed),
+                );
+            };
+            let Ok(settings) = serde_json::from_value::<crate::dns::Settings>(raw.clone()) else {
+                return self.reply_fail(
+                    env,
+                    "invalid_payload",
+                    "files_dns is not a DNS settings document.",
+                    (false, false, Vec::new(), FeaturePhase::Failed),
+                );
+            };
+            self.sync_host_baseline(raw.clone(), &settings);
+            return self.reply_ok(
+                env,
+                json!({"synced": true, "revision": self.active().revision}),
+                self.active().diagnostics.clone(),
+                None,
+            );
+        }
         let candidate = match payload.get("candidate") {
             Some(c) => c.clone(),
             None if payload.get("tree").is_some() => payload.clone(),
@@ -473,21 +507,54 @@ impl Backend {
     }
 
     fn act_edit(&mut self, env: &RequestEnvelope, payload: &Value) -> FeatureReply {
-        let settings = match payload.get("settings") {
-            Some(s)
-                if s.is_object()
-                    && s.get("dns").is_some_and(Value::is_object)
-                    && s.get("tun").is_some_and(Value::is_object) =>
-            {
-                s.clone()
-            }
-            _ => {
+        let settings = if let Some(patches) = payload.get("patch") {
+            let mut draft = self.active().draft.clone();
+            if let Err(conflict_path) = apply_patches(&mut draft, patches) {
+                if let Some(path) = conflict_path {
+                    // Never overwrite a concurrently changed value or array
+                    // suffix. The persisted draft stays byte-for-byte intact.
+                    // A conflict is a user-visible recovery notice; successful
+                    // host persistence clears transient notices, so keep this
+                    // in the bounded notice ring instead.
+                    self.push_notice("edit.conflict");
+                    let d = Diagnostic::new(
+                        "edit.conflict",
+                        &path,
+                        Severity::Error,
+                        "This field changed after the edit started; reload before trying again.",
+                    );
+                    return self.reply_fail(
+                        env,
+                        "edit.conflict",
+                        "This field changed after the edit started; reload before trying again.",
+                        (false, true, vec![d], FeaturePhase::Failed),
+                    );
+                }
                 return self.reply_fail(
                     env,
                     "invalid_payload",
-                    "A settings object with dns and tun objects is required.",
+                    "Each patch needs a dns/tun/ipv6 path and a value.",
                     (false, false, Vec::new(), FeaturePhase::Failed),
                 );
+            }
+            draft
+        } else {
+            match payload.get("settings") {
+                Some(s)
+                    if s.is_object()
+                        && s.get("dns").is_some_and(Value::is_object)
+                        && s.get("tun").is_some_and(Value::is_object) =>
+                {
+                    s.clone()
+                }
+                _ => {
+                    return self.reply_fail(
+                        env,
+                        "invalid_payload",
+                        "A settings object with dns and tun objects is required.",
+                        (false, false, Vec::new(), FeaturePhase::Failed),
+                    );
+                }
             }
         };
         if settings == self.active().draft {
@@ -506,6 +573,7 @@ impl Backend {
             serde_json::Map::new()
         };
         let explicit = mark_changed(&old.draft, &settings, prior);
+        self.state.notices.retain(|n| n != "edit.conflict");
         let p = self.active_mut();
         p.draft = settings;
         p.source = "custom".into();
@@ -1533,6 +1601,8 @@ impl Backend {
         }
         for (key, slot) in [
             ("provenance_open", &mut view.provenance_open),
+            ("provenance_details", &mut view.provenance_details),
+            ("diagnostics_details", &mut view.diagnostics_details),
             ("sim_open", &mut view.sim_open),
             ("migrate_open", &mut view.migrate_open),
         ] {
@@ -1552,7 +1622,9 @@ impl Backend {
             self.state.notices.clear();
         }
         let data = json!({"policy_query": view.policy_query, "focus_path": view.focus_path,
-            "provenance_open": view.provenance_open, "sim_open": view.sim_open, "migrate_open": view.migrate_open});
+            "provenance_open": view.provenance_open, "provenance_details": view.provenance_details,
+            "diagnostics_details": view.diagnostics_details,
+            "sim_open": view.sim_open, "migrate_open": view.migrate_open});
         self.active_mut().view = view;
         self.reply_ok(env, data, Vec::new(), None)
     }
@@ -2187,4 +2259,101 @@ impl Backend {
         ignored.sort_unstable();
         self.reply_ok(env, json!({"imported": true, "ignored_fields": ignored, "legacy_fields": migrated_legacy, "takeover": "simulated", "diagnostics": diags}), diags, None)
     }
+}
+
+/// Merge patches against the latest draft. UI edits carry the leaf/array
+/// value they started from (`base`). An append-only external array change is
+/// preserved when the local edit kept the original length (for example
+/// editing one policy row while another window appended a row). Every other
+/// overlap is reported as a conflict instead of guessing which side wins.
+/// `Err(Some(path))` is a conflict; `Err(None)` is a malformed payload.
+fn apply_patches(draft: &mut Value, patches: &Value) -> Result<(), Option<String>> {
+    let Some(list) = patches.as_array() else {
+        return Err(None);
+    };
+    if list.is_empty() {
+        return Err(None);
+    }
+    for patch in list {
+        let Some(path) = patch.get("path").and_then(Value::as_array) else {
+            return Err(None);
+        };
+        let Some(first) = path.first().and_then(Value::as_str) else {
+            return Err(None);
+        };
+        if !matches!(first, "dns" | "tun" | "ipv6") || path.iter().any(|p| !p.is_string()) {
+            return Err(None);
+        }
+        let Some(value) = patch.get("value") else {
+            return Err(None);
+        };
+        let Some(last) = path.last().and_then(Value::as_str) else {
+            return Err(None);
+        };
+        let Some(parent_path) = path.get(..path.len() - 1) else {
+            return Err(None);
+        };
+        let mut parent = &mut *draft;
+        for part in parent_path {
+            let Some(obj) = parent.as_object_mut() else {
+                return Err(None);
+            };
+            let Some(next) = obj.get_mut(part.as_str().unwrap()) else {
+                return Err(None);
+            };
+            parent = next;
+        }
+        if value.is_object() {
+            // Whole-section replacement is not a leaf patch.
+            return Err(None);
+        }
+        let current = parent.get(last).cloned().unwrap_or(Value::Null);
+        let next = if let Some(base) = patch.get("base") {
+            match merge_patch_value(base, &current, value) {
+                Some(v) => v,
+                None => {
+                    return Err(Some(
+                        path.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("."),
+                    ));
+                }
+            }
+        } else {
+            // Older callers without a base keep the additive leaf behavior.
+            value.clone()
+        };
+        if next.is_object() {
+            return Err(None);
+        }
+        let Some(obj) = parent.as_object_mut() else {
+            return Err(None);
+        };
+        obj.insert(last.to_owned(), next);
+    }
+    Ok(())
+}
+
+fn merge_patch_value(base: &Value, current: &Value, next: &Value) -> Option<Value> {
+    if current == base {
+        return Some(next.clone());
+    }
+    // Both editors already agree, including a retried edit whose next value
+    // was already merged into the latest draft.
+    if current == next {
+        return Some(current.clone());
+    }
+    if let (Value::Array(b), Value::Array(c), Value::Array(n)) = (base, current, next)
+        && c.len() > b.len()
+        && c.starts_with(b)
+        && n.len() == b.len()
+    {
+        // The local edit only changed rows it loaded while another editor
+        // appended rows at the tail. Keep both edits, in that order.
+        let mut merged = n.clone();
+        merged.extend_from_slice(&c[b.len()..]);
+        return Some(Value::Array(merged));
+    }
+    None
 }

@@ -5,11 +5,11 @@
 //! workers re-check a per-record generation before committing a result so stale
 //! responses can never overwrite a newer edit, import or activation.
 
-mod core;
+pub(crate) mod core;
 mod gzip;
 #[cfg(test)]
 mod tests;
-mod transfer;
+pub(crate) mod transfer;
 mod worker;
 
 use super::common::{Diagnostic, FeatureCommand, FeatureReply, Severity};
@@ -132,6 +132,29 @@ impl ApplyAdapter for UnavailableApply {
     }
 }
 
+/// Production adapter created by [`install_apply_bridge`].  The closure is the
+/// host-owned transaction: publish the active record's committed draft, load
+/// its `digest`, and return `Err` only after leaving the previous kernel config
+/// in place.  The module never treats an uninstalled bridge as a success.
+type ApplyBridge =
+    Arc<dyn Fn(&str, Option<&str>, Option<&str>) -> Result<(), String> + Send + Sync>;
+
+pub(crate) struct HostApplyAdapter {
+    apply: ApplyBridge,
+}
+
+impl HostApplyAdapter {
+    pub(crate) fn new(apply: ApplyBridge) -> Self {
+        Self { apply }
+    }
+}
+
+impl ApplyAdapter for HostApplyAdapter {
+    fn apply(&self, id: &str, digest: Option<&str>, previous: Option<&str>) -> Result<(), String> {
+        (self.apply)(id, digest, previous)
+    }
+}
+
 fn default_apply_adapter() -> Arc<dyn ApplyAdapter> {
     Arc::new(UnavailableApply)
 }
@@ -156,6 +179,45 @@ pub(crate) fn set_apply_adapter(adapter: Arc<dyn ApplyAdapter>) {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
     }
+}
+
+/// Install the service-owned publish/reload transaction.  `service.rs` calls
+/// this once during startup (after it owns the catalog/kernel mutex and before
+/// any activation); without it the safe [`UnavailableApply`] fallback rejects
+/// every activation instead of letting the module claim a config is live.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn install_apply_bridge(apply: ApplyBridge) {
+    set_apply_adapter(Arc::new(HostApplyAdapter::new(apply)));
+}
+
+/// Read the active record last committed from the host catalog.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn host_active() -> Option<String> {
+    lock_runtime().state.active.clone()
+}
+
+/// Atomic host -> module active-state hook.  Call after the service has
+/// committed/activated catalog profile `active` (and rolled back its own
+/// activation on error).  `None` clears active.  The state file is committed
+/// before memory changes, so a persistence failure keeps the previous value
+/// and the caller can restore the catalog to it.  Restart reloads it verbatim.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sync_host_active(active: Option<&str>) -> Result<(), String> {
+    let mut rt = lock_runtime();
+    if !rt.initialized {
+        return Err("not.initialized".into());
+    }
+    if let Some(id) = active
+        && rt.state.record(id).is_none()
+    {
+        return Err("record.not_found".into());
+    }
+    if rt.state.active.as_deref() == active {
+        return Ok(());
+    }
+    let mut candidate = rt.state.clone();
+    candidate.active = active.map(str::to_owned);
+    commit_state(&mut rt, candidate).map_err(|e| e.code)
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +295,13 @@ struct DetailCache {
     preview: Preview,
 }
 
+#[derive(Clone)]
+struct DeletedProfile {
+    record: Record,
+    blobs: Vec<(String, Vec<u8>)>,
+    was_active: bool,
+}
+
 struct Runtime {
     initialized: bool,
     dir: PathBuf,
@@ -251,6 +320,7 @@ struct Runtime {
     selected: Option<String>,
     reveals: Reveals,
     detail_cache: Option<DetailCache>,
+    last_deleted: Option<DeletedProfile>,
     last_error: Option<Value>,
     persist_error: Option<String>,
 }
@@ -275,10 +345,92 @@ impl Default for Runtime {
             selected: None,
             reveals: Reveals::default(),
             detail_cache: None,
+            last_deleted: None,
             last_error: None,
             persist_error: None,
         }
     }
+}
+
+static APPLY_STAGING: OnceLock<Mutex<Vec<super::Draft>>> = OnceLock::new();
+
+fn apply_staging() -> &'static Mutex<Vec<super::Draft>> {
+    APPLY_STAGING.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Called by the host bridge while the profiles mutex is held. Only the
+/// separate staging queue is locked here, never the runtime.
+pub(crate) fn take_staged(id: &str, digest: &str) -> Option<super::Draft> {
+    let mut queue = apply_staging().lock().unwrap_or_else(|e| e.into_inner());
+    let index = queue
+        .iter()
+        .position(|d| d.key == format!("profile:{id}") && d.digest == digest)?;
+    Some(queue.remove(index))
+}
+
+fn publication_locked(rt: &Runtime, id: &str, digest: &str) -> Option<super::Draft> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        || digest.len() != 64
+        || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let rec = rt.state.record(id)?;
+    if rec.needs_user {
+        return None;
+    }
+    let yaml = fs::read_to_string(blob_path(&rt.dir, id, digest)).ok()?;
+    if core::sha256_hex(yaml.as_bytes()) != digest {
+        return None;
+    }
+    Some(super::Draft {
+        key: format!("profile:{id}"),
+        name: rec.name.clone(),
+        yaml,
+        digest: digest.to_owned(),
+    })
+}
+
+/// Publish the committed draft to the host, staging it where the host bridge
+/// runs synchronously on this call stack. The bridge cannot re-enter the
+/// runtime mutex, so the snapshot is handed over out of band.
+fn apply_tx(
+    rt: &Runtime,
+    id: &str,
+    digest: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let staged = digest.and_then(|d| publication_locked(rt, id, d));
+    if let Some(draft) = staged.clone() {
+        apply_staging()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(draft);
+    }
+    let result = rt.apply.apply(id, digest, previous); // already staged above
+    if let Some(draft) = staged {
+        let mut queue = apply_staging().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = queue
+            .iter()
+            .position(|d| d.key == draft.key && d.digest == draft.digest)
+        {
+            queue.remove(index);
+        }
+    }
+    result
+}
+
+/// Revision-bound snapshot for the onboarding activation hook, which is not
+/// called while the profiles mutex is held.
+pub(crate) fn staged_draft(id: &str, digest: &str, revision: Option<u64>) -> Option<super::Draft> {
+    let rt = lock_runtime();
+    if revision.is_some_and(|r| rt.state.record(id).map(|rec| rec.revision) != Some(r)) {
+        return None;
+    }
+    publication_locked(&rt, id, digest)
 }
 
 static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
@@ -738,6 +890,10 @@ fn snapshot_locked(rt: &mut Runtime) -> Value {
         },
         "last_error": rt.last_error,
         "persist_error": rt.persist_error,
+        "undo_delete": rt.last_deleted.as_ref().map(|d| json!({
+            "id": d.record.id,
+            "name": d.record.name,
+        })),
         "draft_open": rt.selected.as_ref().map(|s| rt.drafts.contains_key(s)).unwrap_or(false),
     })
 }
@@ -796,9 +952,9 @@ fn init_impl(
     cleanup_tmp(&root);
     let (mut state, load_error) = load_state_file(&root, clock.as_ref());
     let now = clock.now_ms();
-    // The legacy editor persisted its own active flag. Production activation
-    // is now derived solely from the service's committed catalog.
-    let mut changed = scheduler && state.active.take().is_some();
+    // Keep the host-synchronised active id across restarts.  Clearing it here
+    // made an edit of the live record look inactive, so saving never applied.
+    let mut changed = false;
     for index in 0..state.records.len() {
         let reset_phase = matches!(
             state.records[index].phase.as_str(),
@@ -865,6 +1021,7 @@ fn init_impl(
         selected,
         reveals: Reveals::default(),
         detail_cache: None,
+        last_deleted: None,
         last_error: load_error.map(|e| json!({"code": e, "message": e})),
         persist_error: None,
     };
@@ -1178,12 +1335,13 @@ fn store_imported_content(
     rec.phase = "done".into();
     rec.last_success_at = Some(now);
     rec.updated_at = now;
-    rec.cache.raw_digest = Some(raw_sha);
+    rec.cache.raw_digest = Some(raw_sha.clone());
     rec.cache.override_sha = Some(override_sha(candidate.settings.override_yaml.as_deref()));
     rec.history = vec![HistEntry {
         digest: preview.digest.clone(),
         revision: 1,
         saved_at: now,
+        raw_digest: Some(raw_sha),
     }];
     let _ = candidate;
     Ok(())
@@ -1550,6 +1708,7 @@ fn dispatch(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, ActionError
         "tick" => action_tick(rt),
         "activate" | "set_active" => action_activate(rt, cmd),
         "delete" | "remove" => action_delete(rt, cmd),
+        "undo_delete" => action_undo_delete(rt),
         "set_link" => action_set_link(rt, cmd),
         "set_schedule" => action_set_schedule(rt, cmd),
         "set_settings" => action_set_settings(rt, cmd),
@@ -1825,7 +1984,8 @@ fn action_activate(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Acti
     if previous_id.as_deref() == Some(id.as_str()) {
         return Ok(json!({"active": id, "changed": false, "digest": rec.current_digest}));
     }
-    if let Err(reason) = rt.apply.apply(
+    if let Err(reason) = apply_tx(
+        rt,
         &id,
         rec.current_digest.as_deref(),
         previous_digest.as_deref(),
@@ -1837,7 +1997,8 @@ fn action_activate(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Acti
     match commit_state(rt, candidate) {
         Ok(()) => Ok(json!({"active": id, "changed": true, "digest": rec.current_digest})),
         Err(e) => {
-            let _ = rt.apply.apply(
+            let _ = apply_tx(
+                rt,
                 previous_id.as_deref().unwrap_or(""),
                 previous_digest.as_deref(),
                 rec.current_digest.as_deref(),
@@ -1892,13 +2053,10 @@ fn action_delete(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Action
         }
         if let Some(rep) = replacement.as_deref() {
             let rep_digest = rt.state.record(rep).and_then(|r| r.current_digest.clone());
-            if let Err(reason) = rt
-                .apply
-                .apply(rep, rep_digest.as_deref(), old_digest.as_deref())
-            {
+            if let Err(reason) = apply_tx(rt, rep, rep_digest.as_deref(), old_digest.as_deref()) {
                 return Err(apply_failure(reason));
             }
-        } else if let Err(reason) = rt.apply.apply("", None, old_digest.as_deref()) {
+        } else if let Err(reason) = apply_tx(rt, "", None, old_digest.as_deref()) {
             return Err(apply_failure(reason));
         }
     }
@@ -1917,22 +2075,88 @@ fn action_delete(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Action
             .or_else(|| candidate.records.first().map(|r| r.id.clone()));
         rt.detail_cache = None;
     }
+    let dir = rt.dir.join("blobs").join(&id);
+    let mut saved_blobs = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && let Ok(bytes) = fs::read(&path)
+            {
+                saved_blobs.push((name.to_owned(), bytes));
+            }
+        }
+    }
     match commit_state(rt, candidate) {
         Ok(()) => {
-            let dir = rt.dir.join("blobs").join(&id);
             let _ = fs::remove_dir_all(dir);
             let _ = fs::remove_file(blob_path(&rt.dir, &id, "x")); // parents remove handles files
+            rt.last_deleted = Some(DeletedProfile {
+                record: rec,
+                blobs: saved_blobs,
+                was_active,
+            });
             Ok(json!({"id": id, "active": replacement, "was_active": was_active}))
         }
         Err(e) => {
             if was_active {
                 if let Some(rep) = replacement.as_deref() {
                     let d = rt.state.record(rep).and_then(|r| r.current_digest.clone());
-                    let _ = rt.apply.apply(&id, old_digest.as_deref(), d.as_deref());
+                    let _ = apply_tx(rt, &id, old_digest.as_deref(), d.as_deref());
                 } else {
-                    let _ = rt.apply.apply(&id, old_digest.as_deref(), None);
+                    let _ = apply_tx(rt, &id, old_digest.as_deref(), None);
                 }
             }
+            Err(e)
+        }
+    }
+}
+
+fn action_undo_delete(rt: &mut Runtime) -> Result<Value, ActionError> {
+    let Some(deleted) = rt.last_deleted.clone() else {
+        return Err(ActionError::code("delete.nothing_to_undo"));
+    };
+    let id = deleted.record.id.clone();
+    if rt.state.record(&id).is_some() {
+        rt.last_deleted = None;
+        return Err(ActionError::code("delete.nothing_to_undo"));
+    }
+    let blob_dir = rt.dir.join("blobs").join(&id);
+    if !deleted.blobs.is_empty() {
+        fs::create_dir_all(&blob_dir).map_err(|_| ActionError::code("persist.failed"))?;
+        for (name, bytes) in &deleted.blobs {
+            fs::write(blob_dir.join(name), bytes)
+                .map_err(|_| ActionError::code("persist.failed"))?;
+        }
+    }
+    let mut candidate = rt.state.clone();
+    let restore_active = deleted.was_active && candidate.active.is_none();
+    candidate.records.push(deleted.record.clone());
+    if restore_active {
+        candidate.active = Some(id.clone());
+        if let Err(reason) = apply_tx(rt, &id, deleted.record.current_digest.as_deref(), None) {
+            let _ = fs::remove_dir_all(&blob_dir);
+            return Err(apply_failure(reason));
+        }
+    }
+    match commit_state(rt, candidate) {
+        Ok(()) => {
+            rt.last_deleted = None;
+            rt.selected = Some(id.clone());
+            rt.detail_cache = None;
+            Ok(json!({
+                "id": id,
+                "name": deleted.record.name,
+                "restored": true,
+                "active": restore_active,
+            }))
+        }
+        Err(e) => {
+            if restore_active {
+                let _ = apply_tx(rt, "", None, deleted.record.current_digest.as_deref());
+            }
+            let _ = fs::remove_dir_all(&blob_dir);
             Err(e)
         }
     }
@@ -2102,41 +2326,50 @@ fn action_set_global_settings(
         settings.override_yaml = new_override;
     }
     let prior = rt.state.clone();
-    let mut candidate = rt.state.clone();
+    let now = rt.clock.now_ms();
+    let mut candidate = prior.clone();
     candidate.settings = settings;
-    commit_state(rt, candidate.clone())?;
-    // Rebuild cached finals from the still-cached raw documents so a changed
-    // overlay never leaves a stale digest behind. Keep the first committed state
-    // as the settings half of the rollback while record digests are rebuilt.
-    let active_before = candidate.active.clone();
-    let active_old_digest = active_before
-        .as_deref()
-        .and_then(|id| candidate.record(id))
-        .and_then(|r| r.current_digest.clone());
+    let overlay = candidate.settings.override_yaml.as_deref();
+
+    // Stage every derived final before touching the committed state.  A bad
+    // cached raw, an invalid overlay or a failed blob write aborts the whole
+    // operation: no record revision, no overlay and no active apply changes.
     let mut rebuilt = 0usize;
-    for rec in rt.state.records.iter_mut() {
-        if rec.current_digest.is_none() {
+    for index in 0..candidate.records.len() {
+        if candidate.records[index].current_digest.is_none() {
             continue;
         }
-        let raw = match load_raw_text(&rt.dir, rec) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let p = core::preview(&raw, rt.state.settings.override_yaml.as_deref(), false);
+        let raw = load_raw_text(&rt.dir, &prior.records[index])
+            .map_err(|_| ActionError::msg("override.rebuild", tr("err.override.rebuild")))?;
+        let p = core::preview(&raw, overlay, false);
         if !p.valid {
-            continue;
+            return Err(ActionError::from_diags(p.diagnostics));
         }
-        let ov_sha = override_sha(rt.state.settings.override_yaml.as_deref());
-        if rec.current_digest.as_deref() != Some(p.digest.as_str()) {
-            if write_blob(&rt.dir, &rec.id, &p.digest, p.final_yaml.as_bytes()).is_err() {
-                continue;
-            }
+        if candidate.records[index].current_digest.as_deref() != Some(p.digest.as_str()) {
+            let raw_sha = core::sha256_hex(raw.as_bytes());
+            write_blob(
+                &rt.dir,
+                &candidate.records[index].id,
+                &raw_blob_name(&raw_sha),
+                raw.as_bytes(),
+            )
+            .map_err(|_| ActionError::code("persist.failed"))?;
+            write_blob(
+                &rt.dir,
+                &candidate.records[index].id,
+                &p.digest,
+                p.final_yaml.as_bytes(),
+            )
+            .map_err(|_| ActionError::code("persist.failed"))?;
+            let rec = &mut candidate.records[index];
             rec.revision = rec.revision.saturating_add(1);
             rec.current_digest = Some(p.digest.clone());
+            rec.cache.raw_digest = Some(raw_sha.clone());
             rec.history.push(HistEntry {
                 digest: p.digest.clone(),
                 revision: rec.revision,
-                saved_at: rt.clock.now_ms(),
+                saved_at: now,
+                raw_digest: Some(raw_sha),
             });
             if rec.history.len() > 64 {
                 let drop = rec.history.len() - 64;
@@ -2144,38 +2377,43 @@ fn action_set_global_settings(
             }
             rebuilt += 1;
         }
-        rec.cache.override_sha = Some(ov_sha);
-        rec.updated_at = rt.clock.now_ms();
+        candidate.records[index].cache.override_sha = Some(override_sha(overlay));
+        candidate.records[index].updated_at = now;
     }
-    // An overlay rebuild changes the active final digest. Apply it with the same
-    // all-or-nothing rule as activation: a rejected apply restores persisted
-    // settings and content digests instead of silently diverging from the host.
-    let mut applied_override: Option<(String, Option<String>)> = None;
-    if let Some(active_id) = active_before.as_deref() {
-        let active_new_digest = rt
-            .state
-            .record(active_id)
-            .and_then(|r| r.current_digest.clone());
-        if active_new_digest != active_old_digest {
-            let Some(new_digest) = active_new_digest.as_deref() else {
-                let _ = commit_state(rt, prior.clone());
-                return Err(ActionError::code("apply.failed"));
-            };
-            if let Err(reason) =
-                rt.apply
-                    .apply(active_id, Some(new_digest), active_old_digest.as_deref())
-            {
-                let _ = commit_state(rt, prior);
-                return Err(apply_failure(reason));
-            }
-            applied_override = Some((active_id.to_string(), active_old_digest.clone()));
-        }
+
+    let active_id = prior.active.clone();
+    let old_active_digest = active_id
+        .as_deref()
+        .and_then(|id| prior.record(id))
+        .and_then(|r| r.current_digest.clone());
+    let new_active_digest = active_id
+        .as_deref()
+        .and_then(|id| candidate.record(id))
+        .and_then(|r| r.current_digest.clone());
+    let apply_changed = new_active_digest != old_active_digest;
+    if apply_changed {
+        let new_digest = new_active_digest
+            .as_deref()
+            .ok_or_else(|| ActionError::code("apply.failed"))?;
+        apply_tx(
+            rt,
+            active_id.as_deref().unwrap_or(""),
+            Some(new_digest),
+            old_active_digest.as_deref(),
+        )
+        .map_err(apply_failure)?;
     }
-    if let Err(e) = commit_state(rt, rt.state.clone()) {
-        if let Some((active_id, old_digest)) = applied_override.as_ref() {
-            let _ = rt.apply.apply(active_id, old_digest.as_deref(), None);
+    if let Err(e) = commit_state(rt, candidate) {
+        // Compensate the already-live kernel before reporting the persistence
+        // failure.  The on-disk state still names the previous digest.
+        if apply_changed {
+            let _ = apply_tx(
+                rt,
+                active_id.as_deref().unwrap_or(""),
+                old_active_digest.as_deref(),
+                new_active_digest.as_deref(),
+            );
         }
-        let _ = commit_state(rt, prior);
         return Err(e);
     }
     Ok(json!({"rebuilt": rebuilt, "override": rt.state.settings.override_yaml.is_some()}))
@@ -2282,8 +2520,12 @@ fn action_rollback(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Acti
         None
     };
     let target = target.ok_or_else(|| ActionError::code("history.missing"))?;
-    let blob = blob_path(&rt.dir, &id, &target.digest);
-    let raw = fs::read_to_string(&blob).map_err(|_| ActionError::code("history.missing"))?;
+    let raw = match target.raw_digest.as_deref() {
+        Some(raw_digest) => fs::read_to_string(blob_path(&rt.dir, &id, &raw_blob_name(raw_digest))),
+        // Legacy entries archived only the derived final as their payload.
+        None => fs::read_to_string(blob_path(&rt.dir, &id, &target.digest)),
+    }
+    .map_err(|_| ActionError::code("history.missing"))?;
     let preview = core::preview(&raw, rt.state.settings.override_yaml.as_deref(), false);
     if !preview.valid {
         return Err(ActionError::from_diags(preview.diagnostics));
@@ -2296,22 +2538,22 @@ fn action_rollback(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Acti
     let now = rt.clock.now_ms();
     let old_digest = rec.current_digest.clone();
     let was_active = rt.state.active.as_deref() == Some(id.as_str());
+    let new_revision = rec.revision.saturating_add(1);
+    let raw_sha = core::sha256_hex(raw.as_bytes());
+    // Persist both blobs before the host can observe the new digest. A failed
+    // write therefore leaves the running kernel and committed state untouched.
+    write_blob(&rt.dir, &id, &raw_blob_name(&raw_sha), raw.as_bytes())
+        .map_err(|_| ActionError::code("persist.failed"))?;
+    write_blob(&rt.dir, &id, &preview.digest, preview.final_yaml.as_bytes())
+        .map_err(|_| ActionError::code("persist.failed"))?;
     if was_active
-        && let Err(reason) = rt
-            .apply
-            .apply(&id, Some(&preview.digest), old_digest.as_deref())
+        && let Err(reason) = apply_tx(rt, &id, Some(&preview.digest), old_digest.as_deref())
     {
         return Err(apply_failure(reason));
     }
     invalidate_record(rt, &id, now);
     let mut candidate = rt.state.clone();
     let r = candidate.record_mut(&id).unwrap();
-    let new_revision = r.revision.saturating_add(1);
-    let raw_sha = core::sha256_hex(raw.as_bytes());
-    write_blob(&rt.dir, &id, &raw_blob_name(&raw_sha), raw.as_bytes())
-        .map_err(|_| ActionError::code("persist.failed"))?;
-    write_blob(&rt.dir, &id, &preview.digest, preview.final_yaml.as_bytes())
-        .map_err(|_| ActionError::code("persist.failed"))?;
     r.current_digest = Some(preview.digest.clone());
     r.revision = new_revision;
     r.phase = "done".into();
@@ -2319,14 +2561,22 @@ fn action_rollback(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Acti
     r.failure = None;
     r.retryable = false;
     r.needs_user = false;
-    r.cache.raw_digest = Some(raw_sha);
+    r.cache.raw_digest = Some(raw_sha.clone());
     r.cache.override_sha = Some(override_sha(rt.state.settings.override_yaml.as_deref()));
     r.history.push(HistEntry {
         digest: preview.digest.clone(),
         revision: new_revision,
         saved_at: now,
+        raw_digest: r.cache.raw_digest.clone(),
     });
-    commit_state(rt, candidate)?;
+    if let Err(e) = commit_state(rt, candidate) {
+        // The host already switched; restore the previous digest before
+        // surfacing the persistence error so traffic and metadata agree.
+        if was_active {
+            let _ = apply_tx(rt, &id, old_digest.as_deref(), Some(&preview.digest));
+        }
+        return Err(e);
+    }
     Ok(json!({"id": id, "digest": preview.digest, "revision": new_revision, "changed": true}))
 }
 
@@ -2565,9 +2815,12 @@ fn action_edit_save(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Act
     write_blob(&rt.dir, &id, &preview.digest, preview.final_yaml.as_bytes())
         .map_err(|_| ActionError::code("persist.failed"))?;
     if was_active
-        && let Err(reason) =
-            rt.apply
-                .apply(&id, Some(&preview.digest), rec.current_digest.as_deref())
+        && let Err(reason) = apply_tx(
+            rt,
+            &id,
+            Some(&preview.digest),
+            rec.current_digest.as_deref(),
+        )
     {
         if let Some(d) = rt.drafts.get_mut(&id) {
             d.preview = preview;
@@ -2585,7 +2838,7 @@ fn action_edit_save(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Act
     r.failure = None;
     r.retryable = false;
     r.needs_user = false;
-    r.cache.raw_digest = Some(raw_sha);
+    r.cache.raw_digest = Some(raw_sha.clone());
     r.cache.override_sha = Some(override_sha(rt.state.settings.override_yaml.as_deref()));
     r.cache.etag = None;
     r.cache.last_modified = None;
@@ -2594,6 +2847,7 @@ fn action_edit_save(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Act
         digest: preview.digest.clone(),
         revision: new_revision,
         saved_at: now,
+        raw_digest: Some(raw_sha),
     });
     if r.history.len() > 64 {
         let drop = r.history.len() - 64;
@@ -2606,9 +2860,12 @@ fn action_edit_save(rt: &mut Runtime, cmd: &FeatureCommand) -> Result<Value, Act
         }
         Err(e) => {
             if was_active {
-                let _ = rt
-                    .apply
-                    .apply(&id, rec.current_digest.as_deref(), Some(&preview.digest));
+                let _ = apply_tx(
+                    rt,
+                    &id,
+                    rec.current_digest.as_deref(),
+                    Some(&preview.digest),
+                );
             }
             Err(e)
         }

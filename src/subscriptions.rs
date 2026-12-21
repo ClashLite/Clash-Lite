@@ -686,6 +686,70 @@ impl Catalog {
         Ok(self)
     }
 
+    /// Drop the local profile drafts when the profiles workbench deactivates
+    /// one, or deletes the active one without a replacement. Other library
+    /// items (subscriptions and the nodes/enhance drafts) are left untouched,
+    /// and deactivating a profile that is not active is a no-op.
+    #[cfg(any(test, feature = "experimental-workbenches"))]
+    pub(crate) fn clear_profile_drafts(self, id: &str) -> Self {
+        let key = format!("profile:{id}");
+        let active_is_target = self.items.iter().any(|p| {
+            Some(p.id) == self.active
+                && p.draft
+                    .as_ref()
+                    .is_some_and(|(candidate, _)| candidate == &key)
+        });
+        if !active_is_target {
+            return self;
+        }
+        self.clear_active_profile_drafts()
+    }
+
+    /// Remove only the `profile:{id}` draft card. The onboarding undo journal
+    /// owns this exact card; other profile drafts and non-profile workbench
+    /// entries must survive, and active clears only when this card held it.
+    #[cfg(any(test, feature = "experimental-workbenches"))]
+    pub(crate) fn discard_profile_draft(mut self, id: &str) -> Self {
+        let key = format!("profile:{id}");
+        let active_is_target = self.items.iter().any(|p| {
+            Some(p.id) == self.active
+                && p.draft
+                    .as_ref()
+                    .is_some_and(|(candidate, _)| candidate == &key)
+        });
+        self.items.retain(|p| {
+            !p.draft
+                .as_ref()
+                .is_some_and(|(candidate, _)| candidate == &key)
+        });
+        if active_is_target {
+            self.active = None;
+        }
+        self
+    }
+
+    /// Clear the active local profile draft regardless of its id. Used when
+    /// the profiles workbench deactivates the active profile.
+    #[cfg(any(test, feature = "experimental-workbenches"))]
+    pub(crate) fn clear_active_profile_drafts(mut self) -> Self {
+        let active_is_profile = self.items.iter().any(|p| {
+            Some(p.id) == self.active
+                && p.draft
+                    .as_ref()
+                    .is_some_and(|(key, _)| key.starts_with("profile:"))
+        });
+        if !active_is_profile {
+            return self;
+        }
+        self.items.retain(|p| {
+            !p.draft
+                .as_ref()
+                .is_some_and(|(k, _)| k.starts_with("profile:"))
+        });
+        self.active = None;
+        self
+    }
+
     pub fn current(&self) -> PathBuf {
         self.items
             .iter()

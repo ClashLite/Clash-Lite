@@ -109,7 +109,7 @@ pub(super) fn with_backend<R>(f: impl FnOnce() -> R) -> R {
 /// Rebuild from typed settings only. Never trust preview trees, simulated
 /// authorization, listener fields or takeover flags supplied by an editor.
 pub(crate) fn native_tree(settings: &serde_json::Value) -> Option<serde_json::Value> {
-    let mut caps = model::Capabilities::probe(Vec::new());
+    let mut caps = model::Capabilities::probe_os();
     caps.fake_ip = crate::dns::FAKE_IP_SUPPORTED;
     if !validate::is_valid(&validate::validate(settings, &caps)) {
         return None;
@@ -140,7 +140,31 @@ pub(crate) fn native_settings(cmd: &FeatureCommand) -> Option<crate::dns::Settin
     if plan_digest != preview.plan_digest {
         return None;
     }
+    // Unchanged baseline must round-trip exactly, including a custom DNS
+    // document without any advanced TUN fields.
+    let unchanged = (profile.saved.is_none() && profile.host_baseline.is_none())
+        || (profile.saved.is_some() && profile.saved == profile.host_baseline);
+    if unchanged
+        && let Some(raw) = profile.host_settings.clone()
+        && let Ok(settings) = serde_json::from_value(raw)
+    {
+        return Some(settings);
+    }
     crate::dns::Settings::from_advanced(concrete)
+}
+
+/// Integration hook: pass the currently saved `Files.dns` after startup, after
+/// every saved DNS update, and when switching profiles. The module keeps the
+/// doc as its baseline; no file or network write happens here.
+pub(crate) fn sync_host_dns(settings: &crate::dns::Settings) {
+    let Ok(raw) = serde_json::to_value(settings) else {
+        return;
+    };
+    if let Ok(mut guard) = backend().lock()
+        && let Some(backend) = guard.as_mut()
+    {
+        backend.sync_host_baseline(raw, settings);
+    }
 }
 
 pub(crate) use model::digest as model_digest;

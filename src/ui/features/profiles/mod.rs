@@ -17,6 +17,10 @@ struct Ui {
     import_name: Signal<String>,
     import_url: Signal<String>,
     import_content: Signal<String>,
+    import_pending: Signal<String>,
+    import_pending_source: Signal<String>,
+    import_pending_text: Signal<String>,
+    import_pending_name: Signal<String>,
     search: Signal<String>,
     page: Signal<u32>,
     tab: Signal<u32>,
@@ -39,6 +43,9 @@ struct Ui {
     redo_stack: Signal<Vec<String>>,
     base_text: Signal<String>,
     editor_token: Signal<String>,
+    editor_pending: Signal<String>,
+    editor_pending_kind: Signal<String>,
+    editor_pending_text: Signal<String>,
 }
 
 fn sval(v: &Value, k: &str) -> String {
@@ -118,13 +125,171 @@ fn moment(t: u64, now: u64) -> String {
         }
     }
 }
-fn send(ui: &Ui, action: &str, id: Option<&str>, rev: u64, payload: Value) {
+fn send_id(ui: &Ui, action: &str, id: Option<&str>, rev: u64, payload: Value) -> String {
     ui.notice.set(String::new());
     let seq = UI_SEQ.fetch_add(1, Ordering::Relaxed);
-    let env = RequestEnvelope::new(format!("ui-profiles-{}", seq), id.map(str::to_owned), rev);
+    let request_id = format!("ui-profiles-{}", seq);
+    let env = RequestEnvelope::new(request_id.clone(), id.map(str::to_owned), rev);
     crate::session::send(Message::Feature(FeatureCommand::new(
         "profiles", action, env, payload,
     )));
+    request_id
+}
+fn send(ui: &Ui, action: &str, id: Option<&str>, rev: u64, payload: Value) {
+    let _ = send_id(ui, action, id, rev, payload);
+}
+
+/// Only a reply matching the single in-flight import may consume input.
+fn import_ack(
+    reply_ok: bool,
+    source: &str,
+    sent_text: &str,
+    sent_name: &str,
+    current_text: &mut String,
+    current_name: &mut String,
+) -> bool {
+    if !reply_ok {
+        return false;
+    }
+    let unchanged = if source == "url" {
+        current_text.trim() == sent_text.trim()
+    } else {
+        current_text == sent_text
+    };
+    if unchanged {
+        current_text.clear();
+    }
+    if current_name.trim() == sent_name.trim() {
+        current_name.clear();
+    }
+    true
+}
+
+/// Local editor state is advanced only from an acknowledged request.  A
+/// rejected request leaves the user's buffer, revision base and both stacks
+/// exactly as they were.
+fn editor_ack(
+    ok: bool,
+    kind: &str,
+    target: &str,
+    base: &mut String,
+    buffer: &mut String,
+    undo: &mut Vec<String>,
+    redo: &mut Vec<String>,
+) -> bool {
+    if !ok {
+        return false;
+    }
+    match kind {
+        "update" => {
+            if *base != target {
+                undo.push(base.clone());
+                if undo.len() > 100 {
+                    undo.remove(0);
+                }
+                redo.clear();
+                *base = target.to_owned();
+            }
+        }
+        "undo" => {
+            let old = base.clone();
+            undo.pop();
+            redo.push(old);
+            *base = target.to_owned();
+            *buffer = target.to_owned();
+        }
+        "redo" => {
+            let old = base.clone();
+            redo.pop();
+            undo.push(old);
+            *base = target.to_owned();
+            *buffer = target.to_owned();
+        }
+        "discard" => {
+            undo.clear();
+            redo.clear();
+        }
+        _ => {}
+    }
+    true
+}
+
+fn reconcile_import(ui: &Ui) {
+    let pending = ui.import_pending.get();
+    if pending.is_empty() {
+        return;
+    }
+    let Some(reply) = last_reply() else {
+        return;
+    };
+    if reply.envelope.request_id != pending {
+        return;
+    }
+    ui.import_pending.set(String::new());
+    if !reply.ok {
+        return;
+    }
+    let source = ui.import_pending_source.get();
+    let mut text = if source == "url" {
+        ui.import_url.get()
+    } else {
+        ui.import_content.get()
+    };
+    let mut name = ui.import_name.get();
+    let _ = import_ack(
+        true,
+        &source,
+        &ui.import_pending_text.get(),
+        &ui.import_pending_name.get(),
+        &mut text,
+        &mut name,
+    );
+    if source == "url" {
+        ui.import_url.set(text);
+    } else {
+        ui.import_content.set(text);
+    }
+    ui.import_name.set(name);
+}
+
+fn reconcile_editor(ui: &Ui) {
+    let pending = ui.editor_pending.get();
+    if pending.is_empty() {
+        return;
+    }
+    let Some(reply) = last_reply() else {
+        return;
+    };
+    if reply.envelope.request_id != pending {
+        return;
+    }
+    let kind = ui.editor_pending_kind.get();
+    let target = ui.editor_pending_text.get();
+    let mut base = ui.base_text.get();
+    let mut buffer = ui.draft_buffer.get();
+    let mut undo = ui.undo_stack.get();
+    let mut redo = ui.redo_stack.get();
+    let accepted = editor_ack(
+        reply.ok,
+        &kind,
+        &target,
+        &mut base,
+        &mut buffer,
+        &mut undo,
+        &mut redo,
+    );
+    ui.editor_pending.set(String::new());
+    if !accepted {
+        return;
+    }
+    ui.base_text.set(base);
+    ui.draft_buffer.set(buffer);
+    ui.undo_stack.set(undo);
+    ui.redo_stack.set(redo);
+    if kind == "discard" {
+        // Re-read the committed raw text on the next detail render.
+        ui.editor_token.set(String::new());
+    }
 }
 fn field(sig: Signal<String>, key: &'static str) -> nsh_base::Input {
     nsh_base::input()
@@ -190,6 +355,10 @@ pub(crate) fn panel() -> AnyElement {
         import_name: signal(String::new()),
         import_url: signal(String::new()),
         import_content: signal(String::new()),
+        import_pending: signal(String::new()),
+        import_pending_source: signal(String::new()),
+        import_pending_text: signal(String::new()),
+        import_pending_name: signal(String::new()),
         search: signal(String::new()),
         page: signal(0u32),
         tab: signal(0u32),
@@ -212,6 +381,9 @@ pub(crate) fn panel() -> AnyElement {
         redo_stack: signal(Vec::new()),
         base_text: signal(String::new()),
         editor_token: signal(String::new()),
+        editor_pending: signal(String::new()),
+        editor_pending_kind: signal(String::new()),
+        editor_pending_text: signal(String::new()),
     };
     dynamic(move || render_page(snapshot(), ui)).into_element()
 }
@@ -238,6 +410,10 @@ fn render_page(snap: Value, ui: Ui) -> AnyElement {
         page = page.child(card(small(tr("ui.not_initialized"))));
         return page.into_element();
     }
+    // Reconcile before building any controls so an acknowledged save/reject
+    // is reflected in this render and the reply cannot be consumed twice.
+    reconcile_import(&ui);
+    reconcile_editor(&ui);
     let now = nval(&snap, "now");
     let records = list(&snap, "records");
     let selected = sval(&snap, "selected");
@@ -372,8 +548,20 @@ fn render_page(snap: Value, ui: Ui) -> AnyElement {
     page.into_element()
 }
 
+fn dispatch_import(ui: &Ui, source: &str, payload: Value, sent_text: String, sent_name: String) {
+    if !ui.import_pending.get().is_empty() {
+        return;
+    }
+    ui.import_pending_source.set(source.to_owned());
+    ui.import_pending_text.set(sent_text);
+    ui.import_pending_name.set(sent_name);
+    let id = send_id(ui, "import", None, 0, payload);
+    ui.import_pending.set(id);
+}
+
 fn render_import(ui: Ui, _snap: &Value, records: &[Value]) -> AnyElement {
-    let mode = ui.import_mode.get();
+    let mode = ui.import_mode.get().min(4);
+    let import_pending = !ui.import_pending.get().is_empty();
     let mut bar = view()
         .flex_row()
         .items_center()
@@ -393,18 +581,45 @@ fn render_import(ui: Ui, _snap: &Value, records: &[Value]) -> AnyElement {
             true,
             move || ui.import_mode.set(1),
         ))
+        .child(segment_button(
+            &tr("ui.source_share"),
+            mode == 2,
+            true,
+            move || ui.import_mode.set(2),
+        ))
+        .child(segment_button(
+            &tr("ui.source_base64"),
+            mode == 3,
+            true,
+            move || ui.import_mode.set(3),
+        ))
+        .child(segment_button(
+            &tr("ui.source_snapshot"),
+            mode == 4,
+            true,
+            move || ui.import_mode.set(4),
+        ))
         .child(field(ui.import_name, "ui.name_optional"));
     let mut body = view().flex_col().gap_2().w_full();
     body = body.child(bar);
     if mode == 0 {
         body = body.child(field(ui.import_url, "ui.url_placeholder"));
     } else {
+        let (hint, placeholder) = match mode {
+            1 => ("ui.paste_hint", "ui.content_placeholder"),
+            2 => ("ui.share_hint", "ui.share_placeholder"),
+            3 => ("ui.base64_hint", "ui.base64_placeholder"),
+            _ => ("ui.snapshot_hint", "ui.snapshot_placeholder"),
+        };
         body = body
-            .child(small(tr("ui.paste_hint")))
-            .child(area(ui.import_content, "ui.content_placeholder"));
+            .child(small(tr(hint)))
+            .child(area(ui.import_content, placeholder));
     }
     let go_ui = ui;
-    let go = primary_action(&tr("ui.import_fetch"), true, move || {
+    let go = primary_action(&tr("ui.import_fetch"), !import_pending, move || {
+        if !go_ui.import_pending.get().is_empty() {
+            return;
+        }
         let mode = go_ui.import_mode.get();
         let name = go_ui.import_name.get().trim().to_owned();
         if mode == 0 {
@@ -417,24 +632,33 @@ fn render_import(ui: Ui, _snap: &Value, records: &[Value]) -> AnyElement {
             if !name.is_empty() {
                 p["name"] = json!(name);
             }
-            send(&go_ui, "import", None, 0, p);
-            go_ui.import_url.set(String::new());
+            // Keep the input until the matching import reply.  A rejected
+            // URL/name stays recoverable; the background fetch outcome is
+            // reported on the created record and its task.
+            dispatch_import(&go_ui, "url", p, url, name);
         } else {
             let content = go_ui.import_content.get();
             if content.trim().is_empty() {
                 go_ui.notice.set(tr("ui.need_content"));
                 return;
             }
-            let mut p = json!({"source":"content", "content":content});
+            let source = match mode {
+                1 => "content",
+                2 => "share",
+                3 => "base64",
+                _ => "snapshot",
+            };
+            let mut p = json!({"source":source, "content":content});
             if !name.is_empty() {
                 p["name"] = json!(name);
             }
-            send(&go_ui, "import", None, 0, p);
-            go_ui.import_content.set(String::new());
+            dispatch_import(&go_ui, source, p, content, name);
         }
-        go_ui.import_name.set(String::new());
     });
     body = body.child(button_row(vec![go.into_element()]));
+    if import_pending {
+        body = body.child(small(tr("ui.import_pending")));
+    }
     body = body.child(small(tr_args(
         "ui.import_hint",
         &[("n", records.len().to_string())],
@@ -455,6 +679,31 @@ fn render_records(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut body = view().flex_col().gap_2().w_full();
+    if let Some(undo) = snap.get("undo_delete").and_then(Value::as_object) {
+        let name = undo
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let undo_ui = ui;
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .p_2()
+                .rounded(px(8.))
+                .bg(surface_alt())
+                .border_1()
+                .border_color(edge())
+                .child(small(tr_args("ui.undo_delete_banner", &[("name", name)])))
+                .child(compact(&tr("ui.undo_delete"), !any_draft, move || {
+                    send(&undo_ui, "undo_delete", None, 0, json!({}));
+                }))
+                .into_element(),
+        );
+    }
     if records.is_empty() {
         body = body.child(small(tr("ui.no_records")));
     }
@@ -811,6 +1060,11 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
         ui.base_text.set(snap_text);
         ui.undo_stack.set(Vec::new());
         ui.redo_stack.set(Vec::new());
+        // A selection, revision, reveal or server-side draft change makes any
+        // in-flight editor command stale; its late reply must be ignored.
+        ui.editor_pending.set(String::new());
+        ui.editor_pending_kind.set(String::new());
+        ui.editor_pending_text.set(String::new());
         cleared_by_sync = true;
     }
     let _ = cleared_by_sync;
@@ -818,6 +1072,7 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
     let buffer = ui.draft_buffer.get();
     let base = ui.base_text.get();
     let local_dirty = buffer != base;
+    let editor_pending = !ui.editor_pending.get().is_empty();
     let mut block = view().flex_col().gap_2().w_full();
     block = block.child(row(vec![
         small(tr_args(
@@ -1130,48 +1385,62 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
         let e_id = selected.to_owned();
         if !draft_exists {
             edit_row = edit_row.child(
-                action(&tr("ui.edit"), can_edit, move || {
-                    send(&e_ui, "edit_open", Some(&e_id), 0, json!({}));
+                action(&tr("ui.edit"), can_edit && !editor_pending, move || {
+                    if !e_ui.editor_pending.get().is_empty() {
+                        return;
+                    }
+                    let req = send_id(&e_ui, "edit_open", Some(&e_id), 0, json!({}));
+                    e_ui.editor_pending_kind.set("open".into());
+                    e_ui.editor_pending_text.set(String::new());
+                    e_ui.editor_pending.set(req);
                 })
                 .into_element(),
             );
         } else {
             let apply_ui = ui;
             let apply_id = selected.to_owned();
-            let text_now = ui.draft_buffer.get();
             edit_row = edit_row.child(
                 primary_action(
                     &tr("ui.apply_validate"),
-                    !local_dirty || can_edit,
+                    can_edit && local_dirty && !editor_pending,
                     move || {
-                        let t = apply_ui.draft_buffer.get();
-                        if t != apply_ui.base_text.get() {
-                            let mut st = apply_ui.undo_stack.get();
-                            st.push(apply_ui.base_text.get());
-                            if st.len() > 100 {
-                                st.remove(0);
-                            }
-                            apply_ui.undo_stack.set(st);
-                            apply_ui.redo_stack.set(Vec::new());
-                            apply_ui.base_text.set(t.clone());
+                        if !apply_ui.editor_pending.get().is_empty() {
+                            return;
                         }
-                        send(
+                        let t = apply_ui.draft_buffer.get();
+                        if t == apply_ui.base_text.get() {
+                            return;
+                        }
+                        // The base and undo stack move only after the backend
+                        // acknowledges this exact text at this revision.
+                        let req = send_id(
                             &apply_ui,
                             "edit_update",
                             Some(&apply_id),
                             rev,
                             json!({"text": t}),
                         );
+                        apply_ui.editor_pending_kind.set("update".into());
+                        apply_ui.editor_pending_text.set(t);
+                        apply_ui.editor_pending.set(req);
                     },
                 )
                 .into_element(),
             );
-            let can_save = can_edit && !local_dirty && bval(preview, "valid");
+            let can_save = can_edit && !local_dirty && !editor_pending && bval(preview, "valid");
             let save_ui = ui;
             let save_id = selected.to_owned();
             edit_row = edit_row.child(
                 primary_action(&tr("ui.save"), can_save, move || {
-                    send(&save_ui, "edit_save", Some(&save_id), rev, json!({}));
+                    if !save_ui.editor_pending.get().is_empty()
+                        || save_ui.draft_buffer.get() != save_ui.base_text.get()
+                    {
+                        return;
+                    }
+                    let req = send_id(&save_ui, "edit_save", Some(&save_id), rev, json!({}));
+                    save_ui.editor_pending_kind.set("save".into());
+                    save_ui.editor_pending_text.set(String::new());
+                    save_ui.editor_pending.set(req);
                 })
                 .into_element(),
             );
@@ -1179,64 +1448,72 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
             let undo_ui = ui;
             let undo_id = selected.to_owned();
             edit_row = edit_row.child(
-                action(&tr("ui.undo"), undo_len > 0 && can_edit, move || {
-                    let mut st = undo_ui.undo_stack.get();
-                    if let Some(prev) = st.pop() {
-                        let cur = undo_ui.base_text.get();
-                        let mut redo = undo_ui.redo_stack.get();
-                        redo.push(cur);
-                        undo_ui.redo_stack.set(redo);
-                        undo_ui.undo_stack.set(st);
-                        undo_ui.base_text.set(prev.clone());
-                        undo_ui.draft_buffer.set(prev.clone());
-                        send(
+                action(
+                    &tr("ui.undo"),
+                    undo_len > 0 && can_edit && !editor_pending,
+                    move || {
+                        if !undo_ui.editor_pending.get().is_empty() {
+                            return;
+                        }
+                        let Some(prev) = undo_ui.undo_stack.get().last().cloned() else {
+                            return;
+                        };
+                        let req = send_id(
                             &undo_ui,
                             "edit_update",
                             Some(&undo_id),
                             rev,
                             json!({"text": prev}),
                         );
-                    }
-                })
+                        undo_ui.editor_pending_kind.set("undo".into());
+                        undo_ui.editor_pending_text.set(prev);
+                        undo_ui.editor_pending.set(req);
+                    },
+                )
                 .into_element(),
             );
             let redo_len = ui.redo_stack.get().len();
             let redo_ui = ui;
             let redo_id = selected.to_owned();
             edit_row = edit_row.child(
-                action(&tr("ui.redo"), redo_len > 0 && can_edit, move || {
-                    let mut st = redo_ui.redo_stack.get();
-                    if let Some(next) = st.pop() {
-                        let cur = redo_ui.base_text.get();
-                        let mut undo = redo_ui.undo_stack.get();
-                        undo.push(cur);
-                        redo_ui.undo_stack.set(undo);
-                        redo_ui.redo_stack.set(st);
-                        redo_ui.base_text.set(next.clone());
-                        redo_ui.draft_buffer.set(next.clone());
-                        send(
+                action(
+                    &tr("ui.redo"),
+                    redo_len > 0 && can_edit && !editor_pending,
+                    move || {
+                        if !redo_ui.editor_pending.get().is_empty() {
+                            return;
+                        }
+                        let Some(next) = redo_ui.redo_stack.get().last().cloned() else {
+                            return;
+                        };
+                        let req = send_id(
                             &redo_ui,
                             "edit_update",
                             Some(&redo_id),
                             rev,
                             json!({"text": next}),
                         );
-                    }
-                })
+                        redo_ui.editor_pending_kind.set("redo".into());
+                        redo_ui.editor_pending_text.set(next);
+                        redo_ui.editor_pending.set(req);
+                    },
+                )
                 .into_element(),
             );
             let discard_ui = ui;
             let discard_id = selected.to_owned();
             edit_row = edit_row.child(
-                danger_action(&tr("ui.discard_draft"), true, move || {
-                    send(&discard_ui, "edit_discard", Some(&discard_id), 0, json!({}));
-                    discard_ui.undo_stack.set(Vec::new());
-                    discard_ui.redo_stack.set(Vec::new());
-                    discard_ui.editor_token.set(String::new());
+                danger_action(&tr("ui.discard_draft"), !editor_pending, move || {
+                    if !discard_ui.editor_pending.get().is_empty() {
+                        return;
+                    }
+                    let req = send_id(&discard_ui, "edit_discard", Some(&discard_id), 0, json!({}));
+                    discard_ui.editor_pending_kind.set("discard".into());
+                    discard_ui.editor_pending_text.set(String::new());
+                    discard_ui.editor_pending.set(req);
                 })
                 .into_element(),
             );
-            let _ = text_now;
         }
     }
     block = block.child(edit_row);
@@ -1254,7 +1531,28 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
             } else if !bval(preview, "valid") {
                 block = block.child(small(tr("ui.fix_before_save")));
             }
-            block = block.child(area(ui.draft_buffer, "ui.editor_placeholder"));
+            if editor_pending {
+                // Keep the acknowledged base and buffer immutable while a
+                // request is in flight.  The text remains visible, but no
+                // local edit can be lost when the reply arrives.
+                block = block.child(card_tinted(
+                    accent(),
+                    accent(),
+                    small(tr("ui.editor_sync_pending")),
+                ));
+                block = block.child(
+                    view()
+                        .p_3()
+                        .w_full()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(edge())
+                        .bg(surface_alt())
+                        .child(text(buffer.clone()).text_size(px(12.))),
+                );
+            } else {
+                block = block.child(area(ui.draft_buffer, "ui.editor_placeholder"));
+            }
             block = block.child(small(tr_args(
                 "ui.draft_state",
                 &[
@@ -1731,4 +2029,141 @@ fn render_globals(ui: Ui, snap: &Value) -> AnyElement {
         .into_element(),
     );
     section("ui.global_title", body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{editor_ack, import_ack};
+
+    #[test]
+    fn editor_ack_is_the_only_place_local_revision_state_moves() {
+        let mut base = "old".to_string();
+        let mut buffer = "new".to_string();
+        let mut undo = vec!["older".to_string()];
+        let mut redo = vec!["future".to_string()];
+
+        assert!(!editor_ack(
+            false,
+            "update",
+            "new",
+            &mut base,
+            &mut buffer,
+            &mut undo,
+            &mut redo
+        ));
+        assert_eq!((base.as_str(), buffer.as_str()), ("old", "new"));
+        assert_eq!((undo.len(), redo.len()), (1, 1));
+
+        assert!(editor_ack(
+            true,
+            "update",
+            "new",
+            &mut base,
+            &mut buffer,
+            &mut undo,
+            &mut redo
+        ));
+        assert_eq!((base.as_str(), buffer.as_str()), ("new", "new"));
+        assert_eq!(undo, vec!["older".to_string(), "old".to_string()]);
+        assert!(redo.is_empty());
+
+        assert!(editor_ack(
+            true,
+            "undo",
+            "old",
+            &mut base,
+            &mut buffer,
+            &mut undo,
+            &mut redo
+        ));
+        assert_eq!((base.as_str(), buffer.as_str()), ("old", "old"));
+        assert_eq!(undo, vec!["older".to_string()]);
+        assert_eq!(redo, vec!["new".to_string()]);
+
+        assert!(editor_ack(
+            true,
+            "redo",
+            "new",
+            &mut base,
+            &mut buffer,
+            &mut undo,
+            &mut redo
+        ));
+        assert_eq!((base.as_str(), buffer.as_str()), ("new", "new"));
+        assert_eq!(undo, vec!["older".to_string(), "old".to_string()]);
+        assert!(redo.is_empty());
+    }
+
+    #[test]
+    fn a_failed_editor_ack_keeps_the_users_unsaved_text_and_history() {
+        let mut base = "acked".to_string();
+        let mut buffer = "typed but rejected".to_string();
+        let mut undo = vec!["previous".to_string()];
+        let mut redo = vec!["reverted".to_string()];
+        assert!(!editor_ack(
+            false,
+            "discard",
+            "",
+            &mut base,
+            &mut buffer,
+            &mut undo,
+            &mut redo
+        ));
+        assert_eq!(base, "acked");
+        assert_eq!(buffer, "typed but rejected");
+        assert_eq!(undo, vec!["previous".to_string()]);
+        assert_eq!(redo, vec!["reverted".to_string()]);
+    }
+
+    #[test]
+    fn import_ack_retains_input_on_failure_and_never_clobbers_new_typing() {
+        let mut text = "bad input".to_string();
+        let mut name = "My sub".to_string();
+        assert!(!import_ack(
+            false,
+            "url",
+            "bad input",
+            "My sub",
+            &mut text,
+            &mut name
+        ));
+        assert_eq!((text.as_str(), name.as_str()), ("bad input", "My sub"));
+
+        assert!(import_ack(
+            true,
+            "url",
+            " https://a.example/sub ",
+            "My sub",
+            &mut text,
+            &mut name
+        ));
+        // Typing a different URL keeps that field; the untouched name still matches
+        // the submitted request and is cleared so the next import starts clean.
+        assert_eq!((text.as_str(), name.as_str()), ("bad input", ""));
+
+        let mut url = " https://a.example/sub ".to_string();
+        let mut name = "My sub".to_string();
+        assert!(import_ack(
+            true,
+            "url",
+            "https://a.example/sub",
+            "My sub",
+            &mut url,
+            &mut name
+        ));
+        assert!(url.is_empty() && name.is_empty());
+
+        let mut content = "new typing".to_string();
+        let mut name = "old name".to_string();
+        assert!(import_ack(
+            true,
+            "base64",
+            "old sent",
+            "old name",
+            &mut content,
+            &mut name
+        ));
+        assert_eq!(content, "new typing");
+        assert!(name.is_empty());
+    }
 }

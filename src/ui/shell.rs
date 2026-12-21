@@ -101,8 +101,18 @@ impl SidebarAnim {
     }
 }
 
-fn header_actions(current: Page, inputs: Inputs) -> AnyElement {
+fn header_actions(current: Page, rev: Signal<u64>, inputs: Inputs) -> AnyElement {
     match current {
+        Page::Proxy => dynamic(move || {
+            let _ = rev.get();
+            let _ = inputs.locale_rev.get();
+            let status = session::status();
+            let running = status.phase == Phase::Running;
+            let snapshot = session::groups().unwrap_or_default();
+            let mode = if running { status.mode } else { snapshot.mode };
+            mode_tabs(mode, running)
+        })
+        .into_element(),
         Page::Settings => view()
             .flex_row()
             .items_center()
@@ -142,7 +152,7 @@ fn header_actions(current: Page, inputs: Inputs) -> AnyElement {
 fn page_subtitle(current: Page, rev: Signal<u64>, locale_rev: Signal<u64>) -> AnyElement {
     if matches!(
         current,
-        Page::Home | Page::Logs | Page::Settings | Page::Welcome
+        Page::Home | Page::Proxy | Page::Logs | Page::Settings | Page::Welcome
     ) {
         return view().flex_1().flex_row().min_w(px(0.)).into_element();
     }
@@ -180,11 +190,14 @@ fn full_page_header(
     dynamic(move || {
         let _ = inputs.locale_rev.get();
         let current = page.get();
-        let title = pages()
-            .iter()
-            .find(|p| p.0 == current)
-            .map_or(t().studio.onboarding, |p| p.1);
-        view()
+        let title = match current {
+            Page::Proxy => t().groups.title,
+            _ => pages()
+                .iter()
+                .find(|p| p.0 == current)
+                .map_or(t().studio.onboarding, |p| p.1),
+        };
+        let row = view()
             .flex_row()
             .items_center()
             .gap_3()
@@ -197,9 +210,15 @@ fn full_page_header(
             )
             .child(page_subtitle(current, rev, inputs.locale_rev))
             .when(
-                current == Page::Home || (current == Page::Settings && section.get().is_none()),
-                |v| v.child(header_actions(current, inputs)),
-            )
+                matches!(current, Page::Home | Page::Proxy)
+                    || (current == Page::Settings && section.get().is_none()),
+                |v| v.child(header_actions(current, rev, inputs)),
+            );
+        if current == Page::Proxy {
+            view().gap_3().child(row).child(divider()).into_element()
+        } else {
+            row.into_element()
+        }
     })
 }
 
@@ -211,6 +230,45 @@ pub(super) fn shell(
     inputs: Inputs,
 ) -> impl IntoElement {
     let _ = &open;
+    effect(move || {
+        if page.get() == Page::Proxy {
+            on_key_with(
+                "mod+f",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !session::status().yaml.is_empty() {
+                        inputs.proxy_search_open.set(true);
+                        inputs
+                            .proxy_search_focus
+                            .set(inputs.proxy_search_focus.get_untracked().wrapping_add(1));
+                    }
+                },
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Proxy
+            && inputs.proxy_search_open.get()
+            && !inputs.custom.modal_open()
+            && inputs.node_detail.get().is_none()
+            && !inputs.onboarding_open.get()
+        {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    inputs.proxy.clear();
+                    inputs.proxy_search_open.set(false);
+                },
+            );
+        }
+    });
     // Rebuilding content on a service notification must not close the editor.
     let sections = [signal(None), signal(None)];
     let laid_out = signal(false);
@@ -243,6 +301,7 @@ pub(super) fn shell(
                     set_bool(inputs.home_top_split, width >= 940);
                     set_usize(inputs.probe_cols, pages::site_columns(width));
                     set_usize(inputs.profile_cols, pages::profile_columns(width));
+                    set_usize(inputs.columns, pages::node_columns(width as f32));
                     // Keep the compact process column switch below the 860px
                     // auto-collapse band (~630px expanded <-> ~753px collapsed).
                     let links_tier = u8::from(width >= 1010) | (u8::from(width < 600) << 1);
@@ -417,10 +476,10 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
-        .child(with_overlays(make_root(), page, inputs))
+        .child(with_overlays(make_root(), page, rev, inputs))
 }
 
-fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
+fn with_overlays(root: View, page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> View {
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -438,6 +497,15 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
             .when(status.update_prompt || status.update_confirm, |v| {
                 v.child(pages::update_dialog())
             })
+    }))
+    .child(dynamic(move || {
+        let open = inputs.onboarding_open.get();
+        if !open {
+            return view().into_element();
+        }
+        let _ = rev.get();
+        let _ = inputs.locale_rev.get();
+        features::onboarding_modal(inputs.onboarding_open, page)
     }))
     .child(dynamic(move || {
         let (_, msg) = inputs.toast.get();
@@ -723,17 +791,25 @@ fn page_body(
     match page.get() {
         Page::Home => unreachable!(),
         Page::Proxy => proxies(inputs, page).into_element(),
-        Page::Files => features::section(Page::Files, page, sections[0], move || {
-            files(inputs, sections[0]).into_element()
-        }),
+        Page::Files => features::section(
+            Page::Files,
+            page,
+            sections[0],
+            inputs.onboarding_open,
+            move || files(inputs, sections[0]).into_element(),
+        ),
         Page::Links => links(inputs, page).into_element(),
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => logs(inputs).into_element(),
         Page::Test => tests(inputs, page).into_element(),
         Page::Welcome => features::welcome(page),
-        Page::Settings => features::section(Page::Settings, page, sections[1], move || {
-            settings(inputs, rev, sections[1]).into_element()
-        }),
+        Page::Settings => features::section(
+            Page::Settings,
+            page,
+            sections[1],
+            inputs.onboarding_open,
+            move || settings(inputs, rev, sections[1]).into_element(),
+        ),
     }
 }
 

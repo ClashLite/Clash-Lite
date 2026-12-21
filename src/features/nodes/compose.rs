@@ -621,7 +621,20 @@ pub fn refresh_selections(
     let mut next = BTreeMap::new();
     let mut warnings = Vec::new();
     for (group_name, rec) in old {
-        if !profile.groups.contains_key(&group_name) {
+        let Some(def) = profile.groups.get(&group_name) else {
+            continue;
+        };
+        // Automatic groups never own a manual choice. Drop records left by
+        // older builds or a type switch rather than presenting a state the
+        // kernel cannot honor.
+        if def.kind != "select" {
+            warn(
+                &mut warnings,
+                "selection_auto_group",
+                format!("selections.{group_name}"),
+                "err.selection_auto_group",
+                &[("group", group_name.clone()), ("kind", def.kind.clone())],
+            );
             continue;
         }
         let (state, member_name, member_kind) =
@@ -779,7 +792,8 @@ fn add_rules_and_compose_tree(
                 wire_names.push(label);
             }
         }
-        if let Some(sel) = profile.selections.get(name)
+        if def.kind == "select"
+            && let Some(sel) = profile.selections.get(name)
             && sel.state == SelectionState::Valid
             && let Some(selected) =
                 group::split_ref(&sel.member_id).and_then(|(kind, key)| match kind {
@@ -1074,6 +1088,29 @@ pub fn apply_candidate(
         Some(raw) => sha256_hex(raw.as_bytes()),
         None => sha256_hex(canonical_json(&tree).as_bytes()),
     };
+    let binding_update: Option<Option<SourceBinding>> = match payload.get("source_binding") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(raw) => {
+            let binding = serde_json::from_value::<SourceBinding>(raw.clone()).map_err(|_| {
+                candidate_error(
+                    "candidate_field_type",
+                    "candidate.source_binding",
+                    "err.expected_object",
+                    &[],
+                )
+            })?;
+            if binding.source_id.trim().is_empty() || binding.source_digest != source_digest {
+                return Err(candidate_error(
+                    "source_digest_mismatch",
+                    "candidate.source_binding.source_digest",
+                    "err.source_digest_mismatch",
+                    &[],
+                ));
+            }
+            Some(Some(binding))
+        }
+    };
     let renames = parse_renames(&payload)?;
     let old = state.profiles.get(&profile_id);
     if let Some(old) = old
@@ -1275,6 +1312,9 @@ pub fn apply_candidate(
     new_profile.source_revision = revision;
     new_profile.source_digest = source_digest;
     new_profile.source_tree = tree.clone();
+    if let Some(binding) = binding_update {
+        new_profile.source_binding = binding;
+    }
     new_profile.schema_version = SCHEMA_VERSION;
     new_profile.module_revision = old.map(|p| p.module_revision + 1).unwrap_or(1);
 

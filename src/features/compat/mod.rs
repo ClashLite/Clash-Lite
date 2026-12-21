@@ -3,6 +3,7 @@
 use super::common::{FeatureCommand, FeatureReply};
 mod diff;
 mod engine;
+mod host;
 mod kernel;
 pub(crate) mod redact;
 mod screen;
@@ -11,7 +12,14 @@ mod tests;
 mod yaml;
 
 pub(crate) fn init(dir: &std::path::Path) {
-    engine::init(dir);
+    match host::installed_applier() {
+        Some(applier) => engine::init_with_applier(dir, applier),
+        None => engine::init(dir),
+    }
+}
+
+pub(crate) fn install_host_bridge(tx: std::sync::mpsc::Sender<crate::service::Message>) {
+    host::install(tx);
 }
 
 pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {

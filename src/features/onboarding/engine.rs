@@ -141,6 +141,7 @@ struct Runtime {
     notice: Option<String>,
     auto_present: bool,
     undo_busy: bool,
+    completion_pending: bool,
 }
 
 impl Runtime {
@@ -157,6 +158,7 @@ impl Runtime {
             notice: None,
             auto_present: false,
             undo_busy: false,
+            completion_pending: false,
         }
     }
 }
@@ -220,12 +222,22 @@ fn reply_ok(env: &RequestEnvelope, rt: &Runtime, digest: Option<String>) -> Feat
     reply
 }
 
-fn set_error_view(rt: &mut Runtime, code: &str, retryable: bool) {
-    rt.error = Some(ErrorView {
+fn error_view(code: &str, retryable: bool) -> ErrorView {
+    ErrorView {
         code: sanitize_code(code),
         retryable,
         key: String::new(),
-    });
+    }
+}
+
+fn set_error_view(rt: &mut Runtime, code: &str, retryable: bool) {
+    rt.error = Some(error_view(code, retryable));
+}
+
+fn persist_error(rt: &mut Runtime, next: &mut Persisted, code: &str, retryable: bool) {
+    let view = error_view(code, retryable);
+    rt.error = Some(view.clone());
+    next.error = Some(view);
 }
 
 fn save_or(rt: &Runtime, next: &Persisted) -> Result<(), E> {
@@ -466,6 +478,8 @@ fn build_snapshot(rt: &Runtime) -> Snapshot {
         notice: rt.notice.clone(),
         completion_version: rt.state.completion_version,
         skipped: rt.state.skipped,
+        completion_pending: rt.completion_pending,
+        data_dir: rt.dir.to_string_lossy().into_owned(),
     }
 }
 
@@ -483,6 +497,7 @@ fn complete_from_report(next: &mut Persisted, report: CommitReport) {
     next.stage = Stage::Result;
     next.presented = true;
     next.skipped = false;
+    next.error = None;
     next.completion_version = if result.restore_failed {
         0
     } else {
@@ -535,6 +550,7 @@ pub(crate) fn init_with(dir: &Path, open_window: bool) {
     match loaded {
         Ok(mut state) => {
             rt.state = state.clone();
+            rt.error = state.error.take();
             if state
                 .tx
                 .as_ref()
@@ -549,12 +565,20 @@ pub(crate) fn init_with(dir: &Path, open_window: bool) {
                         let mut next = rt.state.clone();
                         complete_from_report(&mut next, report);
                         next.revision = next.revision.saturating_add(1);
-                        let _ = save_state(dir, &next);
+                        let save_failed = save_state(dir, &next).is_err();
+                        let restore_failed = next.result.as_ref().is_some_and(|r| r.restore_failed);
                         rt.state = next;
                         rt.startup = Some(StartupKind::Unfinished);
                         rt.recovery = None;
-                        if rt.state.result.as_ref().is_some_and(|r| r.restore_failed) {
+                        rt.completion_pending = save_failed;
+                        if save_failed {
+                            rt.error = None;
+                            rt.notice = Some("completion_pending".into());
+                        } else if restore_failed {
+                            set_error_view(&mut rt, "restore_failed", true);
                             rt.notice = Some("restore_failed".into());
+                        } else {
+                            rt.error = None;
                         }
                     }
                     Err(h) => {
@@ -565,6 +589,7 @@ pub(crate) fn init_with(dir: &Path, open_window: bool) {
             } else if state.skipped || state.stage == Stage::Skipped {
                 rt.state.stage = Stage::Skipped;
                 rt.startup = Some(StartupKind::Skipped);
+                rt.error = None;
             } else if state.stage == Stage::Result {
                 if state.result.is_none() {
                     state.result = state.tx.as_ref().and_then(|t| t.result.clone());
@@ -578,9 +603,11 @@ pub(crate) fn init_with(dir: &Path, open_window: bool) {
                     if rt.state.result.as_ref().is_some_and(|r| r.restore_failed) {
                         rt.startup = Some(StartupKind::Unfinished);
                         rt.recovery = Some(RecoveryKind::UnfinishedTransaction);
+                        set_error_view(&mut rt, "restore_failed", true);
                         rt.notice = Some("restore_failed".into());
                     } else {
                         rt.startup = Some(StartupKind::Resumed);
+                        rt.error = None;
                     }
                 }
             } else if state.stage == Stage::Error {
@@ -698,6 +725,7 @@ pub(super) fn handle(command: FeatureCommand) -> FeatureReply {
         "undo" => undo(command),
         "retry" => retry(command),
         "recheck" => recheck(command),
+        "retry_completion" => retry_completion(command),
         _ => simple_action(command),
     }
 }
@@ -769,13 +797,27 @@ fn choose_source(command: FeatureCommand) -> FeatureReply {
     match preview {
         Err(h) => {
             let e = E::from_host(&h);
-            set_error_view(&mut rt, &e.code, e.retryable);
+            let mut next = rt.state.clone();
+            persist_error(&mut rt, &mut next, &e.code, e.retryable);
+            remember(&mut next, &env.request_id);
+            if save_or(&rt, &next).is_ok() {
+                rt.state = next;
+            } else {
+                rt.notice = Some("progress_unsaved".into());
+            }
             reply_error(&env, &e)
         }
         Ok(mut candidate) => {
             if candidate.source != kind {
                 let e = E::new("adapter_source_mismatch", false);
-                set_error_view(&mut rt, &e.code, e.retryable);
+                let mut next = rt.state.clone();
+                persist_error(&mut rt, &mut next, &e.code, e.retryable);
+                remember(&mut next, &env.request_id);
+                if save_or(&rt, &next).is_ok() {
+                    rt.state = next;
+                } else {
+                    rt.notice = Some("progress_unsaved".into());
+                }
                 return reply_error(&env, &e);
             }
             // System takeover is never an import choice. Dropping it here keeps adapters and
@@ -793,6 +835,7 @@ fn choose_source(command: FeatureCommand) -> FeatureReply {
             next.source = Some(kind);
             next.selection = defaults.iter().cloned().collect();
             next.skipped = false;
+            next.error = None;
             next.revision = next.revision.saturating_add(1);
             next.presented = true;
             remember(&mut next, &env.request_id);
@@ -846,11 +889,15 @@ fn simple_action(command: FeatureCommand) -> FeatureReply {
         "skip" => action_skip(&mut rt, &env),
         "set_selection" => action_set_selection(&mut rt, &env, &command.payload),
         "review" => action_review(&mut rt, &env),
+        "reset" => action_reset(&mut rt, &env),
         _ => reply_error(&env, &E::new("unknown_action", false)),
     }
 }
 
 fn action_begin(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
+    if rt.completion_pending {
+        return reply_error(env, &E::new("invalid_transition", false));
+    }
     let can_begin = match rt.state.stage {
         Stage::Skipped | Stage::Empty | Stage::Welcome => true,
         Stage::Result => {
@@ -869,6 +916,7 @@ fn action_begin(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     }
     let mut next = rt.state.clone();
     reset_for_new_setup(&mut next);
+    next.error = None;
     next.revision = next.revision.saturating_add(1);
     remember(&mut next, &env.request_id);
     if let Err(e) = save_or(rt, &next) {
@@ -876,6 +924,8 @@ fn action_begin(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     }
     rt.state = next;
     clear_candidate(rt);
+    rt.error = None;
+    rt.completion_pending = false;
     rt.auto_present = false;
     rt.notice = Some("choose_source".into());
     reply_ok(env, rt, None)
@@ -883,11 +933,25 @@ fn action_begin(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
 
 fn action_back(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     let old = rt.state.stage;
+    if old == Stage::Error
+        && let Err(e) = leave_failed_transaction(rt)
+    {
+        return reply_leave_error(rt, env, &e);
+    }
     let new_stage = match old {
         Stage::Source => Stage::Welcome,
         Stage::Select => Stage::Source,
         Stage::Review => Stage::Select,
         Stage::Validate if !rt.validation.as_ref().is_some_and(|v| v.running) => Stage::Review,
+        Stage::Error
+            if rt
+                .state
+                .tx
+                .as_ref()
+                .is_none_or(|t| t.status == TxStatus::Failed) =>
+        {
+            Stage::Source
+        }
         Stage::Empty => Stage::Welcome,
         _ => return reply_error(env, &E::new("invalid_transition", false)),
     };
@@ -900,11 +964,17 @@ fn action_back(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
             if new_stage == Stage::Welcome {
                 next.presented = true;
             }
+            if old == Stage::Error {
+                next.tx = None;
+                next.result = None;
+                next.completion_version = 0;
+            }
         }
         Stage::Select => {}
         Stage::Review => {}
         _ => {}
     }
+    next.error = None;
     next.revision = next.revision.saturating_add(1);
     next.presented = true;
     remember(&mut next, &env.request_id);
@@ -924,6 +994,11 @@ fn action_back(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
         _ => {}
     }
     rt.notice = None;
+    rt.error = None;
+    rt.completion_pending = false;
+    if new_stage == Stage::Source {
+        rt.notice = Some("choose_source".into());
+    }
     rt.auto_present = false;
     let digest = if matches!(new_stage, Stage::Select | Stage::Review) {
         rt.candidate.as_ref().map(|candidate| {
@@ -937,11 +1012,21 @@ fn action_back(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
 
 fn action_skip(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     let stage = rt.state.stage;
+    if stage == Stage::Error
+        && let Err(e) = leave_failed_transaction(rt)
+    {
+        return reply_leave_error(rt, env, &e);
+    }
     let allowed = match stage {
         Stage::Welcome | Stage::Source | Stage::Select | Stage::Review => rt.state.tx.is_none(),
         Stage::Validate => {
             rt.state.tx.is_none() && !rt.validation.as_ref().is_some_and(|v| v.running)
         }
+        Stage::Error => rt
+            .state
+            .tx
+            .as_ref()
+            .is_none_or(|t| t.status == TxStatus::Failed),
         Stage::Recovery => {
             rt.recovery != Some(RecoveryKind::UnfinishedTransaction) && rt.state.tx.is_none()
         }
@@ -959,6 +1044,7 @@ fn action_skip(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     next.tx = None;
     next.result = None;
     next.completion_version = 0;
+    next.error = None;
     next.revision = next.revision.saturating_add(1);
     remember(&mut next, &env.request_id);
     if let Err(e) = save_or(rt, &next) {
@@ -967,9 +1053,52 @@ fn action_skip(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     rt.state = next;
     clear_candidate(rt);
     rt.recovery = None;
+    rt.error = None;
+    rt.completion_pending = false;
     rt.auto_present = false;
     rt.notice = Some("skipped".into());
     reply_ok(env, rt, None)
+}
+
+/// A failed transaction may already contain an imported profile or a resumable
+/// journal. Leaving Error must undo it first; if cleanup fails keep the stage,
+/// tx and result intact so the user can retry instead of silently losing them.
+fn leave_failed_transaction(rt: &mut Runtime) -> Result<(), E> {
+    let Some(tx) = rt
+        .state
+        .tx
+        .as_ref()
+        .filter(|t| t.status == TxStatus::Failed)
+    else {
+        return Ok(());
+    };
+    match call_host(|host| host.undo(&tx.id)) {
+        Ok(report) if report.restore_failed => Err(E::new("restore_failed", true)),
+        Ok(_) => Ok(()),
+        Err(h) => {
+            let e = E::from_host(&h);
+            if e.code == "host_transaction_not_imported" {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn reply_leave_error(rt: &mut Runtime, env: &RequestEnvelope, e: &E) -> FeatureReply {
+    let mut next = rt.state.clone();
+    persist_error(rt, &mut next, &e.code, e.retryable);
+    next.revision = next.revision.saturating_add(1);
+    remember(&mut next, &env.request_id);
+    let saved = save_or(rt, &next);
+    rt.state = next;
+    rt.notice = Some(if saved.is_err() {
+        "progress_unsaved".into()
+    } else {
+        "leave_cleanup_failed".into()
+    });
+    reply_error(env, e)
 }
 
 fn skip_source(command: &FeatureCommand) -> FeatureReply {
@@ -1033,6 +1162,7 @@ fn action_set_selection(rt: &mut Runtime, env: &RequestEnvelope, payload: &Value
     }
     let mut next = rt.state.clone();
     next.selection = set.iter().cloned().collect();
+    next.error = None;
     next.revision = next.revision.saturating_add(1);
     remember(&mut next, &env.request_id);
     if let Err(e) = save_or(rt, &next) {
@@ -1056,6 +1186,7 @@ fn action_review(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     let review = build_review(&candidate, &selected);
     let mut next = rt.state.clone();
     next.stage = Stage::Review;
+    next.error = None;
     next.presented = true;
     next.revision = next.revision.saturating_add(1);
     remember(&mut next, &env.request_id);
@@ -1068,6 +1199,39 @@ fn action_review(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
     rt.validation = None;
     rt.error = None;
     reply_ok(env, rt, Some(digest))
+}
+
+fn action_reset(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {
+    if rt.state.stage != Stage::Recovery {
+        return reply_error(env, &E::new("invalid_transition", false));
+    }
+    if let Some(tx_id) = rt.state.tx.as_ref().map(|t| t.id.clone())
+        && let Err(h) = call_host(|host| host.discard_transaction(&tx_id))
+    {
+        let e = E::from_host(&h);
+        set_error_view(rt, &e.code, e.retryable);
+        rt.notice = Some("reset_failed".into());
+        return reply_error(env, &e);
+    }
+    let mut next = new_persisted();
+    next.revision = rt.state.revision.saturating_add(1);
+    next.stage = Stage::Source;
+    next.presented = true;
+    remember(&mut next, &env.request_id);
+    if let Err(e) = save_or(rt, &next) {
+        let code = e.code.clone();
+        let retryable = e.retryable;
+        let mut attempted = next;
+        persist_error(rt, &mut attempted, &code, retryable);
+        return reply_error(env, &e);
+    }
+    rt.state = next;
+    clear_candidate(rt);
+    rt.recovery = None;
+    rt.notice = Some("reset_done".into());
+    rt.auto_present = false;
+    rt.completion_pending = false;
+    reply_ok(env, rt, None)
 }
 
 fn validate(command: FeatureCommand) -> FeatureReply {
@@ -1123,6 +1287,7 @@ fn validate(command: FeatureCommand) -> FeatureReply {
         let mut next = rt.state.clone();
         next.stage = Stage::Validate;
         next.presented = true;
+        next.error = None;
         next.revision = next.revision.saturating_add(1);
         remember(&mut next, &env.request_id);
         if let Err(e) = save_or(&rt, &next) {
@@ -1183,11 +1348,11 @@ fn validate(command: FeatureCommand) -> FeatureReply {
                 v.diagnostics.push(host_diag(&e.code, e.retryable));
             }
             let mut next = rt.state.clone();
+            persist_error(&mut rt, &mut next, &e.code, e.retryable);
             next.revision = next.revision.saturating_add(1);
             remember(&mut next, &env.request_id);
             let saved = save_or(&rt, &next);
             rt.state = next;
-            set_error_view(&mut rt, &e.code, e.retryable);
             if saved.is_err() {
                 rt.notice = Some("progress_unsaved".into());
             }
@@ -1226,7 +1391,15 @@ fn validate(command: FeatureCommand) -> FeatureReply {
                 digest: digest.clone(),
             };
             rt.validation = Some(view);
+            let failure = if passed {
+                None
+            } else {
+                Some(first_diag.unwrap_or_else(|| ("validation_failed".into(), true)))
+            };
             let mut next = rt.state.clone();
+            next.error = failure
+                .as_ref()
+                .map(|(code, retryable)| error_view(code, *retryable));
             next.revision = next.revision.saturating_add(1);
             remember(&mut next, &env.request_id);
             let saved = save_or(&rt, &next);
@@ -1235,9 +1408,9 @@ fn validate(command: FeatureCommand) -> FeatureReply {
                 rt.error = None;
                 rt.notice = Some("validated".into());
             } else {
-                let (code, retryable) =
-                    first_diag.unwrap_or_else(|| ("validation_failed".into(), true));
-                set_error_view(&mut rt, &code, retryable);
+                if let Some((code, retryable)) = failure {
+                    set_error_view(&mut rt, &code, retryable);
+                }
                 rt.notice = None;
             }
             if saved.is_err() {
@@ -1286,6 +1459,7 @@ fn commit(command: FeatureCommand) -> FeatureReply {
         let mut next = rt.state.clone();
         next.stage = Stage::Commit;
         next.presented = true;
+        next.error = None;
         next.tx = Some(TxRecord {
             id: tx_id.clone(),
             status: TxStatus::Committing,
@@ -1299,6 +1473,7 @@ fn commit(command: FeatureCommand) -> FeatureReply {
         let rev = next.revision;
         rt.state = next;
         rt.error = None;
+        rt.completion_pending = false;
         rt.notice = None;
         rt.auto_present = false;
         (
@@ -1319,6 +1494,7 @@ fn commit(command: FeatureCommand) -> FeatureReply {
             let e = E::from_host(&h);
             let mut next = rt.state.clone();
             next.stage = Stage::Error;
+            persist_error(&mut rt, &mut next, &e.code, e.retryable);
             if let Some(tx) = next.tx.as_mut() {
                 tx.status = TxStatus::Failed;
             }
@@ -1326,7 +1502,7 @@ fn commit(command: FeatureCommand) -> FeatureReply {
             remember(&mut next, &env.request_id);
             let saved = save_or(&rt, &next);
             rt.state = next;
-            set_error_view(&mut rt, &e.code, e.retryable);
+            rt.completion_pending = false;
             rt.notice = if saved.is_err() {
                 Some("commit_error_unsaved".into())
             } else {
@@ -1343,6 +1519,7 @@ fn commit(command: FeatureCommand) -> FeatureReply {
             let saved = save_or(&rt, &next);
             rt.state = next;
             rt.error = None;
+            rt.completion_pending = saved.is_err();
             rt.notice = Some(if saved.is_err() {
                 "completion_pending".into()
             } else if restore_failed {
@@ -1402,6 +1579,7 @@ fn retry(command: FeatureCommand) -> FeatureReply {
         }
         let mut next = rt.state.clone();
         next.stage = stage;
+        next.error = None;
         if let Some(t) = next.tx.as_mut() {
             t.status = TxStatus::Committing;
         }
@@ -1413,6 +1591,7 @@ fn retry(command: FeatureCommand) -> FeatureReply {
         let rev = next.revision;
         rt.state = next;
         rt.error = None;
+        rt.completion_pending = false;
         rt.notice = None;
         let digest = rt.validation.as_ref().map(|v| v.digest.clone());
         (tx.id, mode, rev, digest)
@@ -1440,11 +1619,12 @@ fn retry(command: FeatureCommand) -> FeatureReply {
                     t.status = TxStatus::Failed;
                 }
             }
+            persist_error(&mut rt, &mut next, &e.code, e.retryable);
             next.revision = next.revision.saturating_add(1);
             remember(&mut next, &env.request_id);
             let saved = save_or(&rt, &next);
             rt.state = next;
-            set_error_view(&mut rt, &e.code, e.retryable);
+            rt.completion_pending = false;
             rt.notice = if saved.is_err() {
                 Some("commit_error_unsaved".into())
             } else {
@@ -1461,6 +1641,7 @@ fn retry(command: FeatureCommand) -> FeatureReply {
             let saved = save_or(&rt, &next);
             rt.state = next;
             rt.error = None;
+            rt.completion_pending = saved.is_err();
             rt.notice = Some(if saved.is_err() {
                 "completion_pending".into()
             } else if restore_failed {
@@ -1482,6 +1663,9 @@ fn undo(command: FeatureCommand) -> FeatureReply {
         }
         if command.module != "onboarding" {
             return reply_error(&env, &E::new("invalid_module", false));
+        }
+        if rt.completion_pending {
+            return reply_error(&env, &E::new("invalid_transition", false));
         }
         if rt.state.stage != Stage::Result {
             return reply_error(&env, &E::new("invalid_transition", false));
@@ -1506,6 +1690,7 @@ fn undo(command: FeatureCommand) -> FeatureReply {
             return reply_error(&env, &E::new("stale_revision", false));
         }
         rt.undo_busy = true;
+        rt.error = None;
     }
     let result = call_host(|h| h.undo(&tx_id));
     let mut rt = rt_lock();
@@ -1517,6 +1702,7 @@ fn undo(command: FeatureCommand) -> FeatureReply {
         Err(h) => {
             let e = E::from_host(&h);
             let mut next = rt.state.clone();
+            persist_error(&mut rt, &mut next, &e.code, e.retryable);
             if let Some(r) = next.result.as_mut() {
                 r.undo_error_code = Some(e.code.clone());
             }
@@ -1527,7 +1713,7 @@ fn undo(command: FeatureCommand) -> FeatureReply {
             remember(&mut next, &env.request_id);
             let saved = save_or(&rt, &next);
             rt.state = next;
-            set_error_view(&mut rt, &e.code, e.retryable);
+            rt.completion_pending = false;
             rt.notice = if saved.is_err() {
                 Some("progress_unsaved".into())
             } else {
@@ -1538,6 +1724,11 @@ fn undo(command: FeatureCommand) -> FeatureReply {
         Ok(report) => {
             let failed = report.restore_failed;
             let mut next = rt.state.clone();
+            if failed {
+                next.error = Some(error_view("restore_failed", true));
+            } else {
+                next.error = None;
+            }
             if let Some(r) = next.result.as_mut() {
                 if failed {
                     r.undo_error_code = Some("restore_failed".into());
@@ -1561,6 +1752,7 @@ fn undo(command: FeatureCommand) -> FeatureReply {
             remember(&mut next, &env.request_id);
             let saved = save_or(&rt, &next);
             rt.state = next;
+            rt.completion_pending = saved.is_err();
             if failed {
                 set_error_view(&mut rt, "restore_failed", true);
                 rt.notice = Some("undo_restore_failed".into());
@@ -1574,6 +1766,35 @@ fn undo(command: FeatureCommand) -> FeatureReply {
             reply_ok(&env, &rt, None)
         }
     }
+}
+
+fn retry_completion(command: FeatureCommand) -> FeatureReply {
+    let env = command.envelope.clone();
+    let mut rt = rt_lock();
+    if let Err(e) = deadline_ok(&rt, &env) {
+        return reply_error(&env, &e);
+    }
+    if command.module != "onboarding" {
+        return reply_error(&env, &E::new("invalid_module", false));
+    }
+    if !rt.completion_pending || rt.state.stage != Stage::Result {
+        return reply_error(&env, &E::new("invalid_transition", false));
+    }
+    if save_state(&rt.dir, &rt.state).is_err() {
+        return reply_error(&env, &E::new("persist_failed", true));
+    }
+    rt.completion_pending = false;
+    rt.error = None;
+    let undo = rt.state.result.as_ref().is_some_and(|r| r.undone);
+    let restore_failed = rt.state.result.as_ref().is_some_and(|r| r.restore_failed);
+    rt.notice = Some(if undo {
+        "undone".into()
+    } else if restore_failed {
+        "restore_failed".into()
+    } else {
+        "imported".into()
+    });
+    reply_ok(&env, &rt, None)
 }
 
 fn recheck(command: FeatureCommand) -> FeatureReply {
@@ -1592,8 +1813,11 @@ fn recheck(command: FeatureCommand) -> FeatureReply {
         rt.dir.clone()
     };
     init_with(&dir, false);
-    let rt = rt_lock();
+    let mut rt = rt_lock();
     let mut reply = reply_ok(&env, &rt, None);
+    if rt.state.stage == Stage::Recovery {
+        rt.notice = Some("recovery_still_blocked".into());
+    }
     reply.data = json!({ "revision": rt.state.revision, "stage": rt.state.stage });
     reply
 }

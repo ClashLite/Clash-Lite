@@ -243,6 +243,10 @@ pub(crate) struct HistEntry {
     pub digest: String,
     pub revision: u64,
     pub saved_at: u64,
+    /// Raw document used to derive `digest`; absent on histories written before
+    /// raw blobs were retained, which can only fall back to the old final blob.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_digest: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -1341,6 +1345,6 @@ pub(crate) fn summary_json(r: &Record) -> Value {
             "user_agent": r.settings.user_agent, "proxy": r.settings.proxy.as_str(), "timeout_secs": r.settings.timeout_secs,
             "has_auth": r.settings.auth_header.is_some(), "auth_invalid": r.settings.auth_invalid,
         },
-        "usage": r.cache.usage, "history": r.history.iter().map(|h| json!({"digest":h.digest,"revision":h.revision,"saved_at":h.saved_at})).collect::<Vec<_>>(),
+        "usage": r.cache.usage, "history": r.history.iter().map(|h| json!({"digest":h.digest,"revision":h.revision,"saved_at":h.saved_at,"raw_digest":h.raw_digest})).collect::<Vec<_>>(),
     })
 }

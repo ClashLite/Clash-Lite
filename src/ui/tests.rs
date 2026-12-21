@@ -278,7 +278,7 @@ fn edit_local_and_navigate() {
     let p = &tr.pages;
     for (page, expected) in [
         (p.home, tr.dashboard.traffic),
-        (p.proxy, tr.groups.test_delay),
+        (p.proxy, tr.groups.title),
         (p.links, tr.links.pause),
         (p.rules, tr.rules.title),
         (p.logs, tr.logs.clear),
@@ -290,6 +290,24 @@ fn edit_local_and_navigate() {
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                 .unwrap();
         } else if page == p.proxy {
+            let group_profile = dir.path().join("groups.yaml");
+            std::fs::write(
+                &group_profile,
+                "proxies:\n  - {name: '🇭🇰 HK-01', type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '🇸🇬 SG-01', type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p}\nproxy-groups:\n  - {name: HENET, type: select, proxies: ['🇸🇬 SG-01', '🇭🇰 HK-01']}\n",
+            )
+            .unwrap();
+            let mut snap = crate::proxy::read_profile(&group_profile, false).unwrap();
+            if let Some(g) = snap.groups.first_mut() {
+                g.kind = "Selector".into();
+                g.now = "🇸🇬 SG-01".into();
+            }
+            if let Some(n) = snap.nodes.get_mut("🇭🇰 HK-01") {
+                n.delay = Some(0);
+            }
+            if let Some(n) = snap.nodes.get_mut("🇸🇬 SG-01") {
+                n.delay = Some(48);
+            }
+            session::note_groups(Ok(snap));
             app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
                 .unwrap();
         }
@@ -646,7 +664,36 @@ fn edit_local_and_navigate() {
             app.wait_for(tr.links.pause).unwrap();
         }
         if page == p.proxy {
+            app.wait_for("HENET").unwrap();
+            // Subscription URL/file badge and legacy toolbar controls are removed.
+            assert!(!app.shows("demo.yaml"));
+            assert!(!app.shows(tr.groups.probe_settings));
+            assert!(!app.shows("id:proxy-global-search"));
+            // Collapsed card shows status (active latency) without action clutter.
+            app.wait_for("48 ms").unwrap();
+            assert!(!app.shows(tr.groups.sort_delay));
+            assert!(!app.shows(&tr.groups.all(2)));
+            // Clicking the group expands the smart action toolbar, region filters, and nodes.
+            app.press("HENET").unwrap();
+            app.wait_for(tr.groups.sort_delay).unwrap();
+            app.wait_for(&tr.groups.all(2)).unwrap();
+            app.wait_for("HK-01").unwrap();
+            app.wait_for("SG-01").unwrap();
             app.press(tr.groups.test_delay).unwrap();
+            // Per-group hide-timeouts filters out timed-out nodes without hiding the group.
+            app.press(tr.groups.hide_timeouts).unwrap();
+            app.wait_for_gone("HK-01", std::time::Duration::from_secs(2))
+                .unwrap();
+            assert!(app.shows("HENET"));
+            assert!(app.shows("SG-01"));
+            app.press(tr.groups.show_timeouts).unwrap();
+            app.wait_for("HK-01").unwrap();
+            // Global search opens on Ctrl+F (Cmd+F on macOS) and closes on Escape.
+            app.press_key("mod+f").unwrap();
+            app.wait_for("id:proxy-global-search").unwrap();
+            app.press_key("escape").unwrap();
+            app.wait_for_gone("id:proxy-global-search", std::time::Duration::from_secs(2))
+                .unwrap();
         }
         if page == p.logs {
             let bounds = app
@@ -722,9 +769,11 @@ fn edit_local_and_navigate() {
             .count(),
         usize::from(crate::network::supported())
     );
-    assert!(commands.into_iter().any(
-        |m| matches!(m,Message::Proxy(crate::proxy::Request::Delay(ref g)) if g==crate::proxy::GLOBAL)
-    ));
+    assert!(
+        commands.into_iter().any(
+            |m| matches!(m, Message::Proxy(crate::proxy::Request::Delay(ref g)) if g == "HENET")
+        )
+    );
     let ed = &tr.files.editor;
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(ed.save).unwrap();
@@ -1017,6 +1066,24 @@ fn WelcomePreview() -> impl IntoElement {
 #[test]
 fn isolated_welcome_opens_native_library_and_settings() {
     let _session = preview_session();
+    let original = session::status();
+    let mut state = original.as_ref().clone();
+    state.library.cards = vec![crate::subscriptions::Card {
+        draft: None,
+        id: 1,
+        name: "demo".into(),
+        origin: "demo.yaml".into(),
+        local: None,
+        active: true,
+        updated: 0,
+        remote: false,
+        nodes: None,
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+    }];
+    session::note_status(state);
     let _guard = crate::features::onboarding::engine_tests::lock();
     let dir = tempfile::tempdir().unwrap();
     crate::features::onboarding::set_observer(None);
@@ -1043,6 +1110,7 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.wait_for("JavaScript").unwrap();
     app.press(t().studio.back).unwrap();
     app.wait_for(t().studio.enhance).unwrap();
+    session::note_status(original.as_ref().clone());
     app.press(t().pages.settings).unwrap();
     if !app.shows(t().studio.network) {
         app.press(t().settings.network.title).unwrap();
@@ -1062,9 +1130,16 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
     app.press(t().studio.onboarding).unwrap();
+    app.wait_for("id:onboarding-modal").unwrap();
+    app.wait_for("id:modal-backdrop").unwrap();
     app.wait_for("id:onboarding-begin").unwrap();
-    app.press(t().pages.home).unwrap();
-    app.wait_for_gone("id:onboarding-begin", std::time::Duration::from_secs(2))
+    app.press("id:onboarding-modal-close").unwrap();
+    app.wait_for_gone("id:onboarding-modal", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press(t().studio.onboarding).unwrap();
+    app.wait_for("id:onboarding-begin").unwrap();
+    app.press("id:onboarding-modal-home").unwrap();
+    app.wait_for_gone("id:onboarding-modal", std::time::Duration::from_secs(2))
         .unwrap();
 }
 

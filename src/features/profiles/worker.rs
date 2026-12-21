@@ -20,7 +20,6 @@ struct WorkerJob {
     cancel: Arc<AtomicBool>,
     transport: Arc<dyn Transport>,
     clock: Arc<dyn Clock>,
-    apply: Arc<dyn ApplyAdapter>,
 }
 
 struct AttemptFailure<'a> {
@@ -281,7 +280,6 @@ pub(super) fn spawn_ready_locked(rt: &mut Runtime) -> usize {
         let epoch = rt.epoch;
         let transport = rt.transport.clone();
         let clock = rt.clock.clone();
-        let apply = rt.apply.clone();
         let task_id = tid.clone();
         let job = WorkerJob {
             epoch,
@@ -291,7 +289,6 @@ pub(super) fn spawn_ready_locked(rt: &mut Runtime) -> usize {
             cancel,
             transport,
             clock,
-            apply,
         };
         std::thread::spawn(move || worker_run(job));
         running += 1;
@@ -335,7 +332,6 @@ fn worker_run(job: WorkerJob) {
         cancel,
         transport,
         clock,
-        apply,
     } = job;
     loop {
         let plan: FetchPlan;
@@ -631,7 +627,8 @@ fn worker_run(job: WorkerJob) {
         stage_commit(&mut rt, &task_id, &record_id, "confirm");
         if was_active && changed {
             stage_commit(&mut rt, &task_id, &record_id, "apply");
-            if let Err(reason) = apply.apply(
+            if let Err(reason) = apply_tx(
+                &rt,
                 &record_id,
                 Some(&preview.digest),
                 rec.current_digest.as_deref(),
@@ -670,13 +667,14 @@ fn worker_run(job: WorkerJob) {
             r.cache.usage = usage.or_else(|| r.cache.usage.clone());
             r.cache.override_sha = Some(override_sha(ov_now.as_deref()));
             r.cache.fetch_fingerprint = Some(plan.fingerprint.clone());
-            r.cache.raw_digest = Some(raw_sha);
+            r.cache.raw_digest = Some(raw_sha.clone());
             r.title_hint = title.or_else(|| r.title_hint.clone());
             if changed {
                 r.history.push(HistEntry {
                     digest: preview.digest.clone(),
                     revision: new_revision,
                     saved_at: now,
+                    raw_digest: Some(raw_sha.clone()),
                 });
                 if r.history.len() > 64 {
                     let drop_n = r.history.len() - 64;
@@ -696,7 +694,8 @@ fn worker_run(job: WorkerJob) {
             }
             Err(_) => {
                 if was_active && changed {
-                    let _ = apply.apply(
+                    let _ = apply_tx(
+                        &rt,
                         &record_id,
                         rec.current_digest.as_deref(),
                         Some(&preview.digest),
