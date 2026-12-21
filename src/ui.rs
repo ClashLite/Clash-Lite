@@ -156,7 +156,9 @@ fn pages() -> [(Page, &'static str); 8] {
 #[component]
 pub fn App() -> impl IntoElement {
     set_quit_mode(QuitMode::Explicit);
-    register_emoji_font();
+    // Clash Lite only renders small icons and UI SVGs; cap NSH's shared cache
+    // far below its 256 MiB desktop default so decoded surfaces evict promptly.
+    nsh_core::image::budget().set_limit(8 << 20);
     let open = signal(session::start_open());
     let panel = signal(None::<desktop::WindowRef>);
     #[cfg(target_os = "macos")]
@@ -250,6 +252,21 @@ pub fn App() -> impl IntoElement {
         } else {
             // Reopening after close or lightweight mode reuses the same window ID.
             panel.set(None);
+            inputs.flow_detail.set(None);
+            inputs.catalog.set(Default::default());
+            inputs.files.release_if_clean();
+            #[cfg(any(windows, target_os = "macos"))]
+            icons::clear_native_cache();
+            session::release_ui_caches();
+            // After AppKit/CoreAnimation finishes tearing down the closed window,
+            // evict unleased image/SVG caches and return free malloc pages to the OS.
+            inputs.owner.run(|| {
+                set_timeout(std::time::Duration::from_millis(400), move || {
+                    if !open.get_untracked() {
+                        nsh_core::image::budget().clear();
+                    }
+                });
+            });
         }
     });
     let wake = session::take_wake();
@@ -310,7 +327,7 @@ pub fn App() -> impl IntoElement {
                 }
                 if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
                     #[cfg(target_os = "macos")]
-                    tray::sync_speed(&session::status());
+                    tray::sync_speed(&session::status(), false);
                     #[cfg(not(target_os = "macos"))]
                     set_tray(menu(open_task, page_task, show_panel, inputs));
                 }
@@ -426,6 +443,7 @@ pub fn App() -> impl IntoElement {
             shown.set(false)
         })
         .content(move || {
+            register_emoji_font();
             panel.set(Some(desktop::current_window()));
             #[cfg(target_os = "macos")]
             {

@@ -162,6 +162,25 @@ pub(crate) fn send(msg: Message) {
 pub(crate) fn set_page(page: crate::preferences::Page) {
     state().lock().expect("session").page = page;
 }
+
+impl State {
+    fn release_ui_caches(&mut self) {
+        self.flows = Arc::default();
+        self.flow_error = None;
+        self.last = None;
+        self.quiet = 0;
+        self.rules = Arc::default();
+        self.route_targets = Arc::default();
+        self.providers = None;
+        self.providers_requested = false;
+    }
+}
+
+/// Drops UI-only snapshots once the window closes so idle/tray mode does not
+/// retain connection lists, parsed rules, or provider lists.
+pub(crate) fn release_ui_caches() {
+    state().lock().expect("session").release_ui_caches();
+}
 pub(crate) static INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub(crate) fn take_toast() -> Option<String> {
     state().lock().expect("session").toast.take()
@@ -675,6 +694,69 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
     assert_eq!(logs[0].text, "old");
     assert_eq!(s.core_logs.len(), 2);
     assert_eq!(s.core_logs[0].text, "new");
+}
+
+#[test]
+fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
+    let mut s = State {
+        toast: None,
+        page: Default::default(),
+        tx: None,
+        pending: Vec::new(),
+        status: Arc::new(Status {
+            yaml: "demo.yaml".into(),
+            ..Default::default()
+        }),
+        groups: Some(Arc::new(Snapshot::default())),
+        providers: Some(Arc::new(vec![crate::proxy::Provider {
+            name: "p".into(),
+            kind: crate::proxy::ProviderKind::Proxy,
+            vehicle: "HTTP".into(),
+            count: 1,
+            updated: String::new(),
+        }])),
+        providers_requested: true,
+        provider_busy: None,
+        rules: Arc::new(vec![crate::routing::Rule {
+            scope: String::new(),
+            index: 1,
+            line: "DOMAIN,example.com,DIRECT".into(),
+            category: 0,
+        }]),
+        route_targets: Arc::new(vec![("Auto".into(), true)]),
+        error: None,
+        events: Arc::new(std::collections::VecDeque::from([(
+            1,
+            "INFO",
+            "kept".into(),
+        )])),
+        core_logs: Arc::default(),
+        quiet: 3,
+        last: Some(std::time::Instant::now()),
+        flows: Arc::new(vec![Arc::new(Flow {
+            id: "f1".into(),
+            ..Default::default()
+        })]),
+        flow_error: Some("stale".into()),
+        awaiting_profile: false,
+        saw_running: false,
+        saw_prompt: false,
+        local_once: false,
+        dir: PathBuf::new(),
+    };
+    s.release_ui_caches();
+    assert!(s.flows.is_empty());
+    assert!(s.flow_error.is_none());
+    assert!(s.last.is_none());
+    assert_eq!(s.quiet, 0);
+    assert!(s.rules.is_empty());
+    assert!(s.route_targets.is_empty());
+    assert!(s.providers.is_none());
+    assert!(!s.providers_requested);
+    // Tray menu and recent events stay intact.
+    assert_eq!(s.status.yaml, "demo.yaml");
+    assert!(s.groups.is_some());
+    assert_eq!(s.events.len(), 1);
 }
 
 #[test]

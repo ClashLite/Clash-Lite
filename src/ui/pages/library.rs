@@ -71,6 +71,26 @@ impl Editor {
             .set(self.request.get_untracked().wrapping_add(1));
         self.revealed.set(None);
     }
+    /// Drops an opened profile buffer when the window closes, preserving any unsaved edits.
+    pub(in crate::ui) fn release_if_clean(self) {
+        self.conceal();
+        if self.saving.get_untracked() {
+            return;
+        }
+        let clean = match self.hash.get_untracked() {
+            None => true,
+            Some(original) => {
+                let mut text = self.body.get_untracked().to_string();
+                if self.crlf.get_untracked() {
+                    text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                }
+                crate::subscriptions::file_hash(&text) == original
+            }
+        };
+        if clean {
+            self.close();
+        }
+    }
     fn reveal(self, id: u64, i: Inputs, copy: bool) {
         if !copy && self.revealed.get_untracked().is_some() {
             self.conceal();

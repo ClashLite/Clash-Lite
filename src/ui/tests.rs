@@ -1,4 +1,12 @@
 use super::*;
+
+// Shell previews share process-wide status. A mocked service receives Dismiss
+// but never publishes the next status, so a later preview could inherit a modal.
+fn preview_session() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 #[component]
 fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
@@ -143,11 +151,13 @@ fn loading_button_blocks_reentry_and_recovers() {
 
 #[test]
 fn edit_local_and_navigate() {
+    let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.yaml");
     std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
     session::install(dir.path().to_owned(), true, true);
-    let mut state = session::status().as_ref().clone();
+    let initial = session::status();
+    let mut state = initial.as_ref().clone();
     state.phase = Phase::Running;
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
@@ -846,6 +856,8 @@ fn edit_local_and_navigate() {
         rx.try_iter()
             .any(|m| matches!(m, Message::Update(Action::Dismiss)))
     );
+    drop(app);
+    session::note_status(initial.as_ref().clone());
     assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
     assert_eq!(
         original,
@@ -930,6 +942,7 @@ fn SettingsPreview() -> impl IntoElement {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_settings_shows_dock_toggle_on_default_general_tab() {
+    let _session = preview_session();
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsPreview>())
@@ -940,6 +953,7 @@ fn macos_settings_shows_dock_toggle_on_default_general_tab() {
 
 #[test]
 fn settings_fold_toggle_keeps_other_sections_mounted() {
+    let _session = preview_session();
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
@@ -999,6 +1013,7 @@ fn settings_snapshot_only_marks_changed_sections() {
 
 #[test]
 fn settings_theme_switch_keeps_controls_mounted() {
+    let _session = preview_session();
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
