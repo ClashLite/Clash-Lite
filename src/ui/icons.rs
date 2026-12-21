@@ -84,7 +84,9 @@ mod native {
                         .collect::<Vec<_>>();
                     let _ = tx.send_blocking(result);
                 });
-                if let Ok(results) = done.recv().await {
+                if let Ok(results) = done.recv().await
+                    && crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     CACHE.with_borrow_mut(|cache| {
                         for (key, raw) in results {
                             if let Some(entry) = cache.get_mut(&key) {
