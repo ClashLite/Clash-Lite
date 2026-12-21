@@ -57,8 +57,9 @@ pub(super) fn rate(value: u64) -> String {
 
 /// The chart sits in an inset panel with its legend and time axis; live rates and
 /// totals follow in a strip of equal columns.
-fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
+fn traffic(s: &session::HomeTraffic, compact: bool, window: Signal<usize>) -> View {
     let d = &t().dashboard;
+    let secs = window.get();
     let legend = |color: AdaptiveColor, label: &str| {
         view()
             .flex_row()
@@ -79,7 +80,13 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
             .child(subtle(d.waiting))
             .into_element()
     } else {
-        let plot = traffic_plot(&s.samples, edge_hex(), accent_hex(), upload_tint_hex());
+        let plot = traffic_plot(
+            &s.samples,
+            secs,
+            edge_hex(),
+            accent_hex(),
+            upload_tint_hex(),
+        );
         // Live frames rarely repeat. Use the same SVG drawing without retaining
         // each plot in the shared image cache.
         canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
@@ -93,8 +100,8 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
             view()
                 .flex_row()
                 .justify_between()
-                .child(axis(d.ago(CHART_SECONDS)))
-                .child(axis(d.ago(CHART_SECONDS / 2)))
+                .child(axis(d.ago(secs)))
+                .child(axis(d.ago(secs / 2)))
                 .child(axis(d.now.into())),
         ),
     );
@@ -132,11 +139,21 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
         .gap_3()
         .child(section_header(
             d.traffic,
-            (!s.samples.is_empty()).then(|| d.samples(s.samples.len())),
+            (!s.samples.is_empty()).then(|| d.samples(s.samples.len().min(secs + 1))),
             Some(
                 view()
                     .flex_row()
+                    .items_center()
                     .gap_3()
+                    .child(segmented_bar(
+                        [(60usize, d.window_1m), (300usize, d.window_5m)]
+                            .into_iter()
+                            .map(|(w, label)| {
+                                segment_button(label, secs == w, true, move || window.set(w))
+                                    .into_element()
+                            })
+                            .collect(),
+                    ))
                     .child(legend(accent(), d.download))
                     .child(legend(upload_tint(), d.upload))
                     .into_element(),
@@ -149,8 +166,6 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
 const CHART_HEIGHT: f32 = 112.;
 /// An empty chart keeps the waiting label and axis without a large blank plot.
 const CHART_EMPTY_HEIGHT: f32 = 56.;
-/// The chart keeps 61 one-second samples.
-const CHART_SECONDS: usize = 60;
 /// Content width at which the summary grid gets two columns.
 // Keep the 2-column switch below the 860px auto-collapse width band
 // (~630px expanded <-> ~753px collapsed) so the four bottom cards don't jump
@@ -682,7 +697,7 @@ pub(super) fn layout(
             let _ = i.home_tick.get();
             let _ = dark();
             let compact = i.home_top_split.get();
-            traffic(&session::home_traffic(), compact)
+            traffic(&session::home_traffic(), compact, i.traffic_window)
         }))
         .test_id("home-traffic");
         top.push((TRAFFIC_WEIGHT, chart.into_element()));

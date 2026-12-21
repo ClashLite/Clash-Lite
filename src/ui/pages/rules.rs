@@ -30,6 +30,15 @@ impl Inputs {
         self.notice.set(String::new());
         self.route_open.set(true);
     }
+    pub(super) fn edit_site(self, host: &str) {
+        self.manual_route.set(false);
+        self.retarget.set(None);
+        self.site.set(true);
+        self.process.set(host.to_owned());
+        self.target.set(String::new());
+        self.notice.set(String::new());
+        self.route_open.set(true);
+    }
 }
 fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
     let exe = app.exe.clone();
@@ -92,7 +101,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .collect(),
     ));
     match shown {
-        1 => return out.child(tabs).child(custom::rules_card(i, ready)),
+        1 => {
+            return out
+                .child(tabs)
+                .child(custom::match_tester_card(i, &profile.routes))
+                .child(custom::rules_card(i, ready));
+        }
         2 => return out.child(tabs).child(custom::sets_card(i, ready)),
         3 => return out.child(tabs).child(smart::panel(i, profile, ready)),
         _ => {}
@@ -102,14 +116,35 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let r = &t().rules;
     let mut choices = vec![nsh_base::SelectItem::new("DIRECT", r.direct)];
     if i.route_open.get() {
-        choices.extend(session::route_targets().iter().map(|(name, group)| {
-            let t = crate::i18n::t();
-            nsh_base::SelectItem::new(name.clone(), name.clone()).group(if *group {
-                t.targets.group
-            } else {
-                t.targets.node
-            })
-        }));
+        let mut seen = std::collections::HashSet::new();
+        for (name, group) in session::route_targets().iter() {
+            if seen.insert(name.clone()) {
+                let t = crate::i18n::t();
+                choices.push(nsh_base::SelectItem::new(name.clone(), name.clone()).group(
+                    if *group {
+                        t.targets.group
+                    } else {
+                        t.targets.node
+                    },
+                ));
+            }
+        }
+        for g in &profile.routes.groups {
+            if seen.insert(g.name.clone()) {
+                choices.push(
+                    nsh_base::SelectItem::new(g.name.clone(), g.name.clone())
+                        .group(crate::i18n::t().targets.group),
+                );
+            }
+        }
+        for ch in &profile.routes.chains {
+            if seen.insert(ch.name.clone()) {
+                choices.push(
+                    nsh_base::SelectItem::new(ch.name.clone(), ch.name.clone())
+                        .group(crate::i18n::t().targets.node),
+                );
+            }
+        }
     }
     let targets = dropdown(move || match i.target.get().as_str() {
         "" => r.choose_target.into(),

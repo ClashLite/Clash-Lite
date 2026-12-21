@@ -63,7 +63,10 @@ pub struct Status {
     pub phase: Phase,
     pub error: Option<String>,
     pub version: String,
+    #[serde(default)]
     pub mode: crate::proxy::ProxyMode,
+    #[serde(default)]
+    pub favorites: std::collections::BTreeSet<String>,
     pub endpoint: String,
     #[serde(default)]
     pub http_port: Option<u16>,
@@ -109,6 +112,7 @@ impl Status {
             && self.error == other.error
             && self.version == other.version
             && self.mode == other.mode
+            && self.favorites == other.favorites
             && self.endpoint == other.endpoint
             && self.http_port == other.http_port
             && self.geo == other.geo
@@ -142,6 +146,11 @@ impl Status {
             bypass: files.bypass.clone(),
             available: files.exe.is_file(),
             version: env!("CONCORD_VERSION").into(),
+            favorites: files
+                .profiles
+                .choices()
+                .map(|c| c.favorites.clone())
+                .unwrap_or_default(),
             error: (!files.exe.is_file()).then(|| t().service.core_missing.into()),
             yaml: cards
                 .iter()
@@ -176,6 +185,9 @@ pub enum Message {
     ReadRules,
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),
+    #[serde(skip)]
+    RenderConfig(async_channel::Sender<Result<String, &'static str>>),
+    QuickRepair,
     Connections(u64),
     CloseConnections(Option<String>),
     Subscription(Operation),
@@ -215,6 +227,41 @@ pub struct GeoState {
     pub meta: crate::geo::Meta,
     pub busy: bool,
     pub result: Option<Result<&'static str, &'static str>>,
+}
+
+/// UI-independent control handle over the Rust service thread, shared by desktop UI,
+/// headless tests, and future Web dashboard backends.
+#[derive(Clone)]
+pub struct ServiceClient {
+    tx: mpsc::Sender<Message>,
+}
+
+#[allow(dead_code)]
+impl ServiceClient {
+    pub fn new(tx: mpsc::Sender<Message>) -> Self {
+        Self { tx }
+    }
+    pub fn send(&self, msg: Message) -> bool {
+        self.tx.send(msg).is_ok()
+    }
+    pub fn run(&self, action: Action) -> bool {
+        self.send(Message::Run(action))
+    }
+    pub fn set_pref(&self, change: Change) -> bool {
+        self.send(Message::Set(change))
+    }
+    pub fn set_network(&self, mode: Mode) -> bool {
+        self.send(Message::Network(mode))
+    }
+    pub fn proxy(&self, req: crate::proxy::Request) -> bool {
+        self.send(Message::Proxy(req))
+    }
+    pub fn quick_repair(&self) -> bool {
+        self.send(Message::QuickRepair)
+    }
+    pub fn quit(&self) -> bool {
+        self.send(Message::Quit)
+    }
 }
 
 #[cfg(test)]

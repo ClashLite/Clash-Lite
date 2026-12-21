@@ -174,4 +174,69 @@ mod tests {
         assert_eq!(prefs.allow_lan, cfg!(not(target_os = "macos")));
         assert_eq!(dns, Default::default());
     }
+
+    #[test]
+    fn backup_preserves_custom_rules_groups_and_chains_and_loads_legacy_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("demo.yaml");
+        std::fs::write(
+            &yaml,
+            "proxies:\n  - {name: A, type: socks5, server: 127.0.0.1, port: 10001}\n  - {name: B, type: socks5, server: 127.0.0.1, port: 10002}\nrules: ['MATCH,A']\n",
+        )
+        .unwrap();
+        let routes = crate::routing::Routes {
+            custom: vec![crate::routing::Custom {
+                kind: "DOMAIN-SUFFIX".into(),
+                value: "example.test".into(),
+                target: "AB".into(),
+            }],
+            rule_sets: vec![crate::routing::RuleSet {
+                name: "lan".into(),
+                url: "https://example.org/lan.txt".into(),
+                behavior: "ipcidr".into(),
+                format: "text".into(),
+            }],
+            groups: vec![crate::routing::Group {
+                name: "MyGroup".into(),
+                kind: "select".into(),
+                members: vec!["AB".into(), "DIRECT".into()],
+                url: String::new(),
+                interval: 0,
+            }],
+            chains: vec![crate::routing::Chain {
+                name: "AB".into(),
+                hops: vec!["A".into(), "B".into()],
+            }],
+            ..Default::default()
+        };
+        let exported = Exported {
+            name: "Demo".into(),
+            link: None,
+            interval: None,
+            via: crate::subscriptions::FetchVia::Auto,
+            routes: routes.clone(),
+            choices: Default::default(),
+            active: true,
+            config: std::fs::read_to_string(&yaml).unwrap(),
+        };
+        let bundle = Bundle::from_parts(Preferences::default(), Default::default(), vec![exported]);
+        let path = dir.path().join("full-backup.json");
+        write(&path, &bundle).unwrap();
+        let loaded = read(&path).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert!(loaded.profiles[0].routes == routes);
+
+        // Legacy backup without `:chains` field still imports cleanly.
+        let mut raw_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw_json["profiles"][0]["routes"]
+            .as_object_mut()
+            .unwrap()
+            .remove(":chains");
+        let legacy_path = dir.path().join("legacy-backup.json");
+        std::fs::write(&legacy_path, serde_json::to_vec(&raw_json).unwrap()).unwrap();
+        let legacy_loaded = read(&legacy_path).unwrap();
+        assert!(legacy_loaded.profiles[0].routes.chains.is_empty());
+        assert_eq!(legacy_loaded.profiles[0].routes.groups, routes.groups);
+    }
 }

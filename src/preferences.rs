@@ -62,6 +62,8 @@ pub struct Preferences {
     pub keep_in_dock: bool,
     /// `false` blocks IPv6 connections and AAAA lookups whatever the subscription says.
     pub ipv6: bool,
+    /// Enables HTTP/TLS/QUIC domain sniffing for all profiles even without site-specific rules.
+    pub sniffer: bool,
     /// Settings page renders every group as an open card instead of collapsible cards.
     pub settings_cards: bool,
     /// Bitmask of expanded groups in the Settings page fold view.
@@ -135,6 +137,7 @@ impl Default for Preferences {
             silent_start: false,
             keep_in_dock: false,
             ipv6: true,
+            sniffer: false,
             settings_cards: false,
             settings_open: DEFAULT_SETTINGS_OPEN,
         }
@@ -168,6 +171,7 @@ pub enum Change {
     SilentStart(bool),
     KeepInDock(bool),
     Ipv6(bool),
+    Sniffer(bool),
     SettingsCards(bool),
     SettingsOpen(u16),
     /// Every choice on the settings page back to its default.
@@ -200,6 +204,7 @@ impl Preferences {
             Change::SilentStart(v) => self.silent_start = v,
             Change::KeepInDock(v) => self.keep_in_dock = v,
             Change::Ipv6(v) => self.ipv6 = v,
+            Change::Sniffer(v) => self.sniffer = v,
             Change::SettingsCards(v) => self.settings_cards = v,
             // Backups may carry extra bits; only known sections are expanded.
             Change::SettingsOpen(v) => self.settings_open = v & ((1 << SETTINGS_SECTIONS) - 1),

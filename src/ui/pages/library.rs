@@ -16,6 +16,15 @@ pub(in crate::ui) struct Editor {
     name: Signal<String>,
     auto: Signal<bool>,
     interval: Signal<String>,
+    via: Signal<crate::subscriptions::FetchVia>,
+    include: Signal<String>,
+    exclude: Signal<String>,
+    rename: Signal<String>,
+    merge_open: Signal<bool>,
+    merge_name: Signal<String>,
+    merge_ids: Signal<Vec<u64>>,
+    qr_confirm: Signal<Option<u64>>,
+    qr_svg: Signal<Option<String>>,
     request: Signal<u64>,
     revealed: Signal<Option<String>>,
     link: Signal<String>,
@@ -40,6 +49,15 @@ impl Editor {
             name: signal(String::new()),
             auto: signal(false),
             interval: signal(String::new()),
+            via: signal(crate::subscriptions::FetchVia::Auto),
+            include: signal(String::new()),
+            exclude: signal(String::new()),
+            rename: signal(String::new()),
+            merge_open: signal(false),
+            merge_name: signal(String::new()),
+            merge_ids: signal(Vec::new()),
+            qr_confirm: signal(None),
+            qr_svg: signal(None),
             request: signal(0),
             revealed: signal(None),
             link: signal(String::new()),
@@ -70,11 +88,16 @@ impl Editor {
         self.request
             .set(self.request.get_untracked().wrapping_add(1));
         self.revealed.set(None);
+        self.qr_confirm.set(None);
+        self.qr_svg.set(None);
     }
-    /// Drops an opened profile buffer when the window closes, preserving any unsaved edits.
+    /// Drops an opened profile buffer when the window closes, preserving unsaved edits and manage forms.
     pub(in crate::ui) fn release_if_clean(self) {
         self.conceal();
         if self.saving.get_untracked() {
+            return;
+        }
+        if !self.loading.get_untracked() && self.hash.get_untracked().is_none() {
             return;
         }
         let clean = match self.hash.get_untracked() {
@@ -201,9 +224,34 @@ fn pick(owner: Owner, replace: Option<(u64, String)>) {
                     name,
                     source: Some(source),
                     interval: None,
+                    via: crate::subscriptions::FetchVia::Auto,
+                    transform: None,
                 },
                 None => Operation::Import(source),
             });
+        }
+    });
+}
+fn pick_qr(i: Inputs) {
+    run_task(i.owner, async move {
+        let Ok(Some(path)) = file_dialog()
+            .title(t().files.qr_pick_title)
+            .open_file()
+            .await
+        else {
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::qr::decode_file(&path));
+        });
+        match rx.recv().await {
+            Ok(Ok(crate::qr::Payload::Remote(url))) => {
+                submit(Operation::Import(Source::Remote(url)))
+            }
+            Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
+            Ok(Err(e)) => i.notify(e),
+            Err(_) => i.notify(t().files.qr_invalid_image),
         }
     });
 }
@@ -304,7 +352,15 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 Operation::Paste(value)
                             });
                         }))
-                        .child(action(f.local_file, ready, move || pick(i.owner, None))),
+                        .child(action(f.local_file, ready, move || pick(i.owner, None)))
+                        .child(action(f.qr_import, ready, move || pick_qr(i)))
+                        .when(s.library.cards.len() >= 2, |v| {
+                            v.child(action(f.merge_action, ready, move || {
+                                e.merge_name.set(String::new());
+                                e.merge_ids.set(Vec::new());
+                                e.merge_open.set(true);
+                            }))
+                        }),
                 )
                 .when(!e.notice.get().is_empty(), |v| {
                     v.child(warning(e.notice.get()))
@@ -448,7 +504,11 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     },
                                     false,
                                 ))
-                                .child(icon(include_str!("../../../assets/ui/copy.svg"), true)),
+                                .child(icon(include_str!("../../../assets/ui/copy.svg"), true))
+                                .child(compact(f.qr_share, ready, move || {
+                                    e.qr_svg.set(None);
+                                    e.qr_confirm.set(Some(id));
+                                })),
                         )
                         .child(view().flex_row().child(masked_field(e.link, f.new_link)))
                         .child(view().flex_row().child(switch(
@@ -467,12 +527,41 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     .child(field(e.interval, "60"))
                                     .child(subtle(f.minutes_update)),
                             )
-                        });
+                        })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(subtle(f.fetch_via))
+                                .child(segmented_bar(
+                                    [
+                                        (crate::subscriptions::FetchVia::Auto, f.fetch_auto),
+                                        (crate::subscriptions::FetchVia::Direct, f.fetch_direct),
+                                        (crate::subscriptions::FetchVia::Proxy, f.fetch_proxy),
+                                    ]
+                                    .into_iter()
+                                    .map(|(mode, label)| {
+                                        segment_button(
+                                            label,
+                                            e.via.get() == mode,
+                                            ready,
+                                            move || e.via.set(mode),
+                                        )
+                                        .into_element()
+                                    })
+                                    .collect(),
+                                )),
+                        );
                 } else {
                     body = body.child(action(f.replace_file, ready, move || {
                         pick(i.owner, Some((id, name.clone())))
                     }));
                 }
+                body = body
+                    .child(view().flex_row().child(field(e.include, f.filter_include)))
+                    .child(view().flex_row().child(field(e.exclude, f.filter_exclude)))
+                    .child(view().flex_row().child(field(e.rename, f.filter_rename)));
                 body = body.child(
                     action(t().common.remove, ready, move || e.confirm.set(Some(id)))
                         .text_color(latency(0)),
@@ -499,11 +588,28 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     return;
                                 };
                                 let link = e.link.get_untracked().trim().to_string();
+                                let transform = crate::routing::NodeTransform {
+                                    include: crate::routing::NodeTransform::parse_keywords(
+                                        &e.include.get_untracked(),
+                                    ),
+                                    exclude: crate::routing::NodeTransform::parse_keywords(
+                                        &e.exclude.get_untracked(),
+                                    ),
+                                    rename: crate::routing::NodeTransform::parse_renames(
+                                        &e.rename.get_untracked(),
+                                    ),
+                                };
                                 e.saving.set(true);
                                 submit(Operation::Edit {
                                     id,
                                     name: e.name.get_untracked().trim().to_string(),
                                     interval: minutes,
+                                    via: if remote {
+                                        e.via.get_untracked()
+                                    } else {
+                                        crate::subscriptions::FetchVia::Auto
+                                    },
+                                    transform: Some(transform),
                                     source: (!link.is_empty()).then_some(Source::Remote(link)),
                                 });
                                 e.notice.set(String::new());
@@ -517,6 +623,8 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         e.load(id, path.clone())
                     }));
                 }
+                let card_via = p.via;
+                let card_transform = p.routes.transform.clone();
                 actions = actions
                     .child(compact(t().common.update, ready, move || {
                         submit(Operation::Update(id))
@@ -526,6 +634,18 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         e.name.set(name.clone());
                         e.auto.set(minutes.is_some());
                         e.interval.set(minutes.unwrap_or(60).to_string());
+                        e.via.set(card_via);
+                        e.include
+                            .set(crate::routing::NodeTransform::format_keywords(
+                                &card_transform.include,
+                            ));
+                        e.exclude
+                            .set(crate::routing::NodeTransform::format_keywords(
+                                &card_transform.exclude,
+                            ));
+                        e.rename.set(crate::routing::NodeTransform::format_renames(
+                            &card_transform.rename,
+                        ));
                         e.id.set(Some(id));
                     }))
                     .child(view().flex_1())
@@ -582,7 +702,105 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
         }
         grid = grid.child(line);
     }
+    let merge_modal = e.merge_open.get().then(|| {
+        let picked = e.merge_ids.get();
+        let mut chips = view().flex_row().flex_wrap().gap_2();
+        for card in &s.library.cards {
+            let cid = card.id;
+            let on = picked.contains(&cid);
+            chips = chips.child(segment_button(&card.name, on, true, move || {
+                let mut next = e.merge_ids.get_untracked();
+                if let Some(pos) = next.iter().position(|v| *v == cid) {
+                    next.remove(pos);
+                } else {
+                    next.push(cid);
+                }
+                e.merge_ids.set(next);
+            }));
+        }
+        let can_merge = ready && picked.len() >= 2 && !e.merge_name.get().trim().is_empty();
+        popup(
+            view()
+                .gap_3()
+                .child(title(f.merge_title))
+                .child(subtle(f.merge_hint))
+                .child(view().flex_row().child(field(e.merge_name, f.merge_name)))
+                .child(subtle(f.merge_pick(picked.len())))
+                .child(chips)
+                .child(dialog_footer(vec![
+                    action(t().common.cancel, true, move || e.merge_open.set(false)).into_element(),
+                    primary_action(f.merge_action, can_merge, move || {
+                        let name = e.merge_name.get_untracked().trim().to_owned();
+                        let ids = e.merge_ids.get_untracked();
+                        e.merge_open.set(false);
+                        submit(Operation::Merge { name, ids });
+                    })
+                    .into_element(),
+                ])),
+            move || e.merge_open.set(false),
+        )
+    });
+    let qr_modal = if let Some(svg_markup) = e.qr_svg.get() {
+        Some(
+            popup(
+                view()
+                    .gap_3()
+                    .items_center()
+                    .child(title(f.qr_share_title))
+                    .child(
+                        view()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(rgb(0xffffff))
+                            .child(
+                                canvas(nsh_core::svg::drawing(&svg_markup).unwrap_or_default())
+                                    .w(px(220.))
+                                    .h(px(220.)),
+                            ),
+                    )
+                    .child(subtle(f.qr_share_hint))
+                    .child(dialog_footer(vec![
+                        primary_action(t().common.close, true, move || e.qr_svg.set(None))
+                            .into_element(),
+                    ])),
+                move || e.qr_svg.set(None),
+            )
+            .into_element(),
+        )
+    } else {
+        e.qr_confirm.get().map(|target_id| {
+            popup(
+                view()
+                    .gap_3()
+                    .child(title(f.qr_share_title))
+                    .child(warning(f.qr_share_warning))
+                    .child(dialog_footer(vec![
+                        action(t().common.cancel, true, move || e.qr_confirm.set(None))
+                            .into_element(),
+                        primary_action(f.qr_share_confirm, true, move || {
+                            e.qr_confirm.set(None);
+                            let (tx, rx) = async_channel::bounded(1);
+                            session::send(Message::ReadLink(target_id, tx));
+                            run_task(i.owner, async move {
+                                match rx.recv().await.ok().flatten() {
+                                    Some(url) => match crate::qr::encode_svg(&url) {
+                                        Ok(svg) => e.qr_svg.set(Some(svg)),
+                                        Err(err) => i.notify(err),
+                                    },
+                                    None => i.notify(t().files.link_unreadable),
+                                }
+                            });
+                        })
+                        .into_element(),
+                    ])),
+                move || e.qr_confirm.set(None),
+            )
+            .into_element()
+        })
+    };
     out.child(grid)
+        .when_some(merge_modal, |v, m| v.child(m))
+        .when_some(qr_modal, |v, m| v.child(m))
         .when(open_document, |v| v.child(document(e, ready)))
         .when(!side_backup, |v| {
             v.child(view().pt_4().child(backup(i, ready)))

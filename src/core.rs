@@ -375,6 +375,19 @@ fn prepare(
             dns.insert("ipv6".into(), false.into());
         }
     }
+    if prefs.sniffer {
+        v["sniffer"] = serde_yaml::to_value(serde_json::json!({
+            "enable": true,
+            "parse-pure-ip": true,
+            "override-destination": false,
+            "sniff": {
+                "HTTP": {"ports": [80]},
+                "TLS": {"ports": [443]},
+                "QUIC": {"ports": [443]}
+            }
+        }))
+        .map_err(|_| crate::i18n::t().routing.sniffer_failed)?;
+    }
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
     }
@@ -538,6 +551,123 @@ pub fn inspect(
     crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
+}
+
+const REDACTED: &str = "<REDACTED>";
+
+fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "secret"
+            | "password"
+            | "uuid"
+            | "private-key"
+            | "private_key"
+            | "auth"
+            | "auth-str"
+            | "auth_str"
+            | "token"
+            | "psk"
+            | "key"
+            | "cipher-key"
+            | "obfs-password"
+            | "authentication"
+            | "short-id"
+            | "public-key"
+            | "username"
+    )
+}
+
+fn redact_value(value: &mut Value) {
+    match value {
+        Value::Mapping(map) => {
+            for (k, v) in map.iter_mut() {
+                let key = k.as_str().unwrap_or_default();
+                if is_sensitive_key(key)
+                    || (key.eq_ignore_ascii_case("url")
+                        && v.as_str()
+                            .is_some_and(|u| u.contains('@') || u.contains("token=")))
+                {
+                    *v = Value::String(REDACTED.into());
+                } else {
+                    redact_value(v);
+                }
+            }
+        }
+        Value::Sequence(items) => {
+            for item in items {
+                redact_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Builds the effective configuration YAML for the active profile and masks secrets
+/// (controller secret, node credentials, authentication entries, tokenized URLs).
+pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
+    if files.yaml.as_os_str().is_empty() {
+        return Err(crate::i18n::t().core.invalid_files);
+    }
+    check(&files.yaml, &["yaml", "yml", "json"])?;
+    let mut raw = String::new();
+    fs::File::open(&files.yaml)
+        .map_err(|_| io())?
+        .take(8388609)
+        .read_to_string(&mut raw)
+        .map_err(|_| io())?;
+    if raw.len() > 8388608 {
+        return Err(crate::i18n::t().proxy.too_large);
+    }
+    let mut v = sanitized(&raw, 0, REDACTED)?;
+    if files.dns.custom {
+        files.dns.validate()?;
+        files.dns.apply(&mut v);
+        v["tun"]["enable"] = false.into();
+    } else if files.prefs.secure_dns {
+        v["dns"]["enable"] = true.into();
+        v["dns"]["nameserver"] = Value::Sequence(vec![
+            "https://1.1.1.1/dns-query".into(),
+            "tls://1.0.0.1:853".into(),
+        ]);
+        v["tun"]["enable"] = false.into();
+        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+    } else if let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref()) {
+        active.apply_dns(&mut v)?;
+    }
+    if !files.prefs.ipv6 {
+        v["ipv6"] = false.into();
+        if let Some(dns) = v.get_mut("dns").and_then(Value::as_mapping_mut) {
+            dns.insert("ipv6".into(), false.into());
+        }
+    }
+    if files.prefs.sniffer {
+        v["sniffer"] = serde_yaml::to_value(serde_json::json!({
+            "enable": true,
+            "parse-pure-ip": true,
+            "override-destination": false,
+            "sniff": {
+                "HTTP": {"ports": [80]},
+                "TLS": {"ports": [443]},
+                "QUIC": {"ports": [443]}
+            }
+        }))
+        .map_err(|_| crate::i18n::t().routing.sniffer_failed)?;
+    }
+    if let Some(port) = files.prefs.mixed_port {
+        v["mixed-port"] = port.get().into();
+    }
+    if files.prefs.allow_lan && cfg!(not(target_os = "macos")) {
+        v["allow-lan"] = true.into();
+        v["bind-address"] = "*".into();
+        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
+    }
+    if let Some(routes) = files.profiles.routes() {
+        crate::routing::overlay_in(&mut v, routes, dir)?;
+    }
+    redact_value(&mut v);
+    serde_yaml::to_string(&v).map_err(|_| invalid())
 }
 impl Core {
     #[cfg(target_os = "macos")]
@@ -1726,5 +1856,33 @@ rules:
             sanitized(&custom, 9090, "secret").unwrap()["find-process-mode"],
             "off"
         );
+    }
+
+    #[test]
+    fn sniffer_toggle_and_redacted_config_hide_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("demo.yaml");
+        std::fs::write(
+            &yaml,
+            "mode: rule\nauthentication: ['user:pass']\nproxies:\n  - {name: N1, type: vless, server: 198.51.100.1, port: 443, uuid: 11111111-2222-3333-4444-555555555555, password: secret-pw}\nproxy-groups:\n  - {name: P, type: select, proxies: [N1]}\nrules:\n  - MATCH,P\n",
+        )
+        .unwrap();
+        let mut files = Files {
+            yaml,
+            prefs: Preferences {
+                sniffer: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        files.profiles.migrate(&files.yaml);
+        let rendered = render_redacted_config(&files, dir.path()).unwrap();
+        let rendered2 = render_redacted_config(&files, dir.path()).unwrap();
+        assert_eq!(rendered, rendered2, "rendered config must be deterministic");
+        assert!(rendered.contains("sniffer:"));
+        assert!(!rendered.contains("11111111-2222-3333-4444-555555555555"));
+        assert!(!rendered.contains("secret-pw"));
+        assert!(!rendered.contains("user:pass"));
+        assert!(rendered.contains("<REDACTED>"));
     }
 }

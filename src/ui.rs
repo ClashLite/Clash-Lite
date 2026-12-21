@@ -59,6 +59,8 @@ struct Inputs {
     log_core: Signal<bool>,
     node_sort: Signal<usize>,
     hide_timeouts: Signal<bool>,
+    only_favorites: Signal<bool>,
+    traffic_window: Signal<usize>,
     region: Signal<Option<String>>,
     probe_open: Signal<bool>,
     dns_main: Signal<String>,
@@ -109,6 +111,8 @@ struct Inputs {
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
     confirm_reset: Signal<bool>,
+    confirm_repair: Signal<bool>,
+    generated_config: Signal<Option<String>>,
     #[cfg(windows)]
     loopback_busy: Signal<bool>,
     login: Signal<Option<bool>>,
@@ -632,6 +636,7 @@ impl SettingsSnapshot {
             || old.allow_lan != new.allow_lan
             || old.fallback != new.fallback
             || old.ipv6 != new.ipv6
+            || old.sniffer != new.sniffer
             || old.mixed_port != new.mixed_port
         {
             mask |= 1 << 2;
@@ -758,6 +763,8 @@ impl Inputs {
             log_core: signal(false),
             node_sort: signal(0),
             hide_timeouts: signal(false),
+            only_favorites: signal(false),
+            traffic_window: signal(60),
             region: signal(None),
             probe_open: signal(false),
             dns_main: signal(String::new()),
@@ -797,6 +804,8 @@ impl Inputs {
             vault_off: signal(false),
             confirm_fail_open: signal(false),
             confirm_reset: signal(false),
+            confirm_repair: signal(false),
+            generated_config: signal(None),
             #[cfg(windows)]
             loopback_busy: signal(false),
             login: signal(None),
@@ -883,15 +892,21 @@ fn appearance(value: Option<bool>) -> Appearance {
 }
 fn traffic_plot(
     samples: &std::collections::VecDeque<(u64, u64)>,
+    window_secs: usize,
     grid: u32,
     download: u32,
     upload: u32,
 ) -> String {
+    let window = window_secs.max(1);
+    let visible = window + 1;
+    let step = 600. / window as f64;
     let mut plot = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="4 6" fill="none" d="M0 60.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
     );
     let peak = samples
         .iter()
+        .rev()
+        .take(visible)
         .map(|(d, u)| (*d).max(*u))
         .max()
         .unwrap_or(0)
@@ -901,15 +916,16 @@ fn traffic_plot(
         let mut points: Vec<(f64, f64)> = samples
             .iter()
             .rev()
+            .take(visible)
             .enumerate()
             .map(|(i, (d, u))| {
                 let value = if down { *d } else { *u };
-                (600. - i as f64 * 10., 118. - 104. * value as f64 / peak)
+                (600. - i as f64 * step, 118. - 104. * value as f64 / peak)
             })
             .collect();
         // Until the window fills, the chart rises from the baseline instead of a wall.
         if let Some(&(x, _)) = points.last().filter(|p| p.0 > 0.) {
-            points.push((x - 10., 118.));
+            points.push(((x - step).max(0.), 118.));
         }
         let Some(line) = smooth(&points) else {
             continue;

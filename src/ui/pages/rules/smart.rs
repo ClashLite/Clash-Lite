@@ -101,6 +101,11 @@ pub(super) fn panel(
                 targets.push((g.name.clone(), true));
             }
         }
+        for ch in &profile.routes.chains {
+            if !targets.iter().any(|(name, _)| *name == ch.name) {
+                targets.push((ch.name.clone(), false));
+            }
+        }
         targets.retain(|(name, _)| {
             !matches!(name.as_str(), "DIRECT" | "REJECT" | "PASS" | "REJECT-DROP")
         });

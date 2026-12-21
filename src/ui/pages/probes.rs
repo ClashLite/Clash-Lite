@@ -621,40 +621,72 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
     let d = &t().diagnose;
     let busy = c.diagnosing.get();
     let result = c.diagnosis.get();
-    let mut body = view().gap_3().child(section_header(
-        d.title,
-        Some(d.hint.into()),
-        Some(
-            view()
-                .flex_row()
-                .gap_2()
-                .when_some(result.clone(), |v, checks| {
-                    v.child(compact(d.copy, true, move || {
-                        let text = crate::diagnose::report(
-                            &checks,
-                            env!("CARGO_PKG_VERSION"),
-                            crate::subscriptions::now(),
-                        );
-                        run_task(i.owner, async move {
-                            let result = nsh_core::element::set_clipboard_text(text).await;
-                            i.notify(
-                                if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                                    t().files.copy_failed
-                                } else {
-                                    t().diagnose.copied
-                                },
+    let mut body = view()
+        .gap_3()
+        .child(section_header(
+            d.title,
+            Some(d.hint.into()),
+            Some(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .when_some(result.clone(), |v, checks| {
+                        v.child(compact(d.copy, true, move || {
+                            let text = crate::diagnose::report(
+                                &checks,
+                                env!("CARGO_PKG_VERSION"),
+                                crate::subscriptions::now(),
                             );
-                        });
-                    }))
-                })
-                .child(primary_action(
-                    if busy { d.running } else { d.run },
-                    !busy,
-                    move || c.diagnose(),
-                ))
-                .into_element(),
-        ),
-    ));
+                            run_task(i.owner, async move {
+                                let result = nsh_core::element::set_clipboard_text(text).await;
+                                i.notify(
+                                    if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                                        t().files.copy_failed
+                                    } else {
+                                        t().diagnose.copied
+                                    },
+                                );
+                            });
+                        }))
+                    })
+                    .child(action(d.repair, !busy, move || i.confirm_repair.set(true)))
+                    .child(primary_action(
+                        if busy { d.running } else { d.run },
+                        !busy,
+                        move || c.diagnose(),
+                    ))
+                    .into_element(),
+            ),
+        ))
+        .when(i.confirm_repair.get(), |v| {
+            v.child(
+                view()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(surface_alt())
+                    .border_1()
+                    .border_color(edge())
+                    .child(
+                        text(d.repair_confirm)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(warn_color()),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .justify_end()
+                            .child(action(t().common.cancel, true, move || {
+                                i.confirm_repair.set(false)
+                            }))
+                            .child(danger_action(d.repair_action, true, move || {
+                                i.confirm_repair.set(false);
+                                session::send(Message::QuickRepair);
+                            })),
+                    ),
+            )
+        });
     for check in result.unwrap_or_default() {
         let (label, color) = match check.level {
             Level::Pass => (d.pass, mint()),

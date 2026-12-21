@@ -52,9 +52,10 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
     let lan = old.prefs.allow_lan != next.prefs.allow_lan;
     let port = old.prefs.mixed_port != next.prefs.mixed_port;
     let ipv6 = old.prefs.ipv6 != next.prefs.ipv6;
+    let sniffer = old.prefs.sniffer != next.prefs.sniffer;
     let yaml = old.yaml != next.yaml;
     let routing = routing_changed(old, next);
-    if !(routing || yaml || dns || lan || port || ipv6) {
+    if !(routing || yaml || dns || lan || port || ipv6 || sniffer) {
         return None;
     }
     Some(if routing {
@@ -67,6 +68,8 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
         t().service.restart.lan
     } else if ipv6 {
         t().service.restart.ipv6
+    } else if sniffer {
+        t().service.restart.sniffer
     } else {
         t().service.restart.port
     })
@@ -387,7 +390,42 @@ pub(crate) fn serve(
                     match rx.try_recv() {
                         Ok(response) => {
                             tasks.fetching = None;
+                            let unresponsive = match &response.1 {
+                                Ok(_) => {
+                                    revive.healthy();
+                                    false
+                                }
+                                Err(_) => core.is_some() && revive.controller_timeout(),
+                            };
                             flows(response);
+                            if unresponsive {
+                                tasks.retire();
+                                let issue =
+                                    session.core_failed(files.prefs.fail_closed, core.as_ref());
+                                core = None;
+                                let issue = if files.prefs.fail_closed {
+                                    session.reserve_failed_port().err().or(issue)
+                                } else {
+                                    issue
+                                };
+                                view = Status::idle(&files);
+                                view.network = session.mode;
+                                let reason = t().service.core_unresponsive;
+                                view.error = Some(
+                                    match revive
+                                        .crashed(std::time::Instant::now())
+                                        .filter(|_| files.prefs.auto_restart)
+                                    {
+                                        Some(delay) => {
+                                            t().service.core_restarting(reason, delay.as_secs())
+                                        }
+                                        None => reason.into(),
+                                    },
+                                );
+                                view.network_error = issue.map(String::from);
+                                view.recovery = session.pending();
+                                publish(&view, pending.is_some(), &updater);
+                            }
                         }
                         Err(mpsc::TryRecvError::Disconnected) => tasks.fetching = None,
                         Err(mpsc::TryRecvError::Empty) => {}
@@ -571,7 +609,8 @@ pub(crate) fn serve(
                         }
                         match c.poll() {
                             Ok(Some(rate)) => {
-                                if view.samples.len() == 61 {
+                                revive.healthy();
+                                if view.samples.len() == 301 {
                                     view.samples.pop_front();
                                 }
                                 view.samples.push_back((rate.down, rate.up));
@@ -944,6 +983,54 @@ pub(crate) fn serve(
                     let _ = tx.try_send(files.profiles.link(id));
                     continue;
                 }
+                Message::RenderConfig(tx) => {
+                    let rendered = crate::core::render_redacted_config(&files, &dir);
+                    let _ = tx.try_send(rendered);
+                    continue;
+                }
+                Message::QuickRepair => {
+                    revive.cancel();
+                    // 1. Reset DNS overrides to defaults so bad resolvers cannot keep blocking traffic.
+                    files.dns = crate::dns::Settings::default();
+                    files.prefs.secure_dns = false;
+                    // 2. Restore system proxy cleanly before restarting core.
+                    let had_system = session.mode.system();
+                    if had_system || session.pending() {
+                        let _ = session.set(core.as_ref(), session.mode.with_system(false));
+                    }
+                    // 3. Restart running core (or start if profile is ready) and re-apply system proxy if it was active.
+                    let mut repair_err: Option<String> = None;
+                    if !files.yaml.as_os_str().is_empty() && files.exe.is_file() {
+                        tasks.retire();
+                        core = None;
+                        match verify_core(&files.exe).and_then(|()| Core::start(&files, &dir)) {
+                            Ok(next) => {
+                                view = Status::running(&files, &next);
+                                core = Some(next);
+                                if had_system
+                                    && let Err(e) =
+                                        session.set(core.as_ref(), session.mode.with_system(true))
+                                {
+                                    repair_err = Some(e.into());
+                                }
+                            }
+                            Err(e) => {
+                                view = Status::idle(&files);
+                                repair_err = Some(e.into());
+                            }
+                        }
+                    } else {
+                        view = Status::idle(&files);
+                    }
+                    view.network = session.mode;
+                    view.recovery = session.pending();
+                    view.system_proxy = session.system_proxy(core.as_ref());
+                    view.error = repair_err;
+                    view.notice = Some(t().service.quick_repair_done.into());
+                    save_state(&path, &files, &mut view);
+                    publish(&view, pending.is_some(), &updater);
+                    continue;
+                }
                 Message::ReadRules => {
                     groups(crate::proxy::read_profile(&files.yaml, true));
                     continue;
@@ -999,6 +1086,31 @@ pub(crate) fn serve(
                         std::thread::spawn(move || {
                             let _ = tx.send(controller.update_provider(kind, &name));
                         });
+                        continue;
+                    }
+                    if let Request::ToggleFavorite(node) = req {
+                        if files.profiles.remember(Request::ToggleFavorite(node)) {
+                            view.favorites = files
+                                .profiles
+                                .choices()
+                                .map(|c| c.favorites.clone())
+                                .unwrap_or_default();
+                            save_state(&path, &files, &mut view);
+                            publish(&view, pending.is_some(), &updater);
+                        }
+                        continue;
+                    }
+                    if matches!(req, Request::CancelDelay) {
+                        if tasks.delay.is_some()
+                            || view.delay_group.is_some()
+                            || view.delay_node.is_some()
+                        {
+                            tasks.delay = None;
+                            tasks.epoch = tasks.epoch.wrapping_add(1);
+                            view.delay_group = None;
+                            view.delay_node = None;
+                            publish(&view, pending.is_some(), &updater);
+                        }
                         continue;
                     }
                     if let Some(c) = core.as_mut() {

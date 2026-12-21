@@ -87,14 +87,17 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .child(modes)
         .child(view().flex_1())
         .child(button_group(vec![
-            task_action(
-                gt.test_delay,
-                running && !s.testing(),
-                s.delay_group.as_deref() == Some(GLOBAL),
-                false,
-                || session::send(Message::Proxy(Request::Delay(GLOBAL.into()))),
-            )
-            .into_element(),
+            if s.delay_group.is_some() || s.delay_node.is_some() {
+                compact(gt.cancel_delay, true, || {
+                    session::send(Message::Proxy(Request::CancelDelay))
+                })
+                .into_element()
+            } else {
+                task_action(gt.test_delay, running && !s.testing(), false, false, || {
+                    session::send(Message::Proxy(Request::Delay(GLOBAL.into())))
+                })
+                .into_element()
+            },
             compact(t().common.refresh, !s.yaml.is_empty(), || {
                 refresh(Page::Proxy)
             })
@@ -103,6 +106,12 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 t().custom.new_group,
                 !s.yaml.is_empty() && !s.library.busy,
                 move || custom::new_group(i),
+            )
+            .into_element(),
+            compact(
+                t().custom.new_chain,
+                !s.yaml.is_empty() && !s.library.busy,
+                move || custom::new_chain(i),
             )
             .into_element(),
         ]))
@@ -121,6 +130,8 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         }));
     let by_delay = i.node_sort.get() == 1;
     let hide = i.hide_timeouts.get();
+    let only_fav = i.only_favorites.get();
+    let fav_count = s.favorites.len();
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for (name, node) in &snapshot.nodes {
         if let Some(code) = node_region(name, Some(&node.kind)) {
@@ -165,6 +176,10 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 .child(text(gt.sort_delay)),
         )
         .child(chip(hide, move || i.hide_timeouts.set(!hide)).child(text(gt.hide_timeouts)))
+        .child(
+            chip(only_fav, move || i.only_favorites.set(!only_fav))
+                .child(text(gt.favorites(fav_count))),
+        )
         .child(view().w(px(1.)).h(px(16.)).bg(edge()))
         .child(scroll().horizontal().flex_1().min_w(px(220.)).child(places));
     let mut out = view().gap_4().child(toolbar(
@@ -221,6 +236,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             })
             .child(dynamic(move || {
                 let mine = custom::group_names();
+                let chains = custom::chain_names();
                 let cols = i.columns.get();
                 let q = f.query.get().trim().to_lowercase();
                 let flips = i.flips.get();
@@ -229,7 +245,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 let mut found = false;
                 for (idx, g) in groups.iter().enumerate() {
                     let matching = g.name.to_lowercase().contains(&q);
-                    let filtering = hide || region.is_some();
+                    let filtering = hide || only_fav || region.is_some();
                     let mut members: Vec<_> = g
                         .members
                         .iter()
@@ -239,6 +255,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                                 || n.to_lowercase().contains(&q)
                                 || meta.is_some_and(|v| v.kind.to_lowercase().contains(&q)))
                                 && !(hide && meta.and_then(|v| v.delay) == Some(0))
+                                && (!only_fav || s.favorites.contains(*n))
                                 && region.as_ref().is_none_or(|r| {
                                     node_region(n, meta.map(|v| v.kind.as_str())).as_ref()
                                         == Some(r)
@@ -343,7 +360,14 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         for chunk in members.chunks(cols) {
                             let mut row = view().flex_row().gap_2();
                             for n in chunk {
-                                row = row.child(node(g, n, &snapshot, running, &s));
+                                row = row.child(node(
+                                    g,
+                                    n,
+                                    &snapshot,
+                                    running,
+                                    &s,
+                                    chains.contains(n.as_str()),
+                                ));
                             }
                             for _ in chunk.len()..cols {
                                 row = row.child(view().flex_1());
@@ -374,6 +398,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             })),
     )
     .when_some(sources, |v, c| v.child(c))
+    .child(custom::chains_card(i))
     .child(custom::groups_card(i))
 }
 
@@ -588,6 +613,7 @@ fn node(
     data: &Snapshot,
     running: bool,
     status: &crate::service::Status,
+    is_chain: bool,
 ) -> impl IntoElement {
     let can_test = running && !status.testing();
     let busy = status.delay_node.as_deref() == Some(n);
@@ -639,10 +665,31 @@ fn node(
         .items_center()
         .overflow_hidden()
         .child(tag(kind, muted()))
+        .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
         .when(meta.is_some_and(|v| v.udp), |v| {
             v.child(tag("UDP", muted()))
+        })
+        .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
+            v.child(tag(t().custom.chain_no_udp, muted()))
         });
     let probe = n.to_owned();
+    let fav_name = n.to_owned();
+    let is_fav = status.favorites.contains(n);
+    let fav = button()
+        .w(px(24.))
+        .h(px(28.))
+        .items_center()
+        .justify_center()
+        .rounded(px(CHIP_RADIUS))
+        .cursor_pointer()
+        .hover(|v| v.bg(hover_fill()))
+        .accessibility_label(t().groups.favorite_toggle)
+        .on_press(move || session::send(Message::Proxy(Request::ToggleFavorite(fav_name.clone()))))
+        .child(
+            text(if is_fav { "★" } else { "☆" })
+                .text_size(px(TEXT_SMALL))
+                .text_color(if is_fav { accent() } else { muted() }),
+        );
     let test = button()
         .flex_row()
         .items_center()
@@ -705,6 +752,7 @@ fn node(
                 .child(top)
                 .child(bottom),
         )
+        .child(fav)
         .child(test)
 }
 

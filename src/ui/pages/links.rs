@@ -118,7 +118,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let table_ref = element_ref();
     let details = i.flow_detail.get().map(|flow| {
         let close = move || i.flow_detail.set(None);
-        popup(flow_detail(&flow, close), close)
+        popup(flow_detail(i, page, &flow, close), close)
     });
     view()
         .flex_1()
@@ -357,7 +357,12 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         }))
 }
 /// Every field the core reports for one connection, as it was when opened.
-fn flow_detail<F: Fn() + 'static>(flow: &Flow, close: F) -> impl IntoElement + use<F> {
+fn flow_detail<F: Fn() + Copy + 'static>(
+    i: Inputs,
+    page: Signal<Page>,
+    flow: &Flow,
+    close: F,
+) -> impl IntoElement + use<F> {
     let l = &t().links;
     let or_dash = |s: &str| {
         if s.is_empty() {
@@ -372,6 +377,42 @@ fn flow_detail<F: Fn() + 'static>(flow: &Flow, close: F) -> impl IntoElement + u
         .collect::<Vec<_>>()
         .join(" · ");
     let id = flow.id.clone();
+    let host_domain = crate::routing::domain(
+        flow.host
+            .split_once(':')
+            .map_or(flow.host.as_str(), |(h, _)| h),
+    );
+    let proc_name = (!flow.process.is_empty()).then(|| flow.process.clone());
+    let mut actions: Vec<AnyElement> = Vec::new();
+    if let Some(host) = host_domain {
+        actions.push(
+            action(l.rule_by_host, true, move || {
+                i.rules_view.set(0);
+                i.edit_site(&host);
+                close();
+                navigate(page, Page::Rules);
+            })
+            .into_element(),
+        );
+    }
+    if let Some(proc_name) = proc_name {
+        actions.push(
+            action(l.rule_by_process, true, move || {
+                i.rules_view.set(0);
+                i.edit_app(&proc_name);
+                close();
+                navigate(page, Page::Rules);
+            })
+            .into_element(),
+        );
+    }
+    actions.push(
+        danger_action(l.close, !id.is_empty(), move || {
+            session::send(Message::CloseConnections(Some(id.clone())));
+            close();
+        })
+        .into_element(),
+    );
     view()
         .gap_2()
         .child(title(l.detail_title))
@@ -386,13 +427,7 @@ fn flow_detail<F: Fn() + 'static>(flow: &Flow, close: F) -> impl IntoElement + u
         .child(info_row(l.download, bytes(flow.down), true))
         .child(info_row(l.upload, bytes(flow.up), true))
         .child(info_row(l.started, or_dash(&flow.start), true))
-        .child(dialog_footer(vec![
-            danger_action(l.close, !id.is_empty(), move || {
-                session::send(Message::CloseConnections(Some(id.clone())));
-                close();
-            })
-            .into_element(),
-        ]))
+        .child(dialog_footer(actions))
 }
 /// A header cycles through descending, ascending and the core's own order.
 fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {

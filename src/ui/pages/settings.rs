@@ -688,6 +688,18 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
                     || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
                 )
                 .into_element(),
+                setting_toggle(
+                    st.network.sniffer,
+                    hint(st.network.sniffer_hint),
+                    s.prefs.sniffer,
+                    !s.library.busy && s.phase != Phase::Starting,
+                    || {
+                        session::send(Message::Set(Change::Sniffer(
+                            !session::status().prefs.sniffer,
+                        )))
+                    },
+                )
+                .into_element(),
             ],
         ))
         .into_element()
@@ -966,8 +978,58 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         )
         .into_element(),
     );
+    rows.push(
+        setting_row(
+            at.view_config,
+            hint(at.view_config_hint),
+            action(at.view_config_action, !s.yaml.is_empty(), move || {
+                let (tx, rx) = async_channel::bounded(1);
+                session::send(Message::RenderConfig(tx));
+                run_task(i.owner, async move {
+                    match rx.recv().await {
+                        Ok(Ok(yaml)) => i.generated_config.set(Some(yaml)),
+                        Ok(Err(e)) => i.notify(e),
+                        Err(_) => i.notify(t().settings.advanced.view_config_empty),
+                    }
+                });
+            }),
+        )
+        .into_element(),
+    );
     rows.push(reset.into_element());
-    rows_body(rows).into_element()
+    let viewer = i.generated_config.get().map(|yaml| {
+        let copy_text = yaml.clone();
+        popup(
+            view()
+                .gap_3()
+                .child(title(at.view_config_title))
+                .child(
+                    scroll()
+                        .max_h(px(360.))
+                        .p_3()
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(surface_alt())
+                        .child(text(yaml).text_size(px(TEXT_CAPTION))),
+                )
+                .child(dialog_footer(vec![
+                    action(at.view_config_copy, true, move || {
+                        let text = copy_text.clone();
+                        run_task(i.owner, async move {
+                            let _ = nsh_core::element::set_clipboard_text(text).await;
+                            i.notify(t().settings.advanced.view_config_copied);
+                        });
+                    })
+                    .into_element(),
+                    primary_action(t().common.close, true, move || i.generated_config.set(None))
+                        .into_element(),
+                ])),
+            move || i.generated_config.set(None),
+        )
+    });
+    view()
+        .child(rows_body(rows))
+        .when_some(viewer, |v, p| v.child(p))
+        .into_element()
 }
 fn storage() -> impl IntoElement {
     let rows = [

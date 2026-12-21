@@ -1124,10 +1124,15 @@ mod tests {
     }
     #[test]
     fn traffic_grid_is_visible() {
-        for samples in [vec![], vec![(0, 0)], vec![(45, 18); 61]] {
+        for (samples, window) in [
+            (vec![], 60),
+            (vec![(0, 0)], 60),
+            (vec![(45, 18); 61], 60),
+            (vec![(45, 18); 301], 300),
+        ] {
             check_svg(
                 "plot",
-                &traffic_plot(&samples.into(), 0x334455, 0x445566, 0x667788),
+                &traffic_plot(&samples.into(), window, 0x334455, 0x445566, 0x667788),
             );
         }
     }

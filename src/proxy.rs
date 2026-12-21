@@ -51,6 +51,8 @@ pub enum Request {
     Select(String, String),
     Delay(String),
     NodeDelay(String),
+    CancelDelay,
+    ToggleFavorite(String),
     Unpin(String),
     Providers,
     UpdateProvider(ProviderKind, String),
@@ -115,6 +117,8 @@ pub struct Snapshot {
 pub struct Choices {
     pub mode: Option<String>,
     pinned: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub favorites: std::collections::BTreeSet<String>,
 }
 impl Choices {
     pub fn record(&mut self, request: Request) -> bool {
@@ -127,6 +131,11 @@ impl Choices {
             }
             Request::Unpin(group) => {
                 self.pinned.remove(&group);
+            }
+            Request::ToggleFavorite(node) => {
+                if !self.favorites.remove(&node) {
+                    self.favorites.insert(node);
+                }
             }
             _ => return false,
         }
@@ -706,6 +715,7 @@ impl Controller {
             Request::Delay(group) => {
                 self.test_delay(&group, Probe::default())?;
             }
+            Request::CancelDelay | Request::ToggleFavorite(_) => {}
         }
         snapshot(self.call("GET", "/proxies", None)?, *mode)
     }
@@ -721,11 +731,16 @@ mod tests {
     fn proxy_mode_parses_profile_spelling_and_hides_global_group() {
         assert_eq!(ProxyMode::parse("Global"), Some(ProxyMode::Global));
         assert_eq!(ProxyMode::parse("script"), None);
-        let choices = Choices {
+        let mut choices = Choices {
             mode: Some("script".into()),
             pinned: Default::default(),
+            favorites: Default::default(),
         };
         assert_eq!(choices.saved_mode(), None);
+        assert!(choices.record(Request::ToggleFavorite("HK-1".into())));
+        assert!(choices.favorites.contains("HK-1"));
+        assert!(choices.record(Request::ToggleFavorite("HK-1".into())));
+        assert!(!choices.favorites.contains("HK-1"));
         let group = Group {
             name: GLOBAL.into(),
             ..Default::default()

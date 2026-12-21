@@ -165,6 +165,7 @@ pub(crate) fn set_page(page: crate::preferences::Page) {
 
 impl State {
     fn release_ui_caches(&mut self) {
+        PAUSED.store(false, Ordering::Relaxed);
         self.flows = Arc::default();
         self.flow_error = None;
         self.last = None;

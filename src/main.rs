@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod backup;
 mod bandwidth;
+mod cli;
 mod commands;
 mod connections;
 mod core;
@@ -18,6 +19,7 @@ mod network;
 mod platform;
 mod preferences;
 mod proxy;
+mod qr;
 mod routing;
 mod service;
 mod session;
@@ -39,18 +41,24 @@ const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
 fn main() {
     // Enhancer worker mode must run before single-instance setup or any UI.
     features::enhance::worker_boot();
-    let local_once = std::env::args_os().any(|arg| arg == "--local-once");
-    let silent = std::env::args_os().any(|arg| arg == "--tray");
-    let dev = cfg!(debug_assertions) && std::env::args_os().any(|arg| arg == "--dev-host");
+    let opts = match cli::parse(std::env::args_os()) {
+        cli::Outcome::Run(opts) => opts,
+        cli::Outcome::Help(text) => {
+            print!("{text}");
+            return;
+        }
+        cli::Outcome::Error(msg) => {
+            eprint!("{msg}");
+            std::process::exit(2);
+        }
+    };
+    let local_once = opts.local_once;
+    let silent = opts.silent;
+    let dev = opts.dev_host;
     // Automated desktop checks use a fresh, explicitly named directory. Keeping
     // the override on the command line avoids mutating profile-wide known folders
     // and makes it impossible for a test run to fall back to the user's data.
-    let test_dir = std::env::args_os().skip(1).find_map(|arg| {
-        arg.to_str()
-            .and_then(|s| s.strip_prefix("--data-dir="))
-            .map(std::path::PathBuf::from)
-    });
-    let dir = test_dir.unwrap_or_else(|| {
+    let dir = opts.data_dir.unwrap_or_else(|| {
         dirs::data_local_dir().expect("local data").join(if dev {
             DEV_DIR
         } else {
@@ -58,7 +66,7 @@ fn main() {
         })
     });
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-guard")) {
+    if opts.proxy_guard {
         network::guard_main(&dir);
         return;
     }
@@ -66,8 +74,8 @@ fn main() {
     if !platform::primary(&dir, silent, session::ask_show).expect("instance") {
         return;
     }
-    let watched = dev && std::env::args_os().any(|arg| arg == "--watch-pipe");
-    let reloading = watched && std::env::args_os().any(|arg| arg == "--reload");
+    let watched = opts.watch_pipe;
+    let reloading = opts.reload;
     let visible = if reloading {
         std::fs::read(dir.join("dev-visible")).map_or(!silent, |state| state == b"1")
     } else {

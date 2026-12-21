@@ -141,6 +141,15 @@ pub(crate) fn looks_like_html(body: &str) -> bool {
     head.starts_with("<!doctype html") || head.starts_with("<html") || head.starts_with("<head")
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FetchVia {
+    #[default]
+    Auto,
+    Direct,
+    Proxy,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub enum Source {
     Local(PathBuf),
@@ -151,12 +160,19 @@ pub enum Operation {
     Import(Source),
     /// Share links pasted into the import field.
     Paste(String),
-    /// Replaces the user's own rules, rule sets and proxy groups for a profile.
+    /// Merges nodes from two or more profiles into a new local profile.
+    Merge {
+        name: String,
+        ids: Vec<u64>,
+    },
+    /// Replaces the user's own rules, rule sets, proxy groups and proxy chains for a profile.
     Custom {
         id: u64,
         rules: Vec<crate::routing::Custom>,
         rule_sets: Vec<crate::routing::RuleSet>,
         groups: Vec<crate::routing::Group>,
+        #[serde(default)]
+        chains: Vec<crate::routing::Chain>,
     },
     Smart {
         id: u64,
@@ -189,6 +205,10 @@ pub enum Operation {
     Edit {
         #[serde(default)]
         interval: Option<u32>,
+        #[serde(default)]
+        via: FetchVia,
+        #[serde(default)]
+        transform: Option<crate::routing::NodeTransform>,
         id: u64,
         name: String,
         source: Option<Source>,
@@ -207,6 +227,8 @@ struct Profile {
     choices: crate::proxy::Choices,
     #[serde(default)]
     interval: Option<u32>,
+    #[serde(default)]
+    via: FetchVia,
     #[serde(skip)]
     attempted: u64,
     #[serde(default)]
@@ -230,6 +252,8 @@ pub struct Exported {
     #[serde(default)]
     pub interval: Option<u32>,
     #[serde(default)]
+    pub via: FetchVia,
+    #[serde(default)]
     pub routes: Routes,
     #[serde(default)]
     pub choices: crate::proxy::Choices,
@@ -243,6 +267,8 @@ pub struct Card {
     pub draft: Option<(String, String)>,
     #[serde(default)]
     pub interval: Option<u32>,
+    #[serde(default)]
+    pub via: FetchVia,
     #[serde(default)]
     pub routes: Routes,
     pub id: u64,
@@ -306,7 +332,7 @@ impl Source {
                 .unwrap_or_else(|| t().subscription.remote.into()),
         }
     }
-    fn load(&self) -> Result<Fetched> {
+    fn load(&self, via: FetchVia, port: Option<u16>) -> Result<Fetched> {
         let fetched = match self {
             Self::Local(p) => Fetched {
                 body: read_snapshot(p)?,
@@ -316,7 +342,7 @@ impl Source {
             Self::Remote(url) if locked(url) => {
                 return Err(t().subscription.locked);
             }
-            Self::Remote(url) => download(url)?,
+            Self::Remote(url) => download(url, via, port)?,
         };
         if looks_like_html(&fetched.body) {
             return Err(t().subscription.html);
@@ -374,11 +400,25 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("curl");
     Ok(cmd)
 }
-fn download(url: &str) -> Result<Fetched> {
+fn download(url: &str, via: FetchVia, port: Option<u16>) -> Result<Fetched> {
+    let proxy_arg = match via {
+        FetchVia::Auto | FetchVia::Direct => None,
+        FetchVia::Proxy => {
+            let Some(port) = port else {
+                return Err(t().subscription.proxy_required);
+            };
+            Some(format!("http://127.0.0.1:{port}"))
+        }
+    };
     // Headers go to a private file and only two of them are kept. Cookies are discarded.
     let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut cmd = curl()?;
+    if via == FetchVia::Direct {
+        cmd.args(["--noproxy", "*"]);
+    } else if let Some(proxy) = &proxy_arg {
+        cmd.args(["--noproxy", "", "--proxy", proxy]);
+    }
     // Keep private URLs out of process listings, shell expansion and diagnostic logs.
     let mut child = cmd
         .args([
@@ -496,6 +536,7 @@ impl Catalog {
                 draft: None,
                 choices: Default::default(),
                 interval: None,
+                via: FetchVia::Auto,
                 attempted: 0,
                 routes: Routes::default(),
                 id: 1,
@@ -521,6 +562,7 @@ impl Catalog {
             .map(|p| Card {
                 draft: p.draft.clone(),
                 interval: p.interval,
+                via: p.via,
                 routes: p.routes.clone(),
                 id: p.id,
                 name: p.name.clone(),
@@ -619,6 +661,7 @@ impl Catalog {
                 .map(|i| self.items[i].choices.clone())
                 .unwrap_or_default(),
             interval: None,
+            via: FetchVia::Auto,
             attempted: 0,
             routes,
             id,
@@ -666,6 +709,7 @@ impl Catalog {
         use Operation::*;
         let mut draft = None;
         let mut managed_edit = false;
+        let mut fetch_via = FetchVia::Auto;
         let (id, source, name) = match op {
             SaveLocal { id, original, text } => {
                 let p = &self.items[self.index(id)?];
@@ -764,6 +808,7 @@ impl Catalog {
                 rules,
                 rule_sets,
                 groups,
+                chains,
             } => {
                 if Some(id) != self.active {
                     return Err(t().subscription.changed);
@@ -774,6 +819,7 @@ impl Catalog {
                 routes.custom = rules;
                 routes.rule_sets = rule_sets;
                 routes.groups = groups;
+                routes.chains = chains;
                 let raw = read_snapshot(&p.path)?;
                 crate::service::verify_core(exe)?;
                 crate::core::inspect(exe, dir, &raw, &routes)?;
@@ -828,8 +874,30 @@ impl Catalog {
                     Some(t().subscription.links_name.to_owned()),
                 )
             }
+            Merge { name, ids } => {
+                let title = name.trim().to_owned();
+                if title.is_empty()
+                    || title.chars().count() > 64
+                    || title.chars().any(char::is_control)
+                {
+                    return Err(t().subscription.name_length);
+                }
+                let mut sources = Vec::new();
+                for pid in ids {
+                    if let Some(p) = self.items.iter().find(|item| item.id == pid) {
+                        sources.push((p.name.clone(), read_snapshot(&p.path)?));
+                    }
+                }
+                if sources.len() < 2 {
+                    return Err(t().subscription.merge_need_two);
+                }
+                let yaml = merge_profiles_yaml(&sources)?;
+                let path = keep(&dir.join("merged"), "merged-", &yaml)?;
+                (None, Source::Local(path).normalize()?, Some(title))
+            }
             Update(id) => {
                 let p = &self.items[self.index(id)?];
+                fetch_via = p.via;
                 (
                     Some(id),
                     p.source.clone().normalize()?,
@@ -841,6 +909,8 @@ impl Catalog {
                 name,
                 source,
                 interval,
+                via,
+                transform,
             } => {
                 let name = name.trim().to_owned();
                 if name.is_empty()
@@ -862,8 +932,22 @@ impl Catalog {
                     }
                 }
                 self.items[i].interval = interval;
+                self.items[i].via = via;
+                fetch_via = via;
+                let transform_changed = transform
+                    .as_ref()
+                    .is_some_and(|next| *next != self.items[i].routes.transform);
+                if let Some(next) = transform {
+                    self.items[i].routes.transform = next;
+                }
                 let Some(s) = source else {
                     self.items[i].name = name;
+                    if transform_changed {
+                        let raw = read_snapshot(&self.items[i].path)?;
+                        crate::service::verify_core(exe)?;
+                        let nodes = crate::core::inspect(exe, dir, &raw, &self.items[i].routes)?;
+                        self.items[i].nodes = Some(nodes);
+                    }
                     return Ok(self);
                 };
                 (Some(id), s.normalize()?, Some(name))
@@ -879,7 +963,7 @@ impl Catalog {
         let (original, raw, usage, title) = match draft {
             Some((before, text)) => (Some(before), text, None, None),
             None => {
-                let fetched = source.load()?;
+                let fetched = source.load(fetch_via, port)?;
                 (None, fetched.body, fetched.usage, fetched.title)
             }
         };
@@ -946,6 +1030,11 @@ impl Catalog {
                 .iter()
                 .find(|p| Some(p.id) == id)
                 .and_then(|p| p.interval),
+            via: self
+                .items
+                .iter()
+                .find(|p| Some(p.id) == id)
+                .map_or(fetch_via, |p| p.via),
             attempted: 0,
             routes,
             id: key,
@@ -978,6 +1067,7 @@ impl Catalog {
                 name: p.name.clone(),
                 link: links.then(|| self.link(p.id)).flatten(),
                 interval: p.interval,
+                via: p.via,
                 routes: p.routes.clone(),
                 choices: p.choices.clone(),
                 active: self.active == Some(p.id),
@@ -1040,6 +1130,7 @@ impl Catalog {
                 draft: None,
                 choices: e.choices,
                 interval: e.interval,
+                via: e.via,
                 attempted: 0,
                 routes: e.routes,
                 id,
@@ -1070,6 +1161,77 @@ impl Catalog {
             }
         }
     }
+}
+
+/// Combines proxy nodes from two or more profiles into a standalone Clash YAML config.
+fn merge_profiles_yaml(sources: &[(String, String)]) -> Result<String> {
+    let mut proxies: Vec<serde_yaml::Value> = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for (source_name, raw) in sources {
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(raw).map_err(|_| t().subscription.merge_need_two)?;
+        for item in parsed["proxies"].as_sequence().into_iter().flatten() {
+            let Some(mut map) = item.as_mapping().cloned() else {
+                continue;
+            };
+            let Some(orig) = map
+                .get(serde_yaml::Value::from("name"))
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let chosen = if used.insert(orig.clone()) {
+                orig
+            } else {
+                let prefixed = format!("[{source_name}] {orig}");
+                if used.insert(prefixed.clone()) {
+                    prefixed
+                } else {
+                    let mut unique = prefixed.clone();
+                    for n in 2u32.. {
+                        let cand = format!("{prefixed} #{n}");
+                        if used.insert(cand.clone()) {
+                            unique = cand;
+                            break;
+                        }
+                    }
+                    unique
+                }
+            };
+            map.insert("name".into(), chosen.clone().into());
+            names.push(chosen);
+            proxies.push(serde_yaml::Value::Mapping(map));
+        }
+    }
+    if proxies.is_empty() {
+        return Err(t().subscription.merge_need_two);
+    }
+    let select_name = t().subscription.links_select;
+    let auto_name = t().subscription.links_auto;
+    let mut select_members = vec![auto_name.to_owned()];
+    select_members.extend(names.iter().cloned());
+    let doc = serde_json::json!({
+        "mode": "rule",
+        "proxies": proxies,
+        "proxy-groups": [
+            {
+                "name": select_name,
+                "type": "select",
+                "proxies": select_members,
+            },
+            {
+                "name": auto_name,
+                "type": "url-test",
+                "proxies": names,
+                "url": crate::routing::TEST_URL,
+                "interval": 300,
+            }
+        ],
+        "rules": [format!("MATCH,{select_name}")],
+    });
+    serde_yaml::to_string(&doc).map_err(|_| io())
 }
 
 #[cfg(test)]
@@ -1132,6 +1294,8 @@ mod tests {
         let edit = |id, interval| Operation::Edit {
             id,
             interval,
+            via: FetchVia::Auto,
+            transform: None,
             name: "test".into(),
             source: None,
         };
@@ -1381,6 +1545,7 @@ mod tests {
             draft: None,
             choices: Default::default(),
             interval: Some(30),
+            via: FetchVia::Auto,
             attempted: 0,
             routes: Routes::default(),
             id,
@@ -1416,6 +1581,7 @@ mod tests {
             name: "broken".into(),
             link: None,
             interval: None,
+            via: FetchVia::Auto,
             routes: Routes::default(),
             choices: Default::default(),
             active: false,
@@ -1589,6 +1755,8 @@ mod tests {
         let s = op(
             Operation::Edit {
                 interval: None,
+                via: FetchVia::Auto,
+                transform: None,
                 id: 2,
                 name: "工作".into(),
                 source: None,
@@ -1604,5 +1772,22 @@ mod tests {
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
         svc.send(Message::Quit).unwrap();
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn merge_profiles_dedupes_node_names_and_builds_groups() {
+        let a = "proxies:\n  - {name: HK, type: socks5, server: 127.0.0.1, port: 10001}\nrules:\n  - MATCH,DIRECT\n";
+        let b = "proxies:\n  - {name: HK, type: socks5, server: 127.0.0.1, port: 10002}\n  - {name: US, type: socks5, server: 127.0.0.1, port: 10003}\nrules:\n  - MATCH,DIRECT\n";
+        let merged =
+            merge_profiles_yaml(&[("SubA".into(), a.into()), ("SubB".into(), b.into())]).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        let names: Vec<&str> = v["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert_eq!(names, ["HK", "[SubB] HK", "US"]);
+        assert_eq!(v["proxy-groups"].as_sequence().unwrap().len(), 2);
     }
 }

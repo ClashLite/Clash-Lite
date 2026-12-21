@@ -216,6 +216,7 @@ pub(crate) fn loaded_to_bundle(
             name,
             link: c.link.clone(),
             interval: c.interval,
+            via: crate::subscriptions::FetchVia::Auto,
             routes: Default::default(),
             choices: Default::default(),
             active,

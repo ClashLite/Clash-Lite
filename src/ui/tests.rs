@@ -174,6 +174,7 @@ fn edit_local_and_navigate() {
         usage: None,
         routes: Default::default(),
         interval: None,
+        via: Default::default(),
     });
     session::note_status(state);
     let config = nsh_engine::EngineConfig {
