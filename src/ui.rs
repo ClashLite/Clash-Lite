@@ -268,8 +268,7 @@ pub fn App() -> impl IntoElement {
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
             session::release_ui_caches();
-            // After AppKit/CoreAnimation finishes tearing down the closed window,
-            // evict unleased image/SVG caches and return free malloc pages to the OS.
+            // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
                 set_timeout(std::time::Duration::from_millis(400), move || {
                     if !open.get_untracked() {
@@ -835,7 +834,9 @@ impl Inputs {
             let _ = tx.send_blocking(apps::discover());
         });
         run_task(self.owner, async move {
-            if let Ok(items) = rx.recv().await {
+            if let Ok(items) = rx.recv().await
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 self.catalog.set(std::rc::Rc::new(items));
             }
             self.scanning.set(false);
