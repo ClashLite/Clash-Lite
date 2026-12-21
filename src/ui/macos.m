@@ -2,6 +2,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -173,11 +174,31 @@ __weak static NSStatusItem *g_status_item = nil;
 }
 @end
 
+@interface LiteCGImageBox : NSObject
+@property (nonatomic, readonly) CGImageRef image;
+- (instancetype)initWithCGImage:(CGImageRef)image;
+@end
+
+@implementation LiteCGImageBox
+- (instancetype)initWithCGImage:(CGImageRef)image {
+    self = [super init];
+    if (self) {
+        _image = image ? CGImageRetain(image) : NULL;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_image) {
+        CGImageRelease(_image);
+        _image = NULL;
+    }
+}
+@end
+
 static NSImage *g_tray_speed_image = nil;
-static NSData *g_cached_tray_icon_data = nil;
-static uint32_t g_cached_tray_icon_w = 0;
-static uint32_t g_cached_tray_icon_h = 0;
-static CGImageRef g_cached_tray_icon_cg = NULL;
+static LiteCGImageBox *g_cached_tray_icons[2] = {nil, nil};
+static atomic_bool g_tray_icon_ready[2];
 
 static CGImageRef lite_cgimage_from_rgba(NSData *rgba, uint32_t width, uint32_t height) {
     if (!rgba || width == 0 || height == 0) {
@@ -214,29 +235,24 @@ static CGImageRef lite_cgimage_from_rgba(NSData *rgba, uint32_t width, uint32_t 
     return cg;
 }
 
-static CGImageRef lite_cached_tray_cgimage(NSData *rgba, uint32_t width, uint32_t height) {
-    if (!rgba || width == 0 || height == 0) {
-        return NULL;
+static LiteCGImageBox *lite_cached_tray_icon(
+    int slot,
+    NSData *rgba,
+    uint32_t width,
+    uint32_t height
+) {
+    if (g_cached_tray_icons[slot]) {
+        return g_cached_tray_icons[slot];
     }
-    if (g_cached_tray_icon_cg
-        && g_cached_tray_icon_w == width
-        && g_cached_tray_icon_h == height
-        && g_cached_tray_icon_data
-        && [g_cached_tray_icon_data isEqualToData:rgba]) {
-        return g_cached_tray_icon_cg;
+    CGImageRef cg = lite_cgimage_from_rgba(rgba, width, height);
+    if (!cg) {
+        return nil;
     }
-    CGImageRef next = lite_cgimage_from_rgba(rgba, width, height);
-    if (!next) {
-        return NULL;
-    }
-    if (g_cached_tray_icon_cg) {
-        CGImageRelease(g_cached_tray_icon_cg);
-    }
-    g_cached_tray_icon_cg = next;
-    g_cached_tray_icon_data = rgba;
-    g_cached_tray_icon_w = width;
-    g_cached_tray_icon_h = height;
-    return g_cached_tray_icon_cg;
+    LiteCGImageBox *box = [[LiteCGImageBox alloc] initWithCGImage:cg];
+    CGImageRelease(cg);
+    g_cached_tray_icons[slot] = box;
+    atomic_store_explicit(&g_tray_icon_ready[slot], true, memory_order_release);
+    return box;
 }
 
 static NSDictionary *lite_tray_speed_attrs(void) {
@@ -272,14 +288,17 @@ static void lite_apply_tray_speed(void) {
 // Render the status bar icon, optionally paired with a Shadowrocket-style
 // two-line monospaced speed readout ("0.0K/s↑" / "0.6K/s↓") on the right.
 void lite_set_tray_speed(
+    int32_t icon_state,
     const uint8_t *icon_rgba,
     uint32_t icon_w,
     uint32_t icon_h,
     const char *up_line,
     const char *down_line
 ) {
+    int slot = icon_state ? 1 : 0;
     NSData *iconData = nil;
-    if (icon_rgba && icon_w > 0 && icon_h > 0) {
+    if (!atomic_load_explicit(&g_tray_icon_ready[slot], memory_order_acquire)
+        && icon_rgba && icon_w > 0 && icon_h > 0) {
         iconData = [NSData dataWithBytes:icon_rgba length:(NSUInteger)icon_w * (NSUInteger)icon_h * 4];
     }
     NSString *up = up_line ? [NSString stringWithUTF8String:up_line] : nil;
@@ -288,16 +307,14 @@ void lite_set_tray_speed(
     dispatch_block_t apply = ^{
         @autoreleasepool {
             BOOL showSpeed = (up != nil && down != nil);
-            CGImageRef iconCg = lite_cached_tray_cgimage(iconData, icon_w, icon_h);
-            // Bridge to id so ARC retains the CGImage for the drawingHandler's lifetime.
-            id iconObj = (__bridge id)iconCg;
+            LiteCGImageBox *iconBox = lite_cached_tray_icon(slot, iconData, icon_w, icon_h);
             NSSize canvas = showSpeed ? NSMakeSize(74.0, 22.0) : NSMakeSize(18.0, 18.0);
             NSImage *img = [NSImage imageWithSize:canvas
                                           flipped:NO
                                    drawingHandler:^BOOL(NSRect dstRect) {
                 (void)dstRect;
                 CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
-                CGImageRef cg = (__bridge CGImageRef)iconObj;
+                CGImageRef cg = iconBox.image;
                 if (cg && ctx) {
                     CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
                     CGRect iconRect = showSpeed
