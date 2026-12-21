@@ -34,11 +34,11 @@
 | **Routing your way** | Send apps or websites direct, through the proxy or to a group. Custom rules and remote rule sets are checked by the core before they apply. |
 | **Every way in** | System proxy, TUN and a kill switch. Set hosts that skip the proxy, turn off IPv6, or start silently in the tray. |
 | **Know your traffic** | Live rates and a 60-second chart on the home page, with today and this-month totals. Daily history is kept for 90 days on this device only. |
-| **See where you exit** | The home page shows the current exit node and exit IP details (country and region, provider, time zone), with the IP partly hidden by default. It is looked up through the local proxy from ipinfo.io and can be turned off in Edit cards. |
+| **See where you exit** | The home page shows the public IP, location, network type and risk score when available. IPQuery checks the local connection or proxy exit. Hide the card in Edit cards. |
 | **Easy troubleshooting** | One-click diagnosis with a redacted report to copy, site connectivity, streaming and WebRTC checks, node download tests and log export. |
 
 <p align="center">
-  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxies page: outbound mode and test settings on top, sort by latency, hide timed out and region filters, node cards with flags, protocol tags and latency">
+  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxy Groups in dark mode with sample nodes, region filters and latency indicators">
 </p>
 
 ## Download
