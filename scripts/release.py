@@ -45,6 +45,7 @@ def plan(ref, platform, mode, bump, channel, resume=""):
     tags = [t[1:] for t in git("tag", "--list", "v*").splitlines() if VERSION.fullmatch(t[1:])]
     local = cargo_version(Path.cwd())
     latest = max([local, *tags], key=version_key)
+    base = latest
     sections = read_log()
     source = git("rev-parse", "HEAD")
     if resume:
@@ -56,14 +57,19 @@ def plan(ref, platform, mode, bump, channel, resume=""):
         version = latest
         items = sections[resume]
     else:
-        version = next_version(latest, bump, channel)
+        # Allow main to keep cutting 0.5.x stable patches while a newer 0.6.0-alpha.x
+        # preview line already exists on another branch.
+        if channel == "stable" and bump != "continue":
+            stable_tags = [t for t in tags if "-" not in t]
+            base = max([local, *stable_tags], key=version_key)
+        version = next_version(base, bump, channel)
         items = changes(sections, "-" not in version)
-        if publishing and (not items or f"v{version}" in sections):
+        if publishing and (not items or f"v{version}" in sections or version in tags):
             raise ValueError("Empty or duplicate release")
     if publishing and "-" not in version and ref != "refs/heads/main":
         raise ValueError("Stable releases require main")
     return {
-        "version": version, "tag": f"v{version}", "previous": latest, "source": source,
+        "version": version, "tag": f"v{version}", "previous": base, "source": source,
         "day": datetime.now(timezone.utc).date().isoformat(),
         "matrix": matrix(platform), "entries": len(items),
     }, render(items)

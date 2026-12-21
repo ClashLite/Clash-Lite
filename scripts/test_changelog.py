@@ -99,6 +99,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(data["tag"], "v1.1.0")
             self.assertEqual(plan(FEATURE, "all", "publish", "continue", "alpha")[0]["tag"],
                              "v1.1.0-alpha.11")
+            # Main can still cut 1.0.x stable patches while 1.1.0-alpha.x previews exist.
+            patch_plan, _ = plan(MAIN, "all", "publish", "patch", "stable")
+            self.assertEqual(patch_plan["tag"], "v1.0.1")
+            self.assertEqual(patch_plan["previous"], "1.0.0")
+            git("tag", "v1.0.1")
+            self.assertEqual(plan(MAIN, "all", "publish", "patch", "stable")[0]["tag"], "v1.0.2")
+            self.assertEqual(plan(FEATURE, "all", "publish", "continue", "alpha")[0]["tag"],
+                             "v1.1.0-alpha.11")
             self.assertEqual(len(plan(FEATURE, "macos", "build", "patch", "stable")[0]["matrix"]["include"]), 2)
             for ref, platform, mode, channel in [
                 (FEATURE, "all", "publish", "stable"), (FEATURE, "all", "draft", "stable"),
