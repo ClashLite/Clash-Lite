@@ -291,8 +291,13 @@ jobs:
           print(release_matrix.download_table(os.environ["BASE"]))
           PY
           )
+          if [[ "$TAG" == *-alpha.* ]]; then
+            heading="## 推荐使用0.5正式版，本alpha仅供预览，功能实现不完全，bug未修复"
+          else
+            heading="## 下载 Clash Lite $TAG"
+          fi
           cat > notes.md <<EOF
-          ## 下载 Clash Lite $TAG
+          $heading
 
           $table
 
