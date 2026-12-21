@@ -197,8 +197,10 @@ __weak static NSStatusItem *g_status_item = nil;
 @end
 
 static NSImage *g_tray_speed_image = nil;
-static LiteCGImageBox *g_cached_tray_icons[2] = {nil, nil};
-static atomic_bool g_tray_icon_ready[2];
+// One slot per Rust TrayIcon, including the icon next to the speed readout.
+enum { LiteTrayIconCount = 4 };
+static LiteCGImageBox *g_cached_tray_icons[LiteTrayIconCount];
+static atomic_bool g_tray_icon_ready[LiteTrayIconCount];
 
 static CGImageRef lite_cgimage_from_rgba(NSData *rgba, uint32_t width, uint32_t height) {
     if (!rgba || width == 0 || height == 0) {
@@ -266,7 +268,7 @@ static NSDictionary *lite_tray_speed_attrs(void) {
         attrs = @{
             NSFontAttributeName: font,
             NSParagraphStyleAttributeName: style,
-            NSForegroundColorAttributeName: [NSColor whiteColor],
+            NSForegroundColorAttributeName: [NSColor labelColor],
         };
     });
     return attrs;
@@ -295,7 +297,8 @@ void lite_set_tray_speed(
     const char *up_line,
     const char *down_line
 ) {
-    int slot = icon_state ? 1 : 0;
+    if (icon_state < 0 || icon_state >= LiteTrayIconCount) return;
+    int slot = icon_state;
     NSData *iconData = nil;
     if (!atomic_load_explicit(&g_tray_icon_ready[slot], memory_order_acquire)
         && icon_rgba && icon_w > 0 && icon_h > 0) {
@@ -329,7 +332,7 @@ void lite_set_tray_speed(
                 }
                 return YES;
             }];
-            img.template = YES;
+            img.template = NO;
             g_tray_speed_image = img;
             lite_apply_tray_speed();
             // Re-apply once after NSH's queued SetTray command drains on the main queue.

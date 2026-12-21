@@ -366,6 +366,20 @@ class InstallerBuilderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             installer.resolve_formats("linux", "dmg")
 
+    def test_desktop_icon_sizes_and_transparency(self):
+        from PIL import Image
+
+        icons = package.ROOT / "icons"
+        for name, size in (("icon.png", 1024), ("icon-512.png", 512)):
+            with Image.open(icons / name) as icon:
+                self.assertEqual(icon.size, (size, size))
+                self.assertEqual(icon.getpixel((0, 0))[3], 0)
+        with Image.open(icons / "icon.ico") as icon:
+            for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+                frame = icon.ico.getimage((size, size))
+                self.assertEqual(frame.size, (size, size))
+                self.assertEqual(frame.getpixel((0, 0))[3], 0)
+
     def test_linux_tree_and_control_and_rpm_spec(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -382,10 +396,10 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertTrue((root / "opt/clashlite/clashlite").is_file())
             self.assertTrue((root / "opt/clashlite/concord").is_file())
             self.assertTrue((root / "usr/bin/clashlite").is_file())
+            from PIL import Image
             for sz in (16, 32, 48, 128, 256, 512):
-                self.assertTrue(
-                    (root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png").is_file()
-                )
+                with Image.open(root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png") as icon:
+                    self.assertEqual(icon.size, (sz, sz))
             self.assertTrue((root / "usr/share/doc/clashlite/copyright").is_file())
             if os.name != "nt":
                 self.assertEqual((root / "usr/bin/clashlite").stat().st_mode & 0o777, 0o755)

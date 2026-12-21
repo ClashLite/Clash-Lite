@@ -96,12 +96,19 @@ pub(crate) fn open_url(url: &str) {
 // Native menus size themselves to their longest entry. Match the width
 // of “系统代理” without shortening the more detailed dashboard text.
 pub(crate) fn tray_label(s: &Status) -> String {
-    if !cfg!(target_os = "macos")
-        && s.phase == Phase::Running
-        && s.network_error.is_none()
-        && s.network == network::Mode::Local
-    {
-        return t().phase.running_local.into();
+    if s.phase == Phase::Running && !cfg!(target_os = "macos") {
+        // Keep transient status text within the native tray menu's width.
+        let tr = &t().tray;
+        return match s.network {
+            _ if s.proxy_authorizing => tr.proxy_auth,
+            _ if s.tun_authorizing => tr.tun_auth,
+            _ if s.network_error.is_some() => tr.network_warning,
+            network::Mode::Both => tr.both,
+            network::Mode::Local => t().phase.running_local,
+            network::Mode::System => t().phase.running_system,
+            network::Mode::Tun => t().phase.running_tun,
+        }
+        .into();
     }
     phase_label(s)
 }
@@ -239,6 +246,14 @@ mod tests {
         }
         status.network = network::Mode::System;
         assert_eq!(tray_label(&status), t().phase.running_system);
+        if !cfg!(target_os = "macos") {
+            status.network = network::Mode::Both;
+            assert_eq!(tray_label(&status), t().tray.both);
+            status.tun_authorizing = true;
+            assert_eq!(tray_label(&status), t().tray.tun_auth);
+            status.proxy_authorizing = true;
+            assert_eq!(tray_label(&status), t().tray.proxy_auth);
+        }
         // Chinese menus are sized by their longest entry; keep both labels one width.
         let zh = crate::i18n::LOCALES
             .iter()

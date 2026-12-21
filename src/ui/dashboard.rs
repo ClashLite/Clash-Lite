@@ -57,7 +57,7 @@ pub(super) fn rate(value: u64) -> String {
 
 /// The chart sits in an inset panel with its legend and time axis; live rates and
 /// totals follow in a strip of equal columns.
-fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
+fn traffic(s: &session::HomeTraffic) -> View {
     let d = &t().dashboard;
     let legend = |color: AdaptiveColor, label: &str| {
         view()
@@ -101,9 +101,8 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
     let live = |label: &'static str, value: Option<u64>| {
         figure(label, text(value.map_or("—".into(), rate)).into_element())
     };
-    // In the split card the four columns are narrow, so totals stack their two
-    // directions instead of overflowing into the next figure.
-    let pair_min = if compact { 200. } else { 280. };
+    // Each pair needs room for two values, including the direction icons.
+    let pair_min = 240.;
     let strip = inset(
         view()
             .test_id("home-traffic-summary")
@@ -116,16 +115,16 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
                     .flex_row()
                     .flex_1()
                     .min_w(px(pair_min))
-                    .child(live(d.live_down, s.rate.map(|r| r.down)))
-                    .child(live(d.live_up, s.rate.map(|r| r.up))),
+                    .child(live(d.live_up, s.rate.map(|r| r.up)))
+                    .child(live(d.live_down, s.rate.map(|r| r.down))),
             )
             .child(
                 view()
                     .flex_row()
                     .flex_1()
                     .min_w(px(pair_min))
-                    .child(figure(d.today, totals(s.traffic.today, compact)))
-                    .child(figure(d.month, totals(s.traffic.month, compact))),
+                    .child(figure(d.today, totals(s.traffic.today)))
+                    .child(figure(d.month, totals(s.traffic.month))),
             ),
     );
     view()
@@ -137,8 +136,8 @@ fn traffic(s: &session::HomeTraffic, compact: bool) -> View {
                 view()
                     .flex_row()
                     .gap_3()
-                    .child(legend(accent(), d.download))
                     .child(legend(upload_tint(), d.upload))
+                    .child(legend(accent(), d.download))
                     .into_element(),
             ),
         ))
@@ -192,7 +191,7 @@ pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
 }
 
 /// Downloaded and uploaded bytes over one period.
-fn totals((down, up): (u64, u64), stacked: bool) -> AnyElement {
+fn totals((down, up): (u64, u64)) -> AnyElement {
     let amount = |arrow: &'static str, value: u64, color: AdaptiveColor| {
         view()
             .flex_row()
@@ -201,23 +200,12 @@ fn totals((down, up): (u64, u64), stacked: bool) -> AnyElement {
             .child(symbol(arrow, 14., color))
             .child(text(bytes(value)).number_of_lines(1))
     };
-    let down = amount(ARROW_DOWN, down, accent());
-    let up = amount(ARROW_UP, up, upload_tint());
-    if stacked {
-        view()
-            .gap_1()
-            .items_center()
-            .child(down)
-            .child(up)
-            .into_element()
-    } else {
-        view()
-            .flex_row()
-            .gap_3()
-            .child(down)
-            .child(up)
-            .into_element()
-    }
+    view()
+        .gap_1()
+        .items_center()
+        .child(amount(ARROW_UP, up, upload_tint()))
+        .child(amount(ARROW_DOWN, down, accent()))
+        .into_element()
 }
 
 /// The last 30 days of traffic recorded on this device.
@@ -681,8 +669,7 @@ pub(super) fn layout(
         let chart = card(dynamic(move || {
             let _ = i.home_tick.get();
             let _ = dark();
-            let compact = i.home_top_split.get();
-            traffic(&session::home_traffic(), compact)
+            traffic(&session::home_traffic())
         }))
         .test_id("home-traffic");
         top.push((TRAFFIC_WEIGHT, chart.into_element()));

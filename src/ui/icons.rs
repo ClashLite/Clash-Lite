@@ -1,44 +1,59 @@
 use super::*;
 use crate::service::Status;
 use nsh_core::element::ImageSrc;
-/// The tray shows whether the core is running; takeover modes share the "on" icon.
-#[cfg(not(target_os = "macos"))]
-fn tray_pixels(on: bool) -> Vec<u8> {
-    let mut pixels = image::load_from_memory(include_bytes!("../../icons/tray.png"))
-        .expect("bundled tray icon")
-        .into_rgba8()
-        .into_raw();
-    if on {
-        return pixels;
-    }
-    // Off is the same sail in grey at reduced opacity, readable on light and dark bars.
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let [r, g, b, a] = *pixel;
-        let luma = ((54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b)) / 256) as u8;
-        let grey = 96 + luma / 3;
-        *pixel = [grey, grey, grey, (u32::from(a) * 3 / 4) as u8];
-    }
-    pixels
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum TrayIcon {
+    Stopped,
+    Default,
+    System,
+    Tun,
 }
-thread_local! {
-    static TRAY: [std::cell::OnceCell<ImageSrc>; 2] = Default::default();
-}
-pub(super) fn tray_image(status: &Status) -> ImageSrc {
-    let on = status.phase == Phase::Running;
-    TRAY.with(|cache| {
-        cache[usize::from(on)]
-            .get_or_init(|| {
-                #[cfg(target_os = "macos")]
-                {
-                    // AppKit treats SVGs as templates and replaces their colors.
-                    let (w, h, raw) = mac_tray_rgba(on);
-                    ImageSrc::rgba(*w, *h, raw.clone())
-                }
-                #[cfg(not(target_os = "macos"))]
-                ImageSrc::rgba(64, 64, tray_pixels(on))
-            })
-            .clone()
-    })
+
+impl TrayIcon {
+    pub(super) fn for_status(status: &Status) -> Self {
+        use crate::network::Mode;
+        if status.phase != Phase::Running {
+            return Self::Stopped;
+        }
+        match status.network {
+            Mode::Local => Self::Default,
+            Mode::System => Self::System,
+            Mode::Tun | Mode::Both => Self::Tun,
+        }
+    }
+
+    pub(super) fn pixels(self) -> &'static image::RgbaImage {
+        // NSH and the macOS speed overlay share the same decoded RGBA buffer.
+        static CACHE: [std::sync::OnceLock<image::RgbaImage>; 4] =
+            [const { std::sync::OnceLock::new() }; 4];
+        CACHE[self as usize].get_or_init(|| {
+            let png: &[u8] = match self {
+                Self::Stopped => include_bytes!("../../icons/tray-stopped.png"),
+                Self::Default => include_bytes!("../../icons/tray-default.png"),
+                Self::System => include_bytes!("../../icons/tray-system.png"),
+                Self::Tun => include_bytes!("../../icons/tray-tun.png"),
+            };
+            image::load_from_memory(png)
+                .expect("bundled tray icon")
+                .into_rgba8()
+        })
+    }
+
+    pub(super) fn image(self) -> ImageSrc {
+        thread_local! {
+            static IMAGES: [std::cell::OnceCell<ImageSrc>; 4] = Default::default();
+        }
+        IMAGES.with(|cache| {
+            cache[self as usize]
+                .get_or_init(|| {
+                    let pixels = self.pixels();
+                    ImageSrc::rgba(pixels.width(), pixels.height(), pixels.as_raw())
+                })
+                .clone()
+        })
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -189,65 +204,40 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
 pub(super) fn probe_mark(i: Inputs, target: crate::proxy::ProbeTarget, size: f32) -> AnyElement {
     mark(i, "", "", site_icons::probe_host(target), size)
 }
-#[cfg(target_os = "macos")]
-pub(super) fn mac_tray_rgba(on: bool) -> &'static (u32, u32, Vec<u8>) {
-    static CACHE: [std::sync::OnceLock<(u32, u32, Vec<u8>)>; 2] =
-        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    CACHE[usize::from(on)].get_or_init(|| {
-        let pixels = mac_tray_pixels(on);
-        (pixels.width(), pixels.height(), pixels.into_raw())
-    })
-}
 
-#[cfg(target_os = "macos")]
-pub(super) fn mac_tray_pixels(on: bool) -> image::RgbaImage {
-    const SAIL: &str = "M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z";
-    // Keep the cutout transparent so the menu bar shows through on any wallpaper.
-    let shape = if on {
-        format!(r#"<path d="{SAIL}"/>"#)
-    } else {
-        format!(
-            r#"<path fill-rule="evenodd" opacity="0.5" transform="translate(3.6 3.6) scale(.7)" d="M12 -4a16 16 0 1 0 0 32a16 16 0 1 0 0 -32Z {SAIL}"/>"#
-        )
+#[test]
+fn tray_tracks_active_takeover_and_reuses_pixels() {
+    use crate::network::Mode;
+    let mut status = Status {
+        network: Mode::Both,
+        ..Default::default()
     };
-    let svg =
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{shape}</svg>"#);
-    site_icons::raster_pixels(svg.as_bytes(), Some(0xffffff)).expect("bundled sail")
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn stopped_tray_has_a_translucent_disc_and_a_sail_cutout() {
-    let on = mac_tray_pixels(true);
-    let off = mac_tray_pixels(false);
-    assert_eq!(on.get_pixel(17, 23).0, [255; 4]);
-    assert_eq!(off.get_pixel(17, 23).0[3], 0);
-    assert_eq!(off.get_pixel(0, 0).0[3], 0);
-    assert_eq!(on.get_pixel(24, 5).0[3], 0);
-    let [r, g, b, a] = off.get_pixel(24, 5).0;
-    assert_eq!([r, g, b], [255; 3]);
-    assert!((127..=128).contains(&a));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn cached_mac_tray_rgba_reuses_same_buffer() {
-    let a = mac_tray_rgba(true);
-    let b = mac_tray_rgba(true);
-    assert!(std::ptr::eq(a, b));
-    assert_eq!(a.2.len(), (a.0 * a.1 * 4) as usize);
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn tray_has_on_and_off_states() {
-    let (on, off) = (tray_pixels(true), tray_pixels(false));
-    assert_eq!(on.len(), off.len());
-    // Off keeps the shape but drops colour and some opacity.
-    for (a, b) in on.chunks(4).zip(off.chunks(4)) {
-        assert_eq!(b[0], b[1]);
-        assert_eq!(b[1], b[2]);
-        assert_eq!(b[3], (u32::from(a[3]) * 3 / 4) as u8);
+    for phase in [Phase::Idle, Phase::Connecting, Phase::Starting] {
+        status.phase = phase;
+        assert_eq!(TrayIcon::for_status(&status), TrayIcon::Stopped);
     }
-    assert_ne!(on, off);
+    status.phase = Phase::Running;
+    for (mode, expected) in [
+        (Mode::Local, TrayIcon::Default),
+        (Mode::System, TrayIcon::System),
+        (Mode::Tun, TrayIcon::Tun),
+        (Mode::Both, TrayIcon::Tun),
+    ] {
+        status.network = mode;
+        assert_eq!(TrayIcon::for_status(&status), expected);
+    }
+    let mut colors = std::collections::HashSet::new();
+    for icon in [
+        TrayIcon::Stopped,
+        TrayIcon::Default,
+        TrayIcon::System,
+        TrayIcon::Tun,
+    ] {
+        let pixels = icon.pixels();
+        assert!(std::ptr::eq(pixels, icon.pixels()));
+        assert_eq!(pixels.dimensions(), (64, 64));
+        assert_eq!(pixels.get_pixel(0, 0)[3], 0);
+        assert_eq!(pixels.get_pixel(32, 32).0, [255; 4]);
+        assert!(colors.insert(pixels.get_pixel(32, 7).0));
+    }
 }
