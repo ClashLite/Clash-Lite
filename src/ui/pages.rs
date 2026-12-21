@@ -37,6 +37,9 @@ impl Filter {
     fn search(self, hint: &'static str) -> impl IntoElement {
         search_field(self.query, self.page, hint)
     }
+    pub(in crate::ui) fn clear(self) {
+        self.query.set(String::new());
+    }
     fn tabs(self, labels: &[&str]) -> impl IntoElement {
         let active = self.tab.get();
         let items = labels
@@ -123,7 +126,7 @@ pub(super) fn bytes(n: u64) -> String {
 }
 mod groups;
 use groups::options_bar;
-pub(super) use groups::{mode_bar_wide, proxies};
+pub(super) use groups::{mode_bar_wide, mode_tabs, node_columns, proxies};
 
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
     modal_shell(

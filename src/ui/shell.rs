@@ -101,8 +101,18 @@ impl SidebarAnim {
     }
 }
 
-fn header_actions(current: Page, inputs: Inputs) -> AnyElement {
+fn header_actions(current: Page, rev: Signal<u64>, inputs: Inputs) -> AnyElement {
     match current {
+        Page::Proxy => dynamic(move || {
+            let _ = rev.get();
+            let _ = inputs.locale_rev.get();
+            let status = session::status();
+            let running = status.phase == Phase::Running;
+            let snapshot = session::groups().unwrap_or_default();
+            let mode = if running { status.mode } else { snapshot.mode };
+            mode_tabs(mode, running)
+        })
+        .into_element(),
         Page::Settings => view()
             .flex_row()
             .items_center()
@@ -140,7 +150,10 @@ fn header_actions(current: Page, inputs: Inputs) -> AnyElement {
 }
 
 fn page_subtitle(current: Page, rev: Signal<u64>, locale_rev: Signal<u64>) -> AnyElement {
-    if matches!(current, Page::Home | Page::Logs | Page::Settings) {
+    if matches!(
+        current,
+        Page::Home | Page::Proxy | Page::Logs | Page::Settings
+    ) {
         return view().flex_1().flex_row().min_w(px(0.)).into_element();
     }
     view()
@@ -172,8 +185,11 @@ fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> imp
     dynamic(move || {
         let _ = inputs.locale_rev.get();
         let current = page.get();
-        let title = pages().iter().find(|p| p.0 == current).unwrap().1;
-        view()
+        let title = match current {
+            Page::Proxy => t().groups.title,
+            _ => pages().iter().find(|p| p.0 == current).unwrap().1,
+        };
+        let row = view()
             .flex_row()
             .items_center()
             .gap_3()
@@ -185,9 +201,15 @@ fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> imp
                     .text_size(px(TEXT_PAGE)),
             )
             .child(page_subtitle(current, rev, inputs.locale_rev))
-            .when(matches!(current, Page::Settings | Page::Home), |v| {
-                v.child(header_actions(current, inputs))
-            })
+            .when(
+                matches!(current, Page::Settings | Page::Home | Page::Proxy),
+                |v| v.child(header_actions(current, rev, inputs)),
+            );
+        if current == Page::Proxy {
+            view().gap_3().child(row).child(divider()).into_element()
+        } else {
+            row.into_element()
+        }
     })
 }
 
@@ -199,6 +221,44 @@ pub(super) fn shell(
     inputs: Inputs,
 ) -> impl IntoElement {
     let _ = &open;
+    effect(move || {
+        if page.get() == Page::Proxy {
+            on_key_with(
+                "mod+f",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !session::status().yaml.is_empty() {
+                        inputs.proxy_search_open.set(true);
+                        inputs
+                            .proxy_search_focus
+                            .set(inputs.proxy_search_focus.get_untracked().wrapping_add(1));
+                    }
+                },
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Proxy
+            && inputs.proxy_search_open.get()
+            && !inputs.custom.modal_open()
+            && inputs.node_detail.get().is_none()
+        {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    inputs.proxy.clear();
+                    inputs.proxy_search_open.set(false);
+                },
+            );
+        }
+    });
     let laid_out = signal(false);
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
     let make_body_frame = move || {
@@ -229,6 +289,7 @@ pub(super) fn shell(
                     set_bool(inputs.home_top_split, width >= 940);
                     set_usize(inputs.probe_cols, pages::site_columns(width));
                     set_usize(inputs.profile_cols, pages::profile_columns(width));
+                    set_usize(inputs.columns, pages::node_columns(width as f32));
                     // Keep the compact process column switch below the 860px
                     // auto-collapse band (~630px expanded <-> ~753px collapsed).
                     let links_tier = u8::from(width >= 1010) | (u8::from(width < 600) << 1);

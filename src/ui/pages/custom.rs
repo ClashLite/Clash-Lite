@@ -22,6 +22,9 @@ pub(in crate::ui) struct CustomForm {
     error: Signal<String>,
 }
 impl CustomForm {
+    pub(in crate::ui) fn modal_open(self) -> bool {
+        self.group.get().is_some()
+    }
     pub(in crate::ui) fn new() -> Self {
         Self {
             kind: signal(KINDS[0].into()),
@@ -311,8 +314,23 @@ fn open_group(c: CustomForm, edit: Option<(usize, &Group)>) {
     c.group.set(Some(edit.map(|(k, _)| k)));
 }
 
-pub(in crate::ui) fn new_group(i: Inputs) {
-    open_group(i.custom, None)
+pub(in crate::ui) fn new_group(i: Inputs, initial_member: Option<String>) {
+    open_group(i.custom, None);
+    if let Some(member) = initial_member {
+        i.custom.members.set(vec![member]);
+    }
+}
+
+pub(in crate::ui) fn edit_group(i: Inputs, name: &str) {
+    if let Some(lists) = Lists::active()
+        && let Some((k, g)) = lists
+            .groups
+            .iter()
+            .enumerate()
+            .find(|(_, g)| g.name == name)
+    {
+        open_group(i.custom, Some((k, g)));
+    }
 }
 
 /// Names of the groups this device adds to the active profile.
