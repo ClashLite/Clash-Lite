@@ -81,10 +81,70 @@ class ReleaseTests(unittest.TestCase):
 
     def test_bad_records(self):
         with repository():
-            for invalid in ["no title", "- **A**：a\n- **A**：b", "## Unreleased", "## v2.0.0 - bad"]:
+            long_title = "标" * (changelog.MAX_TITLE_LEN + 1)
+            long_desc = "长" * changelog.MAX_LINE_LEN
+            for invalid in [
+                "no title",
+                "- **A**：a\n- **A**：b",
+                "## Unreleased",
+                "## v2.0.0 - bad",
+                f"- **{long_title}**：desc",
+                f"- **A**：{long_desc}",
+            ]:
                 LOG.write_text(BASE + invalid, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     changelog.read_log()
+
+    def test_unreleased_quality_and_commit_audit(self):
+        with repository():
+            long_summary = "甲" * (changelog.WARN_DESC_LEN + 1)
+            LOG.write_text(
+                BASE
+                + f"- **过长总结**：{long_summary}\n"
+                + "- **多句合并**：改动一；改动二；改动三。\n"
+                + "- **单点修改**：修复某个具体问题。\n",
+                encoding="utf-8",
+            )
+            log = changelog.read_log()
+            warnings = changelog.unreleased_warnings(log)
+            self.assertEqual(len(warnings), 2)
+            self.assertIn("过长总结", warnings[0])
+            self.assertIn("多句合并", warnings[1])
+
+            Path("src").mkdir()
+            Path("src/app.rs").write_text("fn a() {}\n", encoding="utf-8")
+            git("add", "src/app.rs")
+            git("commit", "-qm", "fix(ui): 修复窗口闪烁")
+
+            Path("src/perf.rs").write_text("fn b() {}\n", encoding="utf-8")
+            git("add", "src/perf.rs")
+            git("commit", "-qm", "perf(macos): 缓存托盘图标")
+
+            Path("src/tests.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
+            git("add", "src/tests.rs")
+            git("commit", "-qm", "test(ui): 补充回归测试")
+
+            Path(".github/workflows").mkdir(parents=True)
+            Path(".github/workflows/ci.yml").write_text("name: ci\n", encoding="utf-8")
+            git("add", ".github/workflows/ci.yml")
+            git("commit", "-qm", "ci: 调整工作流")
+
+            candidates = changelog.candidate_commits("v1.0.0")
+            self.assertEqual(
+                [c["subject"] for c in candidates],
+                ["perf(macos): 缓存托盘图标", "fix(ui): 修复窗口闪烁"],
+            )
+            LOG.write_text(BASE + "- **窗口闪烁修复**：修复窗口闪烁。\n", encoding="utf-8")
+            git("add", "ChangeLog.md")
+            git("commit", "-qm", "docs: 补录部分日志")
+            audit = changelog.audit_warnings(changelog.read_log(), "v1.0.0")
+            self.assertTrue(any("2 runtime commit(s)" in w and "1 Unreleased" in w for w in audit))
+
+            LOG.write_text(
+                BASE + "- **窗口闪烁修复**：修复窗口闪烁。\n- **托盘图标缓存**：缓存托盘图标。\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(changelog.audit_warnings(changelog.read_log(), "v1.0.0"), [])
 
     def test_global_tags_local_history(self):
         with repository():

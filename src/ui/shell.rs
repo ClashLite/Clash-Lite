@@ -357,7 +357,7 @@ pub(super) fn shell(
                     .gap_2()
                     .text_color(accent())
                     .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                        image(icons::TrayIcon::Default.image())
                             .w(px(22.))
                             .h(px(22.)),
                     )
@@ -629,14 +629,14 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
                     .flex_1()
                     .gap_1()
                     .child(mode(
-                        "sidebar-tun",
-                        t().common.tun_mode,
-                        status.network.tun(),
-                    ))
-                    .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
                         status.network.system(),
+                    ))
+                    .child(mode(
+                        "sidebar-tun",
+                        t().common.tun_mode,
+                        status.network.tun(),
                     ))
                     .child(speed("sidebar-upload", t().links.up_speed, false))
                     .child(speed("sidebar-download", t().links.down_speed, true)),
@@ -724,7 +724,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                             .justify_center()
                             .text_color(accent())
                             .child(
-                                svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                                image(icons::TrayIcon::Default.image())
                                     .w(px(18.))
                                     .h(px(18.)),
                             ),

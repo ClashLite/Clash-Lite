@@ -34,18 +34,14 @@ pub(super) fn set_dock_visible(visible: bool, activate: bool) {
     unsafe { lite_set_dock_visible(i32::from(visible), i32::from(activate)) };
 }
 
-pub(super) fn set_tray_speed(
-    on: bool,
-    icon_rgba: &[u8],
-    icon_w: u32,
-    icon_h: u32,
-    lines: Option<(&str, &str)>,
-) {
+pub(super) fn set_tray_speed(icon: super::icons::TrayIcon, lines: Option<(&str, &str)>) {
     if cfg!(test) {
         return;
     }
-    let state = i32::from(on);
-    let ptr = icon_rgba.as_ptr();
+    let state = icon as i32;
+    let pixels = icon.pixels();
+    let (icon_w, icon_h) = pixels.dimensions();
+    let ptr = pixels.as_ptr();
     match lines {
         Some((up, down)) => {
             let Ok(up) = CString::new(up) else { return };

@@ -494,7 +494,7 @@ def prepare_linux_tree(stage, root):
         else:
             entry.chmod(0o644)
 
-    icon_src = ROOT / "icons/icon.png"
+    icon_src = ROOT / "icons/icon-512.png"
     shutil.copyfile(icon_src, payload / "icon.png")
     (payload / "icon.png").chmod(0o644)
 
@@ -502,9 +502,9 @@ def prepare_linux_tree(stage, root):
     try:
         from PIL import Image
 
-        with Image.open(icon_src) as im:
-            rgba = im.convert("RGBA")
+        with Image.open(icon_src) as im, Image.open(icon_src.with_name("tray-default.png")) as small:
             for sz in linux_icon_sizes:
+                rgba = small if sz <= 32 else im
                 dest = root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png"
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if sz == 512 and rgba.size == (512, 512):
@@ -744,7 +744,7 @@ def linux_tarball(stage, stem, out_dir, *, min_size=1024 * 1024, **_kwargs):
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
         bundle = Path(tmp) / stem
         shutil.copytree(stage, bundle)
-        shutil.copyfile(ROOT / "icons/icon.png", bundle / "icon.png")
+        shutil.copyfile(ROOT / "icons/icon-512.png", bundle / "icon.png")
         (bundle / "install-desktop.sh").write_text(TARBALL_INSTALL_DESKTOP, encoding="utf-8")
         (bundle / "uninstall-desktop.sh").write_text(TARBALL_UNINSTALL_DESKTOP, encoding="utf-8")
 
@@ -836,7 +836,7 @@ def stage_linux_appdir(stage, appdir):
             shutil.copy2(entry, dest)
         if dest.is_file() and dest.name in ("clashlite", "concord"):
             dest.chmod(0o755)
-    shutil.copyfile(ROOT / "icons/icon.png", appdir / "clashlite.png")
+    shutil.copyfile(ROOT / "icons/icon-512.png", appdir / "clashlite.png")
     (appdir / "clashlite.desktop").write_text(APPIMAGE_DESKTOP, encoding="utf-8")
     (appdir / "AppRun").write_text(APPIMAGE_RUN, encoding="utf-8")
     (appdir / "AppRun").chmod(0o755)
