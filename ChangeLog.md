@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **智能分流优化**：开启「优先使用预设规则」时，将原订阅宽泛的 `GEOSITE` / `GEOIP` 规则移至预设地域兜底之后，避免海外回国等场景被原订阅地域规则覆盖；兼容不区分大小写的拒绝策略及 `REJECT-TINYGIF`。适用于 Windows、macOS 和 Linux。
+- **智能分流优化**：开启「优先使用预设规则」时，将原订阅宽泛的 `GEOSITE` / `GEOIP` 规则移至预设地域兜底之后，避免海外回国等场景被原订阅地域规则覆盖；兼容不区分大小写的拒绝策略及 `REJECT-TINYGIF`；从 Linux 与 macOS 应用清单移除易与 Eternal Terminal 冲突的 `et` 进程名，并优化旧版远端清单回退与废弃缓存清理。适用于 Windows、macOS 和 Linux。
 
 ## v0.5.4 - 2026-12-21
 

@@ -496,3 +496,13 @@ fn legacy_manifest_clears_stale_cache_and_prune_removes_unreferenced_files() {
     );
     assert!(dir.path().join("smart-custom.yaml").exists());
 }
+
+#[test]
+fn unix_application_lists_omit_ambiguous_et_binary() {
+    let linux = include_str!("../../assets/smart/linux.yaml");
+    let macos = include_str!("../../assets/smart/macos.yaml");
+    let windows = include_str!("../../assets/smart/windows.yaml");
+    assert!(!linux.lines().any(|l| l.trim() == "- et"));
+    assert!(!macos.lines().any(|l| l.trim() == "- et"));
+    assert!(windows.lines().any(|l| l.trim() == "- et.exe"));
+}
