@@ -443,39 +443,50 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
             )
         })
     };
-    // The scroll track stays at the pane edge while the page content stays centered.
-    if matches!(current, Page::Home | Page::Rules) {
-        return scroll()
-            .test_id(if current == Page::Home {
-                "home-scroll"
-            } else {
-                "rules-scroll"
-            })
-            .flex_1()
-            .scrollbar(true)
-            .child(view().px_5().items_center().child(
-                banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
-            ))
-            .into_element();
-    }
-    let frame = view().flex_1().px_5().items_center();
-    // No outer clip here: pages start their own cards and toolbars flush with
-    // this box, and rounding the wrapper cut the first control's top-left corner.
-    let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
-    // Connection and log lists scroll their own rows so the toolbar above them stays put.
-    if matches!(current, Page::Links | Page::Logs) {
+    // Connections scrolls a virtualized table inside its card so the toolbar and
+    // table header stay put.
+    if current == Page::Links {
+        let frame = view().flex_1().px_5().items_center();
+        let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
         return frame
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
             .into_element();
     }
-    frame
-        .child(
-            panel.child(
-                scroll()
-                    .flex_1()
-                    .child(banner(view().gap_3().pb_3()).child(content)),
-            ),
-        )
+    // Logs pins its filter toolbar at the top while keeping its scroll track flush
+    // with the right edge of the pane.
+    if current == Page::Logs {
+        return view()
+            .flex_1()
+            .gap_3()
+            .when(save_failed, |v| {
+                v.child(
+                    view()
+                        .px_5()
+                        .items_center()
+                        .child(banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)))),
+                )
+            })
+            .child(content)
+            .into_element();
+    }
+    // Keep the scroll track flush with the right edge of the pane on every
+    // scrollable page while page content stays centered inside `CONTENT_MAX_WIDTH`.
+    let scroll_id = match current {
+        Page::Home => "home-scroll",
+        Page::Proxy => "proxy-scroll",
+        Page::Files => "files-scroll",
+        Page::Rules => "rules-scroll",
+        Page::Test => "test-scroll",
+        Page::Settings => "settings-scroll",
+        Page::Links | Page::Logs => unreachable!(),
+    };
+    scroll()
+        .test_id(scroll_id)
+        .flex_1()
+        .scrollbar(true)
+        .child(view().px_5().items_center().child(
+            banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
+        ))
         .into_element()
 }
 /// Service state for the sidebar footer, visible on every page. Pressing it opens Home.

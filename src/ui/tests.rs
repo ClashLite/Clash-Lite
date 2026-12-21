@@ -357,6 +357,10 @@ fn edit_local_and_navigate() {
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen().layout(label).unwrap().unwrap().bounds
             };
+            let settings_scroll = bounds(&app, "id:settings-scroll");
+            assert!(
+                (settings_scroll.origin.x.0 + settings_scroll.size.width.0 - 1450.).abs() <= 1.
+            );
             let card = bounds(&app, "id:settings-card-0");
             let divider = bounds(&app, "id:settings-header-divider");
             assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
@@ -618,6 +622,13 @@ fn edit_local_and_navigate() {
             app.press(tr.groups.test_delay).unwrap();
         }
         if page == p.logs {
+            let bounds = app
+                .screen()
+                .layout("id:logs-scroll")
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!((bounds.origin.x.0 + bounds.size.width.0 - 980.).abs() <= 1.);
             app.press("ERROR").unwrap();
             app.wait_for(tr.common.no_records).unwrap();
             app.press(tr.common.all).unwrap();
