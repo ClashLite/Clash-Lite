@@ -52,6 +52,7 @@ pub(crate) fn feature_tr(table: FeatureTable, key: &str) -> Option<&'static str>
     feature_lookup(table, current_tag(), key)
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn feature_format(template: &str, args: &[(&str, &str)]) -> String {
     let mut out = template.to_owned();
     for (name, value) in args {

@@ -196,6 +196,8 @@ pub enum Message {
         links: bool,
     },
     Restore(PathBuf),
+    #[serde(skip)]
+    RestoreBundle(crate::backup::Bundle),
     Geo(GeoRequest),
     Quit,
 }

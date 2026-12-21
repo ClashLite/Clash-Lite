@@ -1,7 +1,9 @@
 //! Minimal WebDAV client for explicit user-configured backup remotes.
 //! Transport is the system curl binary; credentials and URL never appear on the command line
 //! (they are passed through curl's stdin config). Plain HTTP is only accepted for loopback.
+use super::model::{MAX_BUNDLE_BYTES, sha256_hex};
 use super::*;
+use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;

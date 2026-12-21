@@ -1,7 +1,12 @@
 //! Shared normalization and bounded helpers for the migration module.
+#[cfg(any(test, feature = "experimental-workbenches"))]
 use crate::features::common::{Diagnostic, Severity};
+#[cfg(any(test, feature = "experimental-workbenches"))]
 use crate::features::migration::locale::diag;
-use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "experimental-workbenches"))]
+use serde::Deserialize;
+use serde::Serialize;
+#[cfg(any(test, feature = "experimental-workbenches"))]
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -16,11 +21,15 @@ pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 512;
 pub(crate) const MAX_ARCHIVE_TOTAL: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_ARCHIVE_ENTRY: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_ARCHIVE_RATIO: u64 = 100;
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) const MAX_TARGET_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_TARGET_PROFILES: usize = 200;
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) const MAX_ITEMS: usize = 1200;
 pub(crate) const MAX_NAME_CHARS: usize = 64;
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) const MAX_RESTORE_POINTS: usize = 12;
 pub(crate) const MIN_INTERVAL: u32 = 1;
 pub(crate) const MAX_INTERVAL: u32 = 10080;
@@ -38,6 +47,7 @@ pub(crate) fn now_secs() -> u64 {
 pub(crate) use crate::features::common::{hex_decode, hex_encode, sha256_hex};
 
 /// Deterministic JSON for digests and semantic comparisons.
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn canonical(value: &Value) -> String {
     match value {
         Value::Object(map) => {
@@ -70,12 +80,14 @@ pub(crate) fn canonical(value: &Value) -> String {
     }
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn parse_config(config: &str) -> Option<Value> {
     let yaml: serde_yaml::Value = serde_yaml::from_str(config).ok()?;
     serde_json::to_value(yaml).ok()
 }
 
 /// Non-secret description of a Clash snapshot config, used for the preview cards.
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn config_summary(config: &str) -> Value {
     let Some(value) = parse_config(config) else {
         return json!({"valid": false});
@@ -115,6 +127,7 @@ pub(crate) fn config_summary(config: &str) -> Value {
 }
 
 /// Mask a subscription URL into a host-level summary. The URL never reaches a snapshot or log.
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn link_summary(link: &str) -> Value {
     match url::Url::parse(link) {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => json!({
@@ -171,16 +184,19 @@ pub(crate) fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> std::io
     atomic_write(path, &bytes)
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("os random");
     hex_encode(&buf)
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn short_id(prefix: &str) -> String {
     format!("{prefix}-{}-{}", now_secs(), &random_hex(4)[..8])
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct ErrorView {
     pub code: String,
@@ -190,6 +206,7 @@ pub(crate) struct ErrorView {
     pub at: u64,
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 impl ErrorView {
     pub(crate) fn from_diag(d: &Diagnostic) -> Self {
         Self {
@@ -202,16 +219,19 @@ impl ErrorView {
     }
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn error_from(code: &str, path: &str, sev: Severity) -> Diagnostic {
     diag(code, path, sev)
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn mark_retry(mut d: Diagnostic, retryable: bool, needs_user: bool) -> Diagnostic {
     d.retryable = retryable;
     d.needs_user = needs_user;
     d
 }
 
+#[cfg(any(test, feature = "experimental-workbenches"))]
 pub(crate) fn diagnostic(
     code: &str,
     path: &str,

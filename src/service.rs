@@ -221,6 +221,7 @@ pub(crate) fn serve(
     finished: impl FnOnce() + Send + 'static,
 ) -> Sender<Message> {
     let (tx, rx) = mpsc::channel();
+    let self_tx = tx.clone();
     let logs: std::sync::Arc<dyn Fn(Vec<crate::logs::Entry>) + Send + Sync> =
         std::sync::Arc::new(logs);
     std::thread::spawn(move || {
@@ -761,7 +762,9 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Feature(ref command)
-                    if matches!(command.module.as_str(), "profiles" | "nodes" | "enhance")
+                    if (matches!(command.module.as_str(), "nodes" | "enhance")
+                        || (cfg!(any(test, feature = "experimental-workbenches"))
+                            && command.module == "profiles"))
                         && command.action == "activate" =>
                 {
                     if pending.is_some() {
@@ -776,13 +779,105 @@ pub(crate) fn serve(
                         } else if request.module == "enhance" {
                             crate::features::enhance::runtime::publication(&request)
                         } else {
-                            crate::features::profiles::publication(&request)
+                            #[cfg(any(test, feature = "experimental-workbenches"))]
+                            {
+                                crate::features::profiles::publication(&request)
+                            }
+                            #[cfg(not(any(test, feature = "experimental-workbenches")))]
+                            {
+                                None
+                            }
                         }
                         .ok_or(t().studio.stale)?;
                         catalog.publish_draft(draft, &folder, &exe)
                     });
                     view.library.automatic = false;
                     view.library.result = None;
+                }
+                Message::Feature(command)
+                    if command.module == "migration"
+                        && matches!(
+                            command.action.as_str(),
+                            "apply_native" | "webdav_upload" | "webdav_restore"
+                        ) =>
+                {
+                    match command.action.as_str() {
+                        "apply_native" => {
+                            if pending.is_some() {
+                                continue;
+                            }
+                            let include_prefs = command
+                                .payload
+                                .get("include_prefs")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(true);
+                            let include_dns = command
+                                .payload
+                                .get("include_dns")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(true);
+                            match crate::features::migration::native::build_native_bundle(
+                                &files,
+                                include_prefs,
+                                include_dns,
+                            ) {
+                                Ok(bundle) => {
+                                    let _ = self_tx.send(Message::RestoreBundle(bundle));
+                                }
+                                Err(code) => {
+                                    let msg = crate::features::migration::locale::tr(&format!(
+                                        "diag.{code}"
+                                    ));
+                                    crate::features::migration::native::set_feedback(
+                                        None,
+                                        Some(msg.clone()),
+                                    );
+                                    view.library.result = Some(Err(msg));
+                                    publish(&view, false, &updater);
+                                }
+                            }
+                        }
+                        "webdav_upload" => {
+                            let links = command
+                                .payload
+                                .get("include_links")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            crate::features::migration::native::spawn_webdav_upload(
+                                files.clone(),
+                                links,
+                            );
+                        }
+                        "webdav_restore" => {
+                            if pending.is_some() {
+                                continue;
+                            }
+                            let name = command
+                                .payload
+                                .get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            let tx_back = self_tx.clone();
+                            std::thread::spawn(move || {
+                                match crate::features::migration::native::download_webdav_bundle(
+                                    &name,
+                                ) {
+                                    Ok(bundle) => {
+                                        let _ = tx_back.send(Message::RestoreBundle(bundle));
+                                    }
+                                    Err(msg) => {
+                                        crate::features::migration::native::set_feedback(
+                                            None,
+                                            Some(msg),
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                    continue;
                 }
                 Message::Feature(command) => {
                     crate::features::dispatch(command);
@@ -1050,6 +1145,21 @@ pub(crate) fn serve(
                             continue;
                         }
                     };
+                    let (prefs, dns) = bundle.settings(files.prefs);
+                    restoring = Some((prefs, dns, bundle.profiles.len()));
+                    let (catalog, exe, folder) =
+                        (files.profiles.clone(), files.exe.clone(), dir.clone());
+                    spawn_catalog(&mut pending, move || {
+                        catalog.restore(bundle.profiles, &folder, &exe)
+                    });
+                }
+                Message::RestoreBundle(bundle) => {
+                    if pending.is_some() {
+                        continue;
+                    }
+                    view.library.automatic = false;
+                    view.library.result = None;
+                    publish(&view, true, &updater);
                     let (prefs, dns) = bundle.settings(files.prefs);
                     restoring = Some((prefs, dns, bundle.profiles.len()));
                     let (catalog, exe, folder) =

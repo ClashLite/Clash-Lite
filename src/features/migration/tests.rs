@@ -17,7 +17,7 @@ fn fx(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-pub(super) fn guard() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn guard() -> std::sync::MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 

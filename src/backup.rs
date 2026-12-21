@@ -39,6 +39,22 @@ impl Bundle {
         };
         (bundle, skipped)
     }
+    /// Constructs a validated native backup bundle from migration sources.
+    pub(crate) fn from_parts(
+        mut prefs: Preferences,
+        dns: crate::dns::Settings,
+        profiles: Vec<Exported>,
+    ) -> Self {
+        prefs.vault = None;
+        Self {
+            format: FORMAT.into(),
+            version: VERSION,
+            created: crate::subscriptions::now(),
+            prefs,
+            dns,
+            profiles,
+        }
+    }
     /// Settings from the backup, keeping what only makes sense on this machine.
     pub fn settings(&self, current: Preferences) -> (Preferences, crate::dns::Settings) {
         let mut prefs = self.prefs;
@@ -79,16 +95,12 @@ pub fn write(path: &Path, bundle: &Bundle) -> Result<()> {
     Ok(())
 }
 
-pub fn read(path: &Path) -> Result<Bundle> {
+pub fn from_slice(data: &[u8]) -> Result<Bundle> {
     let invalid = t().backup.invalid;
-    let mut data = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
-        .map_err(|_| t().backup.read_failed)?;
     if data.len() as u64 > MAX {
         return Err(t().backup.too_large);
     }
-    let bundle: Bundle = serde_json::from_slice(&data).map_err(|_| invalid)?;
+    let bundle: Bundle = serde_json::from_slice(data).map_err(|_| invalid)?;
     if bundle.format != FORMAT {
         return Err(invalid);
     }
@@ -99,6 +111,14 @@ pub fn read(path: &Path) -> Result<Bundle> {
         return Err(t().backup.too_many);
     }
     Ok(bundle)
+}
+
+pub fn read(path: &Path) -> Result<Bundle> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
+        .map_err(|_| t().backup.read_failed)?;
+    from_slice(&data)
 }
 
 #[cfg(test)]

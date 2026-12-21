@@ -324,7 +324,9 @@ name = "clashlite"
 version = "0.5.2"
 dependencies = [
  "async-channel",
+ "crc32fast",
  "dirs",
+ "flate2",
  "getrandom 0.4.4",
  "gtk4",
  "hmac",
