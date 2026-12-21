@@ -28,7 +28,21 @@ pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 fn routing_changed(old: &Files, next: &Files) -> bool {
-    old.profiles.routes() != next.profiles.routes() && old.yaml == next.yaml
+    if old.yaml != next.yaml {
+        return false;
+    }
+    let (a, b) = (old.profiles.routes(), next.profiles.routes());
+    if a == b {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (a, b)
+        && crate::smart::same_runtime(a.smart.as_ref(), b.smart.as_ref())
+    {
+        let mut comparable = a.clone();
+        comparable.smart.clone_from(&b.smart);
+        return &comparable != b;
+    }
+    true
 }
 
 /// Names the change when it needs a running core to restart, for error messages.
@@ -214,7 +228,12 @@ pub(crate) fn serve(
         let recovery_error = session.recover_startup().err().map(String::from);
         let path = dir.join("files.json");
         let (mut files, load_error) = load_files(&path);
+        #[cfg(not(test))]
         crate::features::init(&dir);
+        // Service fixtures share a process with module tests. Opening an unrelated
+        // fixture must not replace every module's temporary data directory.
+        #[cfg(test)]
+        let feature_init = std::sync::Once::new();
         #[cfg(unix)]
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
@@ -266,7 +285,7 @@ pub(crate) fn serve(
         #[cfg(target_os = "macos")]
         let mut proxy_authorization: Option<mpsc::Receiver<Result<(), &'static str>>> = None;
         let mut check_at = std::time::Instant::now();
-        let mut notice_at: Option<std::time::Instant> = None;
+        let mut smart_retry = None;
         let mut log_follow: Option<crate::logs::Follow> = None;
         let mut log_retry = std::time::Instant::now();
         let mut revive = revive::Revive::default();
@@ -357,11 +376,6 @@ pub(crate) fn serve(
             updater.port = core.as_ref().and_then(|c| c.http_port);
             let switched = updater
                 .set_beta(files.prefs.update_channel == crate::preferences::UpdateChannel::Beta);
-            if notice_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
-                notice_at = None;
-                view.notice = None;
-                publish(&view, pending.is_some(), &updater);
-            }
             if switched || updater.tick(files.prefs.auto_update_check) {
                 publish(&view, pending.is_some(), &updater);
             }
@@ -420,12 +434,27 @@ pub(crate) fn serve(
                 _ => None,
             });
             let mut automatic = false;
+            let now = crate::subscriptions::now();
+            let smart_due = files.profiles.smart_due().map(|(id, due)| {
+                let retry = smart_retry
+                    .filter(|(profile, _)| *profile == id)
+                    .map_or(0, |(_, when)| when);
+                (id, due.max(retry))
+            });
             let scheduled = if pending.is_none()
                 && tasks.bandwidth.is_none()
                 && check_at.elapsed() >= Duration::from_secs(1)
             {
                 check_at = std::time::Instant::now();
-                files.profiles.claim_due(crate::subscriptions::now())
+                files
+                    .profiles
+                    .claim_due(now)
+                    .map(Operation::Update)
+                    .or_else(|| {
+                        smart_due
+                            .filter(|(_, due)| now >= *due)
+                            .map(|(id, _)| Operation::RefreshSmart(id))
+                    })
             } else {
                 None
             };
@@ -500,9 +529,9 @@ pub(crate) fn serve(
             } else if geo_restart && core.is_some() && pending.is_none() {
                 geo_restart = false;
                 Message::Run(Action::Restart)
-            } else if let Some(id) = scheduled {
+            } else if let Some(op) = scheduled {
                 automatic = true;
-                Message::Subscription(Operation::Update(id))
+                Message::Subscription(op)
             } else if granted {
                 Message::Network(session.mode.with_tun(true))
             } else if proxy_granted {
@@ -586,16 +615,20 @@ pub(crate) fn serve(
                         continue;
                     }
                 }
-            } else if let Some(wait) = pending
-                .as_ref()
-                .map(|_| Duration::from_millis(100))
-                .or_else(|| updater.wait())
-                .into_iter()
-                .chain(files.profiles.refresh_wait(crate::subscriptions::now()))
-                .chain(refresh.map(|interval| interval.saturating_sub(proxy_checked.elapsed())))
-                .chain(revive.wait(std::time::Instant::now()))
-                .chain(geo_task.as_ref().map(|_| Duration::from_millis(200)))
-                .min()
+            } else if let Some(wait) =
+                pending
+                    .as_ref()
+                    .map(|_| Duration::from_millis(100))
+                    .or_else(|| updater.wait())
+                    .into_iter()
+                    .chain(files.profiles.refresh_wait(now))
+                    .chain(smart_due.map(|(_, due)| {
+                        Duration::from_secs(due.saturating_sub(now).clamp(1, 3600))
+                    }))
+                    .chain(refresh.map(|interval| interval.saturating_sub(proxy_checked.elapsed())))
+                    .chain(revive.wait(std::time::Instant::now()))
+                    .chain(geo_task.as_ref().map(|_| Duration::from_millis(200)))
+                    .min()
             {
                 match rx.recv_timeout(wait) {
                     Ok(m) => m,
@@ -642,6 +675,10 @@ pub(crate) fn serve(
             // A manual takeover request may also start the local service. Never
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
+            #[cfg(test)]
+            if matches!(&msg, Message::Feature(_)) {
+                feature_init.call_once(|| crate::features::init(&dir));
+            }
             let msg = match msg {
                 Message::Feature(command)
                     if command.module == "network" && command.action == "apply" =>
@@ -791,13 +828,13 @@ pub(crate) fn serve(
                             || c.controller
                                 .call("POST", "/cache/fakeip/flush", None)
                                 .is_ok());
-                    notice_at = Some(std::time::Instant::now());
                     view.notice = Some(if flushed {
                         t().service.dns_flushed.into()
                     } else {
                         t().service.dns_flush_failed.into()
                     });
                     publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
                     continue;
                 }
                 Message::CloseConnections(id) => {
@@ -835,7 +872,12 @@ pub(crate) fn serve(
                                 view.bandwidth_auto = auto;
                                 view.bandwidth.message = t().service.speed_preparing.into();
                             }
-                            Err(e) => view.bandwidth.message = e.into(),
+                            Err(e) => {
+                                view.notice = Some(e.into());
+                                publish(&view, pending.is_some(), &updater);
+                                view.notice = None;
+                                continue;
+                            }
                         }
                     }
                 }
@@ -923,6 +965,11 @@ pub(crate) fn serve(
                     if geo_task.is_some() {
                         continue;
                     }
+                    if matches!(request, GeoRequest::Reset)
+                        && geo.borrow_mut().result.take().is_some()
+                    {
+                        publish(&view, pending.is_some(), &updater);
+                    }
                     match request {
                         GeoRequest::Update { site, mmdb } => {
                             let (tx, rx) = mpsc::channel();
@@ -961,13 +1008,22 @@ pub(crate) fn serve(
                         Message::Subscription(op) => op,
                         _ => unreachable!(),
                     };
+                    if let Operation::RefreshSmart(id) = &op {
+                        smart_retry = Some((*id, now.saturating_add(3600)));
+                    }
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
-                    spawn_catalog(&mut pending, move || catalog.apply(op, &folder, &exe));
+                    let port = core.as_ref().and_then(|c| c.http_port);
+                    spawn_catalog(&mut pending, move || {
+                        catalog.apply_via(op, &folder, &exe, port)
+                    });
                     view.library.automatic = automatic;
                     view.library.result = None;
                 }
                 Message::Backup { path, links } => {
+                    view.library.automatic = false;
+                    view.library.result = None;
+                    publish(&view, true, &updater);
                     let (bundle, skipped) = crate::backup::Bundle::new(&files, links);
                     let count = bundle.profiles.len();
                     view.library.result = Some(
@@ -983,6 +1039,9 @@ pub(crate) fn serve(
                     if pending.is_some() {
                         continue;
                     }
+                    view.library.automatic = false;
+                    view.library.result = None;
+                    publish(&view, true, &updater);
                     let bundle = match crate::backup::read(&path) {
                         Ok(bundle) => bundle,
                         Err(e) => {
@@ -998,8 +1057,6 @@ pub(crate) fn serve(
                     spawn_catalog(&mut pending, move || {
                         catalog.restore(bundle.profiles, &folder, &exe)
                     });
-                    view.library.automatic = false;
-                    view.library.result = None;
                 }
                 Message::Prepared(Err(e)) => {
                     restoring = None;
@@ -1011,6 +1068,7 @@ pub(crate) fn serve(
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
+                    let background = view.library.automatic;
                     let mut restored = None;
                     match msg {
                         Message::Prepared(Ok(mut profiles)) => {
@@ -1140,6 +1198,7 @@ pub(crate) fn serve(
                         view.network_error = session.release(None).err().map(String::from);
                     }
                     if subscription {
+                        view.library.automatic = background;
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);
                             if let Some((added, skipped)) = restored {
@@ -1154,6 +1213,10 @@ pub(crate) fn serve(
                                     } else {
                                         t().service.routing_later
                                     }
+                                } else if old.current() == files.yaml
+                                    && old.smart_checked() != files.profiles.smart_checked()
+                                {
+                                    t().smart.checked
                                 } else {
                                     t().service.subscription_saved
                                 }

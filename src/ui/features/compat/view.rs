@@ -229,7 +229,7 @@ fn pretty_limited(v: &Value, limit: usize) -> String {
 fn caption(value: impl Into<String>) -> impl IntoElement {
     text(value.into())
         .text_size(px(c::TEXT_CAPTION))
-        .text_color(rgb(c::muted()))
+        .text_color(c::muted())
 }
 
 fn field_line(label: &str, value: impl Into<String>) -> AnyElement {
@@ -242,7 +242,7 @@ fn field_line(label: &str, value: impl Into<String>) -> AnyElement {
         .child(
             text(value.into())
                 .text_size(px(c::TEXT_SMALL))
-                .text_color(rgb(c::ink())),
+                .text_color(c::ink()),
         )
         .into_element()
 }
@@ -252,7 +252,7 @@ fn heading(title: String) -> impl IntoElement {
         text(title)
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(c::TEXT_TITLE))
-            .text_color(rgb(c::ink())),
+            .text_color(c::ink()),
     )
 }
 
@@ -262,8 +262,8 @@ fn block(title: String, content: AnyElement) -> AnyElement {
         .p_4()
         .rounded(px(c::CARD_RADIUS))
         .border_1()
-        .border_color(rgb(c::edge()))
-        .bg(rgb(c::surface()))
+        .border_color(c::edge())
+        .bg(c::surface())
         .flex_col()
         .child(heading(title))
         .child(content)
@@ -274,13 +274,13 @@ fn mono(text_value: String) -> AnyElement {
     view()
         .p_3()
         .rounded(px(8.))
-        .bg(rgb(c::control()))
+        .bg(c::control())
         .border_1()
-        .border_color(rgb(c::edge()))
+        .border_color(c::edge())
         .child(
             text(text_value)
                 .text_size(px(c::TEXT_CAPTION))
-                .text_color(rgb(c::ink())),
+                .text_color(c::ink()),
         )
         .into_element()
 }
@@ -294,12 +294,12 @@ fn error(snap: &Value, key: &str) -> AnyElement {
     view()
         .p_3()
         .rounded(px(8.))
-        .bg(rgb(c::danger_soft()))
+        .bg(c::danger_soft())
         .border_1()
-        .border_color(rgb(c::danger_color()))
+        .border_color(c::danger_color())
         .child(
             text(msg)
-                .text_color(rgb(c::danger_color()))
+                .text_color(c::danger_color())
                 .text_size(px(c::TEXT_SMALL)),
         )
         .into_element()
@@ -374,8 +374,8 @@ fn card_block(header: AnyElement, body: AnyElement) -> AnyElement {
         .p_4()
         .rounded(px(c::CARD_RADIUS))
         .border_1()
-        .border_color(rgb(c::edge()))
-        .bg(rgb(c::surface()))
+        .border_color(c::edge())
+        .bg(c::surface())
         .child(header)
         .child(body)
         .into_element()
@@ -386,7 +386,7 @@ fn render_active(snap: &Value) -> AnyElement {
     let content = match active {
         None => text(l("no_active"))
             .text_size(px(c::TEXT_SMALL))
-            .text_color(rgb(c::muted()))
+            .text_color(c::muted())
             .into_element(),
         Some(active) => {
             let mut col = view().gap_2().flex_col();
@@ -432,7 +432,7 @@ fn render_diff(summary: &Value) -> AnyElement {
         col = col.child(
             text(line)
                 .text_size(px(c::TEXT_CAPTION))
-                .text_color(rgb(c::ink())),
+                .text_color(c::ink()),
         );
     }
     if diffs.len() > 120 {
@@ -465,7 +465,7 @@ fn render_traces(summary: &Value) -> AnyElement {
         col = col.child(
             text(line)
                 .text_size(px(c::TEXT_CAPTION))
-                .text_color(rgb(c::ink())),
+                .text_color(c::ink()),
         );
     }
     if traces.len() > 100 {
@@ -483,7 +483,7 @@ fn render_pending(snap: &Value, ui: Ui) -> AnyElement {
             .flex_col()
             .child(
                 text(l("no_pending_desc"))
-                    .text_color(rgb(c::muted()))
+                    .text_color(c::muted())
                     .text_size(px(c::TEXT_SMALL)),
             )
             .into_element(),
@@ -577,7 +577,7 @@ fn diag_line(d: &Value) -> AnyElement {
     };
     text(format!("[{severity}] {code} {path} — {message}"))
         .text_size(px(c::TEXT_CAPTION))
-        .text_color(rgb(color))
+        .text_color(color)
         .into_element()
 }
 
@@ -586,7 +586,7 @@ fn render_last(snap: &Value) -> AnyElement {
         return block(
             l("last_heading"),
             text(l("no_last"))
-                .text_color(rgb(c::muted()))
+                .text_color(c::muted())
                 .text_size(px(c::TEXT_SMALL))
                 .into_element(),
         );
@@ -646,11 +646,7 @@ fn error_or_ok(last: &Value, content: AnyElement) -> AnyElement {
     view()
         .gap_2()
         .flex_col()
-        .child(
-            text(title)
-                .text_size(px(c::TEXT_SMALL))
-                .text_color(rgb(color)),
-        )
+        .child(text(title).text_size(px(c::TEXT_SMALL)).text_color(color))
         .child(content)
         .into_element()
 }
@@ -719,7 +715,7 @@ fn option_inputs(ui: Ui) -> AnyElement {
     col.child(
         text(l("secret_note"))
             .text_size(px(c::TEXT_CAPTION))
-            .text_color(rgb(c::muted())),
+            .text_color(c::muted()),
     )
     .into_element()
 }
@@ -742,9 +738,9 @@ fn render_config(ui: Ui, snap: &Value) -> AnyElement {
         .flex_1()
         .rounded(px(c::CONTROL_RADIUS))
         .border_1()
-        .border_color(rgb(c::edge()))
-        .bg(rgb(c::control()))
-        .text_color(rgb(c::ink()))
+        .border_color(c::edge())
+        .bg(c::control())
+        .text_color(c::ink())
         .px_3()
         .py_2();
     let yaml_tools = view()
@@ -764,8 +760,8 @@ fn render_config(ui: Ui, snap: &Value) -> AnyElement {
         .p_4()
         .rounded(px(c::CARD_RADIUS))
         .border_1()
-        .border_color(rgb(c::edge()))
-        .bg(rgb(c::surface()))
+        .border_color(c::edge())
+        .bg(c::surface())
         .flex_col()
         .child(heading(l("config_heading")))
         .child(caption(l("yaml_label")))
@@ -859,19 +855,19 @@ fn capability_row(f: &Value) -> AnyElement {
         .gap_1()
         .p_3()
         .rounded(px(8.))
-        .bg(rgb(c::control()))
+        .bg(c::control())
         .border_1()
-        .border_color(rgb(c::edge()))
+        .border_color(c::edge())
         .child(
             text(title)
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(c::TEXT_SMALL))
-                .text_color(rgb(c::ink())),
+                .text_color(c::ink()),
         )
         .child(
             text(detail)
                 .text_size(px(c::TEXT_CAPTION))
-                .text_color(rgb(c::muted())),
+                .text_color(c::muted()),
         )
         .into_element()
 }
@@ -945,7 +941,7 @@ fn render_capabilities(ui: Ui, snap: &Value) -> AnyElement {
         if matches.is_empty() {
             col = col.child(
                 text(l("no_capability_matches"))
-                    .text_color(rgb(c::muted()))
+                    .text_color(c::muted())
                     .text_size(px(c::TEXT_SMALL)),
             );
         } else {
@@ -966,7 +962,7 @@ fn render_capabilities(ui: Ui, snap: &Value) -> AnyElement {
         col = col
             .child(
                 text(l("loading_capabilities"))
-                    .text_color(rgb(c::muted()))
+                    .text_color(c::muted())
                     .text_size(px(c::TEXT_SMALL)),
             )
             .child(c::primary_action(
@@ -1034,7 +1030,7 @@ pub(super) fn render(ui: Ui) -> AnyElement {
                     text(l("title"))
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(c::TEXT_PAGE))
-                        .text_color(rgb(c::ink())),
+                        .text_color(c::ink()),
                 )
                 .child(caption(l("subtitle"))),
         )

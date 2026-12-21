@@ -82,7 +82,7 @@ fn failure_code(rec: &Value) -> String {
 fn phase_label(phase: &str) -> String {
     tr(&format!("phase.{}", phase))
 }
-fn phase_color(phase: &str) -> u32 {
+fn phase_color(phase: &str) -> AdaptiveColor {
     match phase {
         "done" => mint(),
         "failed" | "cancelled" => danger_color(),
@@ -137,8 +137,8 @@ fn field(sig: Signal<String>, key: &'static str) -> nsh_base::Input {
         .px_3()
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(edge()))
-        .bg(rgb(control()))
+        .border_color(edge())
+        .bg(control())
 }
 fn area(sig: Signal<String>, key: &'static str) -> nsh_base::Input {
     nsh_base::input()
@@ -151,12 +151,12 @@ fn area(sig: Signal<String>, key: &'static str) -> nsh_base::Input {
         .px_3()
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(edge()))
-        .bg(rgb(control()))
+        .border_color(edge())
+        .bg(control())
 }
 fn small(text_value: impl Into<String>) -> impl IntoElement {
     let value: String = text_value.into();
-    text(value).text_size(px(12.)).text_color(rgb(muted()))
+    text(value).text_size(px(12.)).text_color(muted())
 }
 fn section(title_key: &str, body: impl IntoElement) -> AnyElement {
     card(
@@ -311,11 +311,6 @@ fn render_page(snap: Value, ui: Ui) -> AnyElement {
         page = page.child(card_tinted(warn_color(), warn_color(), small(notice)));
     }
     page = page.child(small(crate::i18n::t().studio.draft_hint.to_owned()));
-    if let Some(result) = &status.library.result {
-        page = page.child(small(match result {
-            Ok(s) | Err(s) => s.clone(),
-        }));
-    }
     if let Some(reply) = last_reply()
         && reply.module == "profiles"
         && (!reply.ok || !reply.diagnostics.is_empty())
@@ -477,12 +472,12 @@ fn render_records(
             .w_full()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(if id == selected { accent() } else { edge() }))
-            .bg(rgb(if id == selected {
+            .border_color(if id == selected { accent() } else { edge() })
+            .bg(if id == selected {
                 surface_alt()
             } else {
                 surface()
-            }));
+            });
         let mut top = row(vec![]);
         top = top
             .child(text(name.clone()).font_weight(FontWeight::SEMIBOLD))
@@ -697,8 +692,8 @@ fn render_delete_choice(ui: Ui, rec: &Value, records: &[Value], id: &str, rev: u
         .w_full()
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(danger_color()))
-        .bg(rgb(surface_alt()));
+        .border_color(danger_color())
+        .bg(surface_alt());
     box_view = box_view.child(small(tr("ui.delete_confirm")));
     let replacement = ui.delete_replacement.get();
     if is_active && !others.is_empty() {
@@ -966,8 +961,8 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
             .w_full()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(warn_color()))
-            .bg(rgb(surface_alt()));
+            .border_color(warn_color())
+            .bg(surface_alt());
         for d in diags {
             let path = sval(d, "path");
             let message = sval(d, "message");
@@ -1122,8 +1117,8 @@ fn render_detail(ui: Ui, snap: &Value, records: &[Value], selected: &str) -> Any
             .w_full()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(edge()))
-            .bg(rgb(surface_alt()))
+            .border_color(edge())
+            .bg(surface_alt())
             .child(text(numbered).text_size(px(11.))),
     );
     block = block.child(small(tr("ui.line_numbers_hint")));
@@ -1653,8 +1648,8 @@ fn render_globals(ui: Ui, snap: &Value) -> AnyElement {
                 .w_full()
                 .rounded(px(8.))
                 .border_1()
-                .border_color(rgb(edge()))
-                .bg(rgb(surface_alt()))
+                .border_color(edge())
+                .bg(surface_alt())
                 .child(text(ov.clone()).text_size(px(11.))),
         );
     }

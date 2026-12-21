@@ -1,4 +1,12 @@
 use super::*;
+
+// Shell previews share process-wide status. A mocked service receives Dismiss
+// but never publishes the next status, so a later preview could inherit a modal.
+fn preview_session() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 #[component]
 fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
@@ -18,7 +26,21 @@ fn LivePreview() -> impl IntoElement {
     preview_shell(i)
 }
 
-fn preview_shell(i: Inputs) -> impl IntoElement {
+fn preview_shell(mut i: Inputs) -> impl IntoElement {
+    i.ip.fetch = |route| {
+        let ip = match route {
+            crate::ipinfo::Route::Local => "203.0.113.4",
+            crate::ipinfo::Route::Proxy(_) => "198.51.100.8",
+        };
+        Ok(crate::ipinfo::IpInfo {
+            ip: ip.parse().unwrap(),
+            city: "Shanghai".into(),
+            country: "CN".into(),
+            hosting: None,
+            mobile: false,
+            risk: None,
+        })
+    };
     let visible = signal(true);
     let page = signal(Page::Files);
     let rev = signal(0);
@@ -129,11 +151,13 @@ fn loading_button_blocks_reentry_and_recovers() {
 
 #[test]
 fn edit_local_and_navigate() {
+    let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.yaml");
     std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
     session::install(dir.path().to_owned(), true, true);
-    let mut state = session::status().as_ref().clone();
+    let initial = session::status();
+    let mut state = initial.as_ref().clone();
     state.phase = Phase::Running;
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
@@ -161,6 +185,25 @@ fn edit_local_and_navigate() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.wait_for("Clash Lite").unwrap();
+    let rows = [
+        "sidebar-tun",
+        "sidebar-system",
+        "sidebar-upload",
+        "sidebar-download",
+    ];
+    let positions = rows.map(|id| {
+        app.screen()
+            .layout(&format!("id:{id}"))
+            .unwrap()
+            .unwrap()
+            .bounds
+    });
+    for pair in positions.windows(2) {
+        assert_eq!(pair[0].origin.x, pair[1].origin.x);
+        assert!(pair[0].origin.y.0 + pair[0].size.height.0 <= pair[1].origin.y.0);
+    }
+    app.wait_for(t().links.up_speed).unwrap();
+    app.wait_for(t().links.down_speed).unwrap();
     app.press(t().nav.collapse).unwrap();
     app.wait_for(t().nav.expand).unwrap();
     app.press(t().nav.expand).unwrap();
@@ -188,8 +231,17 @@ fn edit_local_and_navigate() {
     });
     app.press(tr.pages.home).unwrap();
     app.wait_for(tr.home.hint_empty).unwrap();
+    app.wait_for("203.0.113.4").unwrap();
     app.press(tr.common.import_subscription).unwrap();
     app.wait_for(tr.files.local_file).unwrap();
+    session::note_status(crate::service::Status {
+        network: crate::network::Mode::System,
+        http_port: Some(7891),
+        ..saved.clone()
+    });
+    app.press(tr.pages.home).unwrap();
+    app.wait_for("198.51.100.8").unwrap();
+    app.press(tr.pages.files).unwrap();
     session::note_status(saved);
     session::note_flows((
         0,
@@ -203,6 +255,7 @@ fn edit_local_and_navigate() {
             .collect()),
     ));
     app.press(tr.pages.home).unwrap();
+    app.wait_for("203.0.113.4").unwrap();
     app.press(tr.pages.files).unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
@@ -245,6 +298,20 @@ fn edit_local_and_navigate() {
                 .bounds;
             assert!((bounds.origin.x.0 + bounds.size.width.0 - 1450.).abs() <= 1.);
         }
+        if page == p.rules {
+            app.press(tr.smart.title).unwrap();
+            app.wait_for(tr.smart.off).unwrap();
+            app.press(tr.smart.mainland).unwrap();
+            app.wait_for(tr.smart.cn_hint).unwrap();
+            app.wait_for(tr.smart.missing).unwrap();
+            app.press(tr.smart.dns).unwrap();
+            app.press(tr.smart.auto).unwrap();
+            app.press(tr.smart.overseas).unwrap();
+            app.wait_for(tr.smart.abroad_hint).unwrap();
+            app.press(tr.smart.original).unwrap();
+            app.wait_for(tr.smart.off).unwrap();
+            app.press(tr.rules.title).unwrap();
+        }
         if page == p.test {
             app.wait_for("x.com").unwrap();
             assert!(!app.shows("Wikipedia"));
@@ -268,15 +335,62 @@ fn edit_local_and_navigate() {
         if page == p.settings {
             assert!(app.shows(tr.language.title));
             assert!(app.shows(tr.settings.about.license));
+            let about = app
+                .screen()
+                .layout(tr.settings.about.title)
+                .unwrap()
+                .unwrap()
+                .bounds;
+            let update = app
+                .screen()
+                .layout(tr.update.title)
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!(about.origin.y.0 > update.origin.y.0);
             assert!(!app.shows(tr.settings.system.login));
             assert!(!app.shows(tr.settings.system.fail_closed));
             app.press(tr.settings.startup.title).unwrap();
             app.wait_for(tr.settings.system.login).unwrap();
-            let bounds = |label: &str| app.screen().layout(label).unwrap().unwrap().bounds;
-            let card = bounds("id:settings-section-card");
-            let divider = bounds("id:settings-header-divider");
+            let bounds = |app: &nsh_testing::Headless, label: &str| {
+                app.screen().layout(label).unwrap().unwrap().bounds
+            };
+            let card = bounds(&app, "id:settings-card-0");
+            let divider = bounds(&app, "id:settings-header-divider");
             assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
             assert!((divider.origin.x.0 - card.origin.x.0 - 1.).abs() <= 1.);
+            // Wide windows used to cap settings at 760px; cards now follow the page width.
+            assert!(card.size.width.0 > 900.);
+            app.press(tr.settings.view_cards).unwrap();
+            app.wait_for(tr.settings.system.login).unwrap();
+            // Version/update and About stay together side by side in the two-column card view.
+            let update_card = bounds(&app, "id:settings-card-8");
+            let about_card = bounds(&app, "id:settings-card-9");
+            assert!((update_card.origin.y.0 - about_card.origin.y.0).abs() <= 1.);
+            assert!(update_card.origin.x.0 < about_card.origin.x.0);
+            // Both columns keep their cards in order and finish at about the same height.
+            let mut columns: Vec<(f32, f32)> = Vec::new();
+            for k in 0..8 {
+                let b = bounds(&app, &format!("id:settings-card-{k}"));
+                let bottom = b.origin.y.0 + b.size.height.0;
+                if let Some((_, end)) = columns
+                    .iter_mut()
+                    .find(|(x, _)| (*x - b.origin.x.0).abs() <= 1.)
+                {
+                    *end = end.max(bottom);
+                } else {
+                    columns.push((b.origin.x.0, bottom));
+                }
+            }
+            assert_eq!(columns.len(), 2);
+            assert!((columns[0].1 - columns[1].1).abs() <= 200., "{columns:?}");
+            // Fold expansion survives switching to cards and back; the fold view
+            // still shows the previously expanded Startup group.
+            app.press(tr.settings.view_fold).unwrap();
+            app.wait_for(tr.settings.system.login).unwrap();
+            app.press(tr.settings.startup.title).unwrap();
+            app.wait_for_gone(tr.settings.system.login, std::time::Duration::from_secs(2))
+                .unwrap();
             app.press(tr.settings.security.title).unwrap();
             app.wait_for(tr.settings.system.fail_closed).unwrap();
             if crate::network::supported() {
@@ -301,6 +415,18 @@ fn edit_local_and_navigate() {
             session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = session::take_shell_change();
             let mut sample = session::status().as_ref().clone();
+            let amounts = ((4_823_449u64, 28_570u64), (249_141_658u64, 5_452_595u64));
+            sample.traffic = std::sync::Arc::new(crate::traffic::Summary {
+                today: amounts.0,
+                month: amounts.1,
+                days: Vec::new(),
+            });
+            let figures = [
+                pages::bytes(amounts.0.0),
+                pages::bytes(amounts.0.1),
+                pages::bytes(amounts.1.0),
+                pages::bytes(amounts.1.1),
+            ];
             for n in 1..=2 {
                 let down = n * 101;
                 sample.samples.push_back((down, 0));
@@ -308,8 +434,148 @@ fn edit_local_and_navigate() {
                 session::note_status(sample.clone());
                 app.wait_for(&tr.dashboard.samples(n as usize)).unwrap();
                 app.wait_for(&dashboard::rate(down)).unwrap();
+                app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
             }
+            let bounds = |app: &nsh_testing::Headless, label: &str| {
+                app.screen()
+                    .layout(label)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("missing {label}"))
+                    .bounds
+            };
+            let assert_figures_clear = |app: &nsh_testing::Headless| {
+                let rects: Vec<_> = figures.iter().map(|label| bounds(app, label)).collect();
+                for (i, a) in rects.iter().enumerate() {
+                    for (j, b) in rects.iter().enumerate().skip(i + 1) {
+                        let overlap = a.origin.x.0 < b.origin.x.0 + b.size.width.0
+                            && b.origin.x.0 < a.origin.x.0 + a.size.width.0
+                            && a.origin.y.0 < b.origin.y.0 + b.size.height.0
+                            && b.origin.y.0 < a.origin.y.0 + a.size.height.0;
+                        assert!(
+                            !overlap,
+                            "{} overlaps {}: {a:?} {b:?}",
+                            figures[i], figures[j]
+                        );
+                    }
+                }
+                // The split card stacks download over upload so both fit its narrow columns.
+                let down = bounds(app, &figures[0]);
+                let up = bounds(app, &figures[1]);
+                assert!(up.origin.y.0 > down.origin.y.0);
+            };
+            let assert_stacked = |app: &nsh_testing::Headless| {
+                for (above, below) in [
+                    ("id:home-service", "id:home-ip"),
+                    ("id:home-ip", "id:home-subscription"),
+                    ("id:home-subscription", "id:home-protection"),
+                    ("id:home-traffic", "id:home-groups"),
+                    ("id:home-groups", "id:home-sites"),
+                ] {
+                    let a = bounds(app, above);
+                    let b = bounds(app, below);
+                    assert!(
+                        (b.origin.x.0 - a.origin.x.0).abs() <= 1.,
+                        "{below} is not in the same column as {above}: {a:?} {b:?}"
+                    );
+                    let gap = b.origin.y.0 - (a.origin.y.0 + a.size.height.0);
+                    assert!(
+                        (gap - 16.).abs() <= 1.,
+                        "{above} -> {below} leaves {gap} instead of the column gap"
+                    );
+                }
+                let mut columns: Vec<(f32, f32)> = Vec::new();
+                for label in [
+                    "id:home-service",
+                    "id:home-traffic",
+                    "id:home-ip",
+                    "id:home-groups",
+                    "id:home-subscription",
+                    "id:home-sites",
+                    "id:home-protection",
+                ] {
+                    let b = bounds(app, label);
+                    let bottom = b.origin.y.0 + b.size.height.0;
+                    if let Some((_, end)) = columns
+                        .iter_mut()
+                        .find(|(x, _)| (*x - b.origin.x.0).abs() <= 1.)
+                    {
+                        *end = end.max(bottom);
+                    } else {
+                        columns.push((b.origin.x.0, bottom));
+                    }
+                }
+                assert_eq!(columns.len(), 2);
+                assert!((columns[0].1 - columns[1].1).abs() <= 200., "{columns:?}");
+            };
+            let service = bounds(&app, "id:home-service");
+            let traffic = bounds(&app, "id:home-traffic");
+            assert!((service.origin.y.0 - traffic.origin.y.0).abs() <= 1.);
+            assert!(
+                service.size.height.0 < traffic.size.height.0,
+                "service card stretched to the traffic card: {service:?} {traffic:?}"
+            );
+            assert_stacked(&app);
+            assert_figures_clear(&app);
+            // The wider five-card layout used here still fits side by side at the small test window.
+            app.set_viewport(nsh_core::Size::new(px(1195.), px(861.)))
+                .unwrap();
+            app.wait_until(
+                "home top cards side by side at small window",
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    let service = screen.layout("id:home-service").ok().flatten();
+                    let traffic = screen.layout("id:home-traffic").ok().flatten();
+                    matches!(
+                        (service, traffic),
+                        (Some(s), Some(t))
+                            if (s.bounds.origin.y.0 - t.bounds.origin.y.0).abs() <= 1.
+                                && s.bounds.origin.x.0 < t.bounds.origin.x.0
+                    )
+                },
+            )
+            .unwrap();
+            assert_figures_clear(&app);
+            assert_stacked(&app);
+            let service = bounds(&app, "id:home-service");
+            let traffic = bounds(&app, "id:home-traffic");
+            assert!(service.size.height.0 < traffic.size.height.0);
+            app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+                .unwrap();
+            app.wait_until(
+                "home returns to the wide layout",
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    screen
+                        .layout("id:home-traffic")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.bounds.origin.y.0 <= 220.)
+                },
+            )
+            .unwrap();
+            let with_data = bounds(&app, "id:home-traffic").size.height.0;
+            let samples = sample.samples.clone();
+            sample.samples.clear();
+            sample.rate = None;
+            session::note_status(sample.clone());
+            app.wait_for(tr.dashboard.waiting).unwrap();
+            app.wait_until(
+                "empty chart shrinks",
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    screen
+                        .layout("id:home-traffic")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.bounds.size.height.0 + 40. < with_data)
+                },
+            )
+            .unwrap();
+            sample.samples = samples;
+            sample.rate = Some(crate::core::Rate { down: 202, up: 0 });
+            session::note_status(sample.clone());
+            app.wait_for(&tr.dashboard.samples(2)).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
             assert!(session::take_shell_change());
@@ -394,6 +660,21 @@ fn edit_local_and_navigate() {
     assert!(commands.iter().any(|m| matches!(
         m, Message::Set(Change::Dashboard(layout)) if !layout.protection
     )));
+    assert!(
+        commands
+            .iter()
+            .any(|m| matches!(m, Message::Set(Change::SettingsCards(true))))
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|m| matches!(m, Message::Set(Change::SettingsCards(false))))
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|m| matches!(m, Message::Set(Change::SettingsOpen(_))))
+    );
     assert_eq!(
         commands
             .iter()
@@ -454,8 +735,47 @@ fn edit_local_and_navigate() {
         layout.bounds
     };
     let mut available = state.clone();
-    available.update = Box::new(State::Available(pkg.clone()));
-    session::note_status(available);
+    *available.update = State::Available(pkg.clone());
+    // Settings update card: all four action buttons stay on one row.
+    let mut card_status = available.clone();
+    card_status.update_prompt = false;
+    session::note_status(card_status);
+    let mut app = preview();
+    app.set_viewport(nsh_core::Size::new(px(1200.), px(800.)))
+        .unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.wait_for(tr.settings.view_fold).unwrap();
+    // Collapse About so the Releases link there does not duplicate the card's button.
+    app.press(tr.settings.about.title).unwrap();
+    app.wait_for_gone(tr.settings.about.license, std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press(tr.update.title).unwrap();
+    app.wait_for(tr.update.notes).unwrap();
+    let row_y = |app: &nsh_testing::Headless, label: &str| {
+        app.screen()
+            .layout(label)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .bounds
+            .origin
+            .y
+            .0
+    };
+    let labels = [
+        tr.update.notes,
+        tr.update.check,
+        tr.update.releases,
+        tr.update.repository,
+    ];
+    let first = row_y(&app, labels[0]);
+    for label in labels {
+        assert!(
+            (row_y(&app, label) - first).abs() <= 1.,
+            "{label} is not on the same row"
+        );
+    }
+    drop(app);
+    session::note_status(available.clone());
     let mut app = preview();
     app.set_viewport(nsh_core::Size::new(
         px(MIN_WINDOW_WIDTH),
@@ -463,9 +783,48 @@ fn edit_local_and_navigate() {
     ))
     .unwrap();
     app.wait_for(tr.update.download).unwrap();
+    app.wait_for("1. 测试版本").unwrap();
+    app.wait_for("80. 测试版本").unwrap();
+    let details = app
+        .screen()
+        .layout("id:update-details")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(details.size.height.0 < MIN_WINDOW_HEIGHT - 100.);
     let download = button(&app, tr.update.download);
-    app.scroll("id:update-details", px(820.)).unwrap();
+    app.scroll("id:update-details", px(100_000.)).unwrap();
     assert_eq!(download, button(&app, tr.update.download));
+    let last = app.screen().layout("80. 测试版本").unwrap().unwrap();
+    assert!(!last.clipped && !last.hidden, "{last:?}");
+    assert!(last.bounds.origin.y.0 + last.bounds.size.height.0 <= MIN_WINDOW_HEIGHT);
+    drop(app);
+    // On a tall window the list stays about five notes tall instead of stretching to the modal cap.
+    let mut app = preview();
+    app.set_viewport(nsh_core::Size::new(px(1200.), px(900.)))
+        .unwrap();
+    app.wait_for(tr.update.download).unwrap();
+    let first = app.screen().layout("1. 测试版本").unwrap().unwrap();
+    assert!(!first.clipped && !first.hidden, "{first:?}");
+    let tall = app
+        .screen()
+        .layout("id:update-details")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(tall.size.height.0 <= 405., "{tall:?}");
+    let download = app
+        .screen()
+        .layout(tr.update.download)
+        .unwrap()
+        .unwrap()
+        .bounds;
+    app.scroll("id:update-details", px(100_000.)).unwrap();
+    let last = app.screen().layout("80. 测试版本").unwrap().unwrap();
+    assert!(!last.clipped && !last.hidden, "{last:?}");
+    let after = app.screen().layout(tr.update.download).unwrap().unwrap();
+    assert!(!after.clipped && !after.hidden, "{after:?}");
+    assert_eq!(download, after.bounds);
     drop(app);
     session::note_status(state.clone());
     let mut app = preview();
@@ -499,11 +858,58 @@ fn edit_local_and_navigate() {
             .any(|m| matches!(m, Message::Update(Action::Dismiss)))
     );
     drop(app);
-    session::note_status(Default::default());
+    session::note_status(initial.as_ref().clone());
     assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
     assert_eq!(
         original,
         crate::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
+    );
+}
+/// Opens the real update dialog with release notes far taller than the window.
+/// Run alone with `cargo test --bin clashlite preview_update_dialog_long_notes -- --ignored`.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "opens a real window for visual inspection"]
+fn preview_update_dialog_long_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    session::install(dir.path().to_owned(), true, true);
+    let details = [
+        "设置页切换卡片和折叠视图时会记住上次的选择，重新打开窗口后仍然保持，主题和语言变化时也不再重建整个页面。",
+        "更新弹窗内的更新说明区域现在单独滚动，标题和底部操作按钮保持固定，内容再多也不会把窗口撑出屏幕。",
+        "连接页的汇总条改用默认卡片底色，尚未测得的速率显示为中性占位符，不再出现错误的强调色。",
+        "发布说明遵循 1. 2. 3. 编号顺序，每一条同时保留标题和详细说明，适配 Windows、macOS 和 Linux。",
+    ];
+    let mut notes = String::new();
+    for n in 1..=48 {
+        if n > 1 {
+            notes.push('\n');
+        }
+        notes.push_str(&format!("{n}. 更新项 {n}：{}", details[n % details.len()]));
+    }
+    let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
+        "version": "0.6.0",
+        "size": 12_345_678,
+        "notes": notes,
+        "installer": true,
+        "tag": "v0.6.0",
+        "sha256": ""
+    }))
+    .unwrap();
+    let status = crate::service::Status {
+        update_prompt: true,
+        update: Box::new(crate::updater::State::Available(pkg)),
+        ..Default::default()
+    };
+    session::note_status(status);
+    nsh_platform_windows::set_ui_sets(vec![widget_registry()]);
+    let _ = nsh_platform_windows::run_app(
+        nsh_platform_windows::AppSource::Rust(nsh_platform_windows::Root::of::<crate::ui::App>()),
+        nsh_platform_windows::AppOptions {
+            app_id: "app.clashlite.nsh.preview".into(),
+            title: "Clash Lite · 更新弹窗预览".into(),
+            size: (MIN_WINDOW_WIDTH as i32, MIN_WINDOW_HEIGHT as i32),
+            ..Default::default()
+        },
     );
 }
 #[test]
@@ -537,6 +943,7 @@ fn SettingsPreview() -> impl IntoElement {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_settings_shows_dock_toggle_on_default_general_tab() {
+    let _session = preview_session();
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsPreview>())
@@ -569,7 +976,7 @@ fn WelcomePreview() -> impl IntoElement {
 
 #[test]
 fn isolated_welcome_opens_native_library_and_settings() {
-    session::note_status(Default::default());
+    let _session = preview_session();
     let _guard = crate::features::onboarding::engine_tests::lock();
     let dir = tempfile::tempdir().unwrap();
     crate::features::onboarding::set_observer(None);
@@ -594,4 +1001,112 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.press(t().pages.home).unwrap();
     app.wait_for_gone("id:onboarding-begin", std::time::Duration::from_secs(2))
         .unwrap();
+}
+
+#[test]
+fn settings_fold_toggle_keeps_other_sections_mounted() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+        .unwrap();
+    app.wait_for("id:content-title-bar").unwrap();
+    app.press(t().pages.settings).unwrap();
+    app.wait_for(t().settings.basic.title).unwrap();
+    let node_id = |app: &nsh_testing::Headless, text: &str| -> nsh_core::NodeId {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.visible_text().trim() == text)
+            })
+            .map(|n| n.id)
+            .unwrap_or_else(|| panic!("missing text {text}"))
+    };
+    let about = node_id(&app, t().settings.about.title);
+    let license = node_id(&app, t().settings.about.license);
+    let general = node_id(&app, t().settings.basic.title);
+    app.press(t().settings.startup.title).unwrap();
+    app.wait_for(t().settings.system.login).unwrap();
+    // Expanding Startup must not remount General or About (nor their rows).
+    assert_eq!(node_id(&app, t().settings.about.title), about);
+    assert_eq!(node_id(&app, t().settings.about.license), license);
+    assert_eq!(node_id(&app, t().settings.basic.title), general);
+    app.press(t().settings.startup.title).unwrap();
+    app.wait_for_gone(t().settings.system.login, std::time::Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(node_id(&app, t().settings.about.title), about);
+    assert_eq!(node_id(&app, t().settings.about.license), license);
+}
+
+#[test]
+fn settings_snapshot_only_marks_changed_sections() {
+    let base = crate::service::Status::default();
+    let a = SettingsSnapshot::from(&base);
+    let mut next = base.clone();
+    next.prefs.fail_closed = !next.prefs.fail_closed;
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), 1 << 3);
+    let mut next = base.clone();
+    next.prefs.silent_start = !next.prefs.silent_start;
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), 1 << 1);
+    let mut next = base.clone();
+    next.prefs.settings_cards = true;
+    next.prefs.settings_open = 0;
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), 0);
+}
+
+#[test]
+fn settings_theme_switch_keeps_controls_mounted() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+        .unwrap();
+    app.wait_for("id:content-title-bar").unwrap();
+    app.press(t().pages.settings).unwrap();
+    app.wait_for(t().settings.basic.title).unwrap();
+    let node_id = |app: &nsh_testing::Headless, text: &str| -> nsh_core::NodeId {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.visible_text().trim() == text)
+            })
+            .map(|n| n.id)
+            .unwrap_or_else(|| panic!("missing text {text}"))
+    };
+    let about = node_id(&app, t().settings.about.title);
+    let license = node_id(&app, t().settings.about.license);
+    let general = node_id(&app, t().settings.basic.title);
+    let light = app
+        .screen()
+        .view_style("id:content-pane")
+        .unwrap()
+        .unwrap()
+        .background_color;
+    app.press(t().settings.basic.dark).unwrap();
+    let dark = app
+        .screen()
+        .view_style("id:content-pane")
+        .unwrap()
+        .unwrap()
+        .background_color;
+    assert_ne!(light, dark);
+    // Adaptive colors switch natively; the settings tree is not rebuilt.
+    assert_eq!(node_id(&app, t().settings.about.title), about);
+    assert_eq!(node_id(&app, t().settings.about.license), license);
+    assert_eq!(node_id(&app, t().settings.basic.title), general);
 }

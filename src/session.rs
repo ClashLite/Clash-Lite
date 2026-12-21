@@ -18,6 +18,7 @@ struct State {
     // UI readers share these snapshots. Updates mutate only while no reader
     // holds a clone, or copy once per update rather than once per read.
     status: Arc<Status>,
+    toast: Option<String>,
     groups: Option<Arc<Snapshot>>,
     providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     providers_requested: bool,
@@ -46,6 +47,7 @@ fn state() -> &'static Mutex<State> {
             tx: None,
             pending: Vec::new(),
             status: Arc::default(),
+            toast: None,
             groups: None,
             providers: None,
             providers_requested: false,
@@ -160,8 +162,56 @@ pub(crate) fn send(msg: Message) {
 pub(crate) fn set_page(page: crate::preferences::Page) {
     state().lock().expect("session").page = page;
 }
+
+impl State {
+    fn release_ui_caches(&mut self) {
+        self.flows = Arc::default();
+        self.flow_error = None;
+        self.last = None;
+        self.quiet = 0;
+        self.rules = Arc::default();
+        self.route_targets = Arc::default();
+        self.providers = None;
+        self.providers_requested = false;
+    }
+}
+
+/// Drops UI-only snapshots once the window closes so idle/tray mode does not
+/// retain connection lists, parsed rules, or provider lists.
+pub(crate) fn release_ui_caches() {
+    state().lock().expect("session").release_ui_caches();
+}
 pub(crate) static INITIALIZED: AtomicBool = AtomicBool::new(false);
-pub(crate) fn note_status(status: Status) {
+pub(crate) fn take_toast() -> Option<String> {
+    state().lock().expect("session").toast.take()
+}
+
+// Capture completions before the UI coalesces busy and finished snapshots.
+fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
+    if let Some(msg) = new.notice.as_deref() {
+        return Some(msg);
+    }
+    if !new.library.busy
+        && !new.library.automatic
+        && (old.library.busy || old.library.result != new.library.result)
+        && let Some(Ok(msg) | Err(msg)) = &new.library.result
+    {
+        return Some(msg);
+    }
+    if !new.geo.busy
+        && new.geo.result != old.geo.result
+        && let Some(Ok(msg) | Err(msg)) = new.geo.result
+    {
+        return Some(msg);
+    }
+    let report = &new.bandwidth;
+    (!report.running
+        && !report.message.is_empty()
+        && (old.bandwidth.running || old.bandwidth.message != report.message))
+        .then_some(report.message.as_str())
+}
+
+pub(crate) fn note_status(mut status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
     let changed =
@@ -195,10 +245,13 @@ pub(crate) fn note_status(status: Status) {
     {
         state.log("WARN", e.clone());
     }
-    if status.notice != state.status.notice
-        && let Some(n) = &status.notice
-    {
-        state.log("INFO", n.clone());
+    let toast = completion(&state.status, &status).map(str::to_owned);
+    let notify = toast.is_some() && VISIBLE.load(Ordering::Relaxed);
+    if notify {
+        state.toast = toast;
+    }
+    if let Some(n) = status.notice.take() {
+        state.log("INFO", n);
     }
     if status.save_failed && !state.status.save_failed {
         state.log("ERROR", crate::i18n::t().common.save_failed.into());
@@ -272,17 +325,16 @@ pub(crate) fn note_status(status: Status) {
     }
     // A sample updates the live widgets without rebuilding the page or its editors.
     let initial = !INITIALIZED.swap(true, Ordering::Release);
-    if !initial && !SHOW.load(Ordering::Relaxed) {
+    if !initial && !notify && !SHOW.load(Ordering::Relaxed) {
         let rate_changed = status.rate != state.status.rate;
         if state.status.same_without_live_samples(&status) {
             let visible = VISIBLE.load(Ordering::Relaxed);
-            let home = visible && state.page == Page::Home;
+            let live = visible && (state.page == Page::Home || rate_changed);
             state.status = Arc::new(status);
-            if home {
+            if live {
                 HOME_DIRTY.store(true, Ordering::Release);
             }
-            let links = visible && state.page == Page::Links && !PAUSED.load(Ordering::Relaxed);
-            if home || (rate_changed && (links || TRAY_SPEED.load(Ordering::Relaxed))) {
+            if live || (rate_changed && TRAY_SPEED.load(Ordering::Relaxed)) {
                 let _ = wake_sender().try_send(());
             }
             return;
@@ -489,12 +541,43 @@ pub(crate) fn note_flows(reply: crate::connections::Response) {
     let _ = wake_sender().try_send(());
 }
 #[test]
+fn completion_only_reports_manual_results_once_per_action() {
+    let mut busy = Status::default();
+    busy.library.busy = true;
+    let mut done = Status::default();
+    done.library.result = Some(Ok("fresh".into()));
+    assert_eq!(completion(&busy, &done), Some("fresh"));
+    assert_eq!(completion(&done, &done), None);
+    assert_eq!(completion(&done, &busy), None);
+    assert_eq!(completion(&busy, &done), Some("fresh"));
+    done.library.automatic = true;
+    assert_eq!(completion(&busy, &done), None);
+    done.library.automatic = false;
+    done.library.result = Some(Err("failed".into()));
+    assert_eq!(completion(&busy, &done), Some("failed"));
+}
+
+#[test]
+fn completion_keeps_speed_progress_inline() {
+    let mut progress = Status::default();
+    progress.bandwidth.running = true;
+    progress.bandwidth.message = "testing".into();
+    assert_eq!(completion(&Status::default(), &progress), None);
+    let mut done = progress.clone();
+    done.bandwidth.running = false;
+    done.bandwidth.message = "finished".into();
+    assert_eq!(completion(&progress, &done), Some("finished"));
+    assert_eq!(completion(&done, &done), None);
+}
+
+#[test]
 fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
     let mut s = State {
         page: Default::default(),
         tx: None,
         pending: Vec::new(),
         status: Arc::default(),
+        toast: None,
         groups: None,
         providers: None,
         providers_requested: false,
@@ -550,6 +633,7 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
         tx: None,
         pending: Vec::new(),
         status: Arc::default(),
+        toast: None,
         groups: None,
         providers: None,
         providers_requested: false,
@@ -610,6 +694,69 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
     assert_eq!(logs[0].text, "old");
     assert_eq!(s.core_logs.len(), 2);
     assert_eq!(s.core_logs[0].text, "new");
+}
+
+#[test]
+fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
+    let mut s = State {
+        toast: None,
+        page: Default::default(),
+        tx: None,
+        pending: Vec::new(),
+        status: Arc::new(Status {
+            yaml: "demo.yaml".into(),
+            ..Default::default()
+        }),
+        groups: Some(Arc::new(Snapshot::default())),
+        providers: Some(Arc::new(vec![crate::proxy::Provider {
+            name: "p".into(),
+            kind: crate::proxy::ProviderKind::Proxy,
+            vehicle: "HTTP".into(),
+            count: 1,
+            updated: String::new(),
+        }])),
+        providers_requested: true,
+        provider_busy: None,
+        rules: Arc::new(vec![crate::routing::Rule {
+            scope: String::new(),
+            index: 1,
+            line: "DOMAIN,example.com,DIRECT".into(),
+            category: 0,
+        }]),
+        route_targets: Arc::new(vec![("Auto".into(), true)]),
+        error: None,
+        events: Arc::new(std::collections::VecDeque::from([(
+            1,
+            "INFO",
+            "kept".into(),
+        )])),
+        core_logs: Arc::default(),
+        quiet: 3,
+        last: Some(std::time::Instant::now()),
+        flows: Arc::new(vec![Arc::new(Flow {
+            id: "f1".into(),
+            ..Default::default()
+        })]),
+        flow_error: Some("stale".into()),
+        awaiting_profile: false,
+        saw_running: false,
+        saw_prompt: false,
+        local_once: false,
+        dir: PathBuf::new(),
+    };
+    s.release_ui_caches();
+    assert!(s.flows.is_empty());
+    assert!(s.flow_error.is_none());
+    assert!(s.last.is_none());
+    assert_eq!(s.quiet, 0);
+    assert!(s.rules.is_empty());
+    assert!(s.route_targets.is_empty());
+    assert!(s.providers.is_none());
+    assert!(!s.providers_requested);
+    // Tray menu and recent events stay intact.
+    assert_eq!(s.status.yaml, "demo.yaml");
+    assert!(s.groups.is_some());
+    assert_eq!(s.events.len(), 1);
 }
 
 #[test]

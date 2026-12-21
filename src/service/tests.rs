@@ -547,6 +547,8 @@ fn settings_survive_service_restart() {
         Change::Fallback(false),
         Change::StartupProxy(false),
         Change::AutoUpdateCheck(false),
+        Change::SettingsCards(true),
+        Change::SettingsOpen(1 << 3),
     ] {
         expected.apply(change);
         tx.send(Message::Set(change)).unwrap();
@@ -578,6 +580,8 @@ fn reset_clears_choices_and_custom_dns() {
         Change::Theme(Some(true)),
         Change::SilentStart(true),
         Change::Ipv6(false),
+        Change::SettingsCards(true),
+        Change::SettingsOpen(1 << 4),
     ] {
         service.send(Message::Set(change)).unwrap();
         next();

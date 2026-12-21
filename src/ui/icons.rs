@@ -31,8 +31,8 @@ pub(super) fn tray_image(status: &Status) -> ImageSrc {
                 #[cfg(target_os = "macos")]
                 {
                     // AppKit treats SVGs as templates and replaces their colors.
-                    let pixels = mac_tray_pixels(on);
-                    ImageSrc::rgba(pixels.width(), pixels.height(), pixels.into_raw())
+                    let (w, h, raw) = mac_tray_rgba(on);
+                    ImageSrc::rgba(*w, *h, raw.clone())
                 }
                 #[cfg(not(target_os = "macos"))]
                 ImageSrc::rgba(64, 64, tray_pixels(on))
@@ -119,9 +119,15 @@ mod native {
             None
         })
     }
+    pub(in crate::ui) fn clear_cache() {
+        CACHE.with_borrow_mut(|cache| {
+            cache.clear();
+            cache.shrink_to_fit();
+        });
+    }
 }
 #[cfg(any(windows, target_os = "macos"))]
-pub(super) use native::init;
+pub(super) use native::{clear_cache as clear_native_cache, init};
 pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> AnyElement {
     let site = site_icons::lookup(host);
     // Fixed offline site marks never change after startup; skipping `dynamic`
@@ -140,7 +146,7 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
                 .into_element()
         } else {
             container
-                .text_color(rgb(muted()))
+                .text_color(muted())
                 .child(glyph(Page::Links))
                 .into_element()
         };
@@ -171,11 +177,26 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
                 .rounded(px(size * 0.28))
                 .child(image(src).w(px(size * 0.76)).h(px(size * 0.76)))
         } else {
-            container.text_color(rgb(muted())).child(glyph(Page::Links))
+            container.text_color(muted()).child(glyph(Page::Links))
         }
     })
     .into_element()
 }
+/// Fixed vendor mark for a connectivity test target, using the same cached
+/// offline asset and container as the Test page site tiles.
+pub(super) fn probe_mark(i: Inputs, target: crate::proxy::ProbeTarget, size: f32) -> AnyElement {
+    mark(i, "", "", site_icons::probe_host(target), size)
+}
+#[cfg(target_os = "macos")]
+pub(super) fn mac_tray_rgba(on: bool) -> &'static (u32, u32, Vec<u8>) {
+    static CACHE: [std::sync::OnceLock<(u32, u32, Vec<u8>)>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    CACHE[usize::from(on)].get_or_init(|| {
+        let pixels = mac_tray_pixels(on);
+        (pixels.width(), pixels.height(), pixels.into_raw())
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn mac_tray_pixels(on: bool) -> image::RgbaImage {
     const SAIL: &str = "M11 2 2 16l3 3 6-7zm2 0v10l6 7 3-3zM5 20h14v2H5z";
@@ -204,6 +225,15 @@ fn stopped_tray_has_a_translucent_disc_and_a_sail_cutout() {
     let [r, g, b, a] = off.get_pixel(24, 5).0;
     assert_eq!([r, g, b], [255; 3]);
     assert!((127..=128).contains(&a));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cached_mac_tray_rgba_reuses_same_buffer() {
+    let a = mac_tray_rgba(true);
+    let b = mac_tray_rgba(true);
+    assert!(std::ptr::eq(a, b));
+    assert_eq!(a.2.len(), (a.0 * a.1 * 4) as usize);
 }
 
 #[cfg(not(target_os = "macos"))]

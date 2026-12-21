@@ -290,16 +290,12 @@ fn labeled_input(label: String, sig: Signal<String>, secret: bool) -> AnyElement
         .flex_col()
         .gap_1()
         .min_w(px(150.))
-        .child(
-            text(label)
-                .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
-        )
+        .child(text(label).text_size(px(TEXT_CAPTION)).text_color(muted()))
         .child(input)
         .into_element()
 }
-fn badge_color(ok: bool) -> u32 {
-    if ok { 0x22c55e } else { 0xef4444 }
+fn badge_color(ok: bool) -> AdaptiveColor {
+    if ok { mint() } else { danger_color() }
 }
 
 fn header(u: Ui, snap: &Value) -> AnyElement {
@@ -322,7 +318,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
             .child(
                 text(tr("ui.subtitle"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             ),
     );
     row = row.child(view().flex_1());
@@ -341,7 +337,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
                 pid,
                 tr("ui.count").replace("{count}", &count.to_string())
             ),
-            0x3b82f6,
+            accent(),
         ));
     }
     box_ = box_.child(row);
@@ -363,12 +359,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
             active_id(snap).is_some() && !status.library.busy,
             move || send("activate", json!({})),
         ));
-    if let Some(result) = &status.library.result {
-        profiles = profiles.child(text(match result {
-            Ok(msg) | Err(msg) => msg.clone(),
-        }));
-    }
-    box_ = box_.child(text(labels.draft_hint).text_color(rgb(muted())));
+    box_ = box_.child(text(labels.draft_hint).text_color(muted()));
     if let Some(list) = snap["profiles"].as_array() {
         for p in list {
             let id = p["profile_id"].as_str().unwrap_or_default().to_owned();
@@ -396,10 +387,10 @@ fn feedback(u: Ui) -> AnyElement {
                 .gap_2()
                 .p_2()
                 .rounded(px(8.))
-                .bg(rgb(control()))
+                .bg(control())
                 .border_1()
-                .border_color(rgb(danger_color()))
-                .child(text(msg).text_color(rgb(danger_color())).flex_1())
+                .border_color(danger_color())
+                .child(text(msg).text_color(danger_color()).flex_1())
                 .child(compact(&tr("group.cancel"), true, move || {
                     dismiss.form_error.set(String::new());
                 }))
@@ -414,9 +405,9 @@ fn feedback(u: Ui) -> AnyElement {
             .gap_1()
             .p_2()
             .rounded(px(8.))
-            .bg(rgb(surface_alt()))
+            .bg(surface_alt())
             .border_1()
-            .border_color(rgb(edge()))
+            .border_color(edge())
             .child(
                 view()
                     .flex_row()
@@ -435,7 +426,7 @@ fn feedback(u: Ui) -> AnyElement {
                     .child(text(action_label).font_weight(FontWeight::SEMIBOLD))
                     .child(
                         text(r.request_id)
-                            .text_color(rgb(muted()))
+                            .text_color(muted())
                             .text_size(px(TEXT_CAPTION)),
                     ),
             );
@@ -457,11 +448,11 @@ fn feedback(u: Ui) -> AnyElement {
                     d.severity, d.code, d.path, d.message
                 ))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(if d.severity == "info" && r.ok {
+                .text_color(if d.severity == "info" && r.ok {
                     muted()
                 } else {
                     sev_color
-                })),
+                }),
             );
         }
         box_ = box_.child(card_view);
@@ -473,9 +464,9 @@ fn feedback(u: Ui) -> AnyElement {
             .gap_2()
             .p_3()
             .rounded(px(10.))
-            .bg(rgb(surface()))
+            .bg(surface())
             .border_1()
-            .border_color(rgb(warn_color()))
+            .border_color(warn_color())
             .child(
                 text(format!(
                     "{}: {} · {}",
@@ -488,12 +479,12 @@ fn feedback(u: Ui) -> AnyElement {
             .child(
                 text(format!("{} {}", tr("ui.digest"), p.digest))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(
                 text(tr("ui.preview_summary"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(text(p.summary.clone()).text_size(px(TEXT_SMALL)));
         let pid_confirm = p.preview_id.clone();
@@ -546,9 +537,9 @@ fn node_editor(u: Ui) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded(px(10.))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(accent()))
+        .border_color(accent())
         .w_full()
         .child(
             view()
@@ -556,7 +547,7 @@ fn node_editor(u: Ui) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .child(text(tr("ui.edit_node")).font_weight(FontWeight::SEMIBOLD))
-                .child(tag(id.clone(), 0x3b82f6))
+                .child(tag(id.clone(), accent()))
                 .child(view().flex_1())
                 .child(compact(&tr("group.cancel"), true, move || {
                     u.edit_id.set(String::new());
@@ -567,7 +558,7 @@ fn node_editor(u: Ui) -> AnyElement {
         .child(
             text(tr("ui.edit_hint"))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(field(u.edit_patch, ""))
         .child(
@@ -772,7 +763,7 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(text(format!("{} / {}", total, nodes.len())).text_color(rgb(muted())))
+            .child(text(format!("{} / {}", total, nodes.len())).text_color(muted()))
             .child(text(
                 tr("ui.selected_count").replace("{count}", &selected.len().to_string()),
             ))
@@ -813,7 +804,7 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .child(
                 text(tr("ui.delete_replacement"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(
                 view()
@@ -823,7 +814,7 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             ),
     );
     if nodes.is_empty() {
-        box_ = box_.child(text(tr("ui.empty_nodes")).text_color(rgb(muted())));
+        box_ = box_.child(text(tr("ui.empty_nodes")).text_color(muted()));
     }
     for (index, n) in list.iter().take(limit).enumerate() {
         let node_id = n["node_id"].as_str().unwrap_or_default().to_owned();
@@ -833,9 +824,9 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .gap_1()
             .p_3()
             .rounded(px(10.))
-            .bg(rgb(surface()))
+            .bg(surface())
             .border_1()
-            .border_color(rgb(if is_selected { accent() } else { edge() }))
+            .border_color(if is_selected { accent() } else { edge() })
             .w_full();
         let mut top = view()
             .flex_row()
@@ -863,9 +854,9 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD),
         );
         // Badges: kind, origin, state, delay.
-        top = top.child(tag(node_kind_label(n), 0x6366f1));
+        top = top.child(tag(node_kind_label(n), tone(0xa5b4fc, 0x4f46e5)));
         if node_id.is_empty() {
-            top = top.child(tag("-", 0x64748b));
+            top = top.child(tag("-", muted()));
         }
         top = top.child(tag(
             if n["origin"].as_str() == Some("local") {
@@ -873,15 +864,15 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             } else {
                 tr("node.origin_subscription")
             },
-            0x0ea5e9,
+            upload_tint(),
         ));
         if let Some(region) = n["region"].as_str().filter(|s| !s.is_empty()) {
-            top = top.child(tag(region.to_owned(), 0x14b8a6));
+            top = top.child(tag(region.to_owned(), mint()));
         }
         if let Some(provider) = n["provider"].as_str() {
             top = top.child(tag(
                 format!("{}: {}", tr("node.provider"), provider),
-                0x64748b,
+                muted(),
             ));
         }
         if n["disabled"].as_bool().unwrap_or(false) {
@@ -898,7 +889,7 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             top = top.child(status_badge(tr("node.missing"), warn_color(), true));
         }
         if n["local_override"].as_bool().unwrap_or(false) {
-            top = top.child(tag(tr("ui.local_override"), 0xa855f7));
+            top = top.child(tag(tr("ui.local_override"), tone(0xd8b4fe, 0x9333ea)));
         }
         top = top.child(delay_badge(n));
         top = top.child(view().flex_1());
@@ -967,18 +958,15 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 }
             }
             if !meta.is_empty() {
-                card_row = card_row.child(
-                    text(meta)
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted())),
-                );
+                card_row =
+                    card_row.child(text(meta).text_size(px(TEXT_CAPTION)).text_color(muted()));
             }
         }
         if let Some(fp) = n["fingerprint"].as_str() {
             card_row = card_row.child(
                 text(format!("{} {}", tr("node.fingerprint"), fp))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
         card_row = card_row.child(actions_row);
@@ -1010,7 +998,7 @@ fn delay_badge(n: &Value) -> AnyElement {
         Some(d) if d.is_object() => match d["status"].as_str().unwrap_or_default() {
             "measured" => status_badge(
                 format!("{} ms", d["delay_ms"].as_u64().unwrap_or(0)),
-                0x22c55e,
+                mint(),
                 false,
             )
             .into_element(),
@@ -1018,7 +1006,7 @@ fn delay_badge(n: &Value) -> AnyElement {
             "failed" => status_badge(tr("node.failed"), danger_color(), false).into_element(),
             other => status_badge(other.to_owned(), muted(), false).into_element(),
         },
-        _ => tag(tr("node.untested"), 0x64748b).into_element(),
+        _ => tag(tr("node.untested"), muted()).into_element(),
     }
 }
 
@@ -1188,9 +1176,9 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .gap_2()
             .p_3()
             .rounded(px(10.))
-            .bg(rgb(surface()))
+            .bg(surface())
             .border_1()
-            .border_color(rgb(accent()))
+            .border_color(accent())
             .w_full();
         let mut form_head = view().flex_row().items_center().gap_2();
         form_head = form_head
@@ -1217,7 +1205,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     .child(
                         text(tr("group.type_label"))
                             .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
+                            .text_color(muted()),
                     )
                     .child(kind_bar),
             )
@@ -1228,7 +1216,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     .child(
                         text(tr("group.sources_json"))
                             .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
+                            .text_color(muted()),
                     )
                     .child(field(u.group_sources, "")),
             )
@@ -1239,7 +1227,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     .child(
                         text(tr("group.excludes_json"))
                             .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
+                            .text_color(muted()),
                     )
                     .child(field(u.group_excludes, "")),
             )
@@ -1267,7 +1255,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         box_ = box_.child(form);
     }
     if groups.is_empty() {
-        box_ = box_.child(text(tr("group.empty")).text_color(rgb(muted())));
+        box_ = box_.child(text(tr("group.empty")).text_color(muted()));
     }
     for g in &groups {
         let name = vstr(g, "name");
@@ -1292,30 +1280,30 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .gap_2()
             .p_3()
             .rounded(px(10.))
-            .bg(rgb(surface()))
+            .bg(surface())
             .border_1()
-            .border_color(rgb(if expanded { accent() } else { edge() }))
+            .border_color(if expanded { accent() } else { edge() })
             .w_full();
         let mut top = view().flex_row().flex_wrap().items_center().gap_2();
         top = top.child(text(name.clone()).font_weight(FontWeight::SEMIBOLD));
         top = top.child(tag(
             tr(&format!("group.kind_{}", kind.replace('-', "_"))),
-            0x6366f1,
+            tone(0xa5b4fc, 0x4f46e5),
         ));
         top = top.child(tag(
             format!("{}: {}", tr("group.members"), members.len()),
-            0x22c55e,
+            mint(),
         ));
         if !excluded.is_empty() {
             top = top.child(tag(
                 format!("{}: {}", tr("group.excluded"), excluded.len()),
-                0xf59e0b,
+                warn_color(),
             ));
         }
         if let Some(sel) = selection {
             top = top.child(status_badge(
                 format!("{}: {}", tr("group.selected"), vstr(sel, "member_name")),
-                0x0ea5e9,
+                upload_tint(),
                 true,
             ));
         }
@@ -1352,7 +1340,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         if !cycle.is_empty() {
             card_ = card_.child(
                 text(format!("{}: {}", tr("group.cycle_path"), cycle))
-                    .text_color(rgb(danger_color()))
+                    .text_color(danger_color())
                     .text_size(px(TEXT_SMALL)),
             );
         }
@@ -1364,14 +1352,14 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     vstr(d, "path"),
                     vstr(d, "message")
                 ))
-                .text_color(rgb(danger_color()))
+                .text_color(danger_color())
                 .text_size(px(TEXT_SMALL)),
             );
         }
         if let Some(reason) = g["empty_reason"].as_str().filter(|s| !s.is_empty()) {
             card_ = card_.child(
                 text(format!("{}: {}", tr("group.empty_reason"), reason))
-                    .text_color(rgb(warn_color()))
+                    .text_color(warn_color())
                     .text_size(px(TEXT_SMALL)),
             );
         }
@@ -1417,7 +1405,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     members.len()
                 ))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
             );
             let selected_member = selection
                 .and_then(|s| s["member_id"].as_str())
@@ -1448,7 +1436,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                         filtered_members.len()
                     ))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
                 );
             }
             if !excluded.is_empty() {
@@ -1461,7 +1449,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                             vstr(e, "reason"),
                             vstr(e, "source_kind")
                         ),
-                        0xf59e0b,
+                        warn_color(),
                     ));
                 }
                 mem_box = mem_box.child(ex);
@@ -1485,9 +1473,9 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded(px(10.))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(edge()))
+        .border_color(edge())
         .w_full();
     form = form
         .child(view().flex_row().flex_wrap().items_center().gap_2())
@@ -1574,7 +1562,7 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     // Batches
     let batches = p["delay_batches"].as_array().cloned().unwrap_or_default();
     if batches.is_empty() {
-        box_ = box_.child(text(tr("delay.no_batches")).text_color(rgb(muted())));
+        box_ = box_.child(text(tr("delay.no_batches")).text_color(muted()));
     }
     for b in batches.iter().rev() {
         let bid = vstr(b, "batch_id");
@@ -1587,7 +1575,7 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .gap_2()
             .p_2()
             .rounded(px(8.))
-            .bg(rgb(surface_alt()))
+            .bg(surface_alt())
             .w_full();
         row = row.child(
             text(format!(
@@ -1600,7 +1588,10 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .font_weight(FontWeight::SEMIBOLD),
         );
         if let Some(g) = b["group"].as_str().filter(|s| !s.is_empty()) {
-            row = row.child(tag(format!("{}: {}", tr("delay.scope_group"), g), 0x6366f1));
+            row = row.child(tag(
+                format!("{}: {}", tr("delay.scope_group"), g),
+                tone(0xa5b4fc, 0x4f46e5),
+            ));
         }
         if !valid {
             row = row.child(status_badge(tr("delay.stale"), warn_color(), true));
@@ -1648,7 +1639,7 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             ))
         };
         let color = if status == "measured" {
-            0x22c55e
+            mint()
         } else {
             danger_color()
         };
@@ -1668,7 +1659,7 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                         d["measured_at"].as_u64().unwrap_or(0)
                     ))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
                 ),
         );
     }
@@ -1676,7 +1667,7 @@ fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         box_ = box_.child(
             text(format!("{} (120/{})", tr("ui.truncated"), measured.len()))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     box_.into_element()
@@ -1694,14 +1685,14 @@ fn bulk_tab(u: Ui, _snap: &Value, _p: &Value) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded(px(10.))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(edge()))
+        .border_color(edge())
         .w_full();
     form = form.child(
         text(tr("bulk.hint"))
             .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     let mut fbar = view().flex_row().flex_wrap().items_center().gap_1();
     for (key, label) in [
@@ -1729,7 +1720,7 @@ fn bulk_tab(u: Ui, _snap: &Value, _p: &Value) -> AnyElement {
             .child(
                 text(tr("bulk.filter"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(fbar),
     );
@@ -1771,7 +1762,7 @@ fn bulk_tab(u: Ui, _snap: &Value, _p: &Value) -> AnyElement {
             .child(
                 text(tr("bulk.op"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(obar),
     );
@@ -1862,7 +1853,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                     tr("local.added"),
                     local["added"].as_u64().unwrap_or(0)
                 ),
-                0x22c55e,
+                mint(),
             ))
             .child(tag(
                 format!(
@@ -1870,7 +1861,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                     tr("local.edits"),
                     local["edits"].as_u64().unwrap_or(0)
                 ),
-                0x3b82f6,
+                accent(),
             ))
             .child(tag(
                 format!(
@@ -1878,7 +1869,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                     tr("local.disabled"),
                     local["disabled"].as_u64().unwrap_or(0)
                 ),
-                0xf59e0b,
+                warn_color(),
             ))
             .child(tag(
                 format!(
@@ -1886,7 +1877,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                     tr("local.deleted"),
                     local["deleted"].as_u64().unwrap_or(0)
                 ),
-                0xef4444,
+                danger_color(),
             )),
     );
     // Add local node.
@@ -1895,9 +1886,9 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded(px(10.))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(edge()))
+        .border_color(edge())
         .w_full();
     form = form.child(text(tr("local.add_title")).font_weight(FontWeight::SEMIBOLD));
     let mut kinds = view().flex_row().flex_wrap().gap_1();
@@ -1925,7 +1916,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .child(
                 text(tr("local.kind"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(kinds),
     );
@@ -1945,14 +1936,14 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .child(
                 text(tr("local.extra"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(field(u.local_extra, "")),
     );
     form = form.child(
         text(tr("local.extra_hint"))
             .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     form = form.child(primary_action(&tr("local.preview_add"), true, move || {
         clear_error(u);
@@ -1998,9 +1989,9 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded(px(10.))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(edge()))
+        .border_color(edge())
         .w_full();
     rules = rules.child(
         text(format!(
@@ -2013,7 +2004,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
     rules = rules.child(
         text(tr("local.rules_hint"))
             .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     rules = rules.child(field(u.rules_text, ""));
     let p_rules = serde_json::to_string_pretty(p.get("rules").unwrap_or(&json!([])))
@@ -2087,9 +2078,9 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
         .gap_1()
         .p_3()
         .rounded(px(10.))
-        .bg(rgb(surface()))
+        .bg(surface())
         .border_1()
-        .border_color(rgb(edge()))
+        .border_color(edge())
         .w_full();
     for (label, value) in [
         ("ui.status_schema", snap["schema_version"].to_string()),
@@ -2122,7 +2113,7 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 .child(
                     text(tr(label))
                         .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 )
                 .child(text(value).text_size(px(TEXT_SMALL))),
         );
@@ -2140,7 +2131,7 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
                     .items_center()
                     .gap_2()
                     .child(text(vstr(provider, "name")).font_weight(FontWeight::SEMIBOLD))
-                    .child(tag(vstr(provider, "status"), 0x64748b))
+                    .child(tag(vstr(provider, "status"), muted()))
                     .child(
                         text(format!(
                             "{}: {}",
@@ -2148,7 +2139,7 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
                             provider["node_count"].as_u64().unwrap_or(0)
                         ))
                         .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                     ),
             );
         }
@@ -2176,7 +2167,7 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
             box_ = box_.child(
                 text(format!("{name}: {members}"))
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
     }
@@ -2184,7 +2175,7 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
         box_ = box_.child(
             text(format!("{} {}", tr("ui.capabilities"), caps))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     box_.into_element()
@@ -2200,7 +2191,7 @@ fn render(u: Ui) -> AnyElement {
     box_ = box_.child(tabs(u));
     let body = if snap.is_null() {
         view()
-            .child(text(tr("ui.not_initialized")).text_color(rgb(warn_color())))
+            .child(text(tr("ui.not_initialized")).text_color(warn_color()))
             .into_element()
     } else if let Some(p) = active_profile(&snap) {
         match tab {
@@ -2213,7 +2204,7 @@ fn render(u: Ui) -> AnyElement {
         }
     } else {
         view()
-            .child(text(crate::i18n::t().studio.load_hint).text_color(rgb(muted())))
+            .child(text(crate::i18n::t().studio.load_hint).text_color(muted()))
             .into_element()
     };
     box_ = box_.child(body);

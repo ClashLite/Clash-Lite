@@ -61,9 +61,8 @@ impl Editor {
             && let Some(result) = &status.library.result
         {
             self.saving.set(false);
-            match result {
-                Ok(_) => self.close(),
-                Err(err) => self.notice.set(err.clone()),
+            if result.is_ok() {
+                self.close();
             }
         }
     }
@@ -71,6 +70,26 @@ impl Editor {
         self.request
             .set(self.request.get_untracked().wrapping_add(1));
         self.revealed.set(None);
+    }
+    /// Drops an opened profile buffer when the window closes, preserving any unsaved edits.
+    pub(in crate::ui) fn release_if_clean(self) {
+        self.conceal();
+        if self.saving.get_untracked() {
+            return;
+        }
+        let clean = match self.hash.get_untracked() {
+            None => true,
+            Some(original) => {
+                let mut text = self.body.get_untracked().to_string();
+                if self.crlf.get_untracked() {
+                    text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                }
+                crate::subscriptions::file_hash(&text) == original
+            }
+        };
+        if clean {
+            self.close();
+        }
     }
     fn reveal(self, id: u64, i: Inputs, copy: bool) {
         if !copy && self.revealed.get_untracked().is_some() {
@@ -231,18 +250,9 @@ fn interval(s: &str) -> Result<Option<u32>, &'static str> {
         .ok_or(t().subscription.interval_range)
 }
 pub(super) fn feedback() -> impl IntoElement {
-    let s = session::status();
-    let mut v = view();
-    if s.library.busy {
-        return v.child(subtle(crate::i18n::t().files.applying));
-    }
-    if let Some(r) = &s.library.result {
-        v = match r {
-            Ok(t) => v.child(subtle(t)),
-            Err(e) => v.child(warning(e)),
-        };
-    }
-    v
+    view().when(session::status().library.busy, |v| {
+        v.child(subtle(crate::i18n::t().files.applying))
+    })
 }
 pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let s = session::status();
@@ -351,8 +361,8 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                 .p_4()
                 .rounded(px(CARD_RADIUS))
                 .border_1()
-                .border_color(rgb(if p.active { selected_edge() } else { edge() }))
-                .bg(rgb(if p.active { selected_fill() } else { surface() }))
+                .border_color(if p.active { selected_edge() } else { edge() })
+                .bg(if p.active { selected_fill() } else { surface() })
                 .child(
                     view()
                         .flex_row()
@@ -381,7 +391,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     ))
                                     .number_of_lines(1)
                                     .text_size(px(TEXT_CAPTION))
-                                    .text_color(rgb(muted())),
+                                    .text_color(muted()),
                                 ),
                         )
                         .when(p.active, |v| {
@@ -416,7 +426,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 svg(nsh_core::element::ImageSrc::svg_markup(shape))
                                     .w(px(18.))
                                     .h(px(18.))
-                                    .text_color(rgb(accent())),
+                                    .text_color(accent()),
                             )
                     };
                     body = body
@@ -465,7 +475,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                 }
                 body = body.child(
                     action(t().common.remove, ready, move || e.confirm.set(Some(id)))
-                        .text_color(rgb(latency(0))),
+                        .text_color(latency(0)),
                 );
                 body = body.child(
                     view()
@@ -524,7 +534,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             compact(t().common.switch, ready, move || {
                                 submit(Operation::Select(id))
                             })
-                            .text_color(rgb(accent())),
+                            .text_color(accent()),
                         )
                     });
                 let usage = p
@@ -536,7 +546,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         v.child(
                             text(f.auto_every(m))
                                 .text_size(px(TEXT_CAPTION))
-                                .text_color(rgb(accent())),
+                                .text_color(accent()),
                         )
                     })
                     .when_some(usage, |v, line| v.child(subtle(line)))
@@ -549,8 +559,16 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             ))
                             .child(subtle(age(p.updated))),
                     )
-                    .child(view().flex_1())
-                    .child(divider())
+                    .child(
+                        view()
+                            .flex_grow(1.)
+                            .justify_end()
+                            .child(divider().bg(if p.active {
+                                with_alpha(accent(), 120)
+                            } else {
+                                with_alpha(muted(), 80)
+                            })),
+                    )
                     .child(actions);
             }
             line = line.child(view().flex_1().child(body));

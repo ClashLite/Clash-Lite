@@ -122,8 +122,8 @@ fn card_view() -> View {
         .min_w(px(0.))
         .rounded(px(12.))
         .border_1()
-        .border_color(rgb(edge()))
-        .bg(rgb(control()))
+        .border_color(edge())
+        .bg(control())
 }
 
 fn heading(label: &'static str, hint: &'static str) -> AnyElement {
@@ -137,18 +137,18 @@ fn heading(label: &'static str, hint: &'static str) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(16.)),
         )
-        .child(text(loc(hint)).text_size(px(12.)).text_color(rgb(muted())))
+        .child(text(loc(hint)).text_size(px(12.)).text_color(muted()))
         .into_element()
 }
 
-fn chip(label: impl Into<String>, color: u32) -> AnyElement {
+fn chip(label: impl Into<String>, color: AdaptiveColor) -> AnyElement {
     view()
         .px_2()
         .py_1()
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(color))
-        .child(text(label.into()).text_size(px(12.)).text_color(rgb(color)))
+        .border_color(color)
+        .child(text(label.into()).text_size(px(12.)).text_color(color))
         .into_element()
 }
 
@@ -161,9 +161,9 @@ fn labeled(label: &'static str, hint: &'static str, field: AnyElement) -> AnyEle
         .child(
             text(loc(label))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(ink())),
+                .text_color(ink()),
         )
-        .child(text(loc(hint)).text_size(px(12.)).text_color(rgb(muted())))
+        .child(text(loc(hint)).text_size(px(12.)).text_color(muted()))
         .child(field)
         .into_element()
 }
@@ -186,8 +186,8 @@ fn text_field(
         .min_w(px(0.))
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(edge()))
-        .bg(rgb(control()))
+        .border_color(edge())
+        .bg(control())
         .px_3();
     let field = if multiline {
         field.multiline(true).min_h(px(64.))
@@ -251,16 +251,16 @@ fn header_card(snap: &Value) -> AnyElement {
     #[cfg(test)]
     let title_row = title_row.child(chip(loc("sim_badge"), warn_color()));
     c = c.child(title_row);
-    c = c.child(text(loc("subtitle")).text_color(rgb(muted())));
+    c = c.child(text(loc("subtitle")).text_color(muted()));
     #[cfg(test)]
     {
-        c = c.child(text(loc("sim_note")).text_color(rgb(warn_color())));
+        c = c.child(text(loc("sim_note")).text_color(warn_color()));
     }
     let status = crate::session::status();
     if status.save_failed {
-        c = c.child(text(crate::i18n::t().service.save_failed).text_color(rgb(warn_color())));
+        c = c.child(text(crate::i18n::t().service.save_failed).text_color(warn_color()));
     } else if let Some(error) = status.error.as_ref().or(status.network_error.as_ref()) {
-        c = c.child(text(error.clone()).text_color(rgb(warn_color())));
+        c = c.child(text(error.clone()).text_color(warn_color()));
     } else if status.dns.custom
         && status.dns.advanced.as_ref().is_some_and(|value| {
             crate::features::network::model_digest(value) == snap["preview"]["settings_digest"]
@@ -270,7 +270,7 @@ fn header_card(snap: &Value) -> AnyElement {
     }
     c = c.child(
         text(loc("keyboard_hint"))
-            .text_color(rgb(muted()))
+            .text_color(muted())
             .text_size(px(12.)),
     );
     let platform = snap["platform"]["platform"].as_str().unwrap_or("unknown");
@@ -307,11 +307,7 @@ fn source_card(ctx: &Ctx, snap: &Value) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .child(button)
-                .child(
-                    text(loc(hint_key))
-                        .text_color(rgb(muted()))
-                        .text_size(px(12.)),
-                ),
+                .child(text(loc(hint_key)).text_color(muted()).text_size(px(12.))),
         );
     }
     let candidate = &snap["candidate"];
@@ -325,7 +321,7 @@ fn source_card(ctx: &Ctx, snap: &Value) -> AnyElement {
             loc("candidate_revision"),
             scalar_text(&candidate["revision"]),
         ))
-        .text_color(rgb(muted()))
+        .text_color(muted())
         .text_size(px(12.)),
     );
     c.into_element()
@@ -396,7 +392,7 @@ fn status_card(snap: &Value) -> AnyElement {
                 scalar_text(&pv["expires_ms"]),
                 scalar_text(&pv["digest"]),
             ))
-            .text_color(rgb(muted()))
+            .text_color(muted())
             .text_size(px(12.)),
         );
     }
@@ -408,11 +404,11 @@ fn status_card(snap: &Value) -> AnyElement {
                 loc("reason_iface_unavailable"),
                 scalar_text(&host["degraded"])
             ))
-            .text_color(rgb(danger_color())),
+            .text_color(danger_color()),
         );
     }
     if host["pending_recovery"].as_bool().unwrap_or(false) {
-        c = c.child(text(loc("reason_host_recovery")).text_color(rgb(warn_color())));
+        c = c.child(text(loc("reason_host_recovery")).text_color(warn_color()));
     }
     c.into_element()
 }
@@ -486,7 +482,7 @@ fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
             c = c.child(
                 text(format!("{}: {}", key, reason_label(can, key)))
                     .text_size(px(12.))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
     }
@@ -512,7 +508,7 @@ fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
                 scalar_text(&f["phase"]),
             ))
             .text_size(px(12.))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
         c = c.child(frow);
     }
@@ -524,7 +520,7 @@ fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
                 scalar_text(&f["code"]),
                 loc("retry_hint"),
             ))
-            .text_color(rgb(danger_color()))
+            .text_color(danger_color())
             .text_size(px(12.)),
         );
     }
@@ -535,7 +531,7 @@ fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
             c = c.child(
                 text(scalar_text(&n))
                     .text_size(px(12.))
-                    .text_color(rgb(warn_color())),
+                    .text_color(warn_color()),
             );
         }
     }
@@ -599,7 +595,7 @@ fn provenance_card(ctx: &Ctx, snap: &Value) -> AnyElement {
                     .w_full()
                     .min_w(px(0.))
                     .child(text(path.clone()).font_weight(FontWeight::MEDIUM))
-                    .child(text(label).text_color(rgb(color)).text_size(px(12.))),
+                    .child(text(label).text_color(color).text_size(px(12.))),
             );
         }
     }
@@ -611,7 +607,7 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> AnyElement {
     c = c.child(heading("diagnostics_title", "diagnostics_ok"));
     let focus_path = snap["view"]["focus_path"].as_str().unwrap_or("").to_owned();
     if focus_path.is_empty() {
-        c = c.child(text(loc("diagnostics_ok")).text_color(rgb(muted())));
+        c = c.child(text(loc("diagnostics_ok")).text_color(muted()));
     } else {
         let mut orow = view().flex_row().flex_wrap().items_center().gap_2();
         orow = orow.child(chip(
@@ -629,7 +625,7 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> AnyElement {
     }
     let diags = snap["diagnostics"].as_array().cloned().unwrap_or_default();
     if diags.is_empty() {
-        c = c.child(text(loc("diagnostics_ok")).text_color(rgb(accent())));
+        c = c.child(text(loc("diagnostics_ok")).text_color(accent()));
         return c.into_element();
     }
     for d in diags {
@@ -648,7 +644,7 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> AnyElement {
             .p_2()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(color));
+            .border_color(color);
         block = block.child(
             text(format!(
                 "[{}] {} · {}",
@@ -657,7 +653,7 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> AnyElement {
                 path
             ))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(color)),
+            .text_color(color),
         );
         block = block.child(text(scalar_text(&d["message"])));
         if !path.is_empty() {
@@ -686,7 +682,7 @@ fn diff_card(label: &'static str, entries: Option<&Value>) -> AnyElement {
         .and_then(Value::as_array)
         .is_none_or(|a| a.is_empty());
     if entries.is_none() || empty {
-        c = c.child(text(loc("no_diff")).text_color(rgb(muted())));
+        c = c.child(text(loc("no_diff")).text_color(muted()));
         return c.into_element();
     }
     let list = entries
@@ -699,7 +695,7 @@ fn diff_card(label: &'static str, entries: Option<&Value>) -> AnyElement {
                 .replace("{shown}", &list.len().to_string())
                 .replace("{total}", &list.len().to_string()),
         )
-        .text_color(rgb(muted())),
+        .text_color(muted()),
     );
     for e in list {
         c = c.child(
@@ -709,7 +705,7 @@ fn diff_card(label: &'static str, entries: Option<&Value>) -> AnyElement {
                 .p_2()
                 .rounded(px(8.))
                 .border_1()
-                .border_color(rgb(edge()))
+                .border_color(edge())
                 .child(text(scalar_text(&e["path"])).font_weight(FontWeight::MEDIUM))
                 .child(
                     text(format!(
@@ -717,12 +713,12 @@ fn diff_card(label: &'static str, entries: Option<&Value>) -> AnyElement {
                         loc("before"),
                         preview_value(&e["before"])
                     ))
-                    .text_color(rgb(muted()))
+                    .text_color(muted())
                     .text_size(px(12.)),
                 )
                 .child(
                     text(format!("{}: {}", loc("after"), preview_value(&e["after"])))
-                        .text_color(rgb(accent()))
+                        .text_color(accent())
                         .text_size(px(12.)),
                 ),
         );
@@ -930,12 +926,12 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
                 .replace("{total}", &rows.len().to_string()),
         )
         .text_size(px(12.))
-        .text_color(rgb(muted())),
+        .text_color(muted()),
     );
     if rows.is_empty() {
-        c = c.child(text(loc("policy_empty")).text_color(rgb(muted())));
+        c = c.child(text(loc("policy_empty")).text_color(muted()));
     } else if ids.is_empty() {
-        c = c.child(text(loc("policy_no_matches")).text_color(rgb(muted())));
+        c = c.child(text(loc("policy_no_matches")).text_color(muted()));
     }
     for idx in ids {
         let row = &rows[idx];
@@ -948,11 +944,11 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             .min_w(px(0.))
             .rounded(px(10.))
             .border_1()
-            .border_color(rgb(if focused { accent() } else { edge() }));
+            .border_color(if focused { accent() } else { edge() });
         block = block.child(
             text(format!("#{} · {}", idx + 1, scalar_text(&row["pattern"])))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if focused { accent() } else { ink() })),
+                .text_color(if focused { accent() } else { ink() }),
         );
         let initial = scalar_text(&row["pattern"]);
         let c2 = ctx.clone();
@@ -1140,7 +1136,7 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
     if iface_list.is_empty() {
         ifaces = ifaces.child(
             text(loc("interfaces_empty"))
-                .text_color(rgb(muted()))
+                .text_color(muted())
                 .text_size(px(12.)),
         );
     }
@@ -1230,7 +1226,7 @@ fn caps_section(snap: &Value) -> AnyElement {
     c = c.child(
         text(loc("interfaces_hint"))
             .text_size(px(12.))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     c.into_element()
 }
@@ -1352,7 +1348,7 @@ fn sim_section(ctx: &Ctx, snap: &Value) -> AnyElement {
             scalar_text(&sim["clock_offset_ms"]),
         ))
         .text_size(px(12.))
-        .text_color(rgb(muted())),
+        .text_color(muted()),
     );
     c.into_element()
 }
@@ -1371,8 +1367,8 @@ fn migrate_section(ctx: &Ctx) -> AnyElement {
         .min_h(px(90.))
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(edge()))
-        .bg(rgb(control()))
+        .border_color(edge())
+        .bg(control())
         .px_3();
     c = c.child(input);
     let c2 = ctx.clone();
@@ -1403,8 +1399,8 @@ pub(crate) fn panel() -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(22.)),
             )
-            .child(text(loc("init_missing")).text_color(rgb(muted())))
-            .child(text(loc("refresh_missing")).text_color(rgb(warn_color())))
+            .child(text(loc("init_missing")).text_color(muted()))
+            .child(text(loc("refresh_missing")).text_color(warn_color()))
             .into_element();
     }
     let ctx = Ctx::from_snapshot(&snap);

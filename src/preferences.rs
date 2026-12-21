@@ -62,6 +62,10 @@ pub struct Preferences {
     pub keep_in_dock: bool,
     /// `false` blocks IPv6 connections and AAAA lookups whatever the subscription says.
     pub ipv6: bool,
+    /// Settings page renders every group as an open card instead of collapsible cards.
+    pub settings_cards: bool,
+    /// Bitmask of expanded groups in the Settings page fold view.
+    pub settings_open: u16,
 }
 
 impl Preferences {
@@ -131,9 +135,15 @@ impl Default for Preferences {
             silent_start: false,
             keep_in_dock: false,
             ipv6: true,
+            settings_cards: false,
+            settings_open: DEFAULT_SETTINGS_OPEN,
         }
     }
 }
+
+/// General (0) and About (9) are expanded on a fresh profile.
+pub const DEFAULT_SETTINGS_OPEN: u16 = (1 << 0) | (1 << 9);
+const SETTINGS_SECTIONS: u32 = 10;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Change {
@@ -158,6 +168,8 @@ pub enum Change {
     SilentStart(bool),
     KeepInDock(bool),
     Ipv6(bool),
+    SettingsCards(bool),
+    SettingsOpen(u16),
     /// Every choice on the settings page back to its default.
     Reset,
 }
@@ -188,6 +200,9 @@ impl Preferences {
             Change::SilentStart(v) => self.silent_start = v,
             Change::KeepInDock(v) => self.keep_in_dock = v,
             Change::Ipv6(v) => self.ipv6 = v,
+            Change::SettingsCards(v) => self.settings_cards = v,
+            // Backups may carry extra bits; only known sections are expanded.
+            Change::SettingsOpen(v) => self.settings_open = v & ((1 << SETTINGS_SECTIONS) - 1),
             Change::Reset => *self = self.reset(),
             Change::Probe(target, ms) => {
                 self.probe_target = target;
@@ -268,4 +283,21 @@ fn reset_keeps_recorded_state_and_vault() {
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
     assert!(old.ipv6 && !old.silent_start && !old.keep_in_dock);
+    assert!(!old.settings_cards && old.settings_open == DEFAULT_SETTINGS_OPEN);
+}
+
+#[cfg(test)]
+#[test]
+fn settings_view_roundtrips_and_masks_unknown_sections() {
+    let mut prefs = Preferences::default();
+    prefs.apply(Change::SettingsCards(true));
+    prefs.apply(Change::SettingsOpen(u16::MAX));
+    assert!(prefs.settings_cards);
+    assert_eq!(prefs.settings_open, (1 << 10) - 1);
+    let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(loaded.settings_cards, prefs.settings_cards);
+    assert_eq!(loaded.settings_open, prefs.settings_open);
+    prefs.apply(Change::Reset);
+    assert!(!prefs.settings_cards);
+    assert_eq!(prefs.settings_open, DEFAULT_SETTINGS_OPEN);
 }

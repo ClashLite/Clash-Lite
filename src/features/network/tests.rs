@@ -1757,33 +1757,33 @@ fn planned_tree_pins_the_three_tun_keys_and_bool_false_ipv6_for_the_compat_gate(
 
 #[test]
 fn native_preview_is_bound_and_does_not_enable_tun() {
-    let tmp = tempfile::tempdir().unwrap();
-    init(tmp.path());
-    edit(|s| {
-        s["tun"]["mtu"] = json!(1400);
-        s["dns"]["nameserver"] = json!(["127.0.0.1"]);
+    with_env(|_| {
+        edit(|s| {
+            s["tun"]["mtu"] = json!(1400);
+            s["dns"]["nameserver"] = json!(["127.0.0.1"]);
+        });
+        let digest = save_preview();
+        let s = snap();
+        let cmd = FeatureCommand::new(
+            "network",
+            "apply",
+            RequestEnvelope::new(
+                next_id(),
+                s["profile"]["id"].as_str().map(str::to_owned),
+                s["profile"]["revision"].as_u64().unwrap(),
+            ),
+            json!({"digest":digest}),
+        );
+        let settings = native_settings(&cmd).expect("valid saved preview");
+        let mut config = serde_yaml::Value::Mapping(Default::default());
+        settings.apply(&mut config);
+        assert_eq!(config["tun"]["mtu"], 1400);
+        assert_eq!(config["tun"]["enable"], false);
+        assert_eq!(config["dns"]["nameserver"][0], "127.0.0.1");
+        assert!(config["dns"].get("listen").is_none());
+        edit(|s| s["tun"]["mtu"] = json!(1420));
+        assert!(native_settings(&cmd).is_none());
     });
-    let digest = save_preview();
-    let s = snap();
-    let cmd = FeatureCommand::new(
-        "network",
-        "apply",
-        RequestEnvelope::new(
-            next_id(),
-            s["profile"]["id"].as_str().map(str::to_owned),
-            s["profile"]["revision"].as_u64().unwrap(),
-        ),
-        json!({"digest":digest}),
-    );
-    let settings = native_settings(&cmd).expect("valid saved preview");
-    let mut config = serde_yaml::Value::Mapping(Default::default());
-    settings.apply(&mut config);
-    assert_eq!(config["tun"]["mtu"], 1400);
-    assert_eq!(config["tun"]["enable"], false);
-    assert_eq!(config["dns"]["nameserver"][0], "127.0.0.1");
-    assert!(config["dns"].get("listen").is_none());
-    edit(|s| s["tun"]["mtu"] = json!(1420));
-    assert!(native_settings(&cmd).is_none());
 }
 
 #[test]

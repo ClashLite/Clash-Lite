@@ -238,16 +238,8 @@ pub(crate) fn panel() -> AnyElement {
     }
 
     let mut root = view().flex_col().w_full().items_stretch().gap_3();
-    root = root.child(
-        text(tr("ui.heading"))
-            .text_size(px(20.0))
-            .text_color(rgb(ink())),
-    );
-    root = root.child(
-        text(tr("ui.intro"))
-            .text_size(px(12.0))
-            .text_color(rgb(muted())),
-    );
+    root = root.child(text(tr("ui.heading")).text_size(px(20.0)).text_color(ink()));
+    root = root.child(text(tr("ui.intro")).text_size(px(12.0)).text_color(muted()));
 
     // Running task: phase, stage, counts, cancel.
     if busy {
@@ -264,12 +256,12 @@ pub(crate) fn panel() -> AnyElement {
                     "{} · {stage} · {done}/{total}",
                     tr(&format!("state.{phase}"))
                 ))
-                .text_color(rgb(ink())),
+                .text_color(ink()),
             )
             .child(
                 text(tr("ui.busy_hint"))
                     .text_size(px(12.0))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         if b(&job, "cancellable") {
             let label = if cancel_requested {
@@ -291,12 +283,12 @@ pub(crate) fn panel() -> AnyElement {
             view()
                 .flex_col()
                 .gap_2()
-                .child(text(tr("ui.error_title")).text_color(rgb(warn_color())))
-                .child(text(message).text_color(rgb(ink())))
+                .child(text(tr("ui.error_title")).text_color(warn_color()))
+                .child(text(message).text_color(ink()))
                 .child(
                     text(format!("[{code}]"))
                         .text_size(px(11.0))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 )
                 .child(action(&tr("ui.dismiss"), true, move || {
                     send(rev, "dismiss_error", json!({}))
@@ -305,7 +297,7 @@ pub(crate) fn panel() -> AnyElement {
     }
     if !last_notice.is_empty() {
         root = root.child(card(
-            text(tr(&format!("notice.{last_notice}"))).text_color(rgb(ink())),
+            text(tr(&format!("notice.{last_notice}"))).text_color(ink()),
         ));
     }
     if last_result.is_object() {
@@ -320,12 +312,12 @@ pub(crate) fn panel() -> AnyElement {
                 .child(
                     text(tr("ui.last_result"))
                         .text_size(px(12.0))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 )
                 .child(
                     text(shown.to_string())
                         .text_size(px(11.0))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 ),
         ));
     }
@@ -334,7 +326,7 @@ pub(crate) fn panel() -> AnyElement {
     let mut source_column = view()
         .flex_col()
         .gap_2()
-        .child(text(tr("ui.source_title")).text_color(rgb(ink())));
+        .child(text(tr("ui.source_title")).text_color(ink()));
     source_column = source_column
         .child(
             text(format!(
@@ -343,12 +335,12 @@ pub(crate) fn panel() -> AnyElement {
                 s(&snap, "source_path")
             ))
             .text_size(px(12.0))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         )
         .child(
             text(format!("{}: {target_path}", tr("ui.target_path")))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     if !chosen_source.is_empty() {
         source_column = source_column.child(
@@ -399,7 +391,7 @@ pub(crate) fn panel() -> AnyElement {
                 s(&source, "version"),
                 s(&source, "label")
             ))
-            .text_color(rgb(ink())),
+            .text_color(ink()),
         );
         info = info.child(
             text(format!(
@@ -414,13 +406,13 @@ pub(crate) fn panel() -> AnyElement {
                 b(&source, "tun_detected")
             ))
             .text_size(px(12.0))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
         for note in arr(&source, "notes") {
             info = info.child(
                 text(note.as_str().unwrap_or("").to_string())
                     .text_size(px(12.0))
-                    .text_color(rgb(warn_color())),
+                    .text_color(warn_color()),
             );
         }
         for candidate in &sources {
@@ -448,7 +440,7 @@ pub(crate) fn panel() -> AnyElement {
             for note in arr(candidate, "notes") {
                 line.push_str(&format!(" · {}", note.as_str().unwrap_or("")));
             }
-            info = info.child(text(line).text_size(px(11.0)).text_color(rgb(muted())));
+            info = info.child(text(line).text_size(px(11.0)).text_color(muted()));
         }
         root = root.child(card(info));
     }
@@ -464,16 +456,15 @@ pub(crate) fn panel() -> AnyElement {
                 s(&plan, "source_label"),
                 s(&plan, "target_name")
             ))
-            .text_color(rgb(ink())),
+            .text_color(ink()),
         );
         if b(&plan, "stale") {
-            plan_column =
-                plan_column.child(text(tr("ui.plan_stale")).text_color(rgb(warn_color())));
+            plan_column = plan_column.child(text(tr("ui.plan_stale")).text_color(warn_color()));
         }
         for warning in arr(&plan, "warnings") {
             plan_column = plan_column.child(
                 text(tr(&format!("warn.{}", warning.as_str().unwrap_or(""))))
-                    .text_color(rgb(warn_color()))
+                    .text_color(warn_color())
                     .text_size(px(12.0)),
             );
         }
@@ -519,7 +510,7 @@ pub(crate) fn panel() -> AnyElement {
                     .child(
                         text(format!("{title_text} · {}", tr(&format!("state.{state}"))))
                             .text_size(px(13.0))
-                            .text_color(rgb(ink())),
+                            .text_color(ink()),
                     )
                     .when(kind == "profile" && !busy, |r| {
                         let id = id.clone();
@@ -541,7 +532,7 @@ pub(crate) fn panel() -> AnyElement {
                 row = row.child(
                     text(tr(&format!("reason.{reason}")))
                         .text_size(px(12.0))
-                        .text_color(rgb(warn_color())),
+                        .text_color(warn_color()),
                 );
             }
             for diagnostic in arr(item, "diagnostics") {
@@ -549,7 +540,7 @@ pub(crate) fn panel() -> AnyElement {
                 row = row.child(
                     text(format!("• {message}"))
                         .text_size(px(12.0))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 );
             }
             let resolution = s(item, "resolution");
@@ -627,7 +618,7 @@ pub(crate) fn panel() -> AnyElement {
             plan_column = plan_column.child(
                 text(tr("ui.apply_blocked"))
                     .text_size(px(12.0))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
         root = root.child(card(plan_column));
@@ -637,7 +628,7 @@ pub(crate) fn panel() -> AnyElement {
     let mut history = view()
         .flex_col()
         .gap_2()
-        .child(text(tr("ui.history_title")).text_color(rgb(ink())));
+        .child(text(tr("ui.history_title")).text_color(ink()));
     let last_apply = snap.get("last_apply").cloned().unwrap_or(Value::Null);
     if last_apply.is_object() {
         history = history.child(
@@ -648,7 +639,7 @@ pub(crate) fn panel() -> AnyElement {
                 s(&last_apply, "at")
             ))
             .text_size(px(12.0))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
         history = history.child(action(&tr("ui.undo"), !busy, move || {
             send(rev, "undo", json!({}))
@@ -681,24 +672,24 @@ pub(crate) fn panel() -> AnyElement {
         .child(
             text(tr("ui.export_hint"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(
             text(tr("ui.export_links_warning"))
                 .text_size(px(11.0))
-                .text_color(rgb(warn_color())),
+                .text_color(warn_color()),
         );
     root = root.child(card(history));
 
     let mut points = view()
         .flex_col()
         .gap_2()
-        .child(text(tr("ui.restore_points_title")).text_color(rgb(ink())));
+        .child(text(tr("ui.restore_points_title")).text_color(ink()));
     if restore_points.is_empty() {
         points = points.child(
             text(tr("ui.no_restore_points"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     for point in &restore_points {
@@ -718,7 +709,7 @@ pub(crate) fn panel() -> AnyElement {
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
-                .child(text(line).text_size(px(12.0)).text_color(rgb(ink())))
+                .child(text(line).text_size(px(12.0)).text_color(ink()))
                 .child(action(
                     &tr(if corrupt {
                         "ui.corrupt"
@@ -738,11 +729,11 @@ pub(crate) fn panel() -> AnyElement {
     let mut dav = view()
         .flex_col()
         .gap_2()
-        .child(text(tr("ui.webdav_title")).text_color(rgb(ink())));
+        .child(text(tr("ui.webdav_title")).text_color(ink()));
     dav = dav.child(
         text(tr("ui.webdav_hint"))
             .text_size(px(12.0))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     if configured {
         dav = dav.child(
@@ -758,32 +749,32 @@ pub(crate) fn panel() -> AnyElement {
                 u(&webdav, "keep")
             ))
             .text_size(px(12.0))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
     } else {
         dav = dav.child(
             text(tr("ui.webdav_not_configured"))
                 .text_size(px(12.0))
-                .text_color(rgb(warn_color())),
+                .text_color(warn_color()),
         );
     }
     dav = dav
         .child(
             text(tr("ui.webdav_endpoint"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(field(dv_endpoint_sig, hint("ui.placeholder_endpoint")))
         .child(
             text(tr("ui.webdav_user"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(field(dv_user_sig, hint("ui.placeholder_user")))
         .child(
             text(tr("ui.webdav_password"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(masked_field(
             dv_password_sig,
@@ -792,18 +783,18 @@ pub(crate) fn panel() -> AnyElement {
         .child(
             text(tr("ui.webdav_password_note"))
                 .text_size(px(11.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(
             text(tr("ui.webdav_remote"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(field(dv_remote_sig, hint("ui.placeholder_remote")))
         .child(
             text(tr("ui.webdav_keep"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(field(dv_keep_sig, "10"));
     let keep_number = dv_keep.trim().parse::<u64>().unwrap_or(10).clamp(1, 50);
@@ -848,12 +839,12 @@ pub(crate) fn panel() -> AnyElement {
                 })
             }),
     );
-    dav = dav.child(text(tr("ui.webdav_versions")).text_color(rgb(ink())));
+    dav = dav.child(text(tr("ui.webdav_versions")).text_color(ink()));
     if versions.is_empty() {
         dav = dav.child(
             text(tr("ui.webdav_no_versions"))
                 .text_size(px(12.0))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     for version in &versions {
@@ -872,7 +863,7 @@ pub(crate) fn panel() -> AnyElement {
                         u(version, "at")
                     ))
                     .text_size(px(11.0))
-                    .text_color(rgb(ink())),
+                    .text_color(ink()),
                 )
                 .child(action(&tr("ui.webdav_restore"), !busy, move || {
                     send(rev, "webdav_restore", json!({"name": name2.clone()}))
@@ -883,7 +874,7 @@ pub(crate) fn panel() -> AnyElement {
         dav = dav.child(
             text(tr("ui.webdav_cleanup_confirm"))
                 .text_size(px(12.0))
-                .text_color(rgb(warn_color())),
+                .text_color(warn_color()),
         );
         dav = dav.child(
             view()

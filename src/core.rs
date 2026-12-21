@@ -278,6 +278,76 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     v["log-level"] = "silent".into();
     Ok(v)
 }
+#[cfg(target_os = "macos")]
+fn prepare_tun_dns(v: &mut Value, resolvers: impl FnOnce() -> String) -> Result<()> {
+    // Concord reads resolv.conf on demand. After a hot switch that file can
+    // point back to the utun resolver, so resolve "system" before launch.
+    let servers = std::cell::LazyCell::new(|| {
+        let mut servers = Vec::new();
+        for line in resolvers().lines() {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("nameserver") {
+                continue;
+            }
+            let Some(ip) = words
+                .next()
+                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+            else {
+                continue;
+            };
+            if ip.is_unspecified() || ip.is_multicast() {
+                continue;
+            }
+            let address = ip.to_string();
+            // Concord v0.1.0+3 assigns these peers to its own DNS listener.
+            if !matches!(address.as_str(), "198.18.0.2" | "fdfe:dcba:9876::2") {
+                let server = Value::String(address);
+                if !servers.contains(&server) {
+                    servers.push(server);
+                }
+            }
+        }
+        servers
+    });
+    let pin = |value: &mut Value| -> Result<()> {
+        if value.as_str() == Some("system") {
+            *value = Value::Sequence(vec!["system".into()]);
+        }
+        if let Some(list) = value.as_sequence_mut() {
+            for index in (0..list.len()).rev() {
+                if list[index] == "system" {
+                    if servers.is_empty() {
+                        return Err(crate::i18n::t().macos_tun.no_dns);
+                    }
+                    list.splice(index..=index, servers.iter().cloned());
+                }
+            }
+        }
+        Ok(())
+    };
+    if v.get("dns").is_none() {
+        v["dns"]["enable"] = true.into();
+        v["dns"]["nameserver"] = Value::Sequence(vec!["system".into()]);
+    }
+    let dns = &mut v["dns"];
+    for key in ["nameserver", "fallback", "default-nameserver"] {
+        if let Some(list) = dns.get_mut(key) {
+            pin(list)?;
+        }
+    }
+    if let Some(policy) = dns
+        .get_mut("nameserver-policy")
+        .and_then(Value::as_mapping_mut)
+    {
+        for list in policy.values_mut() {
+            pin(list)?;
+        }
+    }
+    v["tun"]["enable"] = false.into();
+    v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+    Ok(())
+}
+
 fn prepare(
     raw: &str,
     api: u16,
@@ -461,7 +531,10 @@ pub fn inspect(
     routes: &crate::routing::Routes,
 ) -> Result<usize> {
     let mut v = sanitized(raw, 1, "validation")?;
-    crate::routing::overlay(&mut v, routes)?;
+    if let Some(active) = &routes.smart {
+        active.apply_dns(&mut v)?;
+    }
+    crate::routing::overlay_in(&mut v, routes, dir)?;
     crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
@@ -545,11 +618,23 @@ impl Core {
         getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
         let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
+        if !files.dns.custom
+            && !files.prefs.secure_dns
+            && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
+        {
+            active.apply_dns(&mut v)?;
+        }
+        #[cfg(target_os = "macos")]
+        if files.tun_grant.is_some() {
+            prepare_tun_dns(&mut v, || {
+                fs::read_to_string("/etc/resolv.conf").unwrap_or_default()
+            })?;
+        }
         if let Some(mode) = mode {
             v["mode"] = mode.as_str().into();
         }
         if let Some(routes) = files.profiles.routes() {
-            crate::routing::overlay(&mut v, routes)?;
+            crate::routing::overlay_in(&mut v, routes, dir)?;
         }
         crate::geo::stage(&files.exe, dir)?;
         // Concord run copies the profile to config.yaml. Isolate its mutable files.
@@ -735,6 +820,100 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tun_pins_default_dns_before_hot_switch() {
+        let (mut v, _) = prepare(
+            "mode: direct",
+            1,
+            "test",
+            Preferences::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(v.get("dns").is_none());
+        prepare_tun_dns(&mut v, || {
+            "nameserver 198.18.0.2\nnameserver 192.0.2.53\nnameserver 2001:db8::53".into()
+        })
+        .unwrap();
+        assert_eq!(v["dns"]["enable"], true);
+        assert_eq!(
+            v["dns"]["nameserver"],
+            serde_yaml::to_value(["192.0.2.53", "2001:db8::53"]).unwrap()
+        );
+        assert!(v["dns"].get("listen").is_none());
+        assert_eq!(v["tun"]["enable"], false);
+        assert_eq!(v["tun"]["dns-hijack"][0], "any:53");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tun_rejects_missing_or_recursive_resolvers() {
+        for input in [
+            "",
+            "nameserver invalid",
+            "nameserver 198.18.0.2\nnameserver fdfe:dcba:9876::2",
+        ] {
+            let mut v = Value::Mapping(Default::default());
+            assert!(prepare_tun_dns(&mut v, || input.into()).is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tun_preserves_explicit_dns_and_split_policy() {
+        let raw =
+            "mode: direct\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.1]}}";
+        let (mut v, _) =
+            prepare(raw, 1, "test", Preferences::default(), &Default::default()).unwrap();
+        prepare_tun_dns(&mut v, || "nameserver 192.0.2.53".into()).unwrap();
+        assert_eq!(v["dns"]["nameserver"][0], "192.0.2.53");
+        assert_eq!(v["dns"]["nameserver-policy"]["+.corp.test"][0], "192.0.2.1");
+        let original = v.clone();
+        prepare_tun_dns(&mut v, || panic!("explicit DNS needs no snapshot")).unwrap();
+        assert_eq!(v, original);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tun_pins_only_system_references_in_custom_dns() {
+        let dns = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["https://dns.example/dns-query".into()],
+            fallback: vec!["system".into(), "192.0.2.2".into()],
+            ..Default::default()
+        };
+        let (mut v, _) = prepare("mode: direct", 1, "test", Preferences::default(), &dns).unwrap();
+        prepare_tun_dns(&mut v, || "nameserver 192.0.2.53".into()).unwrap();
+        assert_eq!(v["dns"]["nameserver"][0], "https://dns.example/dns-query");
+        assert_eq!(v["dns"]["default-nameserver"][0], "192.0.2.53");
+        assert_eq!(v["dns"]["fallback"][0], "192.0.2.53");
+        assert_eq!(v["dns"]["fallback"][1], "192.0.2.2");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires pinned Concord; validates synthetic DNS without starting TUN"]
+    fn macos_tun_dns_passes_concord_validation() {
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        crate::service::verify_core(&exe).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let api = free().unwrap();
+        let (mut v, _) = prepare(
+            "mode: direct",
+            api.local_addr().unwrap().port(),
+            "test",
+            Preferences::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        prepare_tun_dns(&mut v, || {
+            "nameserver 192.0.2.53\nnameserver 2001:db8::53".into()
+        })
+        .unwrap();
+        validated(&exe, dir.path(), &v).unwrap();
+    }
+
     #[test]
     fn secure_dns_is_opt_in_and_does_not_start_tun() {
         let prefs = Preferences {

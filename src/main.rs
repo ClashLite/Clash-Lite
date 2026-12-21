@@ -21,6 +21,7 @@ mod proxy;
 mod routing;
 mod service;
 mod session;
+mod smart;
 mod subscriptions;
 mod traffic;
 mod ui;

@@ -1,8 +1,22 @@
 use super::*;
-pub(in crate::ui) fn settings(i: Inputs) -> impl IntoElement {
-    dynamic(move || settings_content(i))
+use std::rc::Rc;
+
+/// Card layout balance weights for each Settings section (general, startup,
+/// network, security, DNS, geo, advanced, folders, update, about). Measured
+/// from the expanded cards; keeping them as weights avoids remounting cards
+/// when a card grows or shrinks.
+const CARD_WEIGHTS: [f32; SETTINGS_SECTIONS] =
+    [315., 345., 605., 210., 430., 285., 470., 195., 311., 506.];
+const UPDATE_INDEX: usize = 8;
+const ABOUT_INDEX: usize = 9;
+
+pub(in crate::ui) fn settings(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    // The outer region only tracks layout-level signals. Section bodies are
+    // separate regions driven by their own revision signal, so editing a
+    // control or receiving a service update never rebuilds the whole page.
+    dynamic(move || settings_content(i, rev))
 }
-type Build = Box<dyn FnOnce() -> AnyElement>;
+type Build = Rc<dyn Fn(Inputs) -> AnyElement>;
 struct Section {
     label: &'static str,
     icon: &'static str,
@@ -12,14 +26,23 @@ struct Section {
 fn hint(text: &str) -> Option<String> {
     Some(text.to_owned())
 }
-fn settings_content(i: Inputs) -> impl IntoElement {
-    let s = session::status();
+fn section_body(i: Inputs, k: usize, build: &Build) -> AnyElement {
+    let build = build.clone();
+    dynamic(move || {
+        let _ = i.settings_section_rev[k].get();
+        build(i)
+    })
+    .into_element()
+}
+fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
     let query = i.settings_query.get().trim().to_lowercase();
     let show = |words: &[&str]| words.join(" ").to_lowercase().contains(&query);
     let st = &t().settings;
     let state = |f: fn(Inputs, &crate::service::Status) -> AnyElement| -> Build {
-        let s = s.clone();
-        Box::new(move || f(i, &s))
+        Rc::new(move |i| {
+            let s = session::status();
+            f(i, &s)
+        })
     };
     let sections = [
         Section {
@@ -95,7 +118,10 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 st.dns.policy,
                 st.dns.flush,
             ]),
-            build: state(|i, s| view().pt_3().pb_4().child(dns_card(i, s)).into_element()),
+            build: Rc::new(|i| {
+                let s = session::status();
+                view().pt_3().pb_4().child(dns_card(i, &s)).into_element()
+            }),
         },
         Section {
             label: t().geo.title,
@@ -106,7 +132,10 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 t().geo.update,
                 t().geo.reset,
             ]),
-            build: state(|i, s| view().pt_3().pb_4().child(geo_card(i, s)).into_element()),
+            build: Rc::new(|i| {
+                let s = session::status();
+                view().pt_3().pb_4().child(geo_card(i, &s)).into_element()
+            }),
         },
         Section {
             label: st.advanced.title,
@@ -129,7 +158,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 t().tray.profiles_folder,
                 t().tray.app_folder,
             ]),
-            build: state(|_, _| storage().into_element()),
+            build: Rc::new(|_| storage().into_element()),
         },
         Section {
             label: t().update.title,
@@ -142,7 +171,7 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 t().update.stable,
                 t().update.beta,
             ]),
-            build: Box::new(|| view().pt_3().pb_4().child(update_controls()).into_element()),
+            build: Rc::new(|_| view().pt_3().pb_4().child(update_controls()).into_element()),
         },
         Section {
             label: st.about.title,
@@ -154,89 +183,201 @@ fn settings_content(i: Inputs) -> impl IntoElement {
                 st.about.notices,
                 st.about.community,
             ]),
-            build: {
-                let core = s.version.clone();
-                Box::new(move || about_card(&core).into_element())
-            },
+            build: Rc::new(|_| {
+                let s = session::status();
+                about_card(&s.version).into_element()
+            }),
         },
     ];
-    let any = sections.iter().any(|section| section.shown);
+    let shown: Vec<_> = sections
+        .into_iter()
+        .enumerate()
+        .filter(|(_, section)| section.shown)
+        .collect();
+    let any = !shown.is_empty();
     let searching = !query.is_empty();
-    let open_mask = i.settings_open.get();
-    // Render each settings section as its own collapsible card; search auto-expands matches.
-    let mut panel = view().w_full().max_w(px(760.)).gap_3();
-    let mut marked_card = false;
-    let mut marked_divider = false;
-    for (k, section) in sections.into_iter().enumerate() {
-        if !section.shown {
-            continue;
-        }
-        let expanded = searching || (open_mask & (1 << k)) != 0;
-        let toggle = move || {
-            animate_next(false);
-            let current = i.settings_open.get_untracked();
-            i.settings_open.set(current ^ (1 << k));
-        };
-        let header = button()
-            .on_press(toggle)
-            .accessibility_label(section.label)
-            .cursor_pointer()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .h(px(48.))
-            .px_4()
-            .text_color(rgb(ink()))
-            .hover(|v| v.bg(rgb(hover_fill())))
-            .active(|v| v.opacity(PRESSED_OPACITY))
-            .child(
-                view()
-                    .text_color(rgb(if expanded { accent() } else { muted() }))
-                    .child(section_icon(section.icon)),
-            )
-            .child(
-                text(section.label)
-                    .flex_1()
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_TITLE)),
-            )
-            .child(chevron(expanded));
-        let mut section_card = view()
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(rgb(edge()))
-            .bg(rgb(surface()))
-            .overflow_hidden()
-            .child(header);
-        if expanded {
-            let line = view()
-                .when(!marked_divider, |v| v.test_id("settings-header-divider"))
-                .child(divider());
-            if !marked_card {
-                section_card = section_card.test_id("settings-section-card");
-                marked_card = true;
-            }
-            marked_divider = true;
-            section_card = section_card
-                .child(line)
-                .child(view().px_4().child((section.build)()));
-        }
-        panel = panel.child(section_card);
-    }
+    let cards = i.settings_cards.get();
+    // Fold mode never reads the card breakpoint, so resizing across it does
+    // not rebuild the fold list; the same holds for section bodies below.
+    let two_col = cards && i.home_two_col.get();
+    let panel = if cards {
+        open_cards(shown, two_col, i)
+    } else {
+        fold_cards(shown, searching, i)
+    };
     // The header badge is replaced by search here, so restart and rollback failures need their own line.
-    let failure = s.error.clone().or_else(|| s.network_error.clone());
+    let failure = dynamic(move || {
+        let _ = rev.get();
+        let s = session::status();
+        s.error
+            .clone()
+            .or_else(|| s.network_error.clone())
+            .map(|e| {
+                card(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())).into_element()
+            })
+    });
     view()
+        .w_full()
         .gap_4()
-        .when_some(failure, |v, e| {
-            v.child(card(
-                text(e)
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(danger_color())),
-            ))
-        })
+        .child(failure)
         .when(any, |v| v.child(panel))
         .when(!any, |v| v.child(card(subtle(st.no_match))))
+}
+fn section_heading(icon: &'static str, label: &'static str, accented: bool) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            view()
+                .text_color(if accented { accent() } else { muted() })
+                .child(section_icon(icon)),
+        )
+        .child(
+            text(label)
+                .flex_1()
+                .number_of_lines(1)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(TEXT_TITLE)),
+        )
+}
+/// Open cards fill the page width. Wide windows balance the cards between two
+/// columns by content weight, alternating sides in section order and leaving
+/// no large empty area under the shorter column; Update and About stay paired.
+fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElement {
+    let mut items = Vec::new();
+    let mut pair = Vec::new();
+    for (k, section) in shown {
+        let card = open_card(k, &section, i);
+        if k == UPDATE_INDEX || k == ABOUT_INDEX {
+            pair.push(card);
+        } else {
+            items.push((k, card));
+        }
+    }
+    let grid = if two_col && items.len() > 1 {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let (mut lh, mut rh) = (0f32, 0f32);
+        for (k, card) in items {
+            let weight = CARD_WEIGHTS.get(k).copied().unwrap_or(240.);
+            if lh <= rh {
+                left.push(card);
+                lh += weight;
+            } else {
+                right.push(card);
+                rh += weight;
+            }
+        }
+        let mut lcol = view().flex_1().min_w(px(0.)).gap_4();
+        for card in left {
+            lcol = lcol.child(card);
+        }
+        let mut rcol = view().flex_1().min_w(px(0.)).gap_4();
+        for card in right {
+            rcol = rcol.child(card);
+        }
+        view()
+            .key("settings-grid")
+            .w_full()
+            .flex_row()
+            .gap_4()
+            .items_start()
+            .child(lcol.key("settings-col-left"))
+            .child(rcol.key("settings-col-right"))
+            .into_element()
+    } else {
+        let mut panel = view().key("settings-grid").w_full().gap_3();
+        for (_, card) in items {
+            panel = panel.child(card);
+        }
+        panel.into_element()
+    };
+    let has_pair = !pair.is_empty();
+    let mut pair_row = view().key("settings-pair").w_full().gap_3();
+    if two_col && pair.len() == 2 {
+        pair_row = pair_row.flex_row().items_start().gap_4();
+        for card in pair {
+            pair_row = pair_row.child(card.flex_1().min_w(px(0.)));
+        }
+    } else {
+        for card in pair {
+            pair_row = pair_row.child(card);
+        }
+    }
+    view()
+        .w_full()
+        .gap_3()
+        .child(grid)
+        .when(has_pair, |v| v.child(pair_row))
+        .into_element()
+}
+fn open_card(k: usize, section: &Section, i: Inputs) -> View {
+    card(
+        view()
+            .gap_3()
+            .child(section_heading(section.icon, section.label, true))
+            .child(section_body(i, k, &section.build)),
+    )
+    .key(format!("settings-card-{k}"))
+    .test_id(&format!("settings-card-{k}"))
+}
+/// Fold view: each group is its own card region, so expanding or collapsing
+/// one group leaves every other card and its controls untouched.
+fn fold_cards(shown: Vec<(usize, Section)>, searching: bool, i: Inputs) -> AnyElement {
+    let mut panel = view().w_full().gap_3();
+    let first = shown.first().map(|(k, _)| *k);
+    for (k, section) in shown {
+        let open = computed(move || searching || (i.settings_open.get() & (1 << k)) != 0);
+        let build = section.build.clone();
+        let (label, icon) = (section.label, section.icon);
+        let is_first = Some(k) == first;
+        let section_card = dynamic(move || {
+            let expanded = open.get();
+            let toggle = move || {
+                animate_next(false);
+                i.toggle_settings_section(k);
+            };
+            let header = button()
+                .on_press(toggle)
+                .accessibility_label(label)
+                .cursor_pointer()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(48.))
+                .px_4()
+                .text_color(ink())
+                .hover(|v| v.bg(hover_fill()))
+                .active(|v| v.opacity(PRESSED_OPACITY))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(section_heading(icon, label, expanded)),
+                )
+                .child(chevron(expanded));
+            let mut section_card = view()
+                .key(format!("settings-card-{k}"))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(edge())
+                .bg(surface())
+                .overflow_hidden()
+                .child(header);
+            section_card = section_card.test_id(&format!("settings-card-{k}"));
+            if expanded {
+                let line = view()
+                    .when(is_first, |v| v.test_id("settings-header-divider"))
+                    .child(divider());
+                section_card = section_card
+                    .child(line)
+                    .child(view().px_4().child(section_body(i, k, &build)));
+            }
+            section_card
+        });
+        panel = panel.child(section_card);
+    }
+    panel.into_element()
 }
 fn rows_body(rows: Vec<AnyElement>) -> View {
     let mut body = view().py_1();
@@ -256,7 +397,7 @@ fn sub_group(heading: &'static str, rows: Vec<AnyElement>) -> View {
                 .number_of_lines(1)
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(rows_body(rows))
 }
@@ -610,7 +751,7 @@ fn confirm(
         .child(
             text(message)
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(warn_color())),
+                .text_color(warn_color()),
         )
         .child(
             view()
@@ -757,14 +898,23 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         setting_row(
             gt.probe_target,
             hint(t().settings.advanced.probe_hint),
-            options_bar(
-                crate::proxy::ProbeTarget::ALL.map(|t| (t.label().to_owned(), t)),
-                prefs.probe_target,
-                idle,
-                |target| {
-                    let ms = session::status().prefs.probe_timeout_ms;
-                    session::send(Message::Set(Change::Probe(target, ms)))
-                },
+            segmented_bar(
+                crate::proxy::ProbeTarget::ALL
+                    .into_iter()
+                    .map(|target| {
+                        segment_button_with_icon(
+                            target.label(),
+                            Some(icons::probe_mark(i, target, 16.)),
+                            prefs.probe_target == target,
+                            idle,
+                            move || {
+                                let ms = session::status().prefs.probe_timeout_ms;
+                                session::send(Message::Set(Change::Probe(target, ms)));
+                            },
+                        )
+                        .into_element()
+                    })
+                    .collect(),
             ),
         )
         .into_element(),
@@ -861,15 +1011,46 @@ const NOTICES: [(&str, &str); 5] = [
     ("Devicon", "MIT"),
     ("Simple Icons", "CC0 1.0"),
 ];
+/// A label/value row in the About card, padded like the Settings rows above it.
+fn about_info_row(label: impl Into<String>, value: impl Into<String>) -> AnyElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .py(px(10.))
+        .child(text(label.into()))
+        .child(
+            text(value.into())
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted()),
+        )
+        .into_element()
+}
 fn about_card(core_version: &str) -> impl IntoElement {
     let a = &t().settings.about;
     let link = |label: &'static str, url: &'static str| {
         action(label, true, move || commands::open_url(url))
     };
-    let mut notices = view().gap_1().child(title(a.notices));
-    for (name, license) in NOTICES {
-        notices = notices.child(info_row(name, license, true));
-    }
+    let core = if core_version.is_empty() {
+        "—".to_owned()
+    } else {
+        format!("Concord {core_version}")
+    };
+    let details = rows_body(vec![
+        about_info_row(a.core, core),
+        about_info_row(
+            a.ui,
+            format!("NSH {}", nsh_core::element::description::VERSION),
+        ),
+        about_info_row(a.license, "PolyForm Noncommercial 1.0.0"),
+    ]);
+    let notices = view().gap_2().child(title(a.notices)).child(rows_body(
+        NOTICES
+            .into_iter()
+            .map(|(name, license)| about_info_row(name, license))
+            .collect(),
+    ));
     view()
         .pt_3()
         .pb_4()
@@ -901,16 +1082,7 @@ fn about_card(core_version: &str) -> impl IntoElement {
                     false,
                 )),
         )
-        .child(info_row(
-            a.core,
-            if core_version.is_empty() {
-                "—".to_owned()
-            } else {
-                format!("Concord {core_version}")
-            },
-            true,
-        ))
-        .child(info_row(a.license, "PolyForm Noncommercial 1.0.0", true))
+        .child(details)
         .child(subtle(a.license_note))
         .child(
             view()
@@ -1113,7 +1285,6 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                     session::send(Message::FlushDns)
                 })),
         )
-        .when_some(s.notice.clone(), |v, n| v.child(subtle(n)))
 }
 #[test]
 fn every_language_flag_is_in_the_bundled_font() {
@@ -1190,10 +1361,4 @@ fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                     session::send(Message::Geo(GeoRequest::Reset))
                 })),
         )
-        .when_some(state.result, |v, r| {
-            v.child(match r {
-                Ok(text) => subtle(text).into_element(),
-                Err(e) => warning(e).into_element(),
-            })
-        })
 }

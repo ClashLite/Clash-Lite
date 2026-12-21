@@ -3,8 +3,8 @@ use crate::features::common::{FeatureCommand, RequestEnvelope};
 use crate::features::enhance::i18n::tr;
 use crate::service::Message;
 use crate::ui::components::{
-    action, card, danger_action, edge, field, mint, muted, primary_action, section_header,
-    surface_alt, tag, warn_color,
+    accent, action, card, danger_action, danger_soft, edge, field, mint, muted, primary_action,
+    section_header, surface_alt, tag, warn_color,
 };
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -192,7 +192,7 @@ pub(crate) fn panel() -> AnyElement {
         .child(
             text(tr("enhance.ui.subtitle"))
                 .text_size(px(12.))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
 
     let storage = dynamic(move || {
@@ -202,11 +202,11 @@ pub(crate) fn panel() -> AnyElement {
         if !ok {
             let code = snap["storage"]["error"].as_str().unwrap_or("");
             col = col.child(
-                view().p_3().rounded(px(8.)).bg(rgb(0x3a2a30)).child(
+                view().p_3().rounded(px(8.)).bg(danger_soft()).child(
                     view()
                         .flex_col()
                         .gap_2()
-                        .child(text(code_text(code)).text_color(rgb(warn_color())))
+                        .child(text(code_text(code)).text_color(warn_color()))
                         .child(action(tr("enhance.ui.recover"), true, move || {
                             send("recover", json!({"confirm": true}), None);
                         })),
@@ -214,8 +214,7 @@ pub(crate) fn panel() -> AnyElement {
             );
         }
         if !snap["worker_available"].as_bool().unwrap_or(false) {
-            col =
-                col.child(text(tr("enhance.ui.worker_unavailable")).text_color(rgb(warn_color())));
+            col = col.child(text(tr("enhance.ui.worker_unavailable")).text_color(warn_color()));
         }
         if let Some(notice) = snap["storage"]["notice"].as_str() {
             col = col.child(
@@ -224,7 +223,7 @@ pub(crate) fn panel() -> AnyElement {
                     tr("enhance.ui.notice"),
                     code_text(notice)
                 ))
-                .text_color(rgb(warn_color())),
+                .text_color(warn_color()),
             );
         }
         let last = snap.get("last_event").cloned().unwrap_or(Value::Null);
@@ -241,14 +240,14 @@ pub(crate) fn panel() -> AnyElement {
                     last["revision"].as_u64().unwrap_or(0)
                 ))
                 .text_size(px(12.))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
             );
             if let Some(diags) = last["diagnostics"].as_array() {
                 for d in diags {
                     col = col.child(
                         text(diagnostic_text(d))
                             .text_size(px(12.))
-                            .text_color(rgb(warn_color())),
+                            .text_color(warn_color()),
                     );
                 }
             }
@@ -269,7 +268,7 @@ pub(crate) fn panel() -> AnyElement {
                         snap["revision"].as_u64().unwrap_or(0)
                     ))
                     .text_size(px(12.))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
                 ),
         );
         col.into_element()
@@ -284,7 +283,7 @@ pub(crate) fn panel() -> AnyElement {
             None,
         ));
         if items.is_empty() {
-            col = col.child(text(tr("enhance.ui.empty")).text_color(rgb(muted())));
+            col = col.child(text(tr("enhance.ui.empty")).text_color(muted()));
         }
         for item in items {
             let id = item["id"].as_str().unwrap_or("").to_owned();
@@ -308,8 +307,8 @@ pub(crate) fn panel() -> AnyElement {
                 .items_center()
                 .flex_wrap()
                 .child(text(item_name.clone()).font_weight(FontWeight::SEMIBOLD))
-                .child(tag(kind_name(&item_kind), 0x2f63d0))
-                .child(tag(scope_text, 0x3a4458))
+                .child(tag(kind_name(&item_kind), accent()))
+                .child(tag(scope_text, muted()))
                 .child(tag(
                     if trusted {
                         tr("enhance.ui.trusted")
@@ -338,7 +337,7 @@ pub(crate) fn panel() -> AnyElement {
                         item_source.clone()
                     ))
                     .text_size(px(12.))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
                 )
                 .child(
                     text(format!(
@@ -347,14 +346,14 @@ pub(crate) fn panel() -> AnyElement {
                         digest.clone()
                     ))
                     .text_size(px(11.))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
                 );
             if let Some(issues) = item["issues"].as_array() {
                 for issue in issues {
                     body = body.child(
                         text(diagnostic_text(issue))
                             .text_size(px(12.))
-                            .text_color(rgb(warn_color())),
+                            .text_color(warn_color()),
                     );
                 }
             }
@@ -443,7 +442,7 @@ pub(crate) fn panel() -> AnyElement {
                 body = body.child(
                     text(tr("enhance.ui.trust_hint"))
                         .text_size(px(12.))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 );
             }
             col = col.child(card(body));
@@ -493,7 +492,7 @@ pub(crate) fn panel() -> AnyElement {
         }));
     let form = view().flex_col().gap_2()
         .child(new_buttons)
-        .child(dynamic(move || text(format!("{}: {} · {}: {}", tr("enhance.ui.kind_label"), kind_name(&kind.get()), tr("enhance.ui.scope_label"), if scope.get() == "profile" { tr("enhance.ui.scope.profile") } else { tr("enhance.ui.scope.global") })).text_size(px(12.)).text_color(rgb(muted()))))
+        .child(dynamic(move || text(format!("{}: {} · {}: {}", tr("enhance.ui.kind_label"), kind_name(&kind.get()), tr("enhance.ui.scope_label"), if scope.get() == "profile" { tr("enhance.ui.scope.profile") } else { tr("enhance.ui.scope.global") })).text_size(px(12.)).text_color(muted())))
         .child(view().flex_row().gap_2().items_center().flex_wrap()
             .child(text(tr("enhance.ui.name")).text_size(px(13.)))
             .child(field(name, tr("enhance.ui.name_placeholder"))))
@@ -503,8 +502,8 @@ pub(crate) fn panel() -> AnyElement {
             .child(text(tr("enhance.ui.profile_id")).text_size(px(13.)))
             .child(field(profile, tr("enhance.ui.profile_placeholder"))))
         .child(text(tr("enhance.ui.definition")).text_size(px(13.)))
-        .child(nsh_base::input().multiline(true).value(move || definition.get()).on_change(move |v: &str| definition.set(v.to_owned())).placeholder(tr("enhance.ui.definition_placeholder")).w_full().min_h(px(150.)).p_3().rounded(px(8.)).border_1().border_color(rgb(edge())).bg(rgb(surface_alt())).text_size(px(12.)))
-        .child(dynamic(move || if local_msg.get().is_empty() { view().into_element() } else { text(local_msg.get()).text_size(px(12.)).text_color(rgb(warn_color())).into_element() }))
+        .child(nsh_base::input().multiline(true).value(move || definition.get()).on_change(move |v: &str| definition.set(v.to_owned())).placeholder(tr("enhance.ui.definition_placeholder")).w_full().min_h(px(150.)).p_3().rounded(px(8.)).border_1().border_color(edge()).bg(surface_alt()).text_size(px(12.)))
+        .child(dynamic(move || if local_msg.get().is_empty() { view().into_element() } else { text(local_msg.get()).text_size(px(12.)).text_color(warn_color()).into_element() }))
         .child(action(tr("enhance.ui.save"), true, move || {
             match serde_json::from_str::<Value>(&definition.get()) {
                 Ok(def) => {
@@ -547,11 +546,6 @@ pub(crate) fn panel() -> AnyElement {
             current.is_some() && !busy,
             move || send("preview_native", json!({"id":current}), None),
         ));
-        if let Some(result) = &service.library.result {
-            col = col.child(text(match result {
-                Ok(s) | Err(s) => s.clone(),
-            }));
-        }
         if !p.is_null() {
             col = col.child(
                 text(format!(
@@ -570,7 +564,7 @@ pub(crate) fn panel() -> AnyElement {
                     p["chain_digest"].as_str().unwrap_or("")
                 ))
                 .text_size(px(11.))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
             );
             if let Some(chain) = p["chain"].as_array() {
                 for step in chain {
@@ -603,7 +597,7 @@ pub(crate) fn panel() -> AnyElement {
                             clipped(step["output_digest"].as_str().unwrap_or(""), 16)
                         ))
                         .text_size(px(12.))
-                        .text_color(rgb(step_color)),
+                        .text_color(step_color),
                     );
                 }
             }
@@ -612,7 +606,7 @@ pub(crate) fn panel() -> AnyElement {
                     col = col.child(
                         text(diagnostic_text(d))
                             .text_size(px(12.))
-                            .text_color(rgb(warn_color())),
+                            .text_color(warn_color()),
                     );
                 }
             }
@@ -624,7 +618,7 @@ pub(crate) fn panel() -> AnyElement {
                         p["tree_digest"].as_str().unwrap_or("")
                     ))
                     .text_size(px(11.))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
                 );
                 if let Some(diff) = p.get("diff").filter(|v| !v.is_null()) {
                     col = col.child(text(tr("enhance.ui.diff")).font_weight(FontWeight::SEMIBOLD));
@@ -657,7 +651,7 @@ pub(crate) fn panel() -> AnyElement {
                     applied["tree_digest"].as_str().unwrap_or("")
                 ))
                 .text_size(px(11.))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
             );
             col = col.child(
                 text(format!(
@@ -666,14 +660,14 @@ pub(crate) fn panel() -> AnyElement {
                     applied["chain_digest"].as_str().unwrap_or("")
                 ))
                 .text_size(px(11.))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
             );
         }
         col = col.child(text(tr("enhance.ui.candidate")).text_size(px(13.)));
         col = col.child(
             text(tr("enhance.ui.candidate_hint"))
                 .text_size(px(12.))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
         col = col.child(
             nsh_base::input()
@@ -686,8 +680,8 @@ pub(crate) fn panel() -> AnyElement {
                 .p_3()
                 .rounded(px(8.))
                 .border_1()
-                .border_color(rgb(edge()))
-                .bg(rgb(surface_alt()))
+                .border_color(edge())
+                .bg(surface_alt())
                 .text_size(px(12.)),
         );
         col = col.child(primary_action(

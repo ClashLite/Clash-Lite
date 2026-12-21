@@ -1,5 +1,9 @@
 use super::*;
 use crate::connections::Flow;
+/// A real speed takes its direction color; a missing one stays muted.
+fn speed_color(value: Option<u64>, color: AdaptiveColor) -> AdaptiveColor {
+    if value.is_some() { color } else { muted() }
+}
 fn metric(flow: &Flow, index: usize) -> u64 {
     match index {
         1 => flow.down,
@@ -78,13 +82,16 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let filtered = !f.query.get().trim().is_empty();
         let rate = i.link_rate.get();
         let speed = |v: Option<u64>| v.map_or("—".into(), |n| format!("{}/s", bytes(n)));
-        let value = |s: String, color: u32| {
+        let value = |s: String, color: AdaptiveColor| {
             text(s)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(color))
+                .text_color(color)
                 .into_element()
         };
-        crate::ui::dashboard::inset(
+        // Placeholders stay muted; only a real rate carries direction color.
+        let down = rate.map(|r| r.down);
+        let up = rate.map(|r| r.up);
+        card(
             view()
                 .flex_row()
                 .child(crate::ui::dashboard::figure(
@@ -100,11 +107,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 ))
                 .child(crate::ui::dashboard::figure(
                     l.down_speed,
-                    value(speed(rate.as_ref().map(|r| r.down)), accent()),
+                    value(speed(down), speed_color(down, accent())),
                 ))
                 .child(crate::ui::dashboard::figure(
                     l.up_speed,
-                    value(speed(rate.as_ref().map(|r| r.up)), upload_color),
+                    value(speed(up), speed_color(up, upload_color)),
                 )),
         )
     });
@@ -165,7 +172,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 text(name)
                                     .number_of_lines(1)
                                     .text_size(px(TEXT_CAPTION))
-                                    .text_color(rgb(if k == order { accent() } else { muted() })),
+                                    .text_color(if k == order { accent() } else { muted() }),
                             )
                             .when(k == order, |v| v.child(symbol(arrow, 12., accent()))),
                     )
@@ -176,7 +183,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .px_3()
-                .bg(rgb(surface_alt()))
+                .bg(surface_alt())
                 .h(px(36.))
                 .child(view().w(px(process_width)).child(subtle(l.process)))
                 .child(view().flex_1().child(subtle(l.host)))
@@ -198,9 +205,9 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let table = view()
                 .flex_1()
                 .border_1()
-                .border_color(rgb(edge()))
+                .border_color(edge())
                 .rounded(px(CARD_RADIUS))
-                .bg(rgb(surface()))
+                .bg(surface())
                 .overflow_hidden()
                 .child(head);
             let message = dynamic(move || {
@@ -267,7 +274,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             .gap_2()
                             .px_3()
                             .h(px(if wide { 41. } else { 54. }))
-                            .hover(|v| v.bg(rgb(hover_fill())))
+                            .hover(|v| v.bg(hover_fill()))
                             .on_context_menu(move |_: &nsh_core::element::ContextMenuEvent| open())
                             .child(
                                 button()
@@ -283,20 +290,18 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                     ),
                             )
                             .child(detail(view().child(cell(&flow.host)).when(!wide, |v| {
-                                v.child(cell(&flow.network).text_color(rgb(muted())))
+                                v.child(cell(&flow.network).text_color(muted()))
                             })))
                             .child(detail(
                                 view()
-                                    .child(cell(&flow.chain).text_color(rgb(
+                                    .child(cell(&flow.chain).text_color(
                                         if flow.chain == "DIRECT" {
                                             accent()
                                         } else {
                                             ink()
                                         },
-                                    )))
-                                    .when(!wide, |v| {
-                                        v.child(cell(&flow.rule).text_color(rgb(muted())))
-                                    }),
+                                    ))
+                                    .when(!wide, |v| v.child(cell(&flow.rule).text_color(muted()))),
                             ));
                         if wide {
                             row = row
@@ -304,19 +309,21 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .child(number(bytes(flow.down)))
                                 .child(number(bytes(flow.up)));
                         }
+                        let (down_rate, up_rate) = (flow.download_rate, flow.upload_rate);
                         row = row
                             .child(
                                 view()
                                     .child(
-                                        number(speed(flow.download_rate)).text_color(rgb(accent())),
+                                        number(speed(down_rate))
+                                            .text_color(speed_color(down_rate, accent())),
                                     )
                                     .when(!wide, |v| v.child(number(bytes(flow.down)))),
                             )
                             .child(
                                 view()
                                     .child(
-                                        number(speed(flow.upload_rate))
-                                            .text_color(rgb(upload_color)),
+                                        number(speed(up_rate))
+                                            .text_color(speed_color(up_rate, upload_color)),
                                     )
                                     .when(!wide, |v| v.child(number(bytes(flow.up)))),
                             );
@@ -329,7 +336,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(CHIP_RADIUS))
-                                .hover(|v| v.bg(rgb(danger_soft())))
+                                .hover(|v| v.bg(danger_soft()))
                                 .accessibility_label(t().links.close)
                                 .disabled(id.is_empty())
                                 .on_press(move || {
@@ -421,4 +428,10 @@ fn flow_filters_and_sort_values() {
     }
     assert_eq!(metric(&f, 1), 2048);
     assert_eq!(metric(&f, 4), 25);
+}
+#[test]
+fn missing_speed_uses_muted_color() {
+    assert_eq!(speed_color(None, accent()), muted());
+    assert_eq!(speed_color(Some(0), accent()), accent());
+    assert_eq!(speed_color(Some(25), upload_tint()), upload_tint());
 }

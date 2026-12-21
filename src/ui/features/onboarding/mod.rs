@@ -136,7 +136,7 @@ fn loading_view() -> AnyElement {
         view().flex_col().gap_2().child(
             text(tr("loading"))
                 .text_size(px(TEXT_BODY))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         ),
     )
     .test_id("onboarding-loading")
@@ -189,7 +189,7 @@ fn severity_key(severity: Severity) -> &'static str {
     }
 }
 
-fn severity_color(severity: Severity) -> u32 {
+fn severity_color(severity: Severity) -> AdaptiveColor {
     match severity {
         Severity::Info => accent(),
         Severity::Warning => warn_color(),
@@ -245,11 +245,7 @@ fn notice_banner(code: &str) -> AnyElement {
     card_tinted(
         selected_fill(),
         selected_edge(),
-        view().child(
-            text(localized)
-                .text_size(px(TEXT_SMALL))
-                .text_color(rgb(ink())),
-        ),
+        view().child(text(localized).text_size(px(TEXT_SMALL)).text_color(ink())),
     )
     .test_id("onboarding-notice")
     .into_element()
@@ -263,10 +259,10 @@ fn error_banner(error: &ErrorView) -> AnyElement {
         .child(
             text(tr("errors.title"))
                 .text_size(px(TEXT_TITLE))
-                .text_color(rgb(danger_color()))
+                .text_color(danger_color())
                 .font_weight(FontWeight::MEDIUM),
         )
-        .child(text(title).text_size(px(TEXT_BODY)).text_color(rgb(ink())))
+        .child(text(title).text_size(px(TEXT_BODY)).text_color(ink()))
         .child(
             text(if error.retryable {
                 tr("errors.retryable")
@@ -274,18 +270,18 @@ fn error_banner(error: &ErrorView) -> AnyElement {
                 tr("errors.non_retryable")
             })
             .text_size(px(TEXT_SMALL))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         )
         .child(
             text(trf("diagnostics.code", &[("code", &error.code)]))
                 .text_size(px(CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     if !error.key.is_empty() {
         body = body.child(
             text(bounded(&error.key, 120))
                 .text_size(px(CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     card_tinted(surface_alt(), danger_color(), body)
@@ -302,19 +298,19 @@ fn header(snapshot: &Snapshot) -> AnyElement {
         .child(
             text(tr("eyebrow"))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(accent()))
+                .text_color(accent())
                 .font_weight(FontWeight::MEDIUM),
         )
         .child(
             text(tr("title"))
                 .text_size(px(TEXT_PAGE))
-                .text_color(rgb(ink()))
+                .text_color(ink())
                 .font_weight(FontWeight::MEDIUM),
         )
         .child(
             text(tr("subtitle"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     if let Some((current, total)) = stage_step(snapshot.stage) {
         head = head.child(
@@ -326,7 +322,7 @@ fn header(snapshot: &Snapshot) -> AnyElement {
                 ],
             ))
             .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
     }
     head.into_element()
@@ -377,11 +373,11 @@ fn title_line(title: String, subtitle: Option<String>) -> AnyElement {
     let mut col = view().flex_col().gap_1().w_full().min_w(px(0.)).child(
         text(title)
             .text_size(px(TEXT_TITLE))
-            .text_color(rgb(ink()))
+            .text_color(ink())
             .font_weight(FontWeight::MEDIUM),
     );
     if let Some(sub) = subtitle {
-        col = col.child(text(sub).text_size(px(TEXT_SMALL)).text_color(rgb(muted())));
+        col = col.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()));
     }
     col.into_element()
 }
@@ -415,18 +411,18 @@ fn welcome_view() -> AnyElement {
             .child(
                 text(tr("welcome.title"))
                     .text_size(px(TEXT_TITLE))
-                    .text_color(rgb(ink()))
+                    .text_color(ink())
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(
                 text(tr("welcome.body"))
                     .text_size(px(TEXT_BODY))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(
                 text(tr("welcome.skip_hint"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             ),
     )
     .test_id("onboarding-welcome")
@@ -469,18 +465,18 @@ fn skipped_view() -> AnyElement {
             .child(
                 text(tr("skipped.title"))
                     .text_size(px(TEXT_TITLE))
-                    .text_color(rgb(ink()))
+                    .text_color(ink())
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(
                 text(tr("skipped.body"))
                     .text_size(px(TEXT_BODY))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(
                 text(tr("skipped.note"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(view().pt_2().child(simple_button(
                 &tr("skipped.begin"),
@@ -505,7 +501,7 @@ fn empty_view() -> AnyElement {
             .child(
                 text(tr("errors.generic"))
                     .text_size(px(TEXT_BODY))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(simple_button(
                 &tr("welcome.start"),
@@ -525,7 +521,7 @@ fn cancel_pending_view() -> AnyElement {
         view().child(
             text(tr("errors.generic"))
                 .text_size(px(TEXT_BODY))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         ),
     )
     .test_id("onboarding-cancel-pending")
@@ -560,18 +556,18 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
         .child(
             text(tr("source.title"))
                 .text_size(px(TEXT_TITLE))
-                .text_color(rgb(ink()))
+                .text_color(ink())
                 .font_weight(FontWeight::MEDIUM),
         )
         .child(
             text(tr("source.description"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         )
         .child(
             text(tr("source.choose_kind"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(ink())),
+                .text_color(ink()),
         )
         .child({
             let mut kinds = view().flex_row().flex_wrap().items_center().gap_2();
@@ -592,7 +588,7 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             kinds.child(
                 text(tr("kinds.url_unavailable"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
         });
     if active.needs_input() {
@@ -608,7 +604,7 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                 .child(
                     text(tr("source.input_label"))
                         .text_size(px(TEXT_SMALL))
-                        .text_color(rgb(ink())),
+                        .text_color(ink()),
                 )
                 .child(
                     input()
@@ -623,14 +619,14 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                         .h(px(BTN_H))
                         .rounded(px(CONTROL_RADIUS))
                         .border_1()
-                        .border_color(rgb(edge()))
-                        .bg(rgb(control()))
+                        .border_color(edge())
+                        .bg(control())
                         .px_3(),
                 )
                 .child(
                     text(tr("source.input_help"))
                         .text_size(px(TEXT_CAPTION))
-                        .text_color(rgb(muted())),
+                        .text_color(muted()),
                 ),
         );
     }
@@ -649,11 +645,11 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             region = region.child(
                 text(problem.clone().unwrap_or_default())
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(if problem.is_some() {
+                    .text_color(if problem.is_some() {
                         danger_color()
                     } else {
                         muted()
-                    })),
+                    }),
             );
         }
         let payload = json!({"source": active, "input": value});
@@ -702,9 +698,9 @@ fn toggle_style(
 ) -> nsh_base::ButtonElement {
     if selected {
         b = b
-            .bg(rgb(selected_fill()))
-            .border_color(rgb(selected_edge()))
-            .text_color(rgb(ink()));
+            .bg(selected_fill())
+            .border_color(selected_edge())
+            .text_color(ink());
     }
     if !enabled && !selected {
         b = b.opacity(0.55);
@@ -731,7 +727,7 @@ fn select_choices(
     if visible.is_empty() {
         return text(tr("select.empty"))
             .text_size(px(TEXT_BODY))
-            .text_color(rgb(muted()))
+            .text_color(muted())
             .into_element();
     }
     let mut rows = view().flex_col().gap_3().w_full().min_w(px(0.));
@@ -761,7 +757,7 @@ fn select_choices(
             row = row.child(
                 text(bounded(&c.detail, 800))
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
         let mut meta = view()
@@ -772,7 +768,7 @@ fn select_choices(
             .child(
                 text(tr(&format!("categories.{}", category_key(c.category))))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(accent())),
+                    .text_color(accent()),
             )
             .child(
                 text(if c.selected {
@@ -781,7 +777,7 @@ fn select_choices(
                     tr("select.not_selected")
                 })
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
             );
         if c.danger {
             meta = meta.child(tag(
@@ -806,14 +802,14 @@ fn select_choices(
             row = row.child(
                 text(trf("select.requires", &[("names", &names)]))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
         if !c.enabled && !c.selected {
             row = row.child(
                 text(tr("select.unavailable"))
                     .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             );
         }
         rows = rows.child(card(row).test_id(&format!("onboarding-choice-card-{}", c.id)));
@@ -844,14 +840,14 @@ fn select_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                 &[("revision", &revision.to_string())],
             ))
             .text_size(px(TEXT_CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
     }
     if snapshot.snapshot_only {
         body = body.child(
             text(tr("select.snapshot_only"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(warn_color())),
+                .text_color(warn_color()),
         );
     }
     body = body.child(
@@ -863,7 +859,7 @@ fn select_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             ],
         ))
         .text_size(px(TEXT_SMALL))
-        .text_color(rgb(muted())),
+        .text_color(muted()),
     );
     if !snapshot.candidate_diagnostics.is_empty() {
         body = body.child(diagnostic_section(
@@ -880,7 +876,7 @@ fn select_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             .child(
                 text(tr("select.filter_label"))
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(ink())),
+                    .text_color(ink()),
             )
             .child(
                 input()
@@ -895,8 +891,8 @@ fn select_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                     .h(px(BTN_H))
                     .rounded(px(CONTROL_RADIUS))
                     .border_1()
-                    .border_color(rgb(edge()))
-                    .bg(rgb(control()))
+                    .border_color(edge())
+                    .bg(control())
                     .px_3(),
             ),
     );
@@ -926,7 +922,7 @@ fn select_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
         body = body.child(
             text(tr("select.empty_source"))
                 .text_size(px(TEXT_BODY))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     } else {
         // Keystrokes only invalidate this list region. The filter input itself
@@ -980,14 +976,14 @@ fn review_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             .child(
                 text(tr("errors.generic"))
                     .text_size(px(TEXT_BODY))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .into_element();
     };
     let mut summary = view().flex_col().gap_1().w_full().min_w(px(0.)).child(
         text(tr("review.summary"))
             .text_size(px(TEXT_SMALL))
-            .text_color(rgb(ink()))
+            .text_color(ink())
             .font_weight(FontWeight::MEDIUM),
     );
     for row in &review.rows {
@@ -1002,11 +998,7 @@ fn review_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                 ]
             )
         );
-        summary = summary.child(
-            text(line)
-                .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
-        );
+        summary = summary.child(text(line).text_size(px(TEXT_SMALL)).text_color(muted()));
     }
     if review.rows.is_empty() {
         summary = summary.child(
@@ -1015,7 +1007,7 @@ fn review_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                 &[("selected", &snapshot.selected.to_string())],
             ))
             .text_size(px(TEXT_SMALL))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         );
     }
     body = body.child(card(summary));
@@ -1036,14 +1028,14 @@ fn review_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
         status_row = status_row.child(
             text(tr("review.not_ready"))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     body = body.child(status_row);
     body = body.child(
         text(trf("review.digest", &[("digest", &review.digest)]))
             .text_size(px(CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     body = body.child(diagnostic_section(
         "blockers",
@@ -1100,7 +1092,7 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             .child(
                 text(tr("errors.generic"))
                     .text_size(px(TEXT_BODY))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .into_element();
     };
@@ -1114,13 +1106,13 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
     let mut status = view().flex_col().gap_2().w_full().min_w(px(0.)).child(
         text(state_label)
             .text_size(px(TEXT_BODY))
-            .text_color(rgb(if validation.passed {
+            .text_color(if validation.passed {
                 mint()
             } else if validation.running {
                 accent()
             } else {
                 danger_color()
-            }))
+            })
             .font_weight(FontWeight::MEDIUM),
     );
     let progress = match validation.total {
@@ -1136,11 +1128,7 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             &[("checked", &validation.checked.to_string())],
         ),
     };
-    status = status.child(
-        text(progress)
-            .text_size(px(TEXT_SMALL))
-            .text_color(rgb(muted())),
-    );
+    status = status.child(text(progress).text_size(px(TEXT_SMALL)).text_color(muted()));
     status = status.child(
         text(trf(
             "validate.loopback",
@@ -1150,13 +1138,13 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             )],
         ))
         .text_size(px(TEXT_SMALL))
-        .text_color(rgb(muted())),
+        .text_color(muted()),
     );
     if validation.running {
         status = status.child(
             text(tr("validate.cancel_hint"))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     body = body.child(card(status));
@@ -1164,7 +1152,7 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
         let mut phases = view().flex_col().gap_1().w_full().min_w(px(0.)).child(
             text(tr("validate.phases"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(ink()))
+                .text_color(ink())
                 .font_weight(FontWeight::MEDIUM),
         );
         for phase in validation.phases.iter().take(32) {
@@ -1172,11 +1160,7 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
             if phase.checked > 0 {
                 line.push_str(&format!(" · {}", phase.checked));
             }
-            phases = phases.child(
-                text(line)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(rgb(muted())),
-            );
+            phases = phases.child(text(line).text_size(px(TEXT_CAPTION)).text_color(muted()));
         }
         body = body.child(card(phases));
     }
@@ -1184,7 +1168,7 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
         body = body.child(
             text(tr("validate.no_diagnostics"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     } else if !validation.diagnostics.is_empty() {
         body = body.child(diagnostic_section(
@@ -1277,18 +1261,18 @@ fn commit_view() -> AnyElement {
             .child(
                 text(tr("commit.title"))
                     .text_size(px(TEXT_TITLE))
-                    .text_color(rgb(ink()))
+                    .text_color(ink())
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(
                 text(tr("commit.body"))
                     .text_size(px(TEXT_BODY))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .child(
                 text(tr("commit.busy"))
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(accent())),
+                    .text_color(accent()),
             ),
     )
     .test_id("onboarding-commit")
@@ -1318,7 +1302,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
         .child(
             text(tr("result.summary"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(ink()))
+                .text_color(ink())
                 .font_weight(FontWeight::MEDIUM),
         )
         .child(
@@ -1327,7 +1311,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
                 &[("count", &result.imported.to_string())],
             ))
             .text_size(px(TEXT_BODY))
-            .text_color(rgb(ink())),
+            .text_color(ink()),
         )
         .child(
             text(trf(
@@ -1335,7 +1319,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
                 &[("count", &result.skipped.to_string())],
             ))
             .text_size(px(TEXT_BODY))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         )
         .child(
             text(trf(
@@ -1353,18 +1337,18 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
                 )],
             ))
             .text_size(px(TEXT_SMALL))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
         )
         .child(
             text(tr("result.takeover"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     if result.undone {
         summary = summary.child(
             text(tr("result.undone"))
                 .text_size(px(TEXT_BODY))
-                .text_color(rgb(mint())),
+                .text_color(mint()),
         );
     }
     body = body.child(card(summary).test_id("onboarding-result"));
@@ -1378,9 +1362,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
             card_tinted(
                 selected_fill(),
                 danger_color(),
-                text(warning)
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(ink())),
+                text(warning).text_size(px(TEXT_SMALL)).text_color(ink()),
             )
             .test_id("onboarding-restore-failed"),
         );
@@ -1392,7 +1374,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
                 danger_color(),
                 text(trf("result.undo_error", &[("code", &diag_title(code))]))
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(ink())),
+                    .text_color(ink()),
             )
             .test_id("onboarding-undo-error"),
         );
@@ -1438,7 +1420,7 @@ fn result_view(snapshot: &Snapshot) -> AnyElement {
         actions.push(
             text(tr("result.undo_hint"))
                 .text_size(px(CAPTION))
-                .text_color(rgb(muted()))
+                .text_color(muted())
                 .into_element(),
         );
     }
@@ -1471,11 +1453,11 @@ fn recovery_view(snapshot: &Snapshot) -> AnyElement {
                     .gap_2()
                     .w_full()
                     .min_w(px(0.))
-                    .child(text(detail).text_size(px(TEXT_BODY)).text_color(rgb(ink())))
+                    .child(text(detail).text_size(px(TEXT_BODY)).text_color(ink()))
                     .child(
                         text(tr("recovery.note"))
                             .text_size(px(TEXT_CAPTION))
-                            .text_color(rgb(muted())),
+                            .text_color(muted()),
                     ),
             )
             .test_id("onboarding-recovery"),
@@ -1540,7 +1522,7 @@ fn diagnostic_el(d: &Diagnostic) -> AnyElement {
         .min_w(px(0.))
         .p_2()
         .rounded(px(CONTROL_RADIUS))
-        .bg(rgb(surface_alt()))
+        .bg(surface_alt())
         .child(
             view()
                 .flex_row()
@@ -1550,7 +1532,7 @@ fn diagnostic_el(d: &Diagnostic) -> AnyElement {
                 .child(
                     text(title.clone())
                         .text_size(px(TEXT_SMALL))
-                        .text_color(rgb(ink()))
+                        .text_color(ink())
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(tag(
@@ -1560,17 +1542,13 @@ fn diagnostic_el(d: &Diagnostic) -> AnyElement {
         );
     let message = bounded(d.message.trim(), 600);
     if !message.is_empty() && message != title {
-        row = row.child(
-            text(message)
-                .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
-        );
+        row = row.child(text(message).text_size(px(TEXT_SMALL)).text_color(muted()));
     }
     if !d.path.trim().is_empty() {
         row = row.child(
             text(trf("diagnostics.path", &[("path", &bounded(&d.path, 200))]))
                 .text_size(px(CAPTION))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     }
     let mut meta = trf("diagnostics.code", &[("code", &d.code)]);
@@ -1578,7 +1556,7 @@ fn diagnostic_el(d: &Diagnostic) -> AnyElement {
         meta.push_str(" · ");
         meta.push_str(&tr("diagnostics.retryable"));
     }
-    row.child(text(meta).text_size(px(CAPTION)).text_color(rgb(muted())))
+    row.child(text(meta).text_size(px(CAPTION)).text_color(muted()))
         .into_element()
 }
 
@@ -1594,14 +1572,14 @@ fn diag_results(id: &str, items: &[Diagnostic], ui: ViewState) -> AnyElement {
     let mut out = view().flex_col().gap_2().w_full().min_w(px(0.)).child(
         text(trf("diagnostics.summary_count", &[("count", &count)]))
             .text_size(px(CAPTION))
-            .text_color(rgb(muted())),
+            .text_color(muted()),
     );
     if items.is_empty() {
         return out
             .child(
                 text(tr("diagnostics.none"))
                     .text_size(px(TEXT_SMALL))
-                    .text_color(rgb(muted())),
+                    .text_color(muted()),
             )
             .into_element();
     }
@@ -1609,7 +1587,7 @@ fn diag_results(id: &str, items: &[Diagnostic], ui: ViewState) -> AnyElement {
         out = out.child(
             text(tr("diagnostics.unavailable"))
                 .text_size(px(TEXT_SMALL))
-                .text_color(rgb(muted())),
+                .text_color(muted()),
         );
     } else {
         let mut list = view().flex_col().gap_2().w_full().min_w(px(0.));
@@ -1653,7 +1631,7 @@ fn diagnostic_section(id: &str, title: &str, items: &[Diagnostic], ui: ViewState
     let mut section = view().flex_col().gap_2().w_full().min_w(px(0.)).child(
         text(title.to_owned())
             .text_size(px(TEXT_SMALL))
-            .text_color(rgb(ink()))
+            .text_color(ink())
             .font_weight(FontWeight::MEDIUM),
     );
     if items.len() > 4 {
@@ -1673,8 +1651,8 @@ fn diagnostic_section(id: &str, title: &str, items: &[Diagnostic], ui: ViewState
                 .h(px(BTN_H))
                 .rounded(px(CONTROL_RADIUS))
                 .border_1()
-                .border_color(rgb(edge()))
-                .bg(rgb(control()))
+                .border_color(edge())
+                .bg(control())
                 .px_3(),
         );
     }
