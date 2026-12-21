@@ -226,6 +226,8 @@ jobs:
           if-no-files-found: error
 
   publish:
+    outputs:
+      published: ${{ steps.upload.outputs.published }}
     name: Verify & publish ${{ needs.validate.outputs.tag }}
     if: inputs.mode == 'draft' || inputs.mode == 'publish'
     environment: desktop-release
@@ -314,10 +316,13 @@ jobs:
           EOF
 
       - name: Commit version and publish verified packages
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ needs.validate.outputs.source }}
-        run: python scripts/publish.py
+        run: |
+          python scripts/publish.py
+          echo "published=true" >> "$GITHUB_OUTPUT"
       - name: Check website sync token
         if: inputs.mode == 'publish'
         env:
@@ -361,3 +366,53 @@ jobs:
             --tag "$TAG" \
             --verify-timeout 300 \
             --verify-interval 10
+
+  sync-dev:
+    name: Open stable release PR to Dev
+    needs: [validate, publish]
+    # The release is public even if the subsequent website update fails.
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      inputs.mode == 'publish' && needs.publish.outputs.published == 'true' &&
+      !contains(needs.validate.outputs.tag, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        with:
+          github-token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+          script: |
+            const repo = context.repo
+            const tag = process.env.TAG
+            if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error('Invalid stable tag')
+            const {data: release} = await github.rest.repos.getReleaseByTag({...repo, tag})
+            if (release.draft || release.prerelease) return
+            const compare = async head => (await github.rest.repos.compareCommits({
+              ...repo, base: 'Dev', head, per_page: 1
+            })).data
+            if (!(await compare(tag)).ahead_by) return core.info('Dev already contains ' + tag)
+            const existing = async () => (await github.rest.pulls.list({
+              ...repo, state: 'open', base: 'Dev', head: repo.owner + ':main'
+            })).data[0]
+            let pr = await existing()
+            if (!pr) {
+              try {
+                pr = (await github.rest.pulls.create({
+                  ...repo, base: 'Dev', head: 'main',
+                  title: 'chore: 同步 main 正式发布记录到 Dev',
+                  body: '发布版本 ' + tag + '。请核对 Cargo 版本与锁文件，保留 main 已归档日志和 Dev 尚未发布的增量。'
+                })).data
+              } catch (error) {
+                if (error.status === 422) pr = await existing()
+                if (!pr) {
+                  if (error.status === 403) core.error('Allow Actions to create pull requests or configure RELEASE_PR_TOKEN with Contents read and Pull requests write.')
+                  throw error
+                }
+              }
+            }
+            core.info(pr.html_url)
