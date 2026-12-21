@@ -622,6 +622,9 @@ impl Catalog {
                             if let Some(mut current) = previous.clone()
                                 && current.settings.preset == settings.preset
                             {
+                                if settings.apps && !current.settings.apps {
+                                    current.checked = 0;
+                                }
                                 current.settings = settings;
                                 return current;
                             }

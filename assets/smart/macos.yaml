@@ -1,0 +1,250 @@
+# 按可执行文件名匹配，含独立的更新和辅助进程。浏览器和通用运行时按域名分流。
+# 大陆预设直连，海外回国预设走所选代理。
+china:
+  - ZCode Helper
+  - Yuanbao Helper
+  - QQMusic Helper
+  - JianyingPro Helper
+  - AliyunDrive Helper
+  - QuarkCloudDrive
+  - WeCom Helper
+  - WXWork Helper
+  - WPS Office
+  - wpsoffice Helper
+  - YoudaoDict
+  - Nutstore
+  - Nutstore Helper
+  - Yinxiang
+  - Yuque
+  - FlowUs
+  - WeChatDevTools Helper
+  - BaiduNetdisk_mac Helper
+  - TencentMeeting Helper
+  - QQNT
+  - 腾讯会议
+  - 企业微信
+  - 钉钉
+  - 飞书
+  - 网易云音乐
+  - 百度网盘
+  - 腾讯视频
+  - 优酷
+  - 爱奇艺
+  - Kimi Helper
+  - Apifox Helper
+  - Bilibili Helper
+  - Douyin Helper
+  - Doubao Helper
+  - BaiduNetdisk Helper
+  - DingTalk Helper
+  - Feishu Helper
+  - QQ Helper
+  - WeChatAppEx Helper
+  - Weixin Helper
+  - WeChat Helper
+  - Douyin
+  - 抖音
+  - JianyingPro
+  - 剪映专业版
+  - NeteaseMusic
+  - QQMusic
+  - KuGouMusic
+  - KuwoMusic
+  - TencentVideo
+  - iQIYI
+  - Youku
+  - Bilibili
+  - 哔哩哔哩
+  - WeChat
+  - Weixin
+  - WeChatAppEx
+  - WeCom
+  - WXWork
+  - QQ
+  - TIM
+  - DingTalk
+  - Feishu
+  - TencentMeeting
+  - wemeetapp
+  - WeMeet
+  - Foxmail
+  - AliWangWang
+  - Doubao
+  - 豆包
+  - Yuanbao
+  - 腾讯元宝
+  - Kimi
+  - ZCode
+  - TRAE CN
+  - wpsoffice
+  - wps
+  - wpp
+  - et
+  - BaiduNetdisk
+  - BaiduNetdisk_mac
+  - AliyunDrive
+  - aDrive
+  - Weiyun
+  - Thunder
+  - Apifox
+  - HBuilderX
+  - wechatdevtools
+# 大陆预设走所选代理，海外回国预设直连。
+international:
+  - TRAE
+  - TRAE Helper
+  - Qoder Helper
+  - Ollama Helper
+  - Perplexity Helper
+  - Granola
+  - Granola Helper
+  - DeepL
+  - Grammarly Desktop
+  - Telegram Helper
+  - WhatsApp Helper
+  - Microsoft Teams Helper
+  - MSTeams Helper
+  - Vesktop
+  - Vesktop Helper
+  - Element Helper
+  - Ferdium
+  - Webex Helper
+  - Mattermost Helper
+  - ZoomOpener
+  - ClickUp
+  - Asana
+  - Trello
+  - Miro
+  - TickTick
+  - Joplin
+  - Joplin Helper
+  - Logseq
+  - Logseq Helper
+  - Standard Notes
+  - Todoist Helper
+  - Notion Calendar Helper
+  - Notion Mail
+  - FigmaAgent
+  - Proton Mail
+  - Proton Drive
+  - pCloud Drive
+  - 1Password Helper
+  - Bitwarden Helper
+  - Canva Helper
+  - Linear Helper
+  - Adobe Creative Cloud
+  - Creative Cloud Helper
+  - CCXProcess
+  - Core Sync
+  - TIDAL Helper
+  - Amazon Music
+  - CapCut Helper
+  - RobloxStudio
+  - PrismLauncher
+  - Modrinth App
+  - Heroic
+  - Heroic Helper
+  - itch
+  - GOG Galaxy
+  - GalaxyClient
+  - RiotClientUx
+  - Ubisoft Connect
+  - Unity Hub Helper
+  - Rancher Desktop Helper
+  - GitKraken Helper
+  - GitHub Copilot for Xcode
+  - Docker Desktop Helper
+  - UnityPackageManager
+  - Evernote
+  - Todoist
+  - Canva
+  - Linear
+  - Webex
+  - Zulip
+  - Rocket.Chat
+  - Mattermost
+  - Spotify Helper
+  - GitHub Desktop Helper
+  - Obsidian Helper
+  - Figma Helper
+  - Notion Helper
+  - Signal Helper
+  - Discord Helper
+  - Slack Helper
+  - Kiro Helper
+  - ChatGPT Helper
+  - LM Studio Helper
+  - Antigravity Helper
+  - Windsurf Helper
+  - Cursor Helper
+  - Codex Helper
+  - Claude Helper
+  - ChatGPT
+  - Claude
+  - Codex
+  - Cursor
+  - Windsurf
+  - Antigravity
+  - LM Studio
+  - Ollama
+  - GPT4All
+  - Jan
+  - Perplexity
+  - Tabnine
+  - Zed
+  - opencode
+  - Kiro
+  - aider
+  - Telegram
+  - Telegram Desktop
+  - Discord
+  - Discord Canary
+  - Discord PTB
+  - Signal
+  - WhatsApp
+  - Slack
+  - Microsoft Teams
+  - MSTeams
+  - zoom.us
+  - Skype
+  - Element
+  - Messenger
+  - Viber
+  - LINE
+  - KakaoTalk
+  - Notion
+  - Notion Calendar
+  - Obsidian
+  - Figma
+  - Dropbox
+  - OneDrive
+  - Google Drive
+  - GoogleDriveFS
+  - MEGAsync
+  - Bitwarden
+  - 1Password
+  - Spotify
+  - TIDAL
+  - Plex
+  - Plexamp
+  - CapCut
+  - Steam
+  - steam_osx
+  - steamwebhelper
+  - EpicGamesLauncher
+  - EpicWebHelper
+  - Battle.net
+  - RiotClientServices
+  - RobloxPlayer
+  - Minecraft Launcher
+  - GitHub Desktop
+  - GitKraken
+  - Sourcetree
+  - JetBrains Toolbox
+  - Unity Hub
+  - Creative Cloud
+  - Adobe Desktop Service
+  - Sketch
+  - Blender
+  - Docker Desktop
+  - Rancher Desktop

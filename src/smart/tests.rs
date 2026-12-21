@@ -12,6 +12,8 @@ fn active(preset: Preset) -> Active {
         target: "Pick".into(),
         dns: true,
         auto: true,
+        apps: false,
+        prefer: false,
     })
 }
 
@@ -108,11 +110,11 @@ fn bad_download_cannot_replace_cached_rules() {
     assert_eq!(a.revision, old);
     assert_eq!(a.cached(dir.path()).unwrap(), raw);
     let mut rules = vec![];
-    a.append(dir.path(), &mut rules, &[]).unwrap();
+    a.append(dir.path(), &mut rules, &[], &[]).unwrap();
     assert!(rules.contains(&Value::from("DOMAIN-SUFFIX,sample.test,DIRECT")));
     fs::write(dir.path().join(format!("smart-{old}.yaml")), b"broken").unwrap();
     rules.clear();
-    a.append(dir.path(), &mut rules, &[]).unwrap();
+    a.append(dir.path(), &mut rules, &[], &[]).unwrap();
     assert!(rules.contains(&Value::from("DOMAIN-SUFFIX,qq.com,DIRECT")));
 }
 
@@ -140,7 +142,9 @@ fn live_profile_toggle() {
     catalog.migrate(&path);
     assert!(catalog.smart_due().is_none());
     for preset in [Preset::Mainland, Preset::Overseas] {
-        let settings = active(preset).settings;
+        let mut settings = active(preset).settings;
+        settings.apps = true;
+        settings.prefer = true;
         catalog = catalog
             .apply(
                 Operation::Smart {
@@ -244,4 +248,161 @@ fn live_scheduled_check() {
     let saved: crate::core::Files = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert!(saved.profiles.smart_due().unwrap().1 > crate::subscriptions::now());
     assert_eq!(fs::read_to_string(&files.yaml).unwrap(), PROFILE);
+}
+
+#[test]
+fn priority_and_process_switches_preserve_existing_profiles() {
+    let old: Active = serde_json::from_value(serde_json::json!({
+        "settings": {"preset":"mainland","target":"Pick","dns":false,"auto":true},
+        "checked": 10, "revision":""
+    }))
+    .unwrap();
+    assert!(!old.settings.apps && !old.settings.prefer);
+    let dir = tempfile::tempdir().unwrap();
+    let original = [
+        "DOMAIN-SUFFIX,douyin.com,Pick",
+        "DOMAIN-SUFFIX,github.com,DIRECT",
+        "DOMAIN,blocked.douyin.com,REJECT",
+        "DOMAIN,edited.douyin.com,Pick",
+        "MATCH,DIRECT",
+    ]
+    .map(Value::from);
+    let mut rules = Vec::new();
+    old.append(dir.path(), &mut rules, &original, &[]).unwrap();
+    assert_eq!(rules[..4], original[..4]);
+    let mut new = old.clone();
+    new.settings.prefer = true;
+    assert!(!same_runtime(Some(&old), Some(&new)));
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r.as_str().unwrap().starts_with("PROCESS-NAME,"))
+    );
+    let mut with_apps = new.clone();
+    with_apps.settings.apps = true;
+    assert!(!same_runtime(Some(&new), Some(&with_apps)));
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        with_apps.settings.preset = preset;
+        let mut v: Value = serde_yaml::from_str(PROFILE).unwrap();
+        v["rules"] = Value::Sequence(original.to_vec());
+        v["find-process-mode"] = "off".into();
+        let mut routes = Routes::default();
+        routes.sites.insert("personal.test".into(), "DIRECT".into());
+        routes.smart = Some(with_apps.clone());
+        routes.overrides.push((
+            crate::routing::Rule {
+                scope: String::new(),
+                index: 4,
+                line: "DOMAIN,edited.douyin.com,Pick".into(),
+                category: 2,
+            },
+            "DIRECT".into(),
+        ));
+        overlay_in(&mut v, &routes, dir.path()).unwrap();
+        assert_eq!(v["find-process-mode"], "always");
+        let lines: Vec<String> = serde_yaml::from_value(v["rules"].clone()).unwrap();
+        assert_eq!(
+            &lines[..3],
+            [
+                "DOMAIN-SUFFIX,personal.test,DIRECT",
+                "DOMAIN,blocked.douyin.com,REJECT",
+                "DOMAIN,edited.douyin.com,DIRECT"
+            ]
+        );
+        let (cn, other) = if preset == Preset::Mainland {
+            ("DIRECT", "Pick")
+        } else {
+            ("Pick", "DIRECT")
+        };
+        let (local, foreign) = match std::env::consts::OS {
+            "windows" => ("Douyin.exe", "Codex.exe"),
+            "macos" => ("WeChat", "Claude"),
+            _ => ("wechat", "codex"),
+        };
+        let pos = |s: String| lines.iter().position(|l| l == &s).unwrap();
+        let app = pos(format!("PROCESS-NAME,{local},{cn}"));
+        for (domain, policy) in [
+            ("douyin.com", cn),
+            ("github.com", other),
+            ("bigmodel.cn", cn),
+            ("z.ai", other),
+            ("pythonhosted.org", other),
+            ("gradle.org", other),
+            ("npmmirror.com", cn),
+        ] {
+            assert!(pos(format!("DOMAIN-SUFFIX,{domain},{policy}")) < app);
+        }
+        assert!(pos(format!("PROCESS-NAME,{foreign},{other}")) < lines.len() - 5);
+        assert_eq!(
+            &lines[lines.len() - 5..lines.len() - 3],
+            [
+                "DOMAIN-SUFFIX,douyin.com,Pick",
+                "DOMAIN-SUFFIX,github.com,DIRECT"
+            ]
+        );
+    }
+}
+
+#[test]
+fn application_refresh_checks_platform_integrity_and_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = active(Preset::Mainland);
+    a.settings.apps = true;
+    let os = std::env::consts::OS;
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let data = format!("china:\n  - LocalApp{ext}\ninternational:\n  - RemoteApp{ext}\n");
+    let path = format!("applications/{os}.yaml");
+    let domain_hash = digest(Preset::Mainland.builtin().replace("\r\n", "\n").as_bytes());
+    let mut m = serde_json::json!({"schema":1,"presets":{"mainland":{"path":"presets/mainland.yaml","sha256":domain_hash}},
+        "applications":{(os):{"path":path,"count":2,"sha256":digest(data.as_bytes())}}});
+    a.refresh_from(dir.path(), &m, |p| {
+        assert_eq!(p, path);
+        Ok(data.as_bytes().to_vec())
+    })
+    .unwrap();
+    let saved = a.clone();
+    let mut rules = Vec::new();
+    a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+    assert!(rules.contains(&Value::String(format!("PROCESS-NAME,LocalApp{ext},DIRECT"))));
+    a.refresh_from(dir.path(), &m, |_| panic!("already cached"))
+        .unwrap();
+    assert!(same_runtime(Some(&a), Some(&saved)));
+    for bad in [
+        "node",
+        "../app",
+        "bad,REJECT",
+        "remoteapp",
+        "*",
+        "python",
+        "chrome",
+    ] {
+        let raw = data.replace("LocalApp", bad);
+        m["applications"][os]["sha256"] = digest(raw.as_bytes()).into();
+        assert!(
+            a.refresh_from(dir.path(), &m, |_| Ok(raw.as_bytes().to_vec()))
+                .is_err()
+        );
+        assert_eq!(a.app_revision, saved.app_revision);
+    }
+    m["applications"][os]["sha256"] = digest(b"tampered").into();
+    assert!(
+        a.refresh_from(dir.path(), &m, |_| Ok(data.as_bytes().to_vec()))
+            .is_err()
+    );
+    assert_eq!(a.app_revision, saved.app_revision);
+    m["applications"][os]["path"] = "applications/other.yaml".into();
+    assert!(
+        a.refresh_from(dir.path(), &m, |_| panic!("wrong platform"))
+            .is_err()
+    );
+    fs::remove_file(dir.path().join(format!("smart-{}.yaml", a.app_revision))).unwrap();
+    rules.clear();
+    a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+    assert!(
+        rules
+            .iter()
+            .filter(|l| l.as_str().unwrap().starts_with("PROCESS-NAME,"))
+            .count()
+            > 2
+    );
 }

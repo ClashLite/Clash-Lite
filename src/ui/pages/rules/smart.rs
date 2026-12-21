@@ -67,6 +67,8 @@ pub(super) fn panel(
                             target: String::new(),
                             dns: current.as_ref().is_some_and(|s| s.dns),
                             auto: current.as_ref().is_none_or(|s| s.auto),
+                            apps: current.as_ref().is_none_or(|s| s.apps),
+                            prefer: current.as_ref().is_none_or(|s| s.prefer),
                         });
                         draft.set(Some((id, settings)));
                     }
@@ -162,6 +164,46 @@ pub(super) fn panel(
             .child(
                 view()
                     .gap_1()
+                    .child(option(tr.apps, settings.apps, ready, {
+                        let settings = settings.clone();
+                        move |apps| {
+                            draft.set(Some((
+                                id,
+                                Some(Settings {
+                                    apps,
+                                    ..settings.clone()
+                                }),
+                            )))
+                        }
+                    }))
+                    .child(subtle(tr.apps_hint)),
+            )
+            .child(divider())
+            .child(
+                view()
+                    .gap_1()
+                    .child(option(tr.prefer, settings.prefer, ready, {
+                        let settings = settings.clone();
+                        move |prefer| {
+                            draft.set(Some((
+                                id,
+                                Some(Settings {
+                                    prefer,
+                                    ..settings.clone()
+                                }),
+                            )))
+                        }
+                    }))
+                    .child(subtle(if settings.prefer {
+                        tr.prefer_hint
+                    } else {
+                        tr.priority
+                    })),
+            )
+            .child(divider())
+            .child(
+                view()
+                    .gap_1()
                     .child(option(tr.dns, settings.dns, ready, {
                         let settings = settings.clone();
                         move |dns| {
@@ -194,9 +236,7 @@ pub(super) fn panel(
                         )))
                     }))
                     .child(subtle(tr.auto_hint)),
-            )
-            .child(divider())
-            .child(subtle(tr.priority));
+            );
     }
     let mut footer = view().flex_row().flex_wrap().items_center().gap_2();
     if changed {
@@ -210,7 +250,9 @@ pub(super) fn panel(
                 draft.set(None);
             }));
     } else if let Some(active) = active {
-        let source = if active.revision.is_empty() {
+        let source = if active.revision.is_empty()
+            && (!active.settings.apps || active.app_revision.is_empty())
+        {
             tr.builtin
         } else {
             tr.cached

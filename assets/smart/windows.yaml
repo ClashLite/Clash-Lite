@@ -1,0 +1,313 @@
+# 按可执行文件名匹配，含独立的更新和辅助进程。浏览器和通用运行时按域名分流。
+# 大陆预设直连，海外回国预设走所选代理。
+china:
+  - DouyinLiveMate.exe
+  - QQDownload.exe
+  - FeishuMeetings.exe
+  - wpscenter.exe
+  - wpscloudlaunch.exe
+  - wpspdf.exe
+  - wpswriter.exe
+  - wpsupdate.exe
+  - wpsimg.exe
+  - kdocs.exe
+  - YoudaoDesktopDict.exe
+  - Nutstore.exe
+  - NutstoreClient.exe
+  - Yinxiang.exe
+  - FlowUs.exe
+  - Yuque.exe
+  - BaiduNetdiskSync.exe
+  - BaiduNetdiskUnite.exe
+  - ThunderVIP.exe
+  - QyPlayer.exe
+  - QyKernel.exe
+  - QyService.exe
+  - YoukuDesktop.exe
+  - QQLiveBrowser.exe
+  - QQMusicService.exe
+  - KGService.exe
+  - KwaiLive.exe
+  - BiliBiliLiveHime.exe
+  - LiveHime.exe
+  - WeGameMiniLoader.exe
+  - TenioDL.exe
+  - QQHall.exe
+  - QQSG.exe
+  - QQDancer.exe
+  - cfclient.exe
+  - JX3Client.exe
+  - JX3ClientX64.exe
+  - CodeBuddy CN.exe
+  - XiaoMiCloud.exe
+  - BaiduTranslate.exe
+  - QuarkCloudDrive.exe
+  - BaiduYunGuanjia.exe
+  - BaiduPCS-Go.exe
+  - WPSOffice.exe
+  - YoudaoCloudNote.exe
+  - QQPlayer.exe
+  - iQIYIPlayer.exe
+  - NeteaseMusic.exe
+  - QQMusicAgent.exe
+  - QQMusicExternal.exe
+  - QQLivePlayer.exe
+  - BaiduHi.exe
+  - TencentMeeting.exe
+  - Douyin.exe
+  - JianyingPro.exe
+  - Jianying.exe
+  - JianyingProHelper.exe
+  - QQMusic.exe
+  - cloudmusic.exe
+  - KuGou.exe
+  - KuwoMusic.exe
+  - QQLive.exe
+  - QQLiveService.exe
+  - Youku.exe
+  - iQIYI.exe
+  - QyClient.exe
+  - bilibili.exe
+  - BilibiliLive.exe
+  - DouYu.exe
+  - HuyaClient.exe
+  - Kuaishou.exe
+  - WeSing.exe
+  - Weixin.exe
+  - WeChat.exe
+  - WeChatAppEx.exe
+  - WXWork.exe
+  - QQ.exe
+  - QQNT.exe
+  - TIM.exe
+  - DingTalk.exe
+  - DingTalkLauncher.exe
+  - Feishu.exe
+  - wemeetapp.exe
+  - WeMeetAppHost.exe
+  - WeCom.exe
+  - WeChatWork.exe
+  - WeChatPlayer.exe
+  - AliIM.exe
+  - AliWorkbench.exe
+  - Qianniu.exe
+  - Foxmail.exe
+  - Doubao.exe
+  - Yuanbao.exe
+  - Kimi.exe
+  - ZCode.exe
+  - TRAE CN.exe
+  - iFlyNote.exe
+  - WPS.exe
+  - wpscloudsvr.exe
+  - wpp.exe
+  - et.exe
+  - TencentDocs.exe
+  - YoudaoNote.exe
+  - YoudaoDict.exe
+  - BaiduNetdisk.exe
+  - BaiduNetdiskHost.exe
+  - AliyunDrive.exe
+  - aDrive.exe
+  - QuarkPan.exe
+  - Weiyun.exe
+  - XunLei.exe
+  - Thunder.exe
+  - ThunderPlatform.exe
+  - WeGame.exe
+  - TGP.exe
+  - yys.exe
+  - YuanShen.exe
+  - QQGame.exe
+  - QQSpeed.exe
+  - CrossFire.exe
+  - DNF.exe
+  - DNFChina.exe
+  - Tencentdl.exe
+  - Apifox.exe
+  - HBuilderX.exe
+  - wechatdevtools.exe
+# 大陆预设走所选代理，海外回国预设直连。
+international:
+  - TRAE.exe
+  - ollama app.exe
+  - Granola.exe
+  - Grammarly.Desktop.exe
+  - DeepL.exe
+  - Mattermost.Desktop.exe
+  - Vesktop.exe
+  - Ferdium.exe
+  - Element Beta.exe
+  - ZoomRooms.exe
+  - ZoomInstaller.exe
+  - CiscoCollabHost.exe
+  - WebexHost.exe
+  - WebexMTA.exe
+  - WhatsApp.Root.exe
+  - OneDriveStandaloneUpdater.exe
+  - OneDriveSetup.exe
+  - Notion Mail.exe
+  - TickTick.exe
+  - Joplin.exe
+  - Logseq.exe
+  - Standard Notes.exe
+  - Miro.exe
+  - ClickUp.exe
+  - Asana.exe
+  - Trello.exe
+  - FigmaAgent.exe
+  - Proton Mail.exe
+  - ProtonMail Bridge.exe
+  - pCloud.exe
+  - MEGAupdater.exe
+  - SpotifyWebHelper.exe
+  - TIDALPlayer.exe
+  - AmazonMusic.exe
+  - Amazon Music Helper.exe
+  - Plex Media Player.exe
+  - Plex HTPC.exe
+  - SteamService.exe
+  - EpicOnlineServices.exe
+  - EpicOnlineServicesUserHelper.exe
+  - GalaxyClientService.exe
+  - GalaxyCommunication.exe
+  - GOG Galaxy.exe
+  - UbisoftGameLauncher.exe
+  - UbisoftGameLauncher64.exe
+  - UplayWebCore.exe
+  - EABackgroundService.exe
+  - EALaunchHelper.exe
+  - EALocalHostSvc.exe
+  - EAUpdater.exe
+  - OriginWebHelperService.exe
+  - RockstarGamesLauncher.exe
+  - SocialClubHelper.exe
+  - RiotClientUx.exe
+  - RiotClientUxRender.exe
+  - RobloxStudioBeta.exe
+  - RobloxPlayerInstaller.exe
+  - RobloxPlayerLauncher.exe
+  - Minecraft.Windows.exe
+  - PrismLauncher.exe
+  - Modrinth App.exe
+  - CurseForge.exe
+  - Overwolf.exe
+  - Heroic.exe
+  - Warframe.x64.exe
+  - itch.exe
+  - Unity.Licensing.Client.exe
+  - Adobe CEF Helper.exe
+  - CCXProcess.exe
+  - CoreSync.exe
+  - AdobeUpdateService.exe
+  - Docker Desktop Installer.exe
+  - jetbrains-toolbox-cef.exe
+  - ZoomUpdate.exe
+  - lmstudio.exe
+  - claude-code.exe
+  - JetBrains Toolbox.exe
+  - Evernote.exe
+  - Todoist.exe
+  - Canva.exe
+  - Linear.exe
+  - Tutanota Desktop.exe
+  - DropboxUpdate.exe
+  - Webex.exe
+  - Zulip.exe
+  - Rocket.Chat.exe
+  - Mattermost.exe
+  - EpicGamesUpdater.exe
+  - Creative Cloud Helper.exe
+  - GoogleDrive.exe
+  - ProtonDrive.exe
+  - TeamsBootstrapper.exe
+  - SoundCloud.exe
+  - Deezer.exe
+  - Twitch.exe
+  - UnityPackageManager.exe
+  - GitHub Desktop.exe
+  - ChatGPT.exe
+  - Claude.exe
+  - Codex.exe
+  - Cursor.exe
+  - Windsurf.exe
+  - Antigravity.exe
+  - LM Studio.exe
+  - Ollama.exe
+  - GPT4All.exe
+  - Jan.exe
+  - Perplexity.exe
+  - GitHubCopilot.exe
+  - GitHubDesktop.exe
+  - Copilot.exe
+  - Tabnine.exe
+  - Zed.exe
+  - opencode.exe
+  - kiro.exe
+  - aider.exe
+  - Telegram.exe
+  - Discord.exe
+  - DiscordPTB.exe
+  - DiscordCanary.exe
+  - Signal.exe
+  - WhatsApp.exe
+  - Slack.exe
+  - Teams.exe
+  - ms-teams.exe
+  - Zoom.exe
+  - Skype.exe
+  - Element.exe
+  - Messenger.exe
+  - Viber.exe
+  - LINE.exe
+  - KakaoTalk.exe
+  - Notion.exe
+  - Obsidian.exe
+  - Figma.exe
+  - Notion Calendar.exe
+  - Dropbox.exe
+  - OneDrive.exe
+  - GoogleDriveFS.exe
+  - Proton Drive.exe
+  - MegaSync.exe
+  - Bitwarden.exe
+  - 1Password.exe
+  - Spotify.exe
+  - AppleMusic.exe
+  - iTunes.exe
+  - TIDAL.exe
+  - Amazon Music.exe
+  - Netflix.exe
+  - Plex.exe
+  - Plexamp.exe
+  - TikTok.exe
+  - CapCut.exe
+  - Steam.exe
+  - steamwebhelper.exe
+  - EpicGamesLauncher.exe
+  - EpicWebHelper.exe
+  - Battle.net.exe
+  - Battle.net Helper.exe
+  - UbisoftConnect.exe
+  - GalaxyClient.exe
+  - GalaxyClient Helper.exe
+  - EADesktop.exe
+  - Origin.exe
+  - RiotClientServices.exe
+  - RockstarService.exe
+  - RobloxPlayerBeta.exe
+  - MinecraftLauncher.exe
+  - GitKraken.exe
+  - SourceTree.exe
+  - Tower.exe
+  - jetbrains-toolbox.exe
+  - UnityHub.exe
+  - Unity Hub.exe
+  - Adobe Creative Cloud.exe
+  - Creative Cloud.exe
+  - Adobe Desktop Service.exe
+  - AdobeIPCBroker.exe
+  - Blender.exe
+  - SketchUp.exe
+  - Docker Desktop.exe
+  - Rancher Desktop.exe

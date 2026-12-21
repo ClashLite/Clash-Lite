@@ -303,6 +303,9 @@ fn edit_local_and_navigate() {
             app.press(tr.smart.mainland).unwrap();
             app.wait_for(tr.smart.cn_hint).unwrap();
             app.wait_for(tr.smart.missing).unwrap();
+            app.press(tr.smart.apps).unwrap();
+            app.press(tr.smart.prefer).unwrap();
+            app.wait_for(tr.smart.priority).unwrap();
             app.press(tr.smart.dns).unwrap();
             app.press(tr.smart.auto).unwrap();
             app.press(tr.smart.overseas).unwrap();
