@@ -526,6 +526,9 @@
     "manage_proxies": "管理代理"
   },
   "settings": {
+    "restart_notice": "修改会重启服务",
+    "admin_needed": "需要管理员权限",
+    "authorization": "首次启用需授权",
     "no_match": "没有匹配的设置",
     "view_cards": "卡片",
     "view_fold": "折叠",
@@ -578,6 +581,7 @@
       "sniffer": "域名嗅探",
       "sniffer_hint": "识别 HTTP、TLS 和 QUIC 流量中的目标域名，提高按域名分流与直连准确度。修改会重启服务。",
       "bypass": "不走代理的地址",
+      "bypass_apply": "保存后立即重新应用系统代理",
       "bypass_hint_windows": "用逗号或空格分隔，例如 *.corp.example、192.168.*。本机地址始终不走代理；系统代理开着时修改会立即重新接管。",
       "bypass_hint_linux": "用逗号或空格分隔，例如 *.corp.example、192.168.0.0/16。开启系统代理时追加到桌面的例外列表，关闭时恢复；系统代理开着时修改会立即重新接管。",
       "bypass_placeholder": "*.corp.example, 192.168.*",
@@ -601,7 +605,8 @@
       "dark": "深色",
       "system": "系统",
       "shortcuts": "全局快捷键",
-      "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
+      "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+M 切换代理模式。",
+      "shortcuts_hint_linux": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
     },
     "startup": {
       "title": "启动",
@@ -619,6 +624,10 @@
     },
     "dns": {
       "custom": "自定义 DNS",
+      "custom_priority": "已由自定义 DNS 接管",
+      "main_restart": "先填写主 DNS，开启会重启服务",
+      "main_needed": "需先填写主 DNS",
+      "custom_needed": "需先开启自定义 DNS",
       "custom_on": "替换订阅和「加密 DNS」的解析服务器，保留订阅中未覆盖的域名策略。修改会重启服务。",
       "custom_off": "先填写主 DNS 再开启，开启或修改会重启服务。未开启时使用订阅设置或「加密 DNS」。",
       "main": "主 DNS",

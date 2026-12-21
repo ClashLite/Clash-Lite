@@ -28,8 +28,21 @@ struct Section {
     shown: bool,
     build: Build,
 }
-fn hint(text: &str) -> Option<String> {
-    Some(text.to_owned())
+fn hint(text: &'static str) -> SettingHint {
+    SettingHint {
+        status: None,
+        help: Some(text),
+    }
+}
+
+impl SettingHint {
+    fn with_status(mut self, status: Option<&str>) -> Self {
+        self.status = status.map(str::to_owned);
+        self
+    }
+    fn restart(self, running: bool) -> Self {
+        self.with_status(running.then_some(t().settings.restart_notice))
+    }
 }
 fn section_body(i: Inputs, k: usize, build: &Build) -> AnyElement {
     let build = build.clone();
@@ -478,7 +491,11 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
         .into_element(),
         setting_toggle(
             st.basic.shortcuts,
-            hint(st.basic.shortcuts_hint),
+            hint(if cfg!(target_os = "linux") {
+                st.basic.shortcuts_hint_linux
+            } else {
+                st.basic.shortcuts_hint
+            }),
             s.prefs.global_shortcuts,
             true,
             || {
@@ -589,7 +606,15 @@ fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>)
         takeover.push(
             setting_toggle(
                 label,
-                hint(detail),
+                hint(detail).with_status(match key {
+                    "tun" if !active && cfg!(windows) => Some(st.admin_needed),
+                    "tun" if !active => Some(st.authorization),
+                    "system" if !crate::network::supported() || crate::network::experimental() => {
+                        Some(detail)
+                    }
+                    "system" if !active && cfg!(target_os = "macos") => Some(st.authorization),
+                    _ => None,
+                }),
                 active,
                 commands::can_toggle(s, key, active),
                 move || {
@@ -686,7 +711,11 @@ fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>)
                 .into_element(),
                 setting_toggle(
                     st.network.allow_lan,
-                    Some(lan_hint(s)),
+                    if s.prefs.allow_lan || cfg!(target_os = "macos") {
+                        SettingHint::from(Some(lan_hint(s)))
+                    } else {
+                        hint(st.lan.off).restart(s.phase == Phase::Running)
+                    },
                     s.prefs.allow_lan,
                     cfg!(not(target_os = "macos")) && !s.library.busy && s.phase != Phase::Starting,
                     || {
@@ -698,7 +727,7 @@ fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>)
                 .into_element(),
                 setting_toggle(
                     st.network.ipv6,
-                    hint(st.network.ipv6_hint),
+                    hint(st.network.ipv6_hint).restart(s.phase == Phase::Running),
                     s.prefs.ipv6,
                     !s.library.busy && s.phase != Phase::Starting,
                     || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
@@ -706,7 +735,7 @@ fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>)
                 .into_element(),
                 setting_toggle(
                     st.network.sniffer,
-                    hint(st.network.sniffer_hint),
+                    hint(st.network.sniffer_hint).restart(s.phase == Phase::Running),
                     s.prefs.sniffer,
                     !s.library.busy && s.phase != Phase::Starting,
                     || {
@@ -725,6 +754,7 @@ fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let n = &t().settings.network;
     let value = i.bypass;
     let saved = s.bypass.join(", ");
+    let active = s.network.system();
     let ready =
         s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
     view()
@@ -742,6 +772,7 @@ fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
         ))
         .child(dynamic(move || {
             view().when(value.get() != saved, |v| {
+                let v = v.when(active, |v| v.child(subtle(n.bypass_apply)));
                 v.pb_2().child(
                     view()
                         .flex_row()
@@ -825,7 +856,11 @@ fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
             .into_element(),
         setting_toggle(
             st.secure_dns,
-            hint(st.secure_dns_hint),
+            if s.dns.custom {
+                hint(st.secure_dns_hint).with_status(Some(t().settings.dns.custom_priority))
+            } else {
+                hint(st.secure_dns_hint).restart(s.phase == Phase::Running)
+            },
             s.prefs.secure_dns,
             !s.library.busy && s.phase != Phase::Starting && !s.dns.custom,
             || {
@@ -897,7 +932,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let reset = view()
         .child(setting_row(
             at.reset,
-            hint(at.reset_hint),
+            Some(at.reset_hint.to_owned()),
             danger_action(at.reset_action, settled, move || i.confirm_reset.set(true)),
         ))
         .when(i.confirm_reset.get() && settled, |v| {
@@ -968,7 +1003,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
     rows.push(
         setting_row(
             at.uwp,
-            hint(at.uwp_hint),
+            hint(at.uwp_hint).with_status(Some(t().settings.admin_needed)),
             action(at.uwp_action, !i.loopback_busy.get(), move || {
                 i.loopback_busy.set(true);
                 let (tx, rx) = async_channel::bounded(1);
@@ -1231,9 +1266,6 @@ fn lan_hint(s: &crate::service::Status) -> String {
     if cfg!(target_os = "macos") {
         return lan.mac.into();
     }
-    if !s.prefs.allow_lan {
-        return lan.off.into();
-    }
     let state = match (
         s.phase == Phase::Running,
         crate::core::lan_address(),
@@ -1289,7 +1321,15 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
             d.custom_on
         } else {
             d.custom_off
-        }),
+        })
+        .with_status(
+            match (!saved.custom && i.dns_main.get().trim().is_empty(), running) {
+                (true, true) => Some(d.main_restart),
+                (true, false) => Some(d.main_needed),
+                (false, true) => Some(t().settings.restart_notice),
+                _ => None,
+            },
+        ),
         saved.custom,
         ready,
         {
@@ -1332,7 +1372,13 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
         let base = saved.clone();
         body = body.child(setting_toggle(
             d.fake_ip,
-            hint(d.fake_ip_hint),
+            hint(d.fake_ip_hint).with_status(if !saved.custom {
+                Some(d.custom_needed)
+            } else if running {
+                Some(t().settings.restart_notice)
+            } else {
+                None
+            }),
             fake,
             ready && saved.custom,
             move || {

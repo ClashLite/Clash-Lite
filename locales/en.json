@@ -526,6 +526,9 @@
     "manage_proxies": "Manage proxies"
   },
   "settings": {
+    "restart_notice": "Changing this restarts the service",
+    "admin_needed": "Administrator privileges required",
+    "authorization": "Authorization required on first use",
     "no_match": "No matching settings",
     "view_cards": "Cards",
     "view_fold": "Collapse",
@@ -578,6 +581,7 @@
       "sniffer": "Domain sniffing",
       "sniffer_hint": "Inspects HTTP, TLS and QUIC handshakes to recover hostnames for domain rules. Changing it restarts the service.",
       "bypass": "Bypass proxy for",
+      "bypass_apply": "Saving reapplies the system proxy immediately",
       "bypass_hint_windows": "Separate with commas or spaces, such as *.corp.example or 192.168.*. Local addresses always skip the proxy. A change applies right away while the system proxy is on.",
       "bypass_hint_linux": "Separate with commas or spaces, such as *.corp.example or 192.168.0.0/16. Added to the desktop’s exception list while the system proxy is on and removed when it turns off. A change applies right away while the system proxy is on.",
       "bypass_placeholder": "*.corp.example, 192.168.*",
@@ -601,7 +605,8 @@
       "dark": "Dark",
       "system": "System",
       "shortcuts": "Global shortcuts",
-      "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
+      "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode.",
+      "shortcuts_hint_linux": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
     },
     "startup": {
       "title": "Startup",
@@ -619,6 +624,10 @@
     },
     "dns": {
       "custom": "Custom DNS",
+      "custom_priority": "Overridden by custom DNS",
+      "main_restart": "Enter primary DNS first. Enabling restarts the service.",
+      "main_needed": "Enter primary DNS first",
+      "custom_needed": "Enable custom DNS first",
       "custom_on": "Replaces the resolvers of the subscription and Encrypted DNS, and keeps domain policies the subscription doesn't override. Changing it restarts the service.",
       "custom_off": "Fill in the main DNS before turning this on. Turning it on or changing it restarts the service. When off, the subscription settings or Encrypted DNS are used.",
       "main": "Main DNS",

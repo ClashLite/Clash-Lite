@@ -1278,6 +1278,45 @@ fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
 }
 
 #[test]
+fn settings_help_appears_on_hover_without_reflow() {
+    let _session = preview_session();
+    let mut config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(980.), px(900.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
+    };
+    config.environment.os = nsh_core::platform::Os::Windows;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    let st = &t().settings;
+    app.wait_for(st.view_cards).unwrap();
+    app.press(st.view_cards).unwrap();
+    app.wait_for(st.basic.shortcuts).unwrap();
+    let help = if cfg!(target_os = "linux") {
+        st.basic.shortcuts_hint_linux
+    } else {
+        st.basic.shortcuts_hint
+    };
+    assert!(!app.shows(help));
+    assert!(!app.shows(st.system.fail_closed_hint));
+    assert!(!app.shows(st.dns.custom_off));
+    let card = |a: &nsh_testing::Headless| {
+        a.screen()
+            .layout("id:settings-card-0")
+            .unwrap()
+            .unwrap()
+            .bounds
+    };
+    let before = card(&app);
+    app.hover(st.basic.shortcuts).unwrap();
+    app.wait_for(help).unwrap();
+    assert_eq!(before, card(&app));
+    app.hover(st.basic.title).unwrap();
+    app.wait_for_gone(help, std::time::Duration::from_secs(2))
+        .unwrap();
+}
+
+#[test]
 fn settings_card_view_balanced_and_probe_targets_fit() {
     let _session = preview_session();
     let config = nsh_engine::EngineConfig {

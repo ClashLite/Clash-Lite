@@ -840,7 +840,32 @@ pub(super) fn setting_switch(
         .child(toggle_track(active))
 }
 
-/// The label of a settings row with its explanation underneath, so a hint never takes a row of its own.
+/// Live state and action consequences remain visible even without a pointer.
+pub(super) struct SettingHint {
+    pub status: Option<String>,
+    pub help: Option<&'static str>,
+}
+
+impl From<Option<String>> for SettingHint {
+    fn from(status: Option<String>) -> Self {
+        Self { status, help: None }
+    }
+}
+
+fn setting_tip(help: &'static str) -> nsh_base::TooltipElement {
+    nsh_base::tooltip().child(
+        view()
+            .max_w(px(300.))
+            .px_3()
+            .py_2()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(surface_alt())
+            .border_1()
+            .border_color(edge())
+            .child(text(help).text_size(px(TEXT_CAPTION)).text_color(ink())),
+    )
+}
+
 fn setting_label(label: &str, hint: Option<String>) -> View {
     view()
         .flex_1()
@@ -853,9 +878,10 @@ fn setting_label(label: &str, hint: Option<String>) -> View {
 
 pub(super) fn setting_row(
     label: &str,
-    hint: Option<String>,
+    hint: impl Into<SettingHint>,
     control: impl IntoElement,
 ) -> impl IntoElement {
+    let hint = hint.into();
     view()
         .flex_row()
         .flex_wrap()
@@ -863,18 +889,20 @@ pub(super) fn setting_row(
         .items_center()
         .gap_3()
         .py(px(10.))
-        .child(setting_label(label, hint).min_w(px(200.)))
+        .when_some(hint.help, |row, help| row.tooltip(setting_tip(help)))
+        .child(setting_label(label, hint.status).min_w(px(200.)))
         .child(control)
 }
 
 /// A whole-row switch: pressing the label toggles it too.
 pub(super) fn setting_toggle(
     label: &'static str,
-    hint: Option<String>,
+    hint: impl Into<SettingHint>,
     active: bool,
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let hint = hint.into();
     let hover = hover_fill();
     button()
         .flex_row()
@@ -894,7 +922,8 @@ pub(super) fn setting_toggle(
         })
         .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
         .on_press(press)
-        .child(setting_label(label, hint))
+        .when_some(hint.help, |row, help| row.tooltip(setting_tip(help)))
+        .child(setting_label(label, hint.status))
         .child(toggle_track(active))
 }
 
