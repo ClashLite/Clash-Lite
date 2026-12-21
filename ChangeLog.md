@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- **Linux RPM 内核校验修复**：修复 RPM 安装包构建时被自动剥离符号修改 Concord 内核文件，导致 AlmaLinux、Rocky Linux、Fedora 等系统安装后导入订阅提示「内核文件与软件包不匹配」的问题。仅适用于 Linux。
+## v0.5.4 - 2026-12-21
+
+1. **Linux RPM 内核校验修复**：修复 RPM 安装包构建时被自动剥离符号修改 Concord 内核文件，导致 AlmaLinux、Rocky Linux、Fedora 等系统安装后导入订阅提示「内核文件与软件包不匹配」的问题。仅适用于 Linux。
 
 ## v0.5.3 - 2026-12-21
 
