@@ -194,10 +194,10 @@ pub(super) fn sync_speed(status: &crate::service::Status, force: bool) {
     }
     let (w, h, pixels) = icons::mac_tray_rgba(on);
     if !enabled {
-        macos_icon::set_tray_speed(pixels, *w, *h, None);
+        macos_icon::set_tray_speed(on, pixels, *w, *h, None);
         return;
     }
-    macos_icon::set_tray_speed(pixels, *w, *h, Some((&up_line, &down_line)));
+    macos_icon::set_tray_speed(on, pixels, *w, *h, Some((&up_line, &down_line)));
 }
 
 #[cfg(target_os = "macos")]
