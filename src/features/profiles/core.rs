@@ -528,9 +528,24 @@ mod linux_secret {
                 Stdio::piped()
             })
             .stderr(Stdio::null());
-        let mut child = command
-            .spawn()
-            .map_err(|_| "secrets.unavailable".to_string())?;
+        // Retry briefly on Linux ETXTBSY when a freshly written script inode is
+        // transiently held open by another thread's concurrent fork/exec.
+        let mut child = {
+            let mut attempts = 0;
+            loop {
+                match command.spawn() {
+                    Ok(child) => break child,
+                    Err(err)
+                        if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && attempts < 10 =>
+                    {
+                        attempts += 1;
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return Err("secrets.unavailable".to_string()),
+                }
+            }
+        };
         let writer = if let Some(bytes) = input {
             let mut pipe = child
                 .stdin
