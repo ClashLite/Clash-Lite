@@ -49,12 +49,16 @@ def plan(ref, platform, mode, bump, channel, resume=""):
     sections = read_log()
     source = git("rev-parse", "HEAD")
     if resume:
-        if (not publishing or resume != f"v{latest}" or local != latest or latest not in tags
+        resume_version = resume.removeprefix("v")
+        resume_tags = tags if "-" in resume_version else [t for t in tags if "-" not in t]
+        resume_latest = max([local, *resume_tags], key=version_key)
+        if (not publishing or resume != f"v{resume_latest}" or local != resume_latest or resume_latest not in tags
                 or git("log", "-1", "--format=%B", f"refs/tags/{resume}") != f"Release {resume}\n\nRelease-Ref: {ref}"):
             raise ValueError("Resume only the latest release commit on its original branch")
         source = git("rev-parse", f"refs/tags/{resume}^{{commit}}")
         git("merge-base", "--is-ancestor", source, "HEAD")
-        version = latest
+        base = resume_latest
+        version = resume_latest
         items = sections[resume]
     else:
         # Allow main to keep cutting 0.5.x stable patches while a newer 0.6.0-alpha.x
