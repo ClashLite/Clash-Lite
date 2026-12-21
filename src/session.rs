@@ -699,6 +699,7 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
 #[test]
 fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     let mut s = State {
+        toast: None,
         page: Default::default(),
         tx: None,
         pending: Vec::new(),
