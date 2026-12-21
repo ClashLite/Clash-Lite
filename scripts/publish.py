@@ -24,11 +24,13 @@ def publish(ref, sha, tag, mode, resume):
         raise ValueError("Branch changed during build. Start a new run.")
     git("fetch", "origin", "--tags")
     versions = [t[1:] for t in git("tag", "-l", "v*").splitlines() if VERSION.fullmatch(t[1:])]
-    latest = max(versions, key=version_key, default=None)
+    # Stable patches on main advance independently from newer preview lines (e.g. 0.5.x while 0.6.0-alpha.x exists).
+    line_versions = versions if preview else [v for v in versions if "-" not in v]
+    latest = max(line_versions, key=version_key, default=None)
     if resume:
         if resume != tag or latest != version or git("rev-parse", f"{tag}^{{commit}}") != sha:
             raise ValueError("Invalid resume tag")
-    elif latest and version_key(latest) >= version_key(version):
+    elif version in versions or (latest and version_key(latest) >= version_key(version)):
         raise ValueError("Another release already reserved this version or a later one")
 
     # A tag alone is not a published release. Finish interrupted uploads before

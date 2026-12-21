@@ -168,6 +168,44 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish.publish(FEATURE, released, tag, "publish", tag)
 
+    @patch("publish.gh")
+    def test_stable_patch_publishes_and_resumes_alongside_newer_preview(self, gh):
+        with repository():
+            git("switch", "-qc", "feature")
+            git("commit", "-q", "--allow-empty", "-m", "Preview work")
+            git("tag", "v1.1.0-alpha.2")
+            git("push", "-q", "origin", "feature", "refs/tags/v1.1.0-alpha.2")
+            git("switch", "-q", "main")
+            git("push", "-q", "origin", "main")
+            original = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", original)
+            prepare("1.0.1")
+            changelog.archive("v1.0.1", DAY)
+            # First attempt uploads fail after pushing tag; must pass version guard despite v1.1.0-alpha.2.
+            gh.side_effect = [
+                '[{"tagName":"v1.1.0-alpha.2","isDraft":false}]',
+                "",
+                subprocess.CalledProcessError(1, "gh"),
+            ]
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish.publish(MAIN, original, "v1.0.1", "publish", "")
+            released = git("rev-parse", "HEAD")
+            self.assertEqual(git("ls-remote", "origin", "refs/tags/v1.0.1").split()[0], released)
+            # Resume must also succeed on main while v1.1.0-alpha.2 exists.
+            git("switch", "-q", "main")
+            git("pull", "-q", "--ff-only", "origin", "main")
+            data, _ = plan(MAIN, "all", "publish", "patch", "stable", "v1.0.1")
+            self.assertEqual(data["tag"], "v1.0.1")
+            git("checkout", "-q", "--detach", data["source"])
+            gh.side_effect = [
+                '[{"tagName":"v1.1.0-alpha.2","isDraft":false},{"tagName":"v1.0.1","isDraft":true}]',
+                "",
+                "",
+            ]
+            publish.publish(MAIN, released, "v1.0.1", "publish", "v1.0.1")
+            self.assertIn("--latest=true", gh.call_args.args)
+            self.assertIn("--prerelease=false", gh.call_args.args)
+
 
 if __name__ == "__main__":
     unittest.main()

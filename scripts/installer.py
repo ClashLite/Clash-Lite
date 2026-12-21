@@ -1,5 +1,6 @@
 """Wrap the tested portable payload into native installers for all platforms (Python 3.9+)."""
 import argparse
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -618,6 +619,9 @@ def linux_deb(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME)
 def render_rpm_spec(version, rpm_arch, stage_root):
     return f"""%global debug_package %{{nil}}
 %global _build_id_links none
+%global __os_install_post %{{nil}}
+%global __strip /bin/true
+%global _binary_filedigest_algorithm 8
 
 Name:           clashlite
 Version:        {package_version(version)}
@@ -642,8 +646,6 @@ cp -a "{stage_root}/." %{{buildroot}}/
 %files
 %defattr(-,root,root,-)
 /opt/clashlite
-%attr(0755,root,root) /opt/clashlite/clashlite
-%attr(0755,root,root) /opt/clashlite/concord
 %attr(0755,root,root) /usr/bin/clashlite
 /usr/share/applications/clashlite.desktop
 /usr/share/icons/hicolor/*/apps/clashlite.png
@@ -665,6 +667,35 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
 """
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 256), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_rpm_concord_digest(output, stage):
+    """Ensure rpmbuild did not strip or alter the bundled Concord binary."""
+    expected = _sha256_file(Path(stage) / "concord")
+    digests_out = run(
+        "rpm",
+        "-qp",
+        "--qf",
+        "[%{FILENAMES}\t%{FILEDIGESTS}\n]",
+        output,
+        capture=True,
+    ).stdout
+    digests = dict(
+        line.split("\t", 1) for line in digests_out.splitlines() if "\t" in line
+    )
+    actual = digests.get("/opt/clashlite/concord", "").strip().lower()
+    if actual != expected:
+        raise ValueError(
+            f"RPM modified /opt/clashlite/concord: {actual!r} != {expected!r}"
+        )
 
 
 def linux_rpm(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
@@ -703,6 +734,7 @@ def linux_rpm(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME)
     ):
         if required not in contents:
             raise ValueError(f"Expected entry {required} missing from {output}")
+    verify_rpm_concord_digest(output, stage)
     return verify_artifact(output)
 
 

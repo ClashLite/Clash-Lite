@@ -203,12 +203,12 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
     };
     if let Some(active) = &routes.smart {
         check_target(v, &active.settings.target)?;
-        active.append(dir, &mut rules, original)?;
+        active.append(dir, &mut rules, original, &routes.overrides)?;
     } else {
         rules.extend_from_slice(original);
     }
     v["rules"] = Value::Sequence(rules);
-    if !routes.apps.is_empty() {
+    if !routes.apps.is_empty() || routes.smart.as_ref().is_some_and(|s| s.settings.apps) {
         v["find-process-mode"] = "always".into();
     }
     Ok(())
