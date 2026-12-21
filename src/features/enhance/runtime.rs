@@ -1870,7 +1870,11 @@ fn worker_command() -> Result<std::process::Command, ()> {
     command.stdin(std::process::Stdio::piped());
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::null());
-    #[cfg(unix)]
+    // Cap virtual address space on Linux. macOS maps the multi-GiB dyld shared
+    // cache and system frameworks into every binary, so a 384 MiB RLIMIT_AS
+    // fails in pre_exec (EINVAL) or prevents exec; macOS relies on the JS
+    // engine's heap/output budgets and the parent's wall-clock kill deadline.
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
         let limit = 384usize.saturating_mul(1024 * 1024) as u64;
