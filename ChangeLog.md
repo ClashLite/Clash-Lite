@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **智能分流优化**：开启「优先使用预设规则」时，将原订阅宽泛的 `GEOSITE` / `GEOIP` 规则移至预设地域兜底之后，避免海外回国等场景被原订阅地域规则覆盖；兼容不区分大小写的拒绝策略及 `REJECT-TINYGIF`。适用于 Windows、macOS 和 Linux。
+
 ## v0.5.4 - 2026-12-21
 
 1. **Linux RPM 内核校验修复**：修复 RPM 安装包构建时被自动剥离符号修改 Concord 内核文件，导致 AlmaLinux、Rocky Linux、Fedora 等系统安装后导入订阅提示「内核文件与软件包不匹配」的问题。仅适用于 Linux。
