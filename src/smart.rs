@@ -130,10 +130,10 @@ impl Active {
         overrides: &[(crate::routing::Rule, String)],
     ) -> Result<()> {
         let target = &self.settings.target;
-        if matches!(
-            target.as_str(),
-            "DIRECT" | "REJECT" | "PASS" | "REJECT-DROP"
-        ) {
+        if target.eq_ignore_ascii_case("DIRECT")
+            || target.eq_ignore_ascii_case("PASS")
+            || is_reject_policy(target)
+        {
             return Err(t().routing.missing_target);
         }
         let cache = self.cached(dir);
@@ -153,6 +153,7 @@ impl Active {
             })
             .unwrap_or(original.len());
         let mut remaining = Vec::new();
+        let mut broad_geo = Vec::new();
         for (index, rule) in original[..end].iter().enumerate() {
             let edited = overrides
                 .iter()
@@ -161,10 +162,15 @@ impl Active {
                 s.rsplit(',')
                     .map(str::trim)
                     .find(|v| !v.eq_ignore_ascii_case("no-resolve"))
-                    .is_some_and(|v| matches!(v, "REJECT" | "REJECT-DROP"))
+                    .is_some_and(is_reject_policy)
             });
             if !self.settings.prefer || edited || blocked {
                 rules.push(rule.clone());
+            } else if rule.as_str().is_some_and(is_broad_geo_rule) {
+                // Keep broad subscription GEOSITE/GEOIP rules behind the preset's
+                // GEOSITE/GEOIP fallback so Overseas/Mainland presets cannot be
+                // shadowed by a subscription's own GEOSITE,cn or GEOIP,CN lines.
+                broad_geo.push(rule.clone());
             } else {
                 remaining.push(rule.clone());
             }
@@ -183,7 +189,9 @@ impl Active {
             applications::append(self, dir, rules)?;
         }
         rules.extend(remaining);
-        rules.extend(fallback.iter().map(bind));
+        rules.extend(fallback[..2].iter().map(bind));
+        rules.extend(broad_geo);
+        rules.push(bind(&fallback[2]));
         Ok(())
     }
 
@@ -270,6 +278,21 @@ fn store(dir: &Path, data: &[u8], hash: &str) -> Result<()> {
     file.persist(dir.join(format!("smart-{hash}.yaml")))
         .map_err(|_| t().subscription.io)?;
     Ok(())
+}
+
+fn is_reject_policy(policy: &str) -> bool {
+    policy.eq_ignore_ascii_case("REJECT")
+        || policy.eq_ignore_ascii_case("REJECT-DROP")
+        || policy.eq_ignore_ascii_case("REJECT-TINYGIF")
+}
+
+fn is_broad_geo_rule(line: &str) -> bool {
+    line.split_once(',').is_some_and(|(kind, _)| {
+        matches!(
+            kind.trim().to_ascii_uppercase().as_str(),
+            "GEOSITE" | "GEOIP"
+        )
+    })
 }
 
 fn valid_hash(hash: &str) -> bool {
