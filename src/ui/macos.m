@@ -174,6 +174,10 @@ __weak static NSStatusItem *g_status_item = nil;
 @end
 
 static NSImage *g_tray_speed_image = nil;
+static NSData *g_cached_tray_icon_data = nil;
+static uint32_t g_cached_tray_icon_w = 0;
+static uint32_t g_cached_tray_icon_h = 0;
+static CGImageRef g_cached_tray_icon_cg = NULL;
 
 static CGImageRef lite_cgimage_from_rgba(NSData *rgba, uint32_t width, uint32_t height) {
     if (!rgba || width == 0 || height == 0) {
@@ -210,6 +214,48 @@ static CGImageRef lite_cgimage_from_rgba(NSData *rgba, uint32_t width, uint32_t 
     return cg;
 }
 
+static CGImageRef lite_cached_tray_cgimage(NSData *rgba, uint32_t width, uint32_t height) {
+    if (!rgba || width == 0 || height == 0) {
+        return NULL;
+    }
+    if (g_cached_tray_icon_cg
+        && g_cached_tray_icon_w == width
+        && g_cached_tray_icon_h == height
+        && g_cached_tray_icon_data
+        && [g_cached_tray_icon_data isEqualToData:rgba]) {
+        return g_cached_tray_icon_cg;
+    }
+    CGImageRef next = lite_cgimage_from_rgba(rgba, width, height);
+    if (!next) {
+        return NULL;
+    }
+    if (g_cached_tray_icon_cg) {
+        CGImageRelease(g_cached_tray_icon_cg);
+    }
+    g_cached_tray_icon_cg = next;
+    g_cached_tray_icon_data = rgba;
+    g_cached_tray_icon_w = width;
+    g_cached_tray_icon_h = height;
+    return g_cached_tray_icon_cg;
+}
+
+static NSDictionary *lite_tray_speed_attrs(void) {
+    static NSDictionary *attrs = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+        style.alignment = NSTextAlignmentRight;
+        style.lineBreakMode = NSLineBreakByClipping;
+        NSFont *font = [NSFont monospacedSystemFontOfSize:9.5 weight:NSFontWeightMedium];
+        attrs = @{
+            NSFontAttributeName: font,
+            NSParagraphStyleAttributeName: style,
+            NSForegroundColorAttributeName: [NSColor whiteColor],
+        };
+    });
+    return attrs;
+}
+
 static void lite_apply_tray_speed(void) {
     @autoreleasepool {
         NSStatusItem *item = g_status_item;
@@ -242,33 +288,25 @@ void lite_set_tray_speed(
     dispatch_block_t apply = ^{
         @autoreleasepool {
             BOOL showSpeed = (up != nil && down != nil);
+            CGImageRef iconCg = lite_cached_tray_cgimage(iconData, icon_w, icon_h);
+            // Bridge to id so ARC retains the CGImage for the drawingHandler's lifetime.
+            id iconObj = (__bridge id)iconCg;
             NSSize canvas = showSpeed ? NSMakeSize(74.0, 22.0) : NSMakeSize(18.0, 18.0);
             NSImage *img = [NSImage imageWithSize:canvas
                                           flipped:NO
                                    drawingHandler:^BOOL(NSRect dstRect) {
                 (void)dstRect;
                 CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
-                if (iconData && ctx) {
-                    CGImageRef cg = lite_cgimage_from_rgba(iconData, icon_w, icon_h);
-                    if (cg) {
-                        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-                        CGRect iconRect = showSpeed
-                            ? CGRectMake(0.0, 2.0, 18.0, 18.0)
-                            : CGRectMake(0.0, 0.0, 18.0, 18.0);
-                        CGContextDrawImage(ctx, iconRect, cg);
-                        CGImageRelease(cg);
-                    }
+                CGImageRef cg = (__bridge CGImageRef)iconObj;
+                if (cg && ctx) {
+                    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                    CGRect iconRect = showSpeed
+                        ? CGRectMake(0.0, 2.0, 18.0, 18.0)
+                        : CGRectMake(0.0, 0.0, 18.0, 18.0);
+                    CGContextDrawImage(ctx, iconRect, cg);
                 }
                 if (showSpeed) {
-                    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
-                    style.alignment = NSTextAlignmentRight;
-                    style.lineBreakMode = NSLineBreakByClipping;
-                    NSFont *font = [NSFont monospacedSystemFontOfSize:9.5 weight:NSFontWeightMedium];
-                    NSDictionary *attrs = @{
-                        NSFontAttributeName: font,
-                        NSParagraphStyleAttributeName: style,
-                        NSForegroundColorAttributeName: [NSColor whiteColor],
-                    };
+                    NSDictionary *attrs = lite_tray_speed_attrs();
                     [up drawInRect:NSMakeRect(22.0, 10.5, 50.0, 11.0) withAttributes:attrs];
                     [down drawInRect:NSMakeRect(22.0, 0.5, 50.0, 11.0) withAttributes:attrs];
                 }

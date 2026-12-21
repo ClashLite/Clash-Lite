@@ -168,16 +168,36 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     })),
             )
         });
-    view().flex_1().gap_4().child(toolbar(controls)).child(
-        view()
-            .flex_1()
-            .rounded(px(CARD_RADIUS))
-            .bg(surface())
-            .border_1()
-            .border_color(edge())
-            .overflow_hidden()
-            .child(scroll().flex_1().child(list)),
-    )
+    view()
+        .flex_1()
+        .gap_4()
+        .child(
+            view().px_5().items_center().child(
+                view()
+                    .w_full()
+                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .child(toolbar(controls)),
+            ),
+        )
+        .child(
+            scroll()
+                .test_id("logs-scroll")
+                .flex_1()
+                .scrollbar(true)
+                .child(
+                    view().px_5().pb_3().items_center().child(
+                        view()
+                            .w_full()
+                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .rounded(px(CARD_RADIUS))
+                            .bg(surface())
+                            .border_1()
+                            .border_color(edge())
+                            .overflow_hidden()
+                            .child(list),
+                    ),
+                ),
+        )
 }
 /// Saves every line of the chosen source, ignoring the level and search filters.
 fn export(i: Inputs, core: bool) {

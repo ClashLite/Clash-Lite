@@ -80,6 +80,10 @@ struct Inputs {
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
+    /// Incremented only when the sidebar service-status card's inputs change.
+    sidebar_status_rev: Signal<u64>,
+    /// Incremented only when the update modal visibility or visible state changes.
+    update_overlay_rev: Signal<u64>,
     /// Mirrors `Status::save_failed` so the settings page can stay mounted
     /// across service updates instead of waiting for `rev`.
     save_failed: Signal<bool>,
@@ -156,7 +160,9 @@ fn pages() -> [(Page, &'static str); 8] {
 #[component]
 pub fn App() -> impl IntoElement {
     set_quit_mode(QuitMode::Explicit);
-    register_emoji_font();
+    // Clash Lite only renders small icons and UI SVGs; cap NSH's shared cache
+    // far below its 256 MiB desktop default so decoded surfaces evict promptly.
+    nsh_core::image::budget().set_limit(8 << 20);
     let open = signal(session::start_open());
     let panel = signal(None::<desktop::WindowRef>);
     #[cfg(target_os = "macos")]
@@ -250,6 +256,21 @@ pub fn App() -> impl IntoElement {
         } else {
             // Reopening after close or lightweight mode reuses the same window ID.
             panel.set(None);
+            inputs.flow_detail.set(None);
+            inputs.catalog.set(Default::default());
+            inputs.files.release_if_clean();
+            #[cfg(any(windows, target_os = "macos"))]
+            icons::clear_native_cache();
+            session::release_ui_caches();
+            // After AppKit/CoreAnimation finishes tearing down the closed window,
+            // evict unleased image/SVG caches and return free malloc pages to the OS.
+            inputs.owner.run(|| {
+                set_timeout(std::time::Duration::from_millis(400), move || {
+                    if !open.get_untracked() {
+                        nsh_core::image::budget().clear();
+                    }
+                });
+            });
         }
     });
     let wake = session::take_wake();
@@ -265,6 +286,8 @@ pub fn App() -> impl IntoElement {
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
+        let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
+        let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         loop {
             if wake.recv().await.is_err() {
@@ -310,7 +333,7 @@ pub fn App() -> impl IntoElement {
                 }
                 if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
                     #[cfg(target_os = "macos")]
-                    tray::sync_speed(&session::status());
+                    tray::sync_speed(&session::status(), false);
                     #[cfg(not(target_os = "macos"))]
                     set_tray(menu(open_task, page_task, show_panel, inputs));
                 }
@@ -401,6 +424,20 @@ pub fn App() -> impl IntoElement {
                 inputs.checks.reset();
                 last_check = key;
             }
+            let sidebar_status = SidebarStatusSnapshot::from(&status);
+            if sidebar_status != last_sidebar_status {
+                last_sidebar_status = sidebar_status;
+                inputs
+                    .sidebar_status_rev
+                    .set(inputs.sidebar_status_rev.get_untracked().wrapping_add(1));
+            }
+            let update_overlay = UpdateOverlaySnapshot::from(&status);
+            if update_overlay != last_update_overlay {
+                last_update_overlay = update_overlay;
+                inputs
+                    .update_overlay_rev
+                    .set(inputs.update_overlay_rev.get_untracked().wrapping_add(1));
+            }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
             set_tray(menu(open_task, page_task, show_panel, inputs));
         }
@@ -426,6 +463,7 @@ pub fn App() -> impl IntoElement {
             shown.set(false)
         })
         .content(move || {
+            register_emoji_font();
             panel.set(Some(desktop::current_window()));
             #[cfg(target_os = "macos")]
             {
@@ -467,6 +505,51 @@ fn main_window_attributes() -> WindowAttributes {
     }
     attrs.title_bar = Some(bar);
     attrs
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SidebarStatusSnapshot {
+    phase: Phase,
+    network: crate::network::Mode,
+    has_error: bool,
+    has_network_error: bool,
+    proxy_owner: Option<crate::network::ProxyOwner>,
+    library_busy: bool,
+    yaml_empty: bool,
+    proxy_authorizing: bool,
+    tun_authorizing: bool,
+}
+impl SidebarStatusSnapshot {
+    fn from(status: &crate::service::Status) -> Self {
+        Self {
+            phase: status.phase,
+            network: status.network,
+            has_error: status.error.is_some(),
+            has_network_error: status.network_error.is_some(),
+            proxy_owner: status.system_proxy.as_ref().map(|p| p.owner),
+            library_busy: status.library.busy,
+            yaml_empty: status.yaml.is_empty(),
+            proxy_authorizing: status.proxy_authorizing,
+            tun_authorizing: status.tun_authorizing,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct UpdateOverlaySnapshot {
+    prompt: bool,
+    confirm: bool,
+    update: Option<crate::updater::State>,
+}
+impl UpdateOverlaySnapshot {
+    fn from(status: &crate::service::Status) -> Self {
+        let visible = status.update_prompt || status.update_confirm;
+        Self {
+            prompt: status.update_prompt,
+            confirm: status.update_confirm,
+            update: visible.then(|| (*status.update).clone()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -683,6 +766,8 @@ impl Inputs {
             narrow: signal(false),
             dashboard: signal(None),
             locale_rev: signal(0),
+            sidebar_status_rev: signal(0),
+            update_overlay_rev: signal(0),
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_open: signal(session::status().prefs.settings_open),

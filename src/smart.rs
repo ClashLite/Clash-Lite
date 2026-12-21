@@ -1,5 +1,6 @@
-//! Local-first routing presets. Only the rule list is replaceable over the network.
+//! Local-first routing presets. Remote updates can replace domains and per-platform process names, never DNS.
 use crate::i18n::t;
+mod applications;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
@@ -38,6 +39,11 @@ pub struct Settings {
     pub target: String,
     pub dns: bool,
     pub auto: bool,
+    #[serde(default)]
+    // Missing switches in existing profiles must keep subscription-first, domain-only routing.
+    pub apps: bool,
+    #[serde(default)]
+    pub prefer: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +51,8 @@ pub struct Active {
     pub settings: Settings,
     pub checked: u64,
     pub revision: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_revision: String,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -60,6 +68,9 @@ pub fn same_runtime(a: Option<&Active>, b: Option<&Active>) -> bool {
             a.settings.preset == b.settings.preset
                 && a.settings.target == b.settings.target
                 && a.settings.dns == b.settings.dns
+                && a.settings.prefer == b.settings.prefer
+                && a.settings.apps == b.settings.apps
+                && (!a.settings.apps || a.app_revision == b.app_revision)
                 && a.revision == b.revision
         }
         (None, None) => true,
@@ -73,6 +84,7 @@ impl Active {
             settings,
             checked: 0,
             revision: String::new(),
+            app_revision: String::new(),
         }
     }
 
@@ -107,18 +119,16 @@ impl Active {
     }
 
     fn cached(&self, dir: &Path) -> Option<String> {
-        if !valid_hash(&self.revision) {
-            return None;
-        }
-        let path = dir.join(format!("smart-{}.yaml", self.revision));
-        if fs::metadata(&path).ok()?.len() > LIMIT as u64 {
-            return None;
-        }
-        let data = fs::read_to_string(path).ok()?;
-        (digest(data.as_bytes()) == self.revision).then_some(data)
+        cached(dir, &self.revision)
     }
 
-    pub fn append(&self, dir: &Path, rules: &mut Vec<Value>, original: &[Value]) -> Result<()> {
+    pub fn append(
+        &self,
+        dir: &Path,
+        rules: &mut Vec<Value>,
+        original: &[Value],
+        overrides: &[(crate::routing::Rule, String)],
+    ) -> Result<()> {
         let target = &self.settings.target;
         if matches!(
             target.as_str(),
@@ -131,7 +141,7 @@ impl Active {
             .as_deref()
             .unwrap_or_else(|| self.settings.preset.builtin());
         let parsed = parse(self.settings.preset, raw)?;
-        // Keep subscription exceptions in their original order, before the preset fallback.
+        // Keep manual overrides and explicit blocks ahead of preferred presets.
         let end = original
             .iter()
             .position(|line| {
@@ -142,20 +152,53 @@ impl Active {
                     })
             })
             .unwrap_or(original.len());
-        rules.extend_from_slice(&original[..end]);
-        for line in parsed {
-            let value = match line.strip_suffix(",PROXY") {
-                Some(prefix) => format!("{prefix},{target}"),
-                None => line.to_owned(),
-            };
-            rules.push(Value::String(value));
+        let mut remaining = Vec::new();
+        for (index, rule) in original[..end].iter().enumerate() {
+            let edited = overrides
+                .iter()
+                .any(|(r, _)| r.scope.is_empty() && r.index == index + 1);
+            let blocked = rule.as_str().is_some_and(|s| {
+                s.rsplit(',')
+                    .map(str::trim)
+                    .find(|v| !v.eq_ignore_ascii_case("no-resolve"))
+                    .is_some_and(|v| matches!(v, "REJECT" | "REJECT-DROP"))
+            });
+            if !self.settings.prefer || edited || blocked {
+                rules.push(rule.clone());
+            } else {
+                remaining.push(rule.clone());
+            }
         }
+        let bind = |line: &&str| {
+            Value::String(match line.strip_suffix(",PROXY") {
+                Some(prefix) => format!("{prefix},{target}"),
+                None => line.to_string(),
+            })
+        };
+        // Concord stops at the first match. A known mirror must beat its downloader's
+        // process rule, and the validated GEOSITE/GEOIP/MATCH tail must remain last.
+        let (explicit, fallback) = parsed.split_at(parsed.len() - 3);
+        rules.extend(explicit.iter().map(bind));
+        if self.settings.apps {
+            applications::append(self, dir, rules)?;
+        }
+        rules.extend(remaining);
+        rules.extend(fallback.iter().map(bind));
         Ok(())
     }
 
     pub fn refresh(&mut self, dir: &Path, port: Option<u16>) -> Result<()> {
         let manifest: serde_json::Value = serde_json::from_slice(&fetch("manifest.json", port)?)
             .map_err(|_| t().smart.invalid)?;
+        self.refresh_from(dir, &manifest, |path| fetch(path, port))
+    }
+
+    fn refresh_from(
+        &mut self,
+        dir: &Path,
+        manifest: &serde_json::Value,
+        download: impl Fn(&str) -> Result<Vec<u8>>,
+    ) -> Result<()> {
         let preset = self.settings.preset;
         let path = format!("presets/{}.yaml", preset.name());
         let entry = &manifest["presets"][preset.name()];
@@ -166,11 +209,29 @@ impl Active {
         if manifest["schema"] != 1 || entry["path"] != path {
             return Err(t().smart.invalid);
         }
+        // A v0.5.2 manifest predates the expanded built-in domains. Avoid downgrading them.
+        if manifest.get("applications").is_none() {
+            self.checked = crate::subscriptions::now();
+            return Ok(());
+        }
+        let apps = if self.settings.apps {
+            Some(applications::refresh(
+                dir,
+                &manifest["applications"][std::env::consts::OS],
+                &self.app_revision,
+                &download,
+            )?)
+        } else {
+            None
+        };
         if digest(preset.builtin().replace("\r\n", "\n").as_bytes()) == hash {
             self.revision.clear();
         } else if self.revision != hash || self.cached(dir).is_none() {
-            let data = fetch(&path, port)?;
+            let data = download(&path)?;
             self.install(dir, &data, hash, entry["count"].as_u64())?;
+        }
+        if let Some(hash) = apps {
+            self.app_revision = hash;
         }
         self.checked = crate::subscriptions::now();
         Ok(())
@@ -184,14 +245,31 @@ impl Active {
         if Some(parse(self.settings.preset, raw)?.len() as u64) != count {
             return Err(t().smart.invalid);
         }
-        // The catalog switches to this immutable file only after core validation and save.
-        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| t().subscription.io)?;
-        file.write_all(data).map_err(|_| t().subscription.io)?;
-        file.persist(dir.join(format!("smart-{hash}.yaml")))
-            .map_err(|_| t().subscription.io)?;
+        store(dir, data, hash)?;
         self.revision = hash.to_owned();
         Ok(())
     }
+}
+
+fn cached(dir: &Path, hash: &str) -> Option<String> {
+    if !valid_hash(hash) {
+        return None;
+    }
+    let path = dir.join(format!("smart-{hash}.yaml"));
+    if fs::metadata(&path).ok()?.len() > LIMIT as u64 {
+        return None;
+    }
+    let data = fs::read_to_string(path).ok()?;
+    (digest(data.as_bytes()) == hash).then_some(data)
+}
+
+// The catalog switches to this immutable file only after core validation and save.
+fn store(dir: &Path, data: &[u8], hash: &str) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| t().subscription.io)?;
+    file.write_all(data).map_err(|_| t().subscription.io)?;
+    file.persist(dir.join(format!("smart-{hash}.yaml")))
+        .map_err(|_| t().subscription.io)?;
+    Ok(())
 }
 
 fn valid_hash(hash: &str) -> bool {

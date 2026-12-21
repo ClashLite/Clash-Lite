@@ -587,6 +587,8 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     let mut bar = view()
         .flex_row()
         .flex_wrap()
+        .max_w_full()
+        .min_w(px(0.))
         .items_center()
         .gap(px(2.))
         .p(px(2.))
@@ -616,10 +618,11 @@ pub(super) fn segment_button_with_icon(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    let has_icon = icon.is_some();
     let b = button()
         .disabled(!enabled)
         .on_press(press)
-        .px_3()
+        .px(px(if has_icon { 10. } else { 12. }))
         .h(px(BTN_H - 6.))
         .items_center()
         .justify_center()
@@ -628,7 +631,7 @@ pub(super) fn segment_button_with_icon(
         .transition()
         .duration(MOTION_FAST)
         .flex_row()
-        .gap_2()
+        .gap(px(if has_icon { 6. } else { 8. }))
         .when_some(icon, |b, icon| b.child(icon))
         .child(text(label.to_owned()).font_weight(if active {
             FontWeight::SEMIBOLD
@@ -663,6 +666,7 @@ pub(super) fn top_sidebar_toggle(
     };
     let hover = rail_hover();
     let b = button()
+        .test_id("sidebar-toggle")
         .disabled(!enabled)
         .accessibility_label(hint)
         .on_press(on_press)
@@ -698,6 +702,7 @@ pub(super) fn nav_button(
     let base = if selected { selected_fill() } else { rail() };
     let hover = rail_hover();
     button()
+        .when(id == Page::Settings, |b| b.test_id("nav-settings"))
         .on_press(press)
         .accessibility_label(label)
         .cursor_pointer()
@@ -853,6 +858,7 @@ pub(super) fn setting_row(
     view()
         .flex_row()
         .flex_wrap()
+        .min_w(px(0.))
         .items_center()
         .gap_3()
         .py(px(10.))

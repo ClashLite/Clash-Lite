@@ -54,21 +54,21 @@
 | --- | --- | --- |
 | Windows 10 / 11 · x64 | EXE | ZIP |
 | Windows 11 · ARM64 | EXE | ZIP |
-| macOS 13+ · Apple 芯片 / Intel（实验性） | DMG · PKG | ZIP |
+| macOS 13+ · Apple 芯片 / Intel | DMG · PKG | ZIP |
 | Linux · x64 / ARM64 | DEB · RPM | AppImage · TAR.GZ · ZIP |
 
 - 安装包内含 Concord 内核和地理规则数据，ZIP 请完整解压后运行。可用发布页的 `SHA256SUMS.txt` 校验文件。
 - Linux 需要 GTK 4.14+ 和 glibc 2.38+。
 - Windows 安装包未签名，首次运行可能出现 SmartScreen 提示。
-- macOS 版为实验性，从 v0.5.0 起重新提供安装包。应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
+- macOS 版应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
 - 升级前先从托盘「退出」旧版。订阅、规则和设置保存在独立的数据目录，升级后继续使用。
 
 ## 系统支持
 
-| 功能 | Windows | macOS（实验性） | Linux |
+| 功能 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | 系统代理 | 支持 | 支持，首次需授权 | GNOME、KDE 支持；其他桌面通过 GNOME 代理设置接管（实验性） |
-| TUN | 支持，需管理员身份 | 实验性，首次需授权 | 实验性，首次通过 pkexec 授权 |
+| TUN | 支持，需管理员身份 | 支持，首次需授权 | 实验性，首次通过 pkexec 授权 |
 | 局域网连接 | 支持 | 不支持 | 支持 |
 | 全局快捷键 | 支持（实验性） | 支持（实验性） | 依赖桌面的全局快捷键门户（实验性） |
 | 开机自启、托盘 | 支持 | 支持（菜单栏） | 支持 |
