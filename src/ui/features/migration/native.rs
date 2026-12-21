@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 
 struct NativeUi {
+    remote: Signal<bool>,
     source_path: Signal<String>,
     include_prefs: Signal<bool>,
     include_dns: Signal<bool>,
@@ -30,6 +31,7 @@ fn with_ui<R>(f: impl FnOnce(&NativeUi) -> R) -> R {
     UI.with(|cell| {
         if cell.borrow().is_none() {
             let created = Owner::detached().run(|| NativeUi {
+                remote: signal(false),
                 source_path: signal(String::new()),
                 include_prefs: signal(true),
                 include_dns: signal(true),
@@ -84,6 +86,9 @@ fn label(s: impl Into<String>) -> AnyElement {
 }
 
 pub(crate) fn panel() -> AnyElement {
+    dynamic(move || content(with_ui(|ui| ui.remote))).into_element()
+}
+fn content(remote: Signal<bool>) -> AnyElement {
     let snap = crate::features::migration::snapshot();
     let rev = snap["revision"].as_u64().unwrap_or(0);
     let busy = snap["busy"].as_bool().unwrap_or(false) || crate::session::status().library.busy;
@@ -120,7 +125,19 @@ pub(crate) fn panel() -> AnyElement {
         });
     }
 
-    let mut root = view().flex_col().gap_4().w_full();
+    let mut root = view().flex_col().gap_4().w_full().child(segmented_bar(vec![
+        segment_button(tr_static("ui.heading"), !remote.get(), true, move || {
+            remote.set(false)
+        })
+        .into_element(),
+        segment_button(
+            tr_static("ui.webdav_title"),
+            remote.get(),
+            true,
+            move || remote.set(true),
+        )
+        .into_element(),
+    ]));
 
     // Feedback banner (notice / error)
     if let Some(err) = snap["error"].as_str().filter(|s| !s.is_empty()) {
@@ -136,83 +153,86 @@ pub(crate) fn panel() -> AnyElement {
     }
 
     // 1. Source import (Verge Rev / FlClash / Clash Lite backup / YAML / ZIP -> live Files + Catalog)
-    let (src_sig, prefs_sig, dns_sig) =
-        with_ui(|ui| (ui.source_path, ui.include_prefs, ui.include_dns));
-    let mut imp = view()
-        .flex_col()
-        .gap_3()
-        .child(heading_text(tr("ui.heading")))
-        .child(label(tr("ui.intro")))
-        .child(field(src_sig, ""))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .child(action(&tr("ui.pick_file"), !busy, move || {
-                    run_dialog(async move {
-                        if let Ok(Some(path)) = file_dialog().open_file().await {
-                            let s = path.to_string_lossy().into_owned();
-                            src_sig.set(s.clone());
-                            send(rev, "scan", json!({"path": s}));
-                        }
-                    });
-                }))
-                .child(action(&tr("ui.pick_folder"), !busy, move || {
-                    run_dialog(async move {
-                        if let Ok(Some(path)) = file_dialog().open_folder().await {
-                            let s = path.to_string_lossy().into_owned();
-                            src_sig.set(s.clone());
-                            send(rev, "scan", json!({"path": s}));
-                        }
-                    });
-                }))
-                .child(primary_action(&tr("ui.scan"), !busy, move || {
-                    send(rev, "scan", json!({"path": src_sig.get_untracked()}));
-                }))
-                .child(action(&tr("ui.clear"), !busy, move || {
-                    src_sig.set(String::new());
-                    send(rev, "clear", json!({}));
-                })),
-        );
+    if !remote.get() {
+        let (src_sig, prefs_sig, dns_sig) =
+            with_ui(|ui| (ui.source_path, ui.include_prefs, ui.include_dns));
+        let mut imp = view()
+            .flex_col()
+            .gap_3()
+            .child(label(tr("ui.intro")))
+            .child(field(src_sig, tr_static("ui.path_hint")))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(primary_action(&tr("ui.pick_source"), !busy, move || {
+                        run_dialog(async move {
+                            if let Ok(Some(path)) = file_dialog().open_file().await {
+                                let s = path.to_string_lossy().into_owned();
+                                src_sig.set(s.clone());
+                                send(rev, "scan", json!({"path": s}));
+                            }
+                        });
+                    }))
+                    .child(action(&tr("ui.pick_source_folder"), !busy, move || {
+                        run_dialog(async move {
+                            if let Ok(Some(path)) = file_dialog().open_folder().await {
+                                let s = path.to_string_lossy().into_owned();
+                                src_sig.set(s.clone());
+                                send(rev, "scan", json!({"path": s}));
+                            }
+                        });
+                    }))
+                    .child(dynamic(move || {
+                        action(
+                            &tr("ui.load"),
+                            !busy && !src_sig.get().trim().is_empty(),
+                            move || {
+                                send(rev, "scan", json!({"path": src_sig.get_untracked().trim()}));
+                            },
+                        )
+                    }))
+                    .child(action(&tr("ui.clear_plan"), !busy, move || {
+                        src_sig.set(String::new());
+                        send(rev, "clear", json!({}));
+                    })),
+            );
 
-    if let Some(head) = snap["source"].as_object() {
-        let fmt = head.get("format").and_then(Value::as_str).unwrap_or("");
-        let valid_count = snap["valid_count"].as_u64().unwrap_or(0);
-        let invalid_count = snap["invalid_count"].as_u64().unwrap_or(0);
-        imp = imp.child(label(format!("{fmt} · +{valid_count} / !{invalid_count}")));
-        if let Some(list) = snap["profiles"].as_array() {
-            for item in list.iter().take(20) {
-                let name = item["name"].as_str().unwrap_or("");
-                let ok = item["valid"].as_bool().unwrap_or(false);
-                let tag = if ok { "OK" } else { "SKIP" };
-                imp = imp.child(label(format!("[{tag}] {name}")));
+        if let Some(head) = snap["source"].as_object() {
+            let fmt = head.get("format").and_then(Value::as_str).unwrap_or("");
+            let valid_count = snap["valid_count"].as_u64().unwrap_or(0);
+            let invalid_count = snap["invalid_count"].as_u64().unwrap_or(0);
+            imp = imp.child(label(format!("{fmt} · +{valid_count} / !{invalid_count}")));
+            if let Some(list) = snap["profiles"].as_array() {
+                for item in list.iter().take(20) {
+                    let name = item["name"].as_str().unwrap_or("");
+                    let ok = item["valid"].as_bool().unwrap_or(false);
+                    let tag = if ok { "OK" } else { "SKIP" };
+                    imp = imp.child(label(format!("[{tag}] {name}")));
+                }
             }
-        }
-        if snap["has_prefs"].as_bool().unwrap_or(false) {
-            imp = imp.child(setting_switch(
-                tr_static("item.prefs"),
-                prefs_sig.get(),
-                !busy,
-                move || prefs_sig.set(!prefs_sig.get_untracked()),
-            ));
-        }
-        if snap["has_dns"].as_bool().unwrap_or(false) {
-            imp = imp.child(setting_switch(
-                tr_static("item.dns"),
-                dns_sig.get(),
-                !busy,
-                move || dns_sig.set(!dns_sig.get_untracked()),
-            ));
-        }
-        let can_apply = !busy
-            && (valid_count > 0
-                || snap["has_prefs"].as_bool().unwrap_or(false)
-                || snap["has_dns"].as_bool().unwrap_or(false));
-        imp = imp.child(primary_action(
-            &tr("ui.apply_confirm"),
-            can_apply,
-            move || {
+            if snap["has_prefs"].as_bool().unwrap_or(false) {
+                imp = imp.child(setting_switch(
+                    tr_static("item.prefs"),
+                    prefs_sig.get(),
+                    !busy,
+                    move || prefs_sig.set(!prefs_sig.get_untracked()),
+                ));
+            }
+            if snap["has_dns"].as_bool().unwrap_or(false) {
+                imp = imp.child(setting_switch(
+                    tr_static("item.dns"),
+                    dns_sig.get(),
+                    !busy,
+                    move || dns_sig.set(!dns_sig.get_untracked()),
+                ));
+            }
+            let can_apply = !busy
+                && (valid_count > 0
+                    || snap["has_prefs"].as_bool().unwrap_or(false)
+                    || snap["has_dns"].as_bool().unwrap_or(false));
+            imp = imp.child(primary_action(&tr("ui.apply"), can_apply, move || {
                 send(
                     rev,
                     "apply_native",
@@ -221,10 +241,10 @@ pub(crate) fn panel() -> AnyElement {
                         "include_dns": dns_sig.get_untracked(),
                     }),
                 );
-            },
-        ));
+            }));
+        }
+        return root.child(card(imp)).into_element();
     }
-    root = root.child(card(imp));
 
     // 2. WebDAV direct backup & restore against live Files
     let (ep, user, pass, rem, keep, links_sig) = with_ui(|ui| {
@@ -242,12 +262,13 @@ pub(crate) fn panel() -> AnyElement {
         .flex_col()
         .gap_3()
         .child(heading_text(tr("ui.webdav_title")))
+        .child(label(tr("ui.remote_hint")))
         .child(label(tr("ui.webdav_endpoint")))
         .child(field(ep, "https://example.invalid/dav"))
-        .child(label(tr("ui.webdav_username")))
-        .child(field(user, ""))
+        .child(label(tr("ui.webdav_user")))
+        .child(field(user, tr_static("ui.placeholder_user")))
         .child(label(tr("ui.webdav_password")))
-        .child(field(pass, ""))
+        .child(field(pass, tr_static("ui.placeholder_password")))
         .child(label(tr("ui.webdav_remote")))
         .child(field(rem, "clash-lite"))
         .child(label(tr("ui.webdav_keep")))
@@ -282,7 +303,7 @@ pub(crate) fn panel() -> AnyElement {
                     send(rev, "webdav_test", json!({}));
                 }))
                 .child(action(
-                    &tr("ui.webdav_upload"),
+                    &tr("ui.webdav_backup"),
                     !busy && has_dav,
                     move || {
                         send(
@@ -296,7 +317,7 @@ pub(crate) fn panel() -> AnyElement {
                     send(rev, "webdav_list", json!({}));
                 }))
                 .child(danger_action(
-                    &tr("ui.webdav_clear"),
+                    &tr("ui.webdav_clear_password"),
                     !busy && has_dav,
                     move || {
                         send(rev, "webdav_clear", json!({}));
@@ -325,4 +346,29 @@ pub(crate) fn panel() -> AnyElement {
     }
     root = root.child(card(dav));
     root.into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[component]
+    fn MigrationPreview() -> impl IntoElement {
+        panel()
+    }
+    #[test]
+    fn import_and_webdav_are_separate() {
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(840.), px(720.)),
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MigrationPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for(&tr("ui.pick_source")).unwrap();
+        assert!(!app.shows(&tr("ui.webdav_endpoint")));
+        app.press(&tr("ui.webdav_title")).unwrap();
+        app.wait_for(&tr("ui.webdav_endpoint")).unwrap();
+        assert!(!app.shows(&tr("ui.pick_source")));
+        app.press(&tr("ui.heading")).unwrap();
+        app.wait_for(&tr("ui.pick_source")).unwrap();
+    }
 }

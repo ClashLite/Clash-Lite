@@ -359,6 +359,9 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
             active_id(snap).is_some() && !status.library.busy,
             move || send("activate", json!({})),
         ));
+    if active.is_none() && active_id(snap).is_none() {
+        return box_.into_element();
+    }
     box_ = box_.child(text(labels.draft_hint).text_color(muted()));
     if let Some(list) = snap["profiles"].as_array() {
         for p in list {
@@ -1197,7 +1200,7 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         }));
         form = form
             .child(form_head)
-            .child(labeled_input(tr("group.name"), u.group_name, false))
+            .child(labeled_input(tr("group.name_label"), u.group_name, false))
             .child(
                 view()
                     .flex_col()
@@ -1236,14 +1239,22 @@ fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(labeled_input(tr("group.url"), u.group_url, false))
-                    .child(labeled_input(tr("group.interval"), u.group_interval, false))
+                    .child(labeled_input(tr("group.field_url"), u.group_url, false))
                     .child(labeled_input(
-                        tr("group.tolerance"),
+                        tr("group.field_interval"),
+                        u.group_interval,
+                        false,
+                    ))
+                    .child(labeled_input(
+                        tr("group.field_tolerance"),
                         u.group_tolerance,
                         false,
                     ))
-                    .child(labeled_input(tr("group.strategy"), u.group_strategy, false)),
+                    .child(labeled_input(
+                        tr("group.field_strategy"),
+                        u.group_strategy,
+                        false,
+                    )),
             )
             .child(view().flex_row().gap_2().child(primary_action(
                 &tr("group.preview"),
@@ -2181,14 +2192,15 @@ fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
     box_.into_element()
 }
 
-fn render(u: Ui) -> AnyElement {
+fn render(u: Ui, open: impl Fn() + Copy + 'static) -> AnyElement {
     let snap = u.snap.get();
     let tab = u.tab.get();
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(header(u, &snap));
     box_ = box_.child(feedback(u));
-    box_ = box_.child(node_editor(u));
-    box_ = box_.child(tabs(u));
+    if active_profile(&snap).is_some() {
+        box_ = box_.child(node_editor(u)).child(tabs(u));
+    }
     let body = if snap.is_null() {
         view()
             .child(text(tr("ui.not_initialized")).text_color(warn_color()))
@@ -2203,9 +2215,27 @@ fn render(u: Ui) -> AnyElement {
             _ => history_tab(u, &snap, p),
         }
     } else {
-        view()
-            .child(text(crate::i18n::t().studio.load_hint).text_color(muted()))
-            .into_element()
+        let mut empty = view()
+            .flex_col()
+            .gap_2()
+            .items_start()
+            .test_id("draft-empty");
+        if let Some(c) = session::status().library.cards.iter().find(|c| c.active) {
+            empty = empty.child(text(format!(
+                "{} · {}",
+                c.name,
+                crate::i18n::t().studio.load_current
+            )));
+        } else {
+            empty = empty
+                .child(text(crate::i18n::t().studio.load_hint).text_color(muted()))
+                .child(primary_action(
+                    crate::i18n::t().studio.open_files,
+                    true,
+                    open,
+                ));
+        }
+        empty.into_element()
     };
     box_ = box_.child(body);
     box_.into_element()
@@ -2213,13 +2243,13 @@ fn render(u: Ui) -> AnyElement {
 
 /// Nodes workbench entry. All interaction is sent through Message::Feature and
 /// renders only the sanitized snapshot plus the cached reply metadata.
-pub(crate) fn panel() -> AnyElement {
+pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
     let u = ui();
     view()
         .flex_col()
         .w_full()
         .items_stretch()
-        .child(dynamic(move || render(u)))
+        .child(dynamic(move || render(u, open)))
         .into_element()
 }
 
@@ -2237,7 +2267,11 @@ mod tests {
             .child(action("enter-nodes", true, move || show_nodes.set(true)))
             .child(dynamic(move || {
                 if show_nodes.get() {
-                    panel()
+                    // Polling fixtures in other tests may hold thousands of nodes.
+                    // Give this preview its own empty snapshot on every mount.
+                    let mut state = ui();
+                    state.snap = signal(json!({"profiles":[]}));
+                    render(state, move || show_nodes.set(false))
                 } else {
                     view()
                         .w_full()
@@ -2249,6 +2283,7 @@ mod tests {
 
     #[test]
     fn panel_survives_leave_rerender_and_reentry_headless() {
+        let _session = crate::ui::tests::preview_session();
         let config = nsh_engine::EngineConfig {
             viewport: nsh_core::Size::new(px(980.), px(720.)),
             ui_sets: vec![crate::ui::widget_registry()],
@@ -2256,7 +2291,7 @@ mod tests {
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for(&tr("ui.title")).unwrap();
-        app.wait_for(&tr("ui.tab_nodes")).unwrap();
+        app.wait_for("id:draft-empty").unwrap();
         app.press("leave-nodes").unwrap();
         app.wait_for("other-module-visible").unwrap();
         app.wait_for_gone(&tr("ui.title"), Duration::from_secs(2))
@@ -2265,7 +2300,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(450));
         app.press("enter-nodes").unwrap();
         app.wait_for(&tr("ui.title")).unwrap();
-        app.wait_for(&tr("ui.tab_nodes")).unwrap();
-        app.wait_for(&tr("ui.tab_groups")).unwrap();
+        app.wait_for("id:draft-empty").unwrap();
+        app.press(crate::i18n::t().studio.open_files).unwrap();
+        app.wait_for("other-module-visible").unwrap();
     }
 }

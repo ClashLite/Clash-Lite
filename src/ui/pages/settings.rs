@@ -242,20 +242,21 @@ fn section_heading(icon: &'static str, label: &'static str, accented: bool) -> i
         )
 }
 /// Open cards fill the page width. Wide windows balance the cards between two
-/// columns by content weight, alternating sides in section order and leaving
-/// no large empty area under the shorter column; Update and About stay paired.
+/// independent columns by content weight so no mid-column gap appears when one
+/// side grows, with Update and About anchored at the bottom of the two columns.
 fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElement {
     let mut items = Vec::new();
     let mut pair = Vec::new();
     for (k, section) in shown {
         let card = open_card(k, &section, i);
         if k == UPDATE_INDEX || k == ABOUT_INDEX {
-            pair.push(card);
+            pair.push((k, card));
         } else {
             items.push((k, card));
         }
     }
-    let grid = if two_col && items.len() > 1 {
+    let total = items.len() + pair.len();
+    if two_col && total > 1 {
         let mut left = Vec::new();
         let mut right = Vec::new();
         let (mut lh, mut rh) = (0f32, 0f32);
@@ -269,6 +270,27 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
                 rh += weight;
             }
         }
+        // Keep Update on the left and About on the right at the bottom of the
+        // two columns so no horizontal barrier creates an empty gap above About
+        // when the two columns differ in rendered height.
+        match pair.len() {
+            2 => {
+                let mut iter = pair.into_iter();
+                let (_, first) = iter.next().unwrap();
+                let (_, second) = iter.next().unwrap();
+                left.push(first);
+                right.push(second);
+            }
+            1 => {
+                let (_, card) = pair.into_iter().next().unwrap();
+                if lh <= rh {
+                    left.push(card);
+                } else {
+                    right.push(card);
+                }
+            }
+            _ => {}
+        }
         let mut lcol = view().flex_1().min_w(px(0.)).gap_4();
         for card in left {
             lcol = lcol.child(card);
@@ -277,7 +299,7 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
         for card in right {
             rcol = rcol.child(card);
         }
-        view()
+        return view()
             .key("settings-grid")
             .w_full()
             .flex_row()
@@ -285,32 +307,13 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
             .items_start()
             .child(lcol.key("settings-col-left"))
             .child(rcol.key("settings-col-right"))
-            .into_element()
-    } else {
-        let mut panel = view().key("settings-grid").w_full().gap_3();
-        for (_, card) in items {
-            panel = panel.child(card);
-        }
-        panel.into_element()
-    };
-    let has_pair = !pair.is_empty();
-    let mut pair_row = view().key("settings-pair").w_full().gap_3();
-    if two_col && pair.len() == 2 {
-        pair_row = pair_row.flex_row().items_start().gap_4();
-        for card in pair {
-            pair_row = pair_row.child(card.flex_1().min_w(px(0.)));
-        }
-    } else {
-        for card in pair {
-            pair_row = pair_row.child(card);
-        }
+            .into_element();
     }
-    view()
-        .w_full()
-        .gap_3()
-        .child(grid)
-        .when(has_pair, |v| v.child(pair_row))
-        .into_element()
+    let mut panel = view().key("settings-grid").w_full().gap_3();
+    for (_, card) in items.into_iter().chain(pair) {
+        panel = panel.child(card);
+    }
+    panel.into_element()
 }
 fn open_card(k: usize, section: &Section, i: Inputs) -> View {
     card(

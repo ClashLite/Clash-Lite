@@ -69,6 +69,7 @@ pub(super) fn section(
     parent: Page,
     page: Signal<Page>,
     selected: Signal<Option<Tab>>,
+    files_tab: Signal<Option<Tab>>,
     native: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
     #[cfg(not(any(test, feature = "experimental-workbenches")))]
@@ -117,12 +118,17 @@ pub(super) fn section(
     });
     let content = dynamic(move || match selected.get() {
         None => native(),
-        Some(Tab::Nodes) => nodes::panel(),
+        Some(Tab::Nodes) => nodes::panel(move || {
+            files_tab.set(None);
+            crate::ui::navigate(page, Page::Files);
+        }),
         #[cfg(any(test, feature = "experimental-workbenches"))]
         Some(Tab::Profiles) => profiles::panel(),
         #[cfg(any(test, feature = "experimental-workbenches"))]
         Some(Tab::Compat) => compat::panel(),
-        Some(Tab::Enhance) => enhance::panel(),
+        Some(Tab::Enhance) => enhance::panel(move || {
+            files_tab.set(None);
+        }),
         Some(Tab::Network) => network::panel(),
         Some(Tab::Migration) => migration::panel(),
         #[cfg(any(test, feature = "experimental-workbenches"))]

@@ -1,7 +1,7 @@
 {
   "ui": {
-    "title": "Node Management",
-    "subtitle": "Stable node identity, groups, selections, delay testing and local overrides",
+    "title": "Node and group draft",
+    "subtitle": "Switch live connections on the Server Nodes tab.",
     "count": "{count} nodes",
     "refresh": "Refresh state",
     "loading": "Loading module state…",

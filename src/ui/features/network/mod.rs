@@ -1,12 +1,14 @@
-//! DNS/TUN advanced settings panel. It reads the network snapshot and emits
-//! `Message::Feature` intents only: every edit and transient change goes through
-//! the backend-owned state machine. No host command is issued from this module.
+//! DNS/TUN advanced settings panel styled with Clash Lite's native card and
+//! setting-row primitives. Reads the network snapshot and emits `Message::Feature`
+//! intents only; every edit and transition goes through the backend state machine.
 
 use crate::features::common::{FeatureCommand, RequestEnvelope};
 use crate::service::Message;
 use crate::ui::components::{
-    accent, action, compact, control, danger_action, danger_color, edge, ink, muted,
-    primary_action, segment_button, setting_switch, warn_color,
+    CONTROL_RADIUS, TEXT_CAPTION, TEXT_SMALL, accent, action, card, compact, control,
+    danger_action, danger_color, divider, edge, ink, mint, muted, primary_action, section_header,
+    segment_button, segmented_bar, setting_row, setting_toggle, status_badge, surface_alt,
+    warn_color,
 };
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -37,8 +39,7 @@ impl Ctx {
 }
 
 thread_local! {
-    // A copied ElementRef is kept between rebuilds so the post-render reveal
-    // targets the row that was actually committed for the focused path.
+    // Kept between rebuilds so post-render reveal targets the row actually committed.
     static POLICY_FOCUS_REF: Cell<Option<ElementRef>> = const { Cell::new(None) };
 }
 
@@ -113,57 +114,33 @@ fn preview_value(v: &Value) -> String {
     }
 }
 
-fn card_view() -> View {
+fn rows_stack(rows: Vec<AnyElement>) -> View {
+    let mut body = view().py_1();
+    for (n, row) in rows.into_iter().enumerate() {
+        if n > 0 {
+            body = body.child(divider());
+        }
+        body = body.child(row);
+    }
+    body
+}
+
+fn field_block(label: &'static str, hint: Option<&'static str>, field: AnyElement) -> AnyElement {
     view()
         .flex_col()
         .gap_2()
-        .p_3()
-        .w_full()
-        .min_w(px(0.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-}
-
-fn heading(label: &'static str, hint: &'static str) -> AnyElement {
-    view()
-        .flex_col()
-        .gap_1()
+        .py(px(10.))
         .w_full()
         .min_w(px(0.))
         .child(
-            text(loc(label))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(16.)),
+            view()
+                .flex_col()
+                .gap(px(2.))
+                .child(text(loc(label)).text_color(ink()))
+                .when_some(hint, |v, h| {
+                    v.child(text(loc(h)).text_size(px(TEXT_CAPTION)).text_color(muted()))
+                }),
         )
-        .child(text(loc(hint)).text_size(px(12.)).text_color(muted()))
-        .into_element()
-}
-
-fn chip(label: impl Into<String>, color: AdaptiveColor) -> AnyElement {
-    view()
-        .px_2()
-        .py_1()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(color)
-        .child(text(label.into()).text_size(px(12.)).text_color(color))
-        .into_element()
-}
-
-fn labeled(label: &'static str, hint: &'static str, field: AnyElement) -> AnyElement {
-    view()
-        .flex_col()
-        .gap_1()
-        .w_full()
-        .min_w(px(0.))
-        .child(
-            text(loc(label))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink()),
-        )
-        .child(text(loc(hint)).text_size(px(12.)).text_color(muted()))
         .child(field)
         .into_element()
 }
@@ -184,7 +161,7 @@ fn text_field(
         .placeholder(hint)
         .w_full()
         .min_w(px(0.))
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .border_1()
         .border_color(edge())
         .bg(control())
@@ -192,9 +169,23 @@ fn text_field(
     let field = if multiline {
         field.multiline(true).min_h(px(64.))
     } else {
-        field.h(px(36.))
+        field.h(px(34.))
     };
     field.into_element()
+}
+
+fn inline_input(
+    initial: String,
+    hint: &'static str,
+    width: f32,
+    submit: impl Fn(String) + 'static,
+) -> AnyElement {
+    view()
+        .w(px(width))
+        .max_w_full()
+        .min_w(px(0.))
+        .child(text_field(initial, hint, false, submit))
+        .into_element()
 }
 
 fn atomic_button(
@@ -219,256 +210,123 @@ fn atomic_button(
     }
 }
 
-fn reason_label(can: &Value, key: &str) -> String {
-    let code = can[format!("{key}_reason")].as_str().unwrap_or("");
-    let mapped = match code {
-        "no_changes" => loc("reason_no_changes"),
-        "validation.failed" => loc("reason_validation_failed"),
-        "draft.unsaved" => loc("reason_draft_unsaved"),
-        "preview.missing" => loc("reason_preview_missing"),
-        "preview.expired" => loc("reason_preview_expired"),
-        "preview.stale" => loc("reason_preview_stale"),
-        "host.recovery_required" => loc("reason_host_recovery"),
-        "host.interface_unavailable" => loc("reason_iface_unavailable"),
-        "compat.authorization_required" => loc("reason_authorization_required"),
-        "compat.adoption_required" => loc("reason_adoption_required"),
-        _ => loc("reason_unknown"),
-    };
-    if code.is_empty() {
-        mapped.to_owned()
-    } else {
-        format!("{mapped} ({code})")
-    }
-}
-
-fn header_card(snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    let title_row = view().flex_row().flex_wrap().items_center().gap_2().child(
-        text(loc("title"))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(22.)),
-    );
-    #[cfg(test)]
-    let title_row = title_row.child(chip(loc("sim_badge"), warn_color()));
-    c = c.child(title_row);
-    c = c.child(text(loc("subtitle")).text_color(muted()));
-    #[cfg(test)]
-    {
-        c = c.child(text(loc("sim_note")).text_color(warn_color()));
-    }
-    let status = crate::session::status();
-    if status.save_failed {
-        c = c.child(text(crate::i18n::t().service.save_failed).text_color(warn_color()));
-    } else if let Some(error) = status.error.as_ref().or(status.network_error.as_ref()) {
-        c = c.child(text(error.clone()).text_color(warn_color()));
-    } else if status.dns.custom
-        && status.dns.advanced.as_ref().is_some_and(|value| {
-            crate::features::network::model_digest(value) == snap["preview"]["settings_digest"]
-        })
-    {
-        c = c.child(text(loc("native_saved")));
-    }
-    c = c.child(
-        text(loc("keyboard_hint"))
-            .text_color(muted())
-            .text_size(px(12.)),
-    );
-    let platform = snap["platform"]["platform"].as_str().unwrap_or("unknown");
-    c = c.child(view().flex_row().flex_wrap().gap_2().child(chip(
-        format!("{}: {platform}", loc("caps_platform")),
-        accent(),
-    )));
-    c.into_element()
-}
-
-fn source_card(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("source_label", "source_hint"));
-    let current = snap["source"].as_str().unwrap_or("");
-    for (id, label_key, hint_key) in [
-        (
-            "recommended",
-            "source_recommended",
-            "source_desc_recommended",
-        ),
-        ("inherit", "source_inherit", "source_desc_inherit"),
-        ("custom", "source_custom", "source_desc_custom"),
-    ] {
-        let active = current == id;
-        let ctx2 = ctx.clone();
-        let button = segment_button(loc(label_key), active, true, move || {
-            send(&ctx2, "source", json!({ "source": id }));
-        })
-        .into_element();
-        c = c.child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(button)
-                .child(text(loc(hint_key)).text_color(muted()).text_size(px(12.))),
-        );
-    }
-    let candidate = &snap["candidate"];
-    c = c.child(
-        text(format!(
-            "{}: {} · {}: {} · {}: {}",
-            loc("candidate_stage"),
-            scalar_text(&candidate["stage"]),
-            loc("candidate_origin"),
-            scalar_text(&candidate["origin"]),
-            loc("candidate_revision"),
-            scalar_text(&candidate["revision"]),
-        ))
-        .text_color(muted())
-        .text_size(px(12.)),
-    );
-    c.into_element()
-}
-
-fn status_card(snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("status_label", "status_label"));
-    let mut row = view().flex_row().flex_wrap().items_center().gap_2();
-    row = row.child(chip(
-        if snap["is_dirty"].as_bool().unwrap_or(false) {
-            loc("status_dirty")
-        } else {
-            loc("status_clean")
-        },
-        accent(),
-    ));
-    row = row.child(chip(
-        if snap["valid"].as_bool().unwrap_or(false) {
-            loc("status_valid")
-        } else {
-            loc("status_invalid")
-        },
-        if snap["valid"].as_bool().unwrap_or(false) {
-            accent()
-        } else {
-            danger_color()
-        },
-    ));
-    row = row.child(chip(
-        if snap["has_saved"].as_bool().unwrap_or(false) {
-            loc("status_saved")
-        } else {
-            loc("status_no_saved")
-        },
-        muted(),
-    ));
+fn summary_badge(snap: &Value) -> (&'static str, AdaptiveColor) {
     let status = crate::session::status();
     let applied = status.dns.custom
         && status.dns.advanced.as_ref().is_some_and(|s| {
             crate::features::network::model_digest(s) == snap["preview"]["settings_digest"]
         });
-    row = row.child(chip(
-        if applied {
-            loc("status_applied")
-        } else {
-            loc("status_not_applied")
-        },
-        if applied { accent() } else { muted() },
-    ));
-    let preview_label = if snap["preview"].is_null() {
-        loc("preview_none")
-    } else if snap["preview_expired"].as_bool().unwrap_or(false) {
-        loc("preview_expired")
-    } else if snap["preview_valid"].as_bool().unwrap_or(false) {
-        loc("preview_ready")
+    if snap["valid"].as_bool() == Some(false) {
+        (loc("status_invalid"), danger_color())
+    } else if applied && snap["is_dirty"].as_bool() != Some(true) {
+        (loc("status_applied"), mint())
+    } else if snap["preview_valid"].as_bool() == Some(true) {
+        (loc("preview_ready"), accent())
+    } else if snap["is_dirty"].as_bool() == Some(true) {
+        (loc("status_dirty"), warn_color())
+    } else if snap["has_saved"].as_bool() == Some(true) {
+        (loc("status_saved"), accent())
     } else {
-        loc("preview_stale")
-    };
-    row = row.child(chip(preview_label, accent()));
-    c = c.child(row);
-    if let Some(pv) = snap.get("preview").filter(|v| v.is_object()) {
-        c = c.child(
-            text(format!(
-                "{}: {} ms ({} ms) · digest {}",
-                loc("preview_label"),
-                scalar_text(&pv["expires_in_ms"]),
-                scalar_text(&pv["expires_ms"]),
-                scalar_text(&pv["digest"]),
-            ))
-            .text_color(muted())
-            .text_size(px(12.)),
-        );
+        (loc("status_not_applied"), muted())
     }
-    let host = &snap["host"];
-    if host["degraded"].as_str().is_some() {
-        c = c.child(
-            text(format!(
-                "{}: {}",
-                loc("reason_iface_unavailable"),
-                scalar_text(&host["degraded"])
-            ))
-            .text_color(danger_color()),
-        );
-    }
-    if host["pending_recovery"].as_bool().unwrap_or(false) {
-        c = c.child(text(loc("reason_host_recovery")).text_color(warn_color()));
-    }
-    c.into_element()
 }
 
-fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
+fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyElement {
+    let (badge_label, badge_color) = summary_badge(snap);
+    let current = snap["source"].as_str().unwrap_or("recommended");
+    let source_desc = match current {
+        "inherit" => loc("source_desc_inherit"),
+        "custom" => loc("source_desc_custom"),
+        _ => loc("source_desc_recommended"),
+    };
+    let source_bar = segmented_bar(
+        [
+            ("recommended", "source_recommended"),
+            ("inherit", "source_inherit"),
+            ("custom", "source_custom"),
+        ]
+        .into_iter()
+        .map(|(id, label_key)| {
+            let ctx2 = ctx.clone();
+            segment_button(loc(label_key), current == id, true, move || {
+                send(&ctx2, "source", json!({ "source": id }));
+            })
+            .into_element()
+        })
+        .collect(),
+    );
+
     let can = &snap["can"];
     let enabled = |k: &str| can[k].as_bool().unwrap_or(false);
-    let mut c = card_view();
-    let mut row = view().flex_row().flex_wrap().items_center().gap_2();
-    row = row.child(atomic_button(
+    let can_apply = snap["preview_valid"] == true && snap["valid"] == true;
+    let digest = snap["preview"]["digest"].as_str().unwrap_or("").to_owned();
+    let load_ctx = ctx.clone();
+
+    let mut actions = view().flex_row().flex_wrap().items_center().gap_2().pt_2();
+    actions = actions.child(atomic_button(
         ctx,
         "action_save",
         enabled("save"),
         "save",
         Value::Null,
-        true,
+        enabled("save"),
     ));
-    row = row.child(atomic_button(
+    actions = actions.child(atomic_button(
         ctx,
         "action_preview",
         enabled("preview"),
         "preview",
         Value::Null,
-        true,
+        !enabled("save") && enabled("preview") && !can_apply,
     ));
-    let digest = snap["preview"]["digest"].as_str().unwrap_or("").to_owned();
-    let apply_payload = json!({"digest":digest});
-    row = row.child(atomic_button(
+    actions = actions.child(atomic_button(
         ctx,
         "action_apply",
-        snap["preview_valid"] == true && snap["valid"] == true,
+        can_apply,
         "apply",
-        apply_payload,
-        true,
+        json!({ "digest": digest }),
+        can_apply,
     ));
-    row = row.child(atomic_button(
-        ctx,
-        "action_cancel",
-        enabled("cancel"),
-        "cancel",
-        Value::Null,
-        false,
-    ));
-    row = row.child(atomic_button(
-        ctx,
-        "action_retry",
-        enabled("retry"),
-        "retry",
-        Value::Null,
-        false,
-    ));
-    row = row.child(atomic_button(
-        ctx,
-        "action_discard",
-        enabled("discard"),
-        "discard",
-        Value::Null,
-        false,
-    ));
-    row = row.child(atomic_button(
+    if enabled("cancel") {
+        actions = actions.child(atomic_button(
+            ctx,
+            "action_cancel",
+            true,
+            "cancel",
+            Value::Null,
+            false,
+        ));
+    }
+    if enabled("retry") {
+        actions = actions.child(atomic_button(
+            ctx,
+            "action_retry",
+            true,
+            "retry",
+            Value::Null,
+            false,
+        ));
+    }
+    if enabled("discard") {
+        actions = actions.child(atomic_button(
+            ctx,
+            "action_discard",
+            true,
+            "discard",
+            Value::Null,
+            false,
+        ));
+    }
+    actions = actions.child(view().flex_1());
+    actions = actions.child(
+        action(
+            crate::i18n::t().studio.load_current,
+            current_profile.is_some() && snap["is_dirty"] != true,
+            move || send(&load_ctx, "load_native", json!({ "id": current_profile })),
+        )
+        .into_element(),
+    );
+    actions = actions.child(atomic_button(
         ctx,
         "action_reset",
         enabled("reset"),
@@ -476,44 +334,59 @@ fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
         Value::Null,
         false,
     ));
-    c = c.child(row);
-    for key in ["save", "preview"] {
-        if can[key].as_bool() != Some(true) {
-            c = c.child(
-                text(format!("{}: {}", key, reason_label(can, key)))
-                    .text_size(px(12.))
-                    .text_color(muted()),
-            );
-        }
-    }
-    if let Some(f) = snap.get("feedback").filter(|v| v.is_object()) {
-        let ok = f["ok"].as_bool().unwrap_or(false);
-        let mut frow = view().flex_row().flex_wrap().items_center().gap_2();
-        frow = frow.child(chip(
-            if ok {
-                loc("feedback_ok")
-            } else {
-                loc("feedback_failed")
-            },
-            if ok { accent() } else { danger_color() },
-        ));
-        frow = frow.child(
-            text(format!(
-                "{}: {} · {}: {} · {}: {}",
-                loc("feedback_action"),
-                scalar_text(&f["action"]),
-                loc("diagnostics_title"),
-                scalar_text(&f["code"]),
-                loc("source_label"),
-                scalar_text(&f["phase"]),
-            ))
-            .text_size(px(12.))
-            .text_color(muted()),
+
+    let mut body = view()
+        .gap_2()
+        .child(section_header(
+            loc("title"),
+            Some(loc("subtitle").to_owned()),
+            Some(status_badge(badge_label.to_owned(), badge_color, true).into_element()),
+        ))
+        .child(divider())
+        .child(setting_row(
+            loc("source_label"),
+            Some(source_desc.to_owned()),
+            source_bar,
+        ))
+        .child(divider())
+        .child(actions);
+
+    // Only surface active alerts, host errors, or failure messages when present.
+    let status = crate::session::status();
+    if status.save_failed {
+        body = body.child(
+            text(crate::i18n::t().service.save_failed)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(warn_color()),
         );
-        c = c.child(frow);
+    } else if let Some(error) = status.error.as_ref().or(status.network_error.as_ref()) {
+        body = body.child(
+            text(error.clone())
+                .text_size(px(TEXT_CAPTION))
+                .text_color(danger_color()),
+        );
+    }
+    let host = &snap["host"];
+    if host["degraded"].as_str().is_some() {
+        body = body.child(
+            text(format!(
+                "{}: {}",
+                loc("reason_iface_unavailable"),
+                scalar_text(&host["degraded"])
+            ))
+            .text_size(px(TEXT_CAPTION))
+            .text_color(danger_color()),
+        );
+    }
+    if host["pending_recovery"].as_bool().unwrap_or(false) {
+        body = body.child(
+            text(loc("reason_host_recovery"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(warn_color()),
+        );
     }
     if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
-        c = c.child(
+        body = body.child(
             text(format!(
                 "{}: {} · {}",
                 loc("last_failure"),
@@ -521,21 +394,793 @@ fn actions_card(ctx: &Ctx, snap: &Value) -> AnyElement {
                 loc("retry_hint"),
             ))
             .text_color(danger_color())
-            .text_size(px(12.)),
+            .text_size(px(TEXT_CAPTION)),
         );
     }
-    let notices = snap["notices"].as_array().cloned().unwrap_or_default();
-    if !notices.is_empty() {
-        c = c.child(text(loc("notices_title")).font_weight(FontWeight::SEMIBOLD));
-        for n in notices {
-            c = c.child(
-                text(scalar_text(&n))
-                    .text_size(px(12.))
-                    .text_color(warn_color()),
+    for n in snap["notices"].as_array().into_iter().flatten() {
+        body = body.child(
+            text(scalar_text(n))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(warn_color()),
+        );
+    }
+    card(body).into_element()
+}
+
+fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
+    let focus_path = snap["view"]["focus_path"].as_str().unwrap_or("").to_owned();
+    let diags = snap["diagnostics"].as_array().cloned().unwrap_or_default();
+    if diags.is_empty() && focus_path.is_empty() {
+        return None;
+    }
+    let mut body = view().gap_2().child(section_header(
+        loc("diagnostics_title"),
+        None,
+        (!focus_path.is_empty()).then(|| {
+            let ctx2 = ctx.clone();
+            compact(loc("clear_focus"), true, move || {
+                send(&ctx2, "view", json!({ "focus_path": "" }));
+            })
+            .into_element()
+        }),
+    ));
+    if !focus_path.is_empty() {
+        body = body.child(
+            text(format!("{}: {focus_path}", loc("focus_is")))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(warn_color()),
+        );
+    }
+    for d in diags {
+        let severity = d["severity"].as_str().unwrap_or("info").to_owned();
+        let color = if severity == "blocking" || severity == "error" {
+            danger_color()
+        } else {
+            warn_color()
+        };
+        let path = d["path"].as_str().unwrap_or("").to_owned();
+        let locate = (!path.is_empty()).then(|| {
+            let ctx2 = ctx.clone();
+            let path2 = path.clone();
+            compact(loc("locate"), true, move || {
+                send(&ctx2, "view", json!({ "focus_path": path2 }));
+            })
+            .into_element()
+        });
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .w_full()
+                .min_w(px(0.))
+                .rounded(px(CONTROL_RADIUS))
+                .bg(surface_alt())
+                .border_1()
+                .border_color(color)
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap_1()
+                        .child(
+                            text(format!("{} · {}", scalar_text(&d["code"]), path))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(color),
+                        )
+                        .child(
+                            text(scalar_text(&d["message"]))
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(ink()),
+                        ),
+                )
+                .when_some(locate, |v, btn| v.child(btn)),
+        );
+    }
+    Some(card(body).into_element())
+}
+
+fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let current_mode = draft["dns"]["enhanced_mode"].as_str().unwrap_or("fake-ip");
+    let mode_bar = segmented_bar(
+        ["fake-ip", "redir-host"]
+            .into_iter()
+            .map(|mode| {
+                let c2 = ctx.clone();
+                let d2 = draft.clone();
+                segment_button(mode, current_mode == mode, true, move || {
+                    let mut d = d2.clone();
+                    d["dns"]["enhanced_mode"] = json!(mode);
+                    c2.edit(d);
+                })
+                .into_element()
+            })
+            .collect(),
+    );
+    rows.push(setting_row(loc("dns_enhanced"), None, mode_bar).into_element());
+
+    let c2 = ctx.clone();
+    let d2 = draft.clone();
+    rows.push(
+        setting_toggle(
+            loc("dns_respect_rules"),
+            None,
+            draft["dns"]["respect_rules"].as_bool().unwrap_or(false),
+            true,
+            move || {
+                let mut d = d2.clone();
+                let next = !d["dns"]["respect_rules"].as_bool().unwrap_or(false);
+                d["dns"]["respect_rules"] = json!(next);
+                c2.edit(d);
+            },
+        )
+        .into_element(),
+    );
+
+    let c2 = ctx.clone();
+    let d2 = draft.clone();
+    rows.push(
+        setting_toggle(
+            loc("dns_ipv6"),
+            None,
+            draft["ipv6"].as_bool().unwrap_or(false),
+            true,
+            move || {
+                let mut d = d2.clone();
+                let next = !d["ipv6"].as_bool().unwrap_or(false);
+                d["ipv6"] = json!(next);
+                c2.edit(d);
+            },
+        )
+        .into_element(),
+    );
+
+    let c2 = ctx.clone();
+    let d2 = draft.clone();
+    rows.push(
+        setting_row(
+            loc("dns_fake_ip_range"),
+            None,
+            inline_input(
+                scalar_text(get(draft, "dns.fake_ip_range")),
+                "198.18.0.1/16",
+                220.,
+                move |text| {
+                    let mut d = d2.clone();
+                    d["dns"]["fake_ip_range"] = Value::String(text);
+                    c2.edit(d);
+                },
+            ),
+        )
+        .into_element(),
+    );
+
+    for (label, key) in [
+        ("dns_nameserver", "nameserver"),
+        ("dns_fallback", "fallback"),
+        ("dns_default", "default_nameserver"),
+        ("dns_proxy", "proxy_server_nameserver"),
+        ("dns_direct", "direct_nameserver"),
+        ("dns_fake_ip_filter", "fake_ip_filter"),
+    ] {
+        let path = format!("dns.{key}");
+        let initial = join_lines(get(draft, &path));
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        let field = text_field(initial, loc("list_hint"), true, move |text| {
+            let mut d = d2.clone();
+            d["dns"][key] = json!(parse_lines(&text));
+            c2.edit(d);
+        });
+        rows.push(field_block(label, Some("list_hint"), field));
+    }
+
+    card(
+        view()
+            .gap_2()
+            .child(section_header(
+                loc("dns_title"),
+                Some(loc("dns_hint").to_owned()),
+                None,
+            ))
+            .child(rows_stack(rows)),
+    )
+    .into_element()
+}
+
+fn fallback_filter_section(ctx: &Ctx, draft: &Value) -> AnyElement {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let c2 = ctx.clone();
+    let d2 = draft.clone();
+    rows.push(
+        setting_toggle(
+            loc("fb_geoip"),
+            None,
+            draft["dns"]["fallback_filter"]["geoip"]
+                .as_bool()
+                .unwrap_or(false),
+            true,
+            move || {
+                let mut d = d2.clone();
+                let next = !d["dns"]["fallback_filter"]["geoip"]
+                    .as_bool()
+                    .unwrap_or(false);
+                d["dns"]["fallback_filter"]["geoip"] = json!(next);
+                c2.edit(d);
+            },
+        )
+        .into_element(),
+    );
+
+    let c2 = ctx.clone();
+    let d2 = draft.clone();
+    rows.push(
+        setting_row(
+            loc("fb_code"),
+            None,
+            inline_input(
+                scalar_text(&draft["dns"]["fallback_filter"]["geoip_code"]),
+                "CN",
+                140.,
+                move |text| {
+                    let mut d = d2.clone();
+                    d["dns"]["fallback_filter"]["geoip_code"] = Value::String(text);
+                    c2.edit(d);
+                },
+            ),
+        )
+        .into_element(),
+    );
+
+    for (label, key) in [("fb_ipcidr", "ipcidr"), ("fb_domain", "domain")] {
+        let initial = join_lines(&draft["dns"]["fallback_filter"][key]);
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        let field = text_field(initial, loc("list_hint"), true, move |text| {
+            let mut d = d2.clone();
+            d["dns"]["fallback_filter"][key] = json!(parse_lines(&text));
+            c2.edit(d);
+        });
+        rows.push(field_block(label, Some("list_hint"), field));
+    }
+
+    card(
+        view()
+            .gap_2()
+            .child(section_header(loc("dns_fallback_filter"), None, None))
+            .child(rows_stack(rows)),
+    )
+    .into_element()
+}
+
+fn policy_index_from_path(path: &str) -> Option<usize> {
+    path.strip_prefix("dns.policy[")
+        .and_then(|rest| rest.split(']').next())
+        .and_then(|n| n.parse::<usize>().ok())
+}
+
+fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
+    let query = snap["view"]["policy_query"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let rows = draft["dns"]["policy"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    let add_btn = {
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        action(loc("policy_add"), true, move || {
+            let mut d = d2.clone();
+            let new_index = d["dns"]["policy"].as_array().map(Vec::len).unwrap_or(0);
+            if let Some(arr) = d["dns"]["policy"].as_array_mut() {
+                arr.push(json!({ "pattern": "example.com", "servers": ["1.1.1.1"] }));
+            }
+            c2.edit(d);
+            send(
+                &c2,
+                "view",
+                json!({ "focus_path": format!("dns.policy[{new_index}]") }),
             );
+        })
+        .into_element()
+    };
+
+    let needle = query.trim().to_ascii_lowercase();
+    let focus_idx = policy_index_from_path(snap["view"]["focus_path"].as_str().unwrap_or(""));
+    let ids: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            focus_idx == Some(*index) || needle.is_empty() || {
+                let pattern = row["pattern"].as_str().unwrap_or("");
+                let servers = join_lines(&row["servers"]);
+                format!("{pattern}\n{servers}")
+                    .to_ascii_lowercase()
+                    .contains(&needle)
+            }
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut body = view().gap_3().child(section_header(
+        loc("policy_title"),
+        Some(loc("policy_hint").to_owned()),
+        Some(add_btn),
+    ));
+
+    if !rows.is_empty() || !query.is_empty() {
+        let c2 = ctx.clone();
+        let search = text_field(
+            query.clone(),
+            loc("policy_search_hint"),
+            false,
+            move |text| send(&c2, "view", json!({ "policy_query": text })),
+        );
+        let clear_btn = (!query.is_empty()).then(|| {
+            let c2 = ctx.clone();
+            compact(loc("policy_clear_search"), true, move || {
+                send(&c2, "view", json!({ "policy_query": "" }));
+            })
+            .into_element()
+        });
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(view().flex_1().min_w(px(0.)).child(search))
+                .when_some(clear_btn, |v, btn| v.child(btn))
+                .child(
+                    text(
+                        loc("policy_count")
+                            .replace("{shown}", &ids.len().to_string())
+                            .replace("{total}", &rows.len().to_string()),
+                    )
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+                ),
+        );
+    }
+
+    if rows.is_empty() {
+        body = body.child(
+            text(loc("policy_empty"))
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted()),
+        );
+    } else if ids.is_empty() {
+        body = body.child(
+            text(loc("policy_no_matches"))
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted()),
+        );
+    }
+
+    for idx in ids {
+        let row = &rows[idx];
+        let focused = focus_idx == Some(idx);
+        let rows_len = rows.len();
+
+        let row_buttons = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child({
+                let c2 = ctx.clone();
+                let d2 = draft.clone();
+                compact(loc("policy_up"), idx > 0, move || {
+                    if idx == 0 || idx >= rows_len {
+                        return;
+                    }
+                    let mut d = d2.clone();
+                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
+                        arr.swap(idx - 1, idx);
+                    }
+                    c2.edit(d);
+                    send(
+                        &c2,
+                        "view",
+                        json!({ "focus_path": format!("dns.policy[{}]", idx - 1) }),
+                    );
+                })
+                .into_element()
+            })
+            .child({
+                let c2 = ctx.clone();
+                let d2 = draft.clone();
+                compact(loc("policy_down"), idx + 1 < rows_len, move || {
+                    if idx + 1 >= rows_len {
+                        return;
+                    }
+                    let mut d = d2.clone();
+                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
+                        arr.swap(idx, idx + 1);
+                    }
+                    c2.edit(d);
+                    send(
+                        &c2,
+                        "view",
+                        json!({ "focus_path": format!("dns.policy[{}]", idx + 1) }),
+                    );
+                })
+                .into_element()
+            })
+            .child({
+                let c2 = ctx.clone();
+                let d2 = draft.clone();
+                danger_action(loc("policy_remove"), true, move || {
+                    if idx >= rows_len {
+                        return;
+                    }
+                    let mut d = d2.clone();
+                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
+                        arr.remove(idx);
+                    }
+                    c2.edit(d);
+                    send(&c2, "view", json!({ "focus_path": "" }));
+                })
+                .into_element()
+            });
+
+        let pat = {
+            let c2 = ctx.clone();
+            let d2 = draft.clone();
+            text_field(
+                scalar_text(&row["pattern"]),
+                loc("policy_pattern"),
+                false,
+                move |text| {
+                    let mut d = d2.clone();
+                    if let Some(target) = d["dns"]["policy"].get_mut(idx) {
+                        target["pattern"] = Value::String(text);
+                        c2.edit(d);
+                    }
+                },
+            )
+        };
+        let srv = {
+            let c2 = ctx.clone();
+            let d2 = draft.clone();
+            text_field(
+                join_lines(&row["servers"]),
+                loc("list_hint"),
+                true,
+                move |text| {
+                    let mut d = d2.clone();
+                    if let Some(target) = d["dns"]["policy"].get_mut(idx) {
+                        target["servers"] = json!(parse_lines(&text));
+                        c2.edit(d);
+                    }
+                },
+            )
+        };
+
+        let row_ref = element_ref();
+        let block = view()
+            .element_ref(&row_ref)
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w_full()
+            .min_w(px(0.))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(surface_alt())
+            .border_1()
+            .border_color(if focused { accent() } else { edge() })
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        text(format!("#{} · {}", idx + 1, scalar_text(&row["pattern"])))
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(if focused { accent() } else { ink() }),
+                    )
+                    .child(row_buttons),
+            )
+            .child(field_block("policy_pattern", None, pat))
+            .child(field_block("policy_servers", Some("list_hint"), srv));
+        body = body.child(block);
+
+        if focused {
+            POLICY_FOCUS_REF.with(|slot| slot.set(Some(row_ref)));
+            nsh_core::element::after_render(move || {
+                POLICY_FOCUS_REF.with(|slot| {
+                    if let Some(target) = slot.get() {
+                        target.reveal(RevealOptions::default().vertical(ScrollAlignment::Center));
+                    }
+                });
+            });
         }
     }
-    c.into_element()
+    card(body).into_element()
+}
+
+fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let current_stack = draft["tun"]["stack"].as_str().unwrap_or("");
+    let stack_bar = segmented_bar(
+        ["system", "gvisor", "mixed"]
+            .into_iter()
+            .map(|stack| {
+                let c2 = ctx.clone();
+                let d2 = draft.clone();
+                segment_button(stack, current_stack == stack, true, move || {
+                    let mut d = d2.clone();
+                    d["tun"]["stack"] = json!(stack);
+                    c2.edit(d);
+                })
+                .into_element()
+            })
+            .collect(),
+    );
+    rows.push(setting_row(loc("tun_stack"), None, stack_bar).into_element());
+
+    for (label, key) in [
+        ("tun_auto_route", "auto_route"),
+        ("tun_auto_detect", "auto_detect_interface"),
+        ("tun_strict_route", "strict_route"),
+        ("tun_ipv6_route", "ipv6_route"),
+    ] {
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        rows.push(
+            setting_toggle(
+                loc(label),
+                None,
+                draft["tun"][key].as_bool().unwrap_or(false),
+                true,
+                move || {
+                    let mut d = d2.clone();
+                    let next = !d["tun"][key].as_bool().unwrap_or(false);
+                    d["tun"][key] = json!(next);
+                    if key == "auto_detect_interface" && next {
+                        d["tun"]["interface"] = json!("auto");
+                    }
+                    c2.edit(d);
+                },
+            )
+            .into_element(),
+        );
+    }
+
+    {
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        rows.push(
+            setting_row(
+                loc("tun_mtu"),
+                None,
+                inline_input(
+                    scalar_text(&draft["tun"]["mtu"]),
+                    "1500",
+                    160.,
+                    move |text| {
+                        let mut d = d2.clone();
+                        let next = match text.trim().parse::<u64>() {
+                            Ok(n) => json!(n),
+                            Err(_) => Value::String(text),
+                        };
+                        d["tun"]["mtu"] = next;
+                        c2.edit(d);
+                    },
+                ),
+            )
+            .into_element(),
+        );
+    }
+
+    for (label, key) in [("tun_device", "device"), ("tun_interface", "interface")] {
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        rows.push(
+            setting_row(
+                loc(label),
+                None,
+                inline_input(
+                    scalar_text(&draft["tun"][key]),
+                    loc("tun_scalar_hint"),
+                    220.,
+                    move |text| {
+                        let mut d = d2.clone();
+                        d["tun"][key] = Value::String(text);
+                        c2.edit(d);
+                    },
+                ),
+            )
+            .into_element(),
+        );
+    }
+
+    let iface_list = snap["platform"]["known_interfaces"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !iface_list.is_empty() {
+        let mut buttons = Vec::new();
+        {
+            let c2 = ctx.clone();
+            let d2 = draft.clone();
+            let active = draft["tun"]["interface"].as_str() == Some("auto");
+            buttons.push(
+                segment_button("auto", active, true, move || {
+                    let mut d = d2.clone();
+                    d["tun"]["interface"] = json!("auto");
+                    d["tun"]["auto_detect_interface"] = json!(true);
+                    c2.edit(d);
+                })
+                .into_element(),
+            );
+        }
+        for iface in iface_list {
+            let name = scalar_text(&iface);
+            if name.is_empty() {
+                continue;
+            }
+            let c2 = ctx.clone();
+            let d2 = draft.clone();
+            let n2 = name.clone();
+            let active = draft["tun"]["interface"].as_str() == Some(name.as_str());
+            buttons.push(
+                segment_button(&name, active, true, move || {
+                    let mut d = d2.clone();
+                    d["tun"]["interface"] = Value::String(n2.clone());
+                    d["tun"]["auto_detect_interface"] = json!(false);
+                    c2.edit(d);
+                })
+                .into_element(),
+            );
+        }
+        rows.push(
+            setting_row(
+                loc("interfaces_title"),
+                Some(loc("interfaces_hint").to_owned()),
+                segmented_bar(buttons),
+            )
+            .into_element(),
+        );
+    }
+
+    for (label, key) in [
+        ("tun_dns_hijack", "dns_hijack"),
+        ("tun_route_exclude", "route_exclude_address"),
+    ] {
+        let initial = join_lines(&draft["tun"][key]);
+        let c2 = ctx.clone();
+        let d2 = draft.clone();
+        let field = text_field(initial, loc("list_hint"), true, move |text| {
+            let mut d = d2.clone();
+            d["tun"][key] = json!(parse_lines(&text));
+            c2.edit(d);
+        });
+        rows.push(field_block(label, Some("list_hint"), field));
+    }
+
+    card(
+        view()
+            .gap_2()
+            .child(section_header(
+                loc("tun_title"),
+                Some(loc("tun_hint").to_owned()),
+                None,
+            ))
+            .child(rows_stack(rows)),
+    )
+    .into_element()
+}
+
+fn diff_entries(label: &'static str, entries: Option<&Value>) -> Option<AnyElement> {
+    let list = entries.and_then(Value::as_array)?;
+    if list.is_empty() {
+        return None;
+    }
+    let mut block = view().flex_col().gap_2().child(
+        text(loc(label))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(TEXT_SMALL))
+            .text_color(muted()),
+    );
+    for e in list {
+        block = block.child(
+            view()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(CONTROL_RADIUS))
+                .bg(surface_alt())
+                .border_1()
+                .border_color(edge())
+                .child(
+                    text(scalar_text(&e["path"]))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_SMALL)),
+                )
+                .child(
+                    text(format!(
+                        "{}: {}",
+                        loc("before"),
+                        preview_value(&e["before"])
+                    ))
+                    .text_color(muted())
+                    .text_size(px(TEXT_CAPTION)),
+                )
+                .child(
+                    text(format!("{}: {}", loc("after"), preview_value(&e["after"])))
+                        .text_color(accent())
+                        .text_size(px(TEXT_CAPTION)),
+                ),
+        );
+    }
+    Some(block.into_element())
+}
+
+fn diff_section(snap: &Value) -> Option<AnyElement> {
+    let blocks: Vec<AnyElement> = [
+        diff_entries("diff_saved_title", snap.get("diff_saved")),
+        diff_entries("diff_preview_title", snap.get("diff_preview")),
+        diff_entries("diff_applied_title", snap.get("diff_applied")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if blocks.is_empty() {
+        return None;
+    }
+    let mut body = view()
+        .gap_3()
+        .child(section_header(loc("diff_title"), None, None));
+    for block in blocks {
+        body = body.child(block);
+    }
+    Some(card(body).into_element())
+}
+
+fn provenance_card(snap: &Value) -> AnyElement {
+    let mut body = view().gap_2().child(section_header(
+        loc("provenance_title"),
+        Some(loc("provenance_hint").to_owned()),
+        None,
+    ));
+    if let Some(fields) = snap["provenance"].as_object() {
+        let mut rows = Vec::new();
+        for (path, source) in fields {
+            let label = match source.as_str().unwrap_or("") {
+                "explicit" => loc("provenance_explicit"),
+                "inherited" => loc("provenance_inherited"),
+                "recommended" => loc("provenance_recommended"),
+                "custom" => loc("provenance_custom"),
+                "unset" => loc("provenance_unset"),
+                _ => loc("reason_unknown"),
+            };
+            let color = if source.as_str() == Some("explicit") {
+                accent()
+            } else {
+                muted()
+            };
+            rows.push(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py_1()
+                    .child(text(path.clone()).text_size(px(TEXT_SMALL)))
+                    .child(text(label).text_color(color).text_size(px(TEXT_CAPTION)))
+                    .into_element(),
+            );
+        }
+        body = body.child(rows_stack(rows));
+    }
+    card(body).into_element()
 }
 
 fn fold_toggle(
@@ -558,677 +1203,42 @@ fn fold_toggle(
     .into_element()
 }
 
-fn provenance_card(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let open = snap["view"]["provenance_open"].as_bool().unwrap_or(false);
-    let mut c = card_view();
-    c = c.child(heading("provenance_title", "provenance_hint"));
-    c = c.child(fold_toggle(
-        ctx,
-        "provenance_open",
-        open,
-        "provenance_open",
-        "provenance_close",
-    ));
-    if open && let Some(fields) = snap["provenance"].as_object() {
-        // The form has a bounded set of scalar/list fields; policy rows are
-        // deliberately not duplicated here. Paths stay literal so they can
-        // be compared with diagnostics without a translation lookup.
-        for (path, source) in fields {
-            let label = match source.as_str().unwrap_or("") {
-                "explicit" => loc("provenance_explicit"),
-                "inherited" => loc("provenance_inherited"),
-                "recommended" => loc("provenance_recommended"),
-                "custom" => loc("provenance_custom"),
-                "unset" => loc("provenance_unset"),
-                _ => loc("reason_unknown"),
-            };
-            let color = if source.as_str() == Some("explicit") {
-                accent()
-            } else {
-                muted()
-            };
-            c = c.child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .w_full()
-                    .min_w(px(0.))
-                    .child(text(path.clone()).font_weight(FontWeight::MEDIUM))
-                    .child(text(label).text_color(color).text_size(px(12.))),
-            );
-        }
-    }
-    c.into_element()
-}
-
-fn diagnostics_card(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("diagnostics_title", "diagnostics_ok"));
-    let focus_path = snap["view"]["focus_path"].as_str().unwrap_or("").to_owned();
-    if focus_path.is_empty() {
-        c = c.child(text(loc("diagnostics_ok")).text_color(muted()));
-    } else {
-        let mut orow = view().flex_row().flex_wrap().items_center().gap_2();
-        orow = orow.child(chip(
-            format!("{} {focus_path}", loc("focus_is")),
-            warn_color(),
-        ));
-        let ctx2 = ctx.clone();
-        orow = orow.child(
-            compact(loc("clear_focus"), true, move || {
-                send(&ctx2, "view", json!({ "focus_path": "" }));
-            })
-            .into_element(),
-        );
-        c = c.child(orow);
-    }
-    let diags = snap["diagnostics"].as_array().cloned().unwrap_or_default();
-    if diags.is_empty() {
-        c = c.child(text(loc("diagnostics_ok")).text_color(accent()));
-        return c.into_element();
-    }
-    for d in diags {
-        let severity = d["severity"].as_str().unwrap_or("info").to_owned();
-        let color = if severity == "blocking" || severity == "error" {
-            danger_color()
-        } else {
-            warn_color()
-        };
-        let path = d["path"].as_str().unwrap_or("").to_owned();
-        let mut block = view()
-            .flex_col()
-            .gap_1()
-            .w_full()
-            .min_w(px(0.))
-            .p_2()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(color);
-        block = block.child(
-            text(format!(
-                "[{}] {} · {}",
-                severity,
-                scalar_text(&d["code"]),
-                path
+fn migrate_section(ctx: &Ctx) -> AnyElement {
+    let value: Signal<String> = signal(String::new());
+    let input = nsh_base::input()
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .placeholder(loc("migrate_placeholder"))
+        .multiline(true)
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(90.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3();
+    let c2 = ctx.clone();
+    card(
+        view()
+            .gap_3()
+            .child(section_header(
+                loc("migrate_title"),
+                Some(loc("migrate_hint").to_owned()),
+                None,
             ))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color),
-        );
-        block = block.child(text(scalar_text(&d["message"])));
-        if !path.is_empty() {
-            let ctx2 = ctx.clone();
-            let path2 = path.clone();
-            block = block.child(
-                compact(loc("locate"), true, move || {
-                    send(&ctx2, "view", json!({ "focus_path": path2 }));
-                })
-                .into_element(),
-            );
-        }
-        c = c.child(block);
-    }
-    c.into_element()
-}
-
-fn diff_card(label: &'static str, entries: Option<&Value>) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(
-        text(loc(label))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(14.)),
-    );
-    let empty = entries
-        .and_then(Value::as_array)
-        .is_none_or(|a| a.is_empty());
-    if entries.is_none() || empty {
-        c = c.child(text(loc("no_diff")).text_color(muted()));
-        return c.into_element();
-    }
-    let list = entries
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    c = c.child(
-        text(
-            loc("policy_count")
-                .replace("{shown}", &list.len().to_string())
-                .replace("{total}", &list.len().to_string()),
-        )
-        .text_color(muted()),
-    );
-    for e in list {
-        c = c.child(
-            view()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(edge())
-                .child(text(scalar_text(&e["path"])).font_weight(FontWeight::MEDIUM))
-                .child(
-                    text(format!(
-                        "{}: {}",
-                        loc("before"),
-                        preview_value(&e["before"])
-                    ))
-                    .text_color(muted())
-                    .text_size(px(12.)),
-                )
-                .child(
-                    text(format!("{}: {}", loc("after"), preview_value(&e["after"])))
-                        .text_color(accent())
-                        .text_size(px(12.)),
+            .child(input)
+            .child(
+                view().flex_row().child(
+                    action(loc("migrate_button"), true, move || {
+                        let yaml = value.get();
+                        send(&c2, "migrate", json!({ "yaml": yaml }));
+                    })
+                    .into_element(),
                 ),
-        );
-    }
-    c.into_element()
-}
-
-fn diff_section(snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(
-        text(loc("diff_title"))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(16.)),
-    );
-    c = c.child(diff_card("diff_saved_title", snap.get("diff_saved")));
-    c = c.child(diff_card("diff_preview_title", snap.get("diff_preview")));
-    c = c.child(diff_card("diff_applied_title", snap.get("diff_applied")));
-    c.into_element()
-}
-fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("dns_title", "dns_hint"));
-    for (label, key, hint) in [
-        ("dns_nameserver", "nameserver", "list_hint"),
-        ("dns_fallback", "fallback", "list_hint"),
-        ("dns_default", "default_nameserver", "list_hint"),
-        ("dns_proxy", "proxy_server_nameserver", "list_hint"),
-        ("dns_direct", "direct_nameserver", "list_hint"),
-        ("dns_fake_ip_filter", "fake_ip_filter", "list_hint"),
-    ] {
-        let path = format!("dns.{key}");
-        let initial = join_lines(get(draft, &path));
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            d["dns"][key] = json!(parse_lines(&text));
-            c2.edit(d);
-        });
-        c = c.child(labeled(label, hint, field));
-    }
-    for (label, key, hint) in [
-        ("dns_enhanced", "enhanced_mode", "dns_scalar_hint"),
-        ("dns_fake_ip_range", "fake_ip_range", "dns_scalar_hint"),
-    ] {
-        let path = format!("dns.{key}");
-        let initial = scalar_text(get(draft, &path));
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc(hint), false, move |text| {
-            let mut d = d2.clone();
-            d["dns"][key] = Value::String(text);
-            c2.edit(d);
-        });
-        c = c.child(labeled(label, hint, field));
-    }
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    c = c.child(setting_switch(
-        loc("dns_respect_rules"),
-        draft["dns"]["respect_rules"].as_bool().unwrap_or(false),
-        true,
-        move || {
-            let mut d = d2.clone();
-            let next = !d["dns"]["respect_rules"].as_bool().unwrap_or(false);
-            d["dns"]["respect_rules"] = json!(next);
-            c2.edit(d);
-        },
-    ));
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    c = c.child(setting_switch(
-        loc("dns_ipv6"),
-        draft["ipv6"].as_bool().unwrap_or(false),
-        true,
-        move || {
-            let mut d = d2.clone();
-            let next = !d["ipv6"].as_bool().unwrap_or(false);
-            d["ipv6"] = json!(next);
-            c2.edit(d);
-        },
-    ));
-    c.into_element()
-}
-
-fn fallback_filter_section(ctx: &Ctx, draft: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("dns_fallback_filter", "dns_scalar_hint"));
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    c = c.child(setting_switch(
-        loc("fb_geoip"),
-        draft["dns"]["fallback_filter"]["geoip"]
-            .as_bool()
-            .unwrap_or(false),
-        true,
-        move || {
-            let mut d = d2.clone();
-            let next = !d["dns"]["fallback_filter"]["geoip"]
-                .as_bool()
-                .unwrap_or(false);
-            d["dns"]["fallback_filter"]["geoip"] = json!(next);
-            c2.edit(d);
-        },
-    ));
-    let initial = scalar_text(&draft["dns"]["fallback_filter"]["geoip_code"]);
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    c = c.child(labeled(
-        "fb_code",
-        "field_hint",
-        text_field(initial, loc("field_hint"), false, move |text| {
-            let mut d = d2.clone();
-            d["dns"]["fallback_filter"]["geoip_code"] = Value::String(text);
-            c2.edit(d);
-        }),
-    ));
-    for (label, key) in [("fb_ipcidr", "ipcidr"), ("fb_domain", "domain")] {
-        let initial = join_lines(&draft["dns"]["fallback_filter"][key]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            d["dns"]["fallback_filter"][key] = json!(parse_lines(&text));
-            c2.edit(d);
-        });
-        c = c.child(labeled(label, "list_hint", field));
-    }
-    c.into_element()
-}
-
-fn policy_index_from_path(path: &str) -> Option<usize> {
-    path.strip_prefix("dns.policy[")
-        .and_then(|rest| rest.split(']').next())
-        .and_then(|n| n.parse::<usize>().ok())
-}
-
-fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("policy_title", "policy_hint"));
-    let query = snap["view"]["policy_query"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    let c2 = ctx.clone();
-    let search = text_field(
-        query.clone(),
-        loc("policy_search_hint"),
-        false,
-        move |text| send(&c2, "view", json!({ "policy_query": text })),
-    );
-    c = c.child(labeled("policy_search", "policy_search_hint", search));
-    let rows = draft["dns"]["policy"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let mut add_row = view().flex_row().flex_wrap().gap_2();
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    add_row = add_row.child(
-        action(loc("policy_add"), true, move || {
-            let mut d = d2.clone();
-            let new_index = d["dns"]["policy"].as_array().map(Vec::len).unwrap_or(0);
-            if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                arr.push(json!({ "pattern": "example.com", "servers": ["1.1.1.1"] }));
-            }
-            c2.edit(d);
-            send(
-                &c2,
-                "view",
-                json!({ "focus_path": format!("dns.policy[{new_index}]") }),
-            );
-        })
-        .into_element(),
-    );
-    let c2 = ctx.clone();
-    add_row = add_row.child(
-        compact(loc("source_custom"), true, move || {
-            send(&c2, "view", json!({ "policy_query": "" }));
-        })
-        .into_element(),
-    );
-    c = c.child(add_row);
-    let needle = query.trim().to_ascii_lowercase();
-    let focus_idx = policy_index_from_path(snap["view"]["focus_path"].as_str().unwrap_or(""));
-    let ids: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(index, row)| {
-            // A diagnostic target stays visible even if the search would hide it.
-            focus_idx == Some(*index) || needle.is_empty() || {
-                let pattern = row["pattern"].as_str().unwrap_or("");
-                let servers = join_lines(&row["servers"]);
-                format!("{pattern}\n{servers}")
-                    .to_ascii_lowercase()
-                    .contains(&needle)
-            }
-        })
-        .map(|(i, _)| i)
-        .collect();
-    c = c.child(
-        text(
-            loc("policy_count")
-                .replace("{shown}", &ids.len().to_string())
-                .replace("{total}", &rows.len().to_string()),
-        )
-        .text_size(px(12.))
-        .text_color(muted()),
-    );
-    if rows.is_empty() {
-        c = c.child(text(loc("policy_empty")).text_color(muted()));
-    } else if ids.is_empty() {
-        c = c.child(text(loc("policy_no_matches")).text_color(muted()));
-    }
-    for idx in ids {
-        let row = &rows[idx];
-        let focused = focus_idx == Some(idx);
-        let mut block = view()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .w_full()
-            .min_w(px(0.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(if focused { accent() } else { edge() });
-        block = block.child(
-            text(format!("#{} · {}", idx + 1, scalar_text(&row["pattern"])))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if focused { accent() } else { ink() }),
-        );
-        let initial = scalar_text(&row["pattern"]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let pat = text_field(initial, loc("policy_pattern"), false, move |text| {
-            let mut d = d2.clone();
-            if let Some(target) = d["dns"]["policy"].get_mut(idx) {
-                target["pattern"] = Value::String(text);
-                c2.edit(d);
-            }
-        });
-        block = block.child(labeled("policy_pattern", "field_hint", pat));
-        let initial = join_lines(&row["servers"]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let srv = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            if let Some(target) = d["dns"]["policy"].get_mut(idx) {
-                target["servers"] = json!(parse_lines(&text));
-                c2.edit(d);
-            }
-        });
-        block = block.child(labeled("policy_servers", "list_hint", srv));
-        let mut row_buttons = view().flex_row().flex_wrap().gap_2();
-        {
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            let rows_len = rows.len();
-            row_buttons = row_buttons.child(
-                compact(loc("policy_up"), idx > 0, move || {
-                    if idx == 0 || idx >= rows_len {
-                        return;
-                    }
-                    let mut d = d2.clone();
-                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                        arr.swap(idx - 1, idx);
-                    }
-                    c2.edit(d);
-                    send(
-                        &c2,
-                        "view",
-                        json!({ "focus_path": format!("dns.policy[{}]", idx - 1) }),
-                    );
-                })
-                .into_element(),
-            );
-        }
-        {
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            let rows_len = rows.len();
-            row_buttons = row_buttons.child(
-                compact(loc("policy_down"), idx + 1 < rows_len, move || {
-                    if idx + 1 >= rows_len {
-                        return;
-                    }
-                    let mut d = d2.clone();
-                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                        arr.swap(idx, idx + 1);
-                    }
-                    c2.edit(d);
-                    send(
-                        &c2,
-                        "view",
-                        json!({ "focus_path": format!("dns.policy[{}]", idx + 1) }),
-                    );
-                })
-                .into_element(),
-            );
-        }
-        {
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            let rows_len = rows.len();
-            row_buttons = row_buttons.child(
-                danger_action(loc("policy_remove"), true, move || {
-                    if idx >= rows_len {
-                        return;
-                    }
-                    let mut d = d2.clone();
-                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                        arr.remove(idx);
-                    }
-                    c2.edit(d);
-                    send(&c2, "view", json!({ "focus_path": "" }));
-                })
-                .into_element(),
-            );
-        }
-        block = block.child(row_buttons);
-        let row_ref = element_ref();
-        block = block.element_ref(&row_ref);
-        c = c.child(block);
-        if focused {
-            POLICY_FOCUS_REF.with(|slot| slot.set(Some(row_ref)));
-            // Ordering is never changed by a diagnostic jump: the row stays in
-            // its semantic position and the enclosing scroll view is asked to
-            // centre the committed target after this rebuild.
-            nsh_core::element::after_render(move || {
-                POLICY_FOCUS_REF.with(|slot| {
-                    if let Some(target) = slot.get() {
-                        target.reveal(RevealOptions::default().vertical(ScrollAlignment::Center));
-                    }
-                });
-            });
-        }
-    }
-    c.into_element()
-}
-fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("tun_title", "tun_hint"));
-    let mut stack_row = view().flex_row().flex_wrap().items_center().gap_2();
-    let current_stack = draft["tun"]["stack"].as_str().unwrap_or("");
-    for stack in ["system", "gvisor", "mixed"] {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let active = current_stack == stack;
-        stack_row = stack_row.child(
-            segment_button(stack, active, true, move || {
-                let mut d = d2.clone();
-                d["tun"]["stack"] = json!(stack);
-                c2.edit(d);
-            })
-            .into_element(),
-        );
-    }
-    c = c.child(labeled(
-        "tun_stack",
-        "tun_scalar_hint",
-        stack_row.into_element(),
-    ));
-    for (label, key) in [
-        ("tun_dns_hijack", "dns_hijack"),
-        ("tun_route_exclude", "route_exclude_address"),
-    ] {
-        let initial = join_lines(&draft["tun"][key]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            d["tun"][key] = json!(parse_lines(&text));
-            c2.edit(d);
-        });
-        c = c.child(labeled(label, "list_hint", field));
-    }
-    let initial = scalar_text(&draft["tun"]["mtu"]);
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    let mtu = text_field(initial, loc("tun_scalar_hint"), false, move |text| {
-        let mut d = d2.clone();
-        let next = match text.trim().parse::<u64>() {
-            Ok(n) => json!(n),
-            Err(_) => Value::String(text),
-        };
-        d["tun"]["mtu"] = next;
-        c2.edit(d);
-    });
-    c = c.child(labeled("tun_mtu", "tun_scalar_hint", mtu));
-    for (label, key) in [("tun_interface", "interface"), ("tun_device", "device")] {
-        let initial = scalar_text(&draft["tun"][key]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("tun_scalar_hint"), false, move |text| {
-            let mut d = d2.clone();
-            d["tun"][key] = Value::String(text);
-            c2.edit(d);
-        });
-        c = c.child(labeled(label, "tun_scalar_hint", field));
-    }
-    c = c.child(text(loc("interfaces_title")).font_weight(FontWeight::MEDIUM));
-    let mut ifaces = view().flex_row().flex_wrap().items_center().gap_2();
-    ifaces = ifaces.child(chip(
-        "auto",
-        if draft["tun"]["interface"].as_str() == Some("auto") {
-            accent()
-        } else {
-            muted()
-        },
-    ));
-    let iface_list = snap["platform"]["known_interfaces"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if iface_list.is_empty() {
-        ifaces = ifaces.child(
-            text(loc("interfaces_empty"))
-                .text_color(muted())
-                .text_size(px(12.)),
-        );
-    }
-    for iface in iface_list {
-        let name = scalar_text(&iface);
-        if name.is_empty() {
-            continue;
-        }
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let n2 = name.clone();
-        let active = draft["tun"]["interface"].as_str() == Some(name.as_str());
-        ifaces = ifaces.child(
-            segment_button(&name, active, true, move || {
-                let mut d = d2.clone();
-                d["tun"]["interface"] = Value::String(n2.clone());
-                d["tun"]["auto_detect_interface"] = json!(false);
-                c2.edit(d);
-            })
-            .into_element(),
-        );
-    }
-    c = c.child(ifaces);
-    for (label, key) in [
-        ("tun_auto_route", "auto_route"),
-        ("tun_auto_detect", "auto_detect_interface"),
-        ("tun_strict_route", "strict_route"),
-        ("tun_ipv6_route", "ipv6_route"),
-    ] {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        c = c.child(setting_switch(
-            loc(label),
-            draft["tun"][key].as_bool().unwrap_or(false),
-            true,
-            move || {
-                let mut d = d2.clone();
-                let next = !d["tun"][key].as_bool().unwrap_or(false);
-                d["tun"][key] = json!(next);
-                if key == "auto_detect_interface" && next {
-                    d["tun"]["interface"] = json!("auto");
-                }
-                c2.edit(d);
-            },
-        ));
-    }
-    c.into_element()
-}
-
-fn caps_section(snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    #[cfg(test)]
-    {
-        c = c.child(heading("caps_title", "sim_note"));
-    }
-    #[cfg(not(test))]
-    {
-        c = c.child(heading("caps_title", "subtitle"));
-    }
-    let caps = &snap["platform"];
-    let mut row = view().flex_row().flex_wrap().items_center().gap_2();
-    row = row.child(chip(
-        format!(
-            "{}: {}",
-            loc("caps_platform"),
-            scalar_text(&caps["platform"])
-        ),
-        accent(),
-    ));
-    for (label, key) in [
-        ("caps_tun", "tun"),
-        ("caps_fake_ip", "fake_ip"),
-        ("caps_ipv6", "ipv6"),
-        ("caps_elevation", "requires_elevation"),
-    ] {
-        let yes = caps[key].as_bool().unwrap_or(false);
-        row = row.child(chip(
-            format!(
-                "{}: {}",
-                loc(label),
-                if yes { loc("cap_yes") } else { loc("cap_no") }
             ),
-            if yes { accent() } else { muted() },
-        ));
-    }
-    c = c.child(row);
-    c = c.child(
-        text(loc("interfaces_hint"))
-            .text_size(px(12.))
-            .text_color(muted()),
-    );
-    c.into_element()
+    )
+    .into_element()
 }
 
 #[cfg(test)]
@@ -1242,166 +1252,87 @@ fn sim_button(ctx: &Ctx, label: String, enabled: bool, payload: Value) -> AnyEle
 
 #[cfg(test)]
 fn sim_section(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("sim_title", "sim_hint"));
     let mut row = view().flex_row().flex_wrap().items_center().gap_2();
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_permission").to_owned(),
-        true,
-        json!({ "kind": "permission_denied" }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_partial").to_owned(),
-        true,
-        json!({ "kind": "partial_failure", "after": 2, "rollback_failure": false }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_partial_rollback").to_owned(),
-        true,
-        json!({ "kind": "partial_failure", "after": 2, "rollback_failure": true }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_crash").to_owned(),
-        true,
-        json!({ "kind": "crash", "after": 1 }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_sleep").to_owned(),
-        true,
-        json!({ "kind": "sleep" }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_resume").to_owned(),
-        true,
-        json!({ "kind": "resume" }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_advance").to_owned(),
-        true,
-        json!({ "kind": "advance_time", "ms": 300000 }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_external").to_owned(),
-        true,
-        json!({ "kind": "external_change", "resource": "dns" }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        format!("{} (tun)", loc("sim_external")),
-        true,
-        json!({ "kind": "external_change", "resource": "tun" }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        format!("{} (route)", loc("sim_external")),
-        true,
-        json!({ "kind": "external_change", "resource": "route:exclude:0" }),
-    ));
-    row = row.child(sim_button(
-        ctx,
-        loc("sim_clear").to_owned(),
-        true,
-        json!({ "kind": "clear_faults" }),
-    ));
-    c = c.child(row);
-    let ifaces = snap["platform"]["known_interfaces"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    for iface in ifaces {
-        let name = scalar_text(&iface);
-        if name.is_empty() {
-            continue;
-        }
-        let mut irow = view().flex_row().flex_wrap().items_center().gap_2();
-        irow = irow.child(chip(name.clone(), muted()));
-        irow = irow.child(sim_button(
-            ctx,
-            format!("{}: {name}", loc("sim_remove")),
-            true,
-            json!({ "kind": "interface_removed", "interface": name }),
-        ));
-        irow = irow.child(sim_button(
-            ctx,
-            format!("{}: {name}", loc("sim_restore")),
-            true,
-            json!({ "kind": "interface_restored", "interface": name }),
-        ));
-        c = c.child(irow);
+    for (label, payload) in [
+        (
+            loc("sim_permission").to_owned(),
+            json!({ "kind": "permission_denied" }),
+        ),
+        (
+            loc("sim_partial").to_owned(),
+            json!({ "kind": "partial_failure", "after": 2, "rollback_failure": false }),
+        ),
+        (
+            loc("sim_partial_rollback").to_owned(),
+            json!({ "kind": "partial_failure", "after": 2, "rollback_failure": true }),
+        ),
+        (
+            loc("sim_crash").to_owned(),
+            json!({ "kind": "crash", "after": 1 }),
+        ),
+        (loc("sim_sleep").to_owned(), json!({ "kind": "sleep" })),
+        (loc("sim_resume").to_owned(), json!({ "kind": "resume" })),
+        (
+            loc("sim_advance").to_owned(),
+            json!({ "kind": "advance_time", "ms": 300000 }),
+        ),
+        (
+            loc("sim_external").to_owned(),
+            json!({ "kind": "external_change", "resource": "dns" }),
+        ),
+        (
+            loc("sim_clear").to_owned(),
+            json!({ "kind": "clear_faults" }),
+        ),
+    ] {
+        row = row.child(sim_button(ctx, label, true, payload));
     }
     let sim = &snap["sim"];
-    c = c.child(
-        text(format!(
-            "permission_denied={} · failure_after={} · rollback_failure={} · crash_after={} · clock_offset_ms={}",
-            scalar_text(&sim["permission_denied"]),
-            scalar_text(&sim["failure_after"]),
-            scalar_text(&sim["rollback_failure"]),
-            scalar_text(&sim["crash_after"]),
-            scalar_text(&sim["clock_offset_ms"]),
-        ))
-        .text_size(px(12.))
-        .text_color(muted()),
-    );
-    c.into_element()
+    card(
+        view()
+            .gap_2()
+            .child(section_header(
+                loc("sim_title"),
+                Some(loc("sim_hint").to_owned()),
+                None,
+            ))
+            .child(row)
+            .child(
+                text(format!(
+                    "permission_denied={} · failure_after={} · rollback_failure={} · crash_after={} · clock_offset_ms={}",
+                    scalar_text(&sim["permission_denied"]),
+                    scalar_text(&sim["failure_after"]),
+                    scalar_text(&sim["rollback_failure"]),
+                    scalar_text(&sim["crash_after"]),
+                    scalar_text(&sim["clock_offset_ms"]),
+                ))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+            ),
+    )
+    .into_element()
 }
 
-fn migrate_section(ctx: &Ctx) -> AnyElement {
-    let mut c = card_view();
-    c = c.child(heading("migrate_title", "migrate_hint"));
-    let value: Signal<String> = signal(String::new());
-    let input = nsh_base::input()
-        .value(move || value.get())
-        .on_change(move |v: &str| value.set(v.to_owned()))
-        .placeholder(loc("migrate_placeholder"))
-        .multiline(true)
-        .w_full()
-        .min_w(px(0.))
-        .min_h(px(90.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-        .px_3();
-    c = c.child(input);
-    let c2 = ctx.clone();
-    c = c.child(
-        action(loc("migrate_button"), true, move || {
-            let yaml = value.get();
-            send(&c2, "migrate", json!({ "yaml": yaml }));
-        })
-        .into_element(),
-    );
-    c.into_element()
-}
-
-/// Entry point frozen by the workbench host. Reads the shared snapshot only; every
-/// mutation is a `Message::Feature` command processed by the network backend.
+/// Entry point for the DNS & TUN advanced settings tab.
 pub(crate) fn panel() -> AnyElement {
     let snap = crate::features::network::snapshot();
     if !snap["initialized"].as_bool().unwrap_or(false) {
-        return view()
-            .test_id("network-panel")
-            .flex_col()
-            .gap_2()
-            .w_full()
-            .min_w(px(0.))
-            .p_4()
-            .child(
-                text(loc("title"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(22.)),
-            )
-            .child(text(loc("init_missing")).text_color(muted()))
-            .child(text(loc("refresh_missing")).text_color(warn_color()))
-            .into_element();
+        return card(
+            view()
+                .test_id("network-panel")
+                .gap_2()
+                .child(section_header(
+                    loc("title"),
+                    Some(loc("init_missing").to_owned()),
+                    None,
+                ))
+                .child(
+                    text(loc("refresh_missing"))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(warn_color()),
+                ),
+        )
+        .into_element();
     }
     let ctx = Ctx::from_snapshot(&snap);
     let draft = snap["draft"].clone();
@@ -1411,54 +1342,67 @@ pub(crate) fn panel() -> AnyElement {
         .iter()
         .find(|c| c.active)
         .map(|c| c.id);
-    let load_ctx = Ctx::from_snapshot(&snap);
-    let mut root = view()
-        .test_id("network-panel")
-        .flex_col()
-        .gap_3()
-        .w_full()
-        .min_w(px(0.))
-        .child(header_card(&snap))
-        .child(crate::ui::components::action(
-            crate::i18n::t().studio.load_current,
-            current.is_some() && snap["is_dirty"] != true,
-            move || send(&load_ctx, "load_native", json!({"id":current})),
+
+    let provenance_open = snap["view"]["provenance_open"].as_bool().unwrap_or(false);
+    let migrate_open = snap["view"]["migrate_open"].as_bool().unwrap_or(false);
+    #[cfg(test)]
+    let sim_open = snap["view"]["sim_open"].as_bool().unwrap_or(false);
+
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut tools = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(fold_toggle(
+            &ctx,
+            "provenance_open",
+            provenance_open,
+            "provenance_open",
+            "provenance_close",
         ))
-        .child(source_card(&ctx, &snap))
-        .child(status_card(&snap))
-        .child(actions_card(&ctx, &snap))
-        .child(diagnostics_card(&ctx, &snap))
-        .child(diff_section(&snap))
-        .child(dns_section(&ctx, &draft))
-        .child(fallback_filter_section(&ctx, &draft))
-        .child(policy_section(&ctx, &snap, &draft))
-        .child(tun_section(&ctx, &snap, &draft))
-        .child(provenance_card(&ctx, &snap))
-        .child(caps_section(&snap));
+        .child(fold_toggle(
+            &ctx,
+            "migrate_open",
+            migrate_open,
+            "migrate_open",
+            "migrate_close",
+        ));
     #[cfg(test)]
     {
-        let sim_open = snap["view"]["sim_open"].as_bool().unwrap_or(false);
-        root = root.child(fold_toggle(
+        tools = tools.child(fold_toggle(
             &ctx,
             "sim_open",
             sim_open,
             "sim_open",
             "sim_close",
         ));
-        if sim_open {
-            root = root.child(sim_section(&ctx, &snap));
-        }
     }
-    let migrate_open = snap["view"]["migrate_open"].as_bool().unwrap_or(false);
-    root = root.child(fold_toggle(
-        &ctx,
-        "migrate_open",
-        migrate_open,
-        "migrate_open",
-        "migrate_close",
-    ));
+
+    let mut root = view()
+        .test_id("network-panel")
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .min_w(px(0.))
+        .child(overview_card(&ctx, &snap, current))
+        .when_some(diagnostics_card(&ctx, &snap), |v, d| v.child(d))
+        .when_some(diff_section(&snap), |v, d| v.child(d))
+        .child(dns_section(&ctx, &draft))
+        .child(fallback_filter_section(&ctx, &draft))
+        .child(policy_section(&ctx, &snap, &draft))
+        .child(tun_section(&ctx, &snap, &draft))
+        .child(tools);
+
+    if provenance_open {
+        root = root.child(provenance_card(&snap));
+    }
     if migrate_open {
         root = root.child(migrate_section(&ctx));
+    }
+    #[cfg(test)]
+    if sim_open {
+        root = root.child(sim_section(&ctx, &snap));
     }
     root.into_element()
 }

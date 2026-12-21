@@ -54,21 +54,21 @@ Each release ships these packages. Pick your system and architecture on the rele
 | --- | --- | --- |
 | Windows 10 / 11 · x64 | EXE | ZIP |
 | Windows 11 · ARM64 | EXE | ZIP |
-| macOS 13+ · Apple silicon / Intel (experimental) | DMG · PKG | ZIP |
+| macOS 13+ · Apple silicon / Intel | DMG · PKG | ZIP |
 | Linux · x64 / ARM64 | DEB · RPM | AppImage · TAR.GZ · ZIP |
 
 - Packages include the Concord core and geo rule data. Extract a ZIP completely before running it. Check files against `SHA256SUMS.txt` on the release page.
 - Linux needs GTK 4.14+ and glibc 2.38+.
 - The Windows installer is unsigned, so SmartScreen may warn on first run.
-- macOS builds are experimental and return from v0.5.0. The app is ad-hoc signed and not notarized by Apple, so allow it under System Settings → Privacy & Security the first time you open it.
+- macOS builds are ad-hoc signed and not notarized by Apple, so allow the app under System Settings → Privacy & Security the first time you open it.
 - Before upgrading, choose Quit from the tray. Subscriptions, rules and settings live in a separate data directory and carry over.
 
 ## Platform support
 
-| Feature | Windows | macOS (experimental) | Linux |
+| Feature | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | System proxy | Yes | Yes, authorized once | GNOME and KDE; other desktops through the GNOME proxy settings (experimental) |
-| TUN | Yes, run as administrator | Experimental, authorized once | Experimental, authorized once through pkexec |
+| TUN | Yes, run as administrator | Yes, authorized once | Experimental, authorized once through pkexec |
 | LAN connections | Yes | No | Yes |
 | Global shortcuts | Yes (experimental) | Yes (experimental) | Through the desktop's global shortcuts portal (experimental) |
 | Launch at login, tray | Yes | Yes (menu bar) | Yes |

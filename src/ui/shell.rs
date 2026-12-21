@@ -101,16 +101,16 @@ impl SidebarAnim {
     }
 }
 
-fn header_actions(current: Page, inputs: Inputs, status: &crate::service::Status) -> AnyElement {
-    let dash = status.prefs.dashboard;
+fn header_actions(current: Page, inputs: Inputs) -> AnyElement {
     match current {
-        Page::Settings => {
-            let cards = inputs.settings_cards.get();
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(segmented_bar(vec![
+        Page::Settings => view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(dynamic(move || {
+                let _ = inputs.locale_rev.get();
+                let cards = inputs.settings_cards.get();
+                segmented_bar(vec![
                     segment_button(t().settings.view_cards, cards, true, move || {
                         inputs.set_settings_cards(true);
                     })
@@ -119,38 +119,71 @@ fn header_actions(current: Page, inputs: Inputs, status: &crate::service::Status
                         inputs.set_settings_cards(false);
                     })
                     .into_element(),
-                ]))
-                .child(
-                    view()
-                        .w(px(240.))
-                        .flex_row()
-                        .child(field(inputs.settings_query, t().shell.search_settings)),
-                )
-                .into_element()
-        }
+                ])
+            }))
+            .child(
+                view()
+                    .test_id("settings-search")
+                    .w(px(240.))
+                    .flex_row()
+                    .child(field(inputs.settings_query, t().shell.search_settings)),
+            )
+            .into_element(),
         Page::Home => compact(t().shell.edit_cards, true, move || {
-            inputs.dashboard.set(Some(dash))
+            inputs
+                .dashboard
+                .set(Some(session::status().prefs.dashboard))
         })
         .into_element(),
         _ => view().into_element(),
     }
 }
 
-fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> impl IntoElement {
+fn page_subtitle(current: Page, rev: Signal<u64>, locale_rev: Signal<u64>) -> AnyElement {
+    if matches!(
+        current,
+        Page::Home | Page::Logs | Page::Settings | Page::Welcome
+    ) {
+        return view().flex_1().flex_row().min_w(px(0.)).into_element();
+    }
+    view()
+        .flex_1()
+        .flex_row()
+        .min_w(px(0.))
+        .child(dynamic(move || {
+            let _ = rev.get();
+            let _ = locale_rev.get();
+            let status = session::status();
+            let label = match current {
+                Page::Files => t().shell.profile_count(status.library.cards.len()),
+                _ if status.yaml.is_empty() => t().dashboard.not_imported.to_owned(),
+                _ => status.yaml.clone(),
+            };
+            text(label)
+                .number_of_lines(1)
+                .px_2()
+                .py(px(2.))
+                .rounded(px(CHIP_RADIUS))
+                .bg(control())
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted())
+        }))
+        .into_element()
+}
+
+fn full_page_header(
+    section: Signal<Option<features::Tab>>,
+    page: Signal<Page>,
+    rev: Signal<u64>,
+    inputs: Inputs,
+) -> impl IntoElement {
     dynamic(move || {
-        let _ = rev.get();
+        let _ = inputs.locale_rev.get();
         let current = page.get();
-        let status = session::status();
         let title = pages()
             .iter()
             .find(|p| p.0 == current)
             .map_or(t().studio.onboarding, |p| p.1);
-        let subtitle = match current {
-            Page::Home | Page::Logs | Page::Settings | Page::Welcome => None,
-            Page::Files => Some(t().shell.profile_count(status.library.cards.len())),
-            _ if status.yaml.is_empty() => Some(t().dashboard.not_imported.to_owned()),
-            _ => Some(status.yaml.clone()),
-        };
         view()
             .flex_row()
             .items_center()
@@ -162,27 +195,11 @@ fn full_page_header(page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> imp
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(TEXT_PAGE)),
             )
-            .child(
-                view()
-                    .flex_1()
-                    .flex_row()
-                    .min_w(px(0.))
-                    .when_some(subtitle, |v, s| {
-                        v.child(
-                            text(s)
-                                .number_of_lines(1)
-                                .px_2()
-                                .py(px(2.))
-                                .rounded(px(CHIP_RADIUS))
-                                .bg(control())
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        )
-                    }),
+            .child(page_subtitle(current, rev, inputs.locale_rev))
+            .when(
+                current == Page::Home || (current == Page::Settings && section.get().is_none()),
+                |v| v.child(header_actions(current, inputs)),
             )
-            .when(matches!(current, Page::Settings | Page::Home), |v| {
-                v.child(header_actions(current, inputs, &status))
-            })
     })
 }
 
@@ -258,7 +275,7 @@ pub(super) fn shell(
         // sit at the left with the sidebar toggle right beside them, while the
         // brand row sits underneath in the sidebar aligned with the nav items.
         let toggle = view().window_drag(false).child(dynamic(move || {
-            let _ = rev.get();
+            let _ = inputs.locale_rev.get();
             let is_narrow = inputs.narrow.get();
             if page.get() == Page::Welcome {
                 return view().into_element();
@@ -312,7 +329,7 @@ pub(super) fn shell(
             .child(view().pl_2().child(toggle))
             .child(view().flex_1())
             .child(dynamic(move || {
-                let _ = rev.get();
+                let _ = inputs.locale_rev.get();
                 window_buttons()
             }));
         let pane = view()
@@ -328,7 +345,7 @@ pub(super) fn shell(
                     view()
                         .w_full()
                         .max_w(px(CONTENT_MAX_WIDTH))
-                        .child(full_page_header(page, rev, inputs)),
+                        .child(full_page_header(sections[2], page, rev, inputs)),
                 ),
             )
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
@@ -389,7 +406,7 @@ pub(super) fn shell(
                             view()
                                 .flex_row()
                                 .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                                .child(sidebar_overlay(page, rev, sidebar_anim, inputs.home_tick))
+                                .child(sidebar_overlay(page, sidebar_anim, inputs))
                                 .into_element()
                         }
                     }))
@@ -400,12 +417,13 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
-        .child(with_overlays(make_root(), page, rev, inputs))
+        .child(with_overlays(make_root(), page, inputs))
 }
 
-fn with_overlays(root: View, page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> View {
+fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
     root.child(dynamic(move || {
-        let _ = rev.get();
+        let _ = inputs.update_overlay_rev.get();
+        let _ = inputs.locale_rev.get();
         let current = page.get();
         let status = session::status();
         view()
@@ -461,39 +479,51 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
             )
         })
     };
-    // The scroll track stays at the pane edge while the page content stays centered.
-    if matches!(current, Page::Home | Page::Rules) {
-        return scroll()
-            .test_id(if current == Page::Home {
-                "home-scroll"
-            } else {
-                "rules-scroll"
-            })
-            .flex_1()
-            .scrollbar(true)
-            .child(view().px_5().items_center().child(
-                banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
-            ))
-            .into_element();
-    }
-    let frame = view().flex_1().px_5().items_center();
-    // No outer clip here: pages start their own cards and toolbars flush with
-    // this box, and rounding the wrapper cut the first control's top-left corner.
-    let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
-    // Connection and log lists scroll their own rows so the toolbar above them stays put.
-    if matches!(current, Page::Links | Page::Logs) {
+    // Connections scrolls a virtualized table inside its card so the toolbar and
+    // table header stay put.
+    if current == Page::Links {
+        let frame = view().flex_1().px_5().items_center();
+        let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
         return frame
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
             .into_element();
     }
-    frame
-        .child(
-            panel.child(
-                scroll()
-                    .flex_1()
-                    .child(banner(view().gap_3().pb_3()).child(content)),
-            ),
-        )
+    // Logs pins its filter toolbar at the top while keeping its scroll track flush
+    // with the right edge of the pane.
+    if current == Page::Logs {
+        return view()
+            .flex_1()
+            .gap_3()
+            .when(save_failed, |v| {
+                v.child(
+                    view()
+                        .px_5()
+                        .items_center()
+                        .child(banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)))),
+                )
+            })
+            .child(content)
+            .into_element();
+    }
+    // Keep the scroll track flush with the right edge of the pane on every
+    // scrollable page while page content stays centered inside `CONTENT_MAX_WIDTH`.
+    let scroll_id = match current {
+        Page::Home => "home-scroll",
+        Page::Proxy => "proxy-scroll",
+        Page::Files => "files-scroll",
+        Page::Rules => "rules-scroll",
+        Page::Test => "test-scroll",
+        Page::Welcome => "welcome-scroll",
+        Page::Settings => "settings-scroll",
+        Page::Links | Page::Logs => unreachable!(),
+    };
+    scroll()
+        .test_id(scroll_id)
+        .flex_1()
+        .scrollbar(true)
+        .child(view().px_5().items_center().child(
+            banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
+        ))
         .into_element()
 }
 /// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
@@ -580,15 +610,10 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
             )
         })
 }
-fn sidebar_overlay(
-    page: Signal<Page>,
-    rev: Signal<u64>,
-    anim: SidebarAnim,
-    home_tick: Signal<u64>,
-) -> impl IntoElement {
+fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
     let nav_items = move |small: bool| {
         dynamic(move || {
-            let _ = rev.get();
+            let _ = inputs.locale_rev.get();
             let nav = move |id, label: &'static str| {
                 nav_button(id, label, page.get() == id, small, move || {
                     navigate(page, id)
@@ -609,13 +634,14 @@ fn sidebar_overlay(
     };
     let footer_status = move |small: bool| {
         dynamic(move || {
-            let _ = rev.get();
-            service_status(page, small, home_tick)
+            let _ = inputs.sidebar_status_rev.get();
+            let _ = inputs.locale_rev.get();
+            service_status(page, small, inputs.home_tick)
         })
     };
     let settings_item = move |small: bool| {
         dynamic(move || {
-            let _ = rev.get();
+            let _ = inputs.locale_rev.get();
             nav_button(
                 Page::Settings,
                 t().pages.settings,
@@ -696,10 +722,10 @@ fn page_body(
 ) -> AnyElement {
     match page.get() {
         Page::Home => unreachable!(),
-        Page::Proxy => features::section(Page::Proxy, page, sections[0], move || {
+        Page::Proxy => features::section(Page::Proxy, page, sections[0], sections[1], move || {
             proxies(inputs, page).into_element()
         }),
-        Page::Files => features::section(Page::Files, page, sections[1], move || {
+        Page::Files => features::section(Page::Files, page, sections[1], sections[1], move || {
             files(inputs).into_element()
         }),
         Page::Links => links(inputs, page).into_element(),
@@ -707,9 +733,11 @@ fn page_body(
         Page::Logs => logs(inputs).into_element(),
         Page::Test => tests(inputs, page).into_element(),
         Page::Welcome => features::welcome(page),
-        Page::Settings => features::section(Page::Settings, page, sections[2], move || {
-            settings(inputs, rev).into_element()
-        }),
+        Page::Settings => {
+            features::section(Page::Settings, page, sections[2], sections[1], move || {
+                settings(inputs, rev).into_element()
+            })
+        }
     }
 }
 

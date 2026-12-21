@@ -2,7 +2,7 @@ use super::*;
 
 // Shell previews share process-wide status. A mocked service receives Dismiss
 // but never publishes the next status, so a later preview could inherit a modal.
-fn preview_session() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn preview_session() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
@@ -363,11 +363,20 @@ fn edit_local_and_navigate() {
             assert!(card.size.width.0 > 900.);
             app.press(tr.settings.view_cards).unwrap();
             app.wait_for(tr.settings.system.login).unwrap();
-            // Version/update and About stay together side by side in the two-column card view.
+            // Version/update and About stay side by side at the bottom of the two columns
+            // without a horizontal barrier leaving an empty gap above the shorter column.
             let update_card = bounds(&app, "id:settings-card-8");
             let about_card = bounds(&app, "id:settings-card-9");
-            assert!((update_card.origin.y.0 - about_card.origin.y.0).abs() <= 1.);
             assert!(update_card.origin.x.0 < about_card.origin.x.0);
+            let folders_card = bounds(&app, "id:settings-card-7");
+            let adv_card = bounds(&app, "id:settings-card-6");
+            assert!(
+                (update_card.origin.y.0 - (folders_card.origin.y.0 + folders_card.size.height.0))
+                    <= 24.
+            );
+            assert!(
+                (about_card.origin.y.0 - (adv_card.origin.y.0 + adv_card.size.height.0)) <= 24.
+            );
             // Both columns keep their cards in order and finish at about the same height.
             let mut columns: Vec<(f32, f32)> = Vec::new();
             for k in 0..8 {
@@ -616,6 +625,13 @@ fn edit_local_and_navigate() {
             app.press(tr.groups.test_delay).unwrap();
         }
         if page == p.logs {
+            let bounds = app
+                .screen()
+                .layout("id:logs-scroll")
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!((bounds.origin.x.0 + bounds.size.width.0 - 980.).abs() <= 1.);
             app.press("ERROR").unwrap();
             app.wait_for(tr.common.no_records).unwrap();
             app.press(tr.common.all).unwrap();
@@ -993,9 +1009,20 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.press(t().pages.files).unwrap();
     app.wait_for(t().studio.profiles).unwrap();
     app.wait_for(t().studio.enhance).unwrap();
+    app.press(t().studio.enhance).unwrap();
+    let tr = crate::features::enhance::i18n::tr;
+    app.wait_for(tr("enhance.ui.new_script")).unwrap();
+    assert!(!app.shows("id:enhance-editor"));
+    app.press(tr("enhance.ui.new_script")).unwrap();
+    app.wait_for("id:enhance-editor").unwrap();
+    app.wait_for("JavaScript").unwrap();
     app.press(t().pages.settings).unwrap();
     app.wait_for(t().studio.network).unwrap();
     app.wait_for(t().studio.migration).unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.press(t().studio.network).unwrap();
+    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
+        .unwrap();
     app.press(t().studio.onboarding).unwrap();
     app.wait_for("id:onboarding-begin").unwrap();
     app.press(t().pages.home).unwrap();
@@ -1109,4 +1136,173 @@ fn settings_theme_switch_keeps_controls_mounted() {
     assert_eq!(node_id(&app, t().settings.about.title), about);
     assert_eq!(node_id(&app, t().settings.about.license), license);
     assert_eq!(node_id(&app, t().settings.basic.title), general);
+}
+
+#[component]
+fn SettingsRevPreview() -> impl IntoElement {
+    let visible = signal(true);
+    let page = signal(Page::Settings);
+    let rev = signal(0u64);
+    let collapsed = signal(false);
+    let inputs = Inputs::new();
+    view()
+        .flex_1()
+        .child(shell(visible, page, rev, collapsed, inputs))
+        .child(
+            button()
+                .test_id("bump-rev")
+                .on_press(move || rev.set(rev.get_untracked().wrapping_add(1)))
+                .child(text("bump-rev")),
+        )
+}
+
+#[test]
+fn shell_controls_stay_mounted_across_service_revisions() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+        .unwrap();
+    app.wait_for("id:content-title-bar").unwrap();
+    app.wait_for("id:sidebar-toggle").unwrap();
+    let id_of = |app: &nsh_testing::Headless, id: &str| -> nsh_core::NodeId {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .map(|n| n.id)
+            .unwrap_or_else(|| panic!("missing test_id {id}"))
+    };
+    let text_id = |app: &nsh_testing::Headless, label: &str| -> nsh_core::NodeId {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.visible_text().trim() == label)
+            })
+            .map(|n| n.id)
+            .unwrap_or_else(|| panic!("missing text {label}"))
+    };
+    let toggle = id_of(&app, "sidebar-toggle");
+    let search = id_of(&app, "settings-search");
+    let sidebar_tun = id_of(&app, "sidebar-tun");
+    let sidebar_sys = id_of(&app, "sidebar-system");
+    let nav_settings = id_of(&app, "nav-settings");
+    let cards = text_id(&app, t().settings.view_cards);
+    let fold = text_id(&app, t().settings.view_fold);
+
+    // Service status ticks bump `rev`; unrelated shell chrome must not remount.
+    app.press("id:bump-rev").unwrap();
+    app.press("id:bump-rev").unwrap();
+    assert_eq!(id_of(&app, "sidebar-toggle"), toggle);
+    assert_eq!(id_of(&app, "settings-search"), search);
+    assert_eq!(id_of(&app, "sidebar-tun"), sidebar_tun);
+    assert_eq!(id_of(&app, "sidebar-system"), sidebar_sys);
+    assert_eq!(id_of(&app, "nav-settings"), nav_settings);
+    assert_eq!(text_id(&app, t().settings.view_cards), cards);
+    assert_eq!(text_id(&app, t().settings.view_fold), fold);
+
+    // Switching Cards/Fold updates only the segmented bar and settings body.
+    app.press(t().settings.view_cards).unwrap();
+    assert_eq!(id_of(&app, "sidebar-toggle"), toggle);
+    assert_eq!(id_of(&app, "settings-search"), search);
+    assert_eq!(id_of(&app, "sidebar-tun"), sidebar_tun);
+    assert_eq!(id_of(&app, "sidebar-system"), sidebar_sys);
+    assert_eq!(id_of(&app, "nav-settings"), nav_settings);
+}
+
+#[test]
+fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
+    let base = crate::service::Status::default();
+    let sidebar_a = SidebarStatusSnapshot::from(&base);
+    let overlay_a = UpdateOverlaySnapshot::from(&base);
+
+    let mut prefs_only = base.clone();
+    prefs_only.prefs.settings_cards = !prefs_only.prefs.settings_cards;
+    prefs_only.prefs.settings_open ^= 1 << 1;
+    prefs_only.prefs.global_shortcuts = !prefs_only.prefs.global_shortcuts;
+    *prefs_only.update = crate::updater::State::Checking;
+    assert!(SidebarStatusSnapshot::from(&prefs_only) == sidebar_a);
+    assert!(UpdateOverlaySnapshot::from(&prefs_only) == overlay_a);
+
+    let mut net_changed = base.clone();
+    net_changed.network = crate::network::Mode::Tun;
+    assert!(SidebarStatusSnapshot::from(&net_changed) != sidebar_a);
+
+    let mut modal_shown = base.clone();
+    modal_shown.update_prompt = true;
+    assert!(UpdateOverlaySnapshot::from(&modal_shown) != overlay_a);
+}
+
+#[test]
+fn settings_card_view_balanced_and_probe_targets_fit() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(980.), px(900.)))
+        .unwrap();
+    app.wait_for("id:content-title-bar").unwrap();
+    app.press(t().settings.view_cards).unwrap();
+    app.wait_for("id:settings-card-9").unwrap();
+
+    // Settings scroll track must sit flush with the right edge of the window.
+    let scroll_bounds = app
+        .screen()
+        .layout("id:settings-scroll")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!((scroll_bounds.origin.x.0 + scroll_bounds.size.width.0 - 980.).abs() <= 1.);
+
+    // Probe target segmented bar must stay inside the Advanced card even at narrow 2-column widths.
+    let adv = app.screen().layout("id:settings-card-6").unwrap().unwrap();
+    let adv_right = adv.bounds.origin.x.0 + adv.bounds.size.width.0;
+    for target in crate::proxy::ProbeTarget::ALL {
+        let label = target.label();
+        let node = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.visible_text().trim() == label)
+            })
+            .unwrap_or_else(|| panic!("missing probe target {label}"));
+        let right = node.bounds.origin.x.0 + node.bounds.size.width.0;
+        assert!(
+            right <= adv_right + 1.,
+            "probe target {label} overflows card right edge: {right} > {adv_right}"
+        );
+    }
+
+    // Update (8) and About (9) must sit directly beneath the last card in each column with no empty hole.
+    let folders = app.screen().layout("id:settings-card-7").unwrap().unwrap();
+    let update = app.screen().layout("id:settings-card-8").unwrap().unwrap();
+    let about = app.screen().layout("id:settings-card-9").unwrap().unwrap();
+    assert_ne!(
+        update.bounds.origin.x.0.round() as i32,
+        about.bounds.origin.x.0.round() as i32,
+        "Update and About should sit in separate columns in wide card view"
+    );
+    let adv_bottom = adv.bounds.origin.y.0 + adv.bounds.size.height.0;
+    let about_gap = about.bounds.origin.y.0 - adv_bottom;
+    assert!(
+        (0.0..=24.0).contains(&about_gap),
+        "unexpected vertical gap between Advanced and About: {about_gap:.1}px"
+    );
+    let folders_bottom = folders.bounds.origin.y.0 + folders.bounds.size.height.0;
+    let update_gap = update.bounds.origin.y.0 - folders_bottom;
+    assert!(
+        (0.0..=24.0).contains(&update_gap),
+        "unexpected vertical gap between Folders and Update: {update_gap:.1}px"
+    );
 }

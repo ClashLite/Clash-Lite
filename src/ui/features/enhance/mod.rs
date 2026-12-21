@@ -4,7 +4,7 @@ use crate::features::enhance::i18n::tr;
 use crate::service::Message;
 use crate::ui::components::{
     accent, action, card, danger_action, danger_soft, edge, field, mint, muted, primary_action,
-    section_header, surface_alt, tag, warn_color,
+    section_header, segment_button, surface_alt, tag, warn_color,
 };
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -18,7 +18,9 @@ thread_local! {
     // Reactive reads subscribe to this signal. The async script worker never
     // pushes into the view, so an owned timer publishes fresh snapshots while
     // the enhance panel is mounted.
-    static UI_SNAP: Signal<Value> = signal(crate::features::enhance::snapshot());
+    // The thread-local handle outlives any one mounted panel. Only polling
+    // belongs to the panel and should stop when the user leaves the tab.
+    static UI_SNAP: Signal<Value> = Owner::detached().run(|| signal(crate::features::enhance::snapshot()));
     static POLL_OWNER: Cell<Option<Owner>> = const { Cell::new(None) };
 }
 
@@ -139,6 +141,14 @@ fn diagnostic_text(d: &Value) -> String {
     }
 }
 
+fn parse_definition(kind: &str, raw: &str) -> serde_json::Result<Value> {
+    if kind == "script" {
+        Ok(json!({"format":1,"source":raw}))
+    } else {
+        serde_json::from_str(raw)
+    }
+}
+
 fn template(kind: &str) -> String {
     match kind {
         "merge" => {
@@ -170,8 +180,10 @@ fn status_name(status: &str) -> &'static str {
     }
 }
 
-pub(crate) fn panel() -> AnyElement {
+pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
     arm_polling();
+    let editing = signal(false);
+    let advanced = signal(false);
     let selected = signal(String::new());
     let name = signal(String::new());
     let kind = signal("merge".to_owned());
@@ -292,7 +304,14 @@ pub(crate) fn panel() -> AnyElement {
             let item_scope = item["scope"].as_str().unwrap_or("global").to_owned();
             let item_profile = item["profile_id"].as_str().unwrap_or("").to_owned();
             let item_source = item["source"].as_str().unwrap_or("manual").to_owned();
-            let item_definition = pretty(&item["definition"]);
+            let item_definition = if item_kind == "script" {
+                item["definition"]["source"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                pretty(&item["definition"])
+            };
             let trusted = item["trusted"].as_bool().unwrap_or(false);
             let enabled = item["enabled"].as_bool().unwrap_or(false);
             let digest = item["digest"].as_str().unwrap_or("").to_owned();
@@ -365,6 +384,7 @@ pub(crate) fn panel() -> AnyElement {
             let edit_source = item_source.clone();
             let edit_def = item_definition.clone();
             let edit = action(tr("enhance.ui.edit"), true, move || {
+                editing.set(true);
                 selected.set(edit_id.clone());
                 name.set(edit_name.clone());
                 kind.set(edit_kind.clone());
@@ -450,73 +470,211 @@ pub(crate) fn panel() -> AnyElement {
         col.into_element()
     });
 
-    let editor_title = view()
-        .flex_row()
-        .gap_2()
-        .flex_wrap()
-        .items_center()
-        .child(text(tr("enhance.ui.editor")).font_weight(FontWeight::SEMIBOLD));
+    let editor_title = move || {
+        view()
+            .flex_row()
+            .gap_2()
+            .flex_wrap()
+            .items_center()
+            .child(text(tr("enhance.ui.editor")).font_weight(FontWeight::SEMIBOLD))
+    };
     let new_buttons = view()
         .flex_row()
         .gap_2()
         .flex_wrap()
         .child(action(tr("enhance.ui.new_merge"), true, move || {
+            editing.set(true);
             selected.set(String::new());
             name.set(String::new());
             kind.set("merge".to_owned());
             scope.set("global".to_owned());
             profile.set(String::new());
             source.set("manual".to_owned());
-            definition.set(template("merge"));
+            definition.set(pretty(
+                &serde_json::from_str(&template("merge")).expect("merge template"),
+            ));
             local_msg.set(String::new());
         }))
         .child(action(tr("enhance.ui.new_script"), true, move || {
+            editing.set(true);
             selected.set(String::new());
             name.set(String::new());
             kind.set("script".to_owned());
             scope.set("global".to_owned());
             profile.set(String::new());
             source.set("manual".to_owned());
-            definition.set(template("script"));
+            definition.set("function main(input) {\n  return input;\n}".to_owned());
             local_msg.set(String::new());
         }))
         .child(action(tr("enhance.ui.new_nodes"), true, move || {
+            editing.set(true);
             selected.set(String::new());
             name.set(String::new());
             kind.set("nodes".to_owned());
             scope.set("global".to_owned());
             profile.set(String::new());
             source.set("manual".to_owned());
-            definition.set(template("nodes"));
+            definition.set(pretty(
+                &serde_json::from_str(&template("nodes")).expect("node template"),
+            ));
             local_msg.set(String::new());
         }));
-    let form = view().flex_col().gap_2()
-        .child(new_buttons)
-        .child(dynamic(move || text(format!("{}: {} · {}: {}", tr("enhance.ui.kind_label"), kind_name(&kind.get()), tr("enhance.ui.scope_label"), if scope.get() == "profile" { tr("enhance.ui.scope.profile") } else { tr("enhance.ui.scope.global") })).text_size(px(12.)).text_color(muted())))
-        .child(view().flex_row().gap_2().items_center().flex_wrap()
-            .child(text(tr("enhance.ui.name")).text_size(px(13.)))
-            .child(field(name, tr("enhance.ui.name_placeholder"))))
-        .child(view().flex_row().gap_2().items_center().flex_wrap()
-            .child(action(tr("enhance.ui.scope.global"), true, move || scope.set("global".to_owned())))
-            .child(action(tr("enhance.ui.scope.profile"), true, move || scope.set("profile".to_owned())))
-            .child(text(tr("enhance.ui.profile_id")).text_size(px(13.)))
-            .child(field(profile, tr("enhance.ui.profile_placeholder"))))
-        .child(text(tr("enhance.ui.definition")).text_size(px(13.)))
-        .child(nsh_base::input().multiline(true).value(move || definition.get()).on_change(move |v: &str| definition.set(v.to_owned())).placeholder(tr("enhance.ui.definition_placeholder")).w_full().min_h(px(150.)).p_3().rounded(px(8.)).border_1().border_color(edge()).bg(surface_alt()).text_size(px(12.)))
-        .child(dynamic(move || if local_msg.get().is_empty() { view().into_element() } else { text(local_msg.get()).text_size(px(12.)).text_color(warn_color()).into_element() }))
-        .child(action(tr("enhance.ui.save"), true, move || {
-            match serde_json::from_str::<Value>(&definition.get()) {
-                Ok(def) => {
-                    let scope_value = scope.get();
-                    let profile_value = if scope_value == "profile" { Some(profile.get().trim().to_owned()) } else { None };
-                    let payload = json!({"item": {"id": selected.get(), "name": name.get().trim().to_owned(), "kind": kind.get(), "scope": scope_value, "profile_id": profile_value, "source": source.get(), "format_version": 1, "definition": def}});
-                    local_msg.set(String::new());
-                    send("save", payload, None);
+    let editor_form = dynamic(move || {
+        if !editing.get() {
+            return view().into_element();
+        }
+        let form = view()
+            .flex_col()
+            .gap_2()
+            .test_id("enhance-editor")
+            .child(editor_title())
+            .child(dynamic(move || {
+                text(format!(
+                    "{}: {} · {}: {}",
+                    tr("enhance.ui.kind_label"),
+                    kind_name(&kind.get()),
+                    tr("enhance.ui.scope_label"),
+                    if scope.get() == "profile" {
+                        tr("enhance.ui.scope.profile")
+                    } else {
+                        tr("enhance.ui.scope.global")
+                    }
+                ))
+                .text_size(px(12.))
+                .text_color(muted())
+            }))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(text(tr("enhance.ui.name")).text_size(px(13.)))
+                    .child(field(name, tr("enhance.ui.name_placeholder"))),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(dynamic(move || {
+                        let local = scope.get() == "profile";
+                        let mut row = view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(segment_button(
+                                tr("enhance.ui.scope.global"),
+                                !local,
+                                true,
+                                move || scope.set("global".to_owned()),
+                            ))
+                            .child(segment_button(
+                                tr("enhance.ui.scope.profile"),
+                                local,
+                                true,
+                                move || scope.set("profile".to_owned()),
+                            ));
+                        if local {
+                            let status = crate::session::status();
+                            let mut found = false;
+                            for c in &status.library.cards {
+                                let key = format!("native-{}", c.id);
+                                let active = profile.get() == key;
+                                found |= active;
+                                row = row.child(segment_button(&c.name, active, true, move || {
+                                    profile.set(key.clone())
+                                }));
+                            }
+                            if !found {
+                                row = row
+                                    .child(text(tr("enhance.ui.choose")).text_color(warn_color()));
+                            }
+                        }
+                        row
+                    })),
+            )
+            .child(dynamic(move || {
+                text(if kind.get() == "script" {
+                    "JavaScript"
+                } else {
+                    tr("enhance.ui.definition")
+                })
+                .text_size(px(13.))
+            }))
+            .child(
+                nsh_base::input()
+                    .multiline(true)
+                    .value(move || definition.get())
+                    .on_change(move |v: &str| definition.set(v.to_owned()))
+                    .placeholder(tr("enhance.ui.definition_placeholder"))
+                    .w_full()
+                    .min_h(px(150.))
+                    .p_3()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(edge())
+                    .bg(surface_alt())
+                    .text_size(px(12.)),
+            )
+            .child(dynamic(move || {
+                if local_msg.get().is_empty() {
+                    view().into_element()
+                } else {
+                    text(local_msg.get())
+                        .text_size(px(12.))
+                        .text_color(warn_color())
+                        .into_element()
                 }
-                Err(_) => local_msg.set(tr("enhance.ui.definition_invalid").to_owned()),
-            }
-        }));
-    let editor = card(view().flex_col().gap_2().child(editor_title).child(form));
+            }))
+            .child(action(tr("enhance.ui.save"), true, move || {
+                if name.get().trim().is_empty() {
+                    local_msg.set(tr("enhance.ui.need_name").to_owned());
+                    return;
+                }
+                if scope.get() == "profile"
+                    && !crate::session::status()
+                        .library
+                        .cards
+                        .iter()
+                        .any(|c| format!("native-{}", c.id) == profile.get())
+                {
+                    local_msg.set(tr("enhance.ui.choose").to_owned());
+                    return;
+                }
+                match parse_definition(&kind.get(), &definition.get()) {
+                    Ok(def) => {
+                        let scope_value = scope.get();
+                        let profile_value = if scope_value == "profile" {
+                            Some(profile.get().trim().to_owned())
+                        } else {
+                            None
+                        };
+                        let payload = json!({"item": {
+                        "id": selected.get(), "name": name.get().trim().to_owned(),
+                        "kind": kind.get(), "scope": scope_value, "profile_id": profile_value,
+                        "source": source.get(), "format_version": 1, "definition": def
+                        }});
+                        local_msg.set(String::new());
+                        send("save", payload, None);
+                    }
+                    Err(_) => local_msg.set(tr("enhance.ui.definition_invalid").to_owned()),
+                }
+            }));
+        form.child(action(crate::i18n::t().common.cancel, true, move || {
+            editing.set(false)
+        }))
+        .into_element()
+    });
+    let editor = card(
+        view()
+            .flex_col()
+            .gap_2()
+            .child(new_buttons)
+            .child(editor_form),
+    );
 
     let preview_view = dynamic(move || {
         let snap = snapshot();
@@ -541,8 +699,11 @@ pub(crate) fn panel() -> AnyElement {
                         .is_some_and(|(key, _)| key.starts_with("enhanced:"))
             })
             .map(|c| c.id);
+        if current.is_none() {
+            col = col.child(action(crate::i18n::t().studio.open_files, true, open));
+        }
         col = col.child(action(
-            crate::i18n::t().studio.load_current,
+            tr("enhance.ui.preview_current"),
             current.is_some() && !busy,
             move || send("preview_native", json!({"id":current}), None),
         ));
@@ -663,7 +824,15 @@ pub(crate) fn panel() -> AnyElement {
                 .text_color(muted()),
             );
         }
-        col = col.child(text(tr("enhance.ui.candidate")).text_size(px(13.)));
+        col = col.child(segment_button(
+            tr("enhance.ui.candidate"),
+            advanced.get(),
+            true,
+            move || advanced.set(!advanced.get_untracked()),
+        ));
+        if !advanced.get() {
+            return col.into_element();
+        }
         col = col.child(
             text(tr("enhance.ui.candidate_hint"))
                 .text_size(px(12.))
@@ -723,8 +892,49 @@ pub(crate) fn panel() -> AnyElement {
 mod tests {
     use super::*;
 
+    #[component]
+    fn TogglePreview() -> impl IntoElement {
+        let visible = signal(true);
+        view()
+            .flex_col()
+            .child(action("switch-panel", true, move || {
+                visible.set(!visible.get_untracked())
+            }))
+            .child(dynamic(move || {
+                if visible.get() {
+                    panel(|| {})
+                } else {
+                    text("away").into_element()
+                }
+            }))
+    }
+    #[test]
+    fn reopening_preserves_list_preview_and_undo() {
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(840.), px(720.)),
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TogglePreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        for _ in 0..2 {
+            app.wait_for(tr("enhance.ui.new_script")).unwrap();
+            app.wait_for(tr("enhance.ui.items")).unwrap();
+            app.wait_for(tr("enhance.ui.undo")).unwrap();
+            app.wait_for(tr("enhance.ui.preview")).unwrap();
+            app.press("switch-panel").unwrap();
+            app.wait_for("away").unwrap();
+            app.press("switch-panel").unwrap();
+        }
+    }
+
     #[test]
     fn templates_are_valid_owned_json_and_clipping_is_bounded() {
+        let js = "function main(input) {\n  return input;\n}";
+        assert_eq!(
+            parse_definition("script", js).unwrap(),
+            json!({"format":1,"source":js})
+        );
+        assert!(parse_definition("merge", js).is_err());
         for kind in ["merge", "script", "nodes"] {
             let value: Value = serde_json::from_str(&template(kind)).expect("template JSON");
             assert_eq!(value["format"], 1);
