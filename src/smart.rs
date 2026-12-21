@@ -217,8 +217,14 @@ impl Active {
         if manifest["schema"] != 1 || entry["path"] != path {
             return Err(t().smart.invalid);
         }
-        // A v0.5.2 manifest predates the expanded built-in domains. Avoid downgrading them.
-        if manifest.get("applications").is_none() {
+        // A v0.5.2 manifest predates the expanded built-in domains. Clear any stale
+        // pre-expansion cache revision so upgraded profiles use the built-in rules.
+        if manifest
+            .get("applications")
+            .and_then(|v| v.as_object())
+            .is_none()
+        {
+            self.revision.clear();
             self.checked = crate::subscriptions::now();
             return Ok(());
         }
@@ -293,6 +299,37 @@ fn is_broad_geo_rule(line: &str) -> bool {
             "GEOSITE" | "GEOIP"
         )
     })
+}
+
+/// Removes cached `smart-<sha256>.yaml` files no longer referenced by any profile.
+pub fn prune_unused<'a>(dir: &Path, active: impl IntoIterator<Item = &'a Active>) {
+    let mut keep = std::collections::HashSet::new();
+    for item in active {
+        if valid_hash(&item.revision) {
+            keep.insert(item.revision.as_str());
+        }
+        if valid_hash(&item.app_revision) {
+            keep.insert(item.app_revision.as_str());
+        }
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(hash) = name
+            .strip_prefix("smart-")
+            .and_then(|rest| rest.strip_suffix(".yaml"))
+        else {
+            continue;
+        };
+        if valid_hash(hash) && !keep.contains(hash) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn valid_hash(hash: &str) -> bool {
