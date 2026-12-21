@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -405,8 +406,37 @@ class InstallerBuilderTests(unittest.TestCase):
             spec = installer.render_rpm_spec("0.2.5", "x86_64", root)
             self.assertIn("BuildArch:      x86_64", spec)
             self.assertIn("AutoReqProv:    no", spec)
+            self.assertIn("%global __os_install_post %{nil}", spec)
+            self.assertIn("%global __strip /bin/true", spec)
+            self.assertIn("%global _binary_filedigest_algorithm 8", spec)
+            self.assertNotIn("/opt/clashlite/concord", spec)
             self.assertIn("/usr/bin/clashlite", spec)
             self.assertIn("/usr/share/icons/hicolor/*/apps/clashlite.png", spec)
+
+            concord_bytes = b"\x7fELFcore"
+            (stage / "concord").write_bytes(concord_bytes)
+            good_sha = hashlib.sha256(concord_bytes).hexdigest()
+            with mock.patch.object(
+                installer,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["rpm"],
+                    0,
+                    stdout=f"/opt/clashlite/clashlite\tdeadbeef\n/opt/clashlite/concord\t{good_sha}\n",
+                ),
+            ):
+                installer.verify_rpm_concord_digest(tmp_path / "out.rpm", stage)
+            with mock.patch.object(
+                installer,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["rpm"],
+                    0,
+                    stdout="/opt/clashlite/concord\t" + ("0" * 64) + "\n",
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "RPM modified /opt/clashlite/concord"):
+                    installer.verify_rpm_concord_digest(tmp_path / "out.rpm", stage)
 
     def test_pre_release_versions_fit_each_package_format(self):
         for version, package_version, file_version in [
