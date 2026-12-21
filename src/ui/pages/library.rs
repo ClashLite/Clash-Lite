@@ -77,6 +77,11 @@ impl Editor {
         if self.saving.get_untracked() {
             return;
         }
+        // Only the full document editor holds a large YAML buffer; keep an open
+        // subscription Manage form intact when the window is hidden and reopened.
+        if !self.loading.get_untracked() && self.hash.get_untracked().is_none() {
+            return;
+        }
         let clean = match self.hash.get_untracked() {
             None => true,
             Some(original) => {

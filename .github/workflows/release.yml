@@ -298,7 +298,7 @@ jobs:
 
           $table
 
-          所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。Windows 支持 TUN，macOS 和 Linux 的 TUN 为实验性功能。
+          所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。Windows 和 macOS 支持 TUN，Linux 的 TUN 为实验性功能。
 
           ## 本版更新
           EOF

@@ -536,7 +536,7 @@
       "proxy_experimental": "当前桌面通过 GNOME 代理设置接管，只影响 Firefox、GTK 等读取该设置的应用（实验性）。",
       "proxy_unsupported": "当前桌面不支持系统代理，可让应用直接使用本机混合端口，或开启 TUN。",
       "tun_windows": "接管所有应用的流量，需要以管理员身份运行 Clash Lite。",
-      "tun_mac": "接管所有应用的流量（实验性），首次开启需授权。",
+      "tun_mac": "接管所有应用的流量，首次开启需授权。",
       "tun_linux": "接管所有应用的流量（实验性），首次开启通过 pkexec 授权。",
       "ipv6": "IPv6",
       "ipv6_hint": "关闭后阻断 IPv6 连接，也不再解析 IPv6 地址；开启时沿用订阅的设置。修改会重启服务。",

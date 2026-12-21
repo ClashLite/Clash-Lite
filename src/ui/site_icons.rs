@@ -45,7 +45,7 @@ const MARKS: [(&str, &[u8], Option<u32>); 9] = [
     (
         "chatgpt.com",
         include_bytes!("../../assets/marks/chatgpt.svg"),
-        Some(0x10a37f),
+        Some(0x101114),
     ),
     (
         "gemini.google.com",
@@ -145,5 +145,45 @@ mod tests {
         ] {
             assert!(lookup(host).is_none(), "{host}");
         }
+    }
+
+    #[test]
+    fn chatgpt_and_gemini_marks_use_updated_brand_palettes() {
+        let chatgpt = raster_pixels(
+            include_bytes!("../../assets/marks/chatgpt.svg"),
+            Some(0x101114),
+        )
+        .expect("chatgpt mark renders");
+        let opaque_chatgpt: Vec<_> = chatgpt.pixels().filter(|p| p[3] > 200).collect();
+        assert!(opaque_chatgpt.len() > 200);
+        assert!(
+            opaque_chatgpt
+                .iter()
+                .all(|p| p[0] == 0x10 && p[1] == 0x11 && p[2] == 0x14),
+            "ChatGPT mark should render monochrome black"
+        );
+
+        let gemini = raster_pixels(include_bytes!("../../assets/marks/gemini.svg"), None)
+            .expect("gemini mark renders");
+        let top = gemini.get_pixel(24, 6);
+        let left = gemini.get_pixel(6, 24);
+        let bottom = gemini.get_pixel(24, 42);
+        let right = gemini.get_pixel(42, 24);
+        assert!(
+            top[3] > 200 && top[0] > 200 && top[0] > top[2],
+            "top red: {top:?}"
+        );
+        assert!(
+            left[3] > 200 && left[0] > 200 && left[1] > 150,
+            "left yellow: {left:?}"
+        );
+        assert!(
+            bottom[3] > 200 && bottom[1] > 140 && bottom[1] > bottom[0],
+            "bottom green: {bottom:?}"
+        );
+        assert!(
+            right[3] > 200 && right[2] > 200 && right[2] > right[0],
+            "right blue: {right:?}"
+        );
     }
 }

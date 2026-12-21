@@ -536,7 +536,7 @@
       "proxy_experimental": "This desktop goes through the GNOME proxy settings, which only apps such as Firefox and GTK apps read (experimental).",
       "proxy_unsupported": "This desktop has no system proxy setting. Point apps at the local mixed port, or turn on TUN.",
       "tun_windows": "Routes traffic from every app. Run Clash Lite as administrator.",
-      "tun_mac": "Routes traffic from every app (experimental). Asks for permission the first time.",
+      "tun_mac": "Routes traffic from every app. Asks for permission the first time.",
       "tun_linux": "Routes traffic from every app (experimental). Authorized once through pkexec.",
       "ipv6": "IPv6",
       "ipv6_hint": "Off blocks IPv6 connections and IPv6 address lookups. On keeps the subscription’s setting. Changing it restarts the service.",

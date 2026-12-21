@@ -80,6 +80,10 @@ struct Inputs {
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
+    /// Incremented only when the sidebar service-status card's inputs change.
+    sidebar_status_rev: Signal<u64>,
+    /// Incremented only when the update modal visibility or visible state changes.
+    update_overlay_rev: Signal<u64>,
     /// Mirrors `Status::save_failed` so the settings page can stay mounted
     /// across service updates instead of waiting for `rev`.
     save_failed: Signal<bool>,
@@ -282,6 +286,8 @@ pub fn App() -> impl IntoElement {
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
+        let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
+        let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         loop {
             if wake.recv().await.is_err() {
@@ -418,6 +424,20 @@ pub fn App() -> impl IntoElement {
                 inputs.checks.reset();
                 last_check = key;
             }
+            let sidebar_status = SidebarStatusSnapshot::from(&status);
+            if sidebar_status != last_sidebar_status {
+                last_sidebar_status = sidebar_status;
+                inputs
+                    .sidebar_status_rev
+                    .set(inputs.sidebar_status_rev.get_untracked().wrapping_add(1));
+            }
+            let update_overlay = UpdateOverlaySnapshot::from(&status);
+            if update_overlay != last_update_overlay {
+                last_update_overlay = update_overlay;
+                inputs
+                    .update_overlay_rev
+                    .set(inputs.update_overlay_rev.get_untracked().wrapping_add(1));
+            }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
             set_tray(menu(open_task, page_task, show_panel, inputs));
         }
@@ -485,6 +505,51 @@ fn main_window_attributes() -> WindowAttributes {
     }
     attrs.title_bar = Some(bar);
     attrs
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SidebarStatusSnapshot {
+    phase: Phase,
+    network: crate::network::Mode,
+    has_error: bool,
+    has_network_error: bool,
+    proxy_owner: Option<crate::network::ProxyOwner>,
+    library_busy: bool,
+    yaml_empty: bool,
+    proxy_authorizing: bool,
+    tun_authorizing: bool,
+}
+impl SidebarStatusSnapshot {
+    fn from(status: &crate::service::Status) -> Self {
+        Self {
+            phase: status.phase,
+            network: status.network,
+            has_error: status.error.is_some(),
+            has_network_error: status.network_error.is_some(),
+            proxy_owner: status.system_proxy.as_ref().map(|p| p.owner),
+            library_busy: status.library.busy,
+            yaml_empty: status.yaml.is_empty(),
+            proxy_authorizing: status.proxy_authorizing,
+            tun_authorizing: status.tun_authorizing,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct UpdateOverlaySnapshot {
+    prompt: bool,
+    confirm: bool,
+    update: Option<crate::updater::State>,
+}
+impl UpdateOverlaySnapshot {
+    fn from(status: &crate::service::Status) -> Self {
+        let visible = status.update_prompt || status.update_confirm;
+        Self {
+            prompt: status.update_prompt,
+            confirm: status.update_confirm,
+            update: visible.then(|| (*status.update).clone()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -701,6 +766,8 @@ impl Inputs {
             narrow: signal(false),
             dashboard: signal(None),
             locale_rev: signal(0),
+            sidebar_status_rev: signal(0),
+            update_overlay_rev: signal(0),
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_open: signal(session::status().prefs.settings_open),

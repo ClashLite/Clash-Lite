@@ -16,12 +16,15 @@ Local changes are confined to:
 - `src/gfx.rs`: keeps the upstream immediate `trim()` and its cache / working
   set cleanup unchanged. Adds a one-shot timer token made from the owning
   window and a monotonic window-event id; after 30 seconds with no paintable
-  surface, it drops and invalidates the already-trimmed graphics device.
+  surface, it drops and invalidates the already-trimmed graphics device, then
+  asks the process for its memory back again.
 - `src/surface.rs`: arms that timer after the existing immediate trim, cancels
   it when a surface becomes paintable, re-arms it with a surviving hidden
   window if the timer owner closes, and adds Windows UI regression tests for
-  immediate trim, quick reopen, stale timer tokens, multiple windows, and
-  rebuilding the device.
+  immediate trim, quick reopen, stale timer tokens, multiple windows,
+  rebuilding the device, and the memory release that follows the idle drop.
+- `src/app.rs`: a thread-local, test-only count of `release_process_memory`
+  calls for that last test.
 - `src/text.rs` and `src/text_input.rs`: adjust two test-only font fixture
   paths for the standalone copy. `examples/gallery/fonts/Pacifico-Regular.ttf`
   is included solely for those existing unit tests; the surrounding test
