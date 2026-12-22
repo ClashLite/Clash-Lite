@@ -289,7 +289,20 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     if let Some(c) = current {
         let source = if c.remote { d.remote } else { d.local };
         let nodes = c.nodes.map_or(String::new(), |n| d.nodes(n));
-        body = body.child(subtle(format!("{source}{nodes}  ·  {}", age(c.updated))));
+        let mut meta = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(subtle(format!("{source}{nodes}  ·  {}", age(c.updated))));
+        if c.remote {
+            let id = c.id;
+            let ready = !s.library.busy && s.phase != Phase::Starting;
+            meta = meta.child(compact(t().common.update, ready, move || {
+                session::send(Message::Subscription(Operation::Update(id)))
+            }));
+        }
+        body = body.child(meta);
         if let Some(line) = c
             .usage
             .map(|u| usage_line(&u, crate::subscriptions::now()))

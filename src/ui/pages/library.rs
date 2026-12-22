@@ -29,6 +29,10 @@ pub(in crate::ui) struct Editor {
     notice: Signal<String>,
     links: Signal<bool>,
     restore: Signal<Option<std::path::PathBuf>>,
+    patch: Signal<SharedString>,
+    merge_open: Signal<bool>,
+    merge_name: Signal<String>,
+    merge_ids: Signal<Vec<u64>>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
@@ -53,6 +57,10 @@ impl Editor {
             notice: signal(String::new()),
             links: signal(false),
             restore: signal(None),
+            patch: signal(SharedString::from("")),
+            merge_open: signal(false),
+            merge_name: signal(String::new()),
+            merge_ids: signal(Vec::new()),
         }
     }
     pub(in crate::ui) fn complete(self, status: &crate::service::Status) {
@@ -148,6 +156,7 @@ impl Editor {
         self.notice.set(String::new());
         self.confirm.set(None);
         self.loading.set(false);
+        self.patch.set(SharedString::from(""));
     }
     fn load(self, id: u64, path: std::path::PathBuf) {
         self.close();
@@ -326,9 +335,92 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     muted(),
                     false,
                 ))
+                .when(s.library.cards.len() >= 2, |v| {
+                    let open = e.merge_open.get();
+                    v.child(compact(f.merge_title, ready, move || {
+                        e.merge_open.set(!open);
+                    }))
+                })
                 .child(view().flex_1())
                 .child(feedback()),
-        );
+        )
+        .when(e.merge_open.get() && s.library.cards.len() >= 2, |v| {
+            let selected = e.merge_ids.get();
+            let selected_count = selected.len();
+            let mut chips = view().flex_row().flex_wrap().gap_2();
+            for c in &s.library.cards {
+                let cid = c.id;
+                let picked = selected.contains(&cid);
+                let label = c.name.clone();
+                chips = chips.child(
+                    button()
+                        .px_3()
+                        .py(px(5.))
+                        .rounded(px(CHIP_RADIUS))
+                        .bg(if picked { selected_fill() } else { control() })
+                        .border_1()
+                        .border_color(if picked { selected_edge() } else { edge() })
+                        .when(ready, interactive)
+                        .on_press(move || {
+                            let mut next = e.merge_ids.get_untracked();
+                            if let Some(pos) = next.iter().position(|x| *x == cid) {
+                                next.remove(pos);
+                            } else {
+                                next.push(cid);
+                            }
+                            e.merge_ids.set(next);
+                        })
+                        .child(
+                            text(label)
+                                .text_size(px(TEXT_SMALL))
+                                .when(picked, |t| t.text_color(accent())),
+                        ),
+                );
+            }
+            v.child(card(
+                view()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(title(f.merge_title))
+                            .child(subtle(f.merge_selected(selected_count))),
+                    )
+                    .child(chips)
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .flex_row()
+                                    .child(field(e.merge_name, f.merge_name)),
+                            )
+                            .child(action(t().common.cancel, true, move || {
+                                e.merge_open.set(false);
+                                e.merge_ids.set(Vec::new());
+                            }))
+                            .child(primary_action(
+                                f.merge_action,
+                                ready && selected_count >= 2,
+                                move || {
+                                    let ids = e.merge_ids.get_untracked();
+                                    let name = e.merge_name.get_untracked();
+                                    e.merge_open.set(false);
+                                    e.merge_ids.set(Vec::new());
+                                    e.merge_name.set(String::new());
+                                    submit(Operation::Merge { name, ids });
+                                },
+                            )),
+                    ),
+            ))
+        });
     if s.library.cards.is_empty() {
         return out
             .child(card(
@@ -347,18 +439,22 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let mut backup_card = (!open_document && !s.library.cards.len().is_multiple_of(columns))
         .then(|| backup(i, ready).into_element());
     let side_backup = backup_card.is_some();
+    let total_cards = s.library.cards.len();
     let mut grid = view().gap_3();
-    for chunk in s.library.cards.chunks(columns) {
+    for (row_idx, chunk) in s.library.cards.chunks(columns).enumerate() {
         // Rows share a height so actions line up, except while a card in the row is expanded for editing.
         let editing = chunk
             .iter()
             .any(|p| e.id.get() == Some(p.id) || e.confirm.get() == Some(p.id));
         let mut line = view().flex_row().gap_3().when(editing, |v| v.items_start());
-        for p in chunk {
+        for (col_idx, p) in chunk.iter().enumerate() {
+            let card_idx = row_idx * columns + col_idx;
             let id = p.id;
             let name = p.name.clone();
             let remote = p.remote;
             let minutes = p.interval;
+            let has_patch = p.routes.patch.is_some();
+            let existing_patch = p.routes.patch.clone().unwrap_or_default();
             let color = accent();
             let mut body = view()
                 .flex_1()
@@ -471,10 +567,58 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         pick(i.owner, Some((id, name.clone())))
                     }));
                 }
-                body = body.child(
-                    action(t().common.remove, ready, move || e.confirm.set(Some(id)))
-                        .text_color(latency(0)),
-                );
+                body = body
+                    .child(divider())
+                    .child(subtle(f.patch_label))
+                    .child(
+                        view()
+                            .h(px(120.))
+                            .rounded(px(CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(edge())
+                            .overflow_hidden()
+                            .bg(control())
+                            .child(
+                                nsh_base::editor()
+                                    .accessibility_label(f.patch_label)
+                                    .language("yaml")
+                                    .tab_size(2u32)
+                                    .line_numbers(true)
+                                    .default_value(e.patch.get_untracked())
+                                    .on_change(move |v: &SharedString| e.patch.set(v.clone()))
+                                    .size_full(),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(compact(f.patch_save, ready && !e.saving.get(), move || {
+                                let text = e.patch.get_untracked().to_string();
+                                e.saving.set(true);
+                                submit(Operation::Patch {
+                                    id,
+                                    patch: (!text.trim().is_empty()).then_some(text),
+                                });
+                            }))
+                            .when(has_patch, |v| {
+                                v.child(compact(
+                                    f.patch_clear,
+                                    ready && !e.saving.get(),
+                                    move || {
+                                        e.patch.set(SharedString::from(""));
+                                        e.saving.set(true);
+                                        submit(Operation::Patch { id, patch: None });
+                                    },
+                                ))
+                            }),
+                    )
+                    .child(divider())
+                    .child(
+                        action(t().common.remove, ready, move || e.confirm.set(Some(id)))
+                            .text_color(latency(0)),
+                    );
                 body = body.child(
                     view()
                         .flex_row()
@@ -524,8 +668,30 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         e.name.set(name.clone());
                         e.auto.set(minutes.is_some());
                         e.interval.set(minutes.unwrap_or(60).to_string());
+                        e.patch.set(SharedString::from(existing_patch.clone()));
                         e.id.set(Some(id));
                     }))
+                    .when(total_cards > 1 && card_idx > 0, |v| {
+                        v.child(compact("↑", ready, move || {
+                            submit(Operation::Reorder {
+                                id,
+                                to: card_idx - 1,
+                            })
+                        }))
+                    })
+                    .when(total_cards > 1 && card_idx + 1 < total_cards, |v| {
+                        v.child(compact("↓", ready, move || {
+                            submit(Operation::Reorder {
+                                id,
+                                to: card_idx + 1,
+                            })
+                        }))
+                    })
+                    .when(total_cards > 2 && card_idx > 0, |v| {
+                        v.child(compact(f.pin_top, ready, move || {
+                            submit(Operation::Reorder { id, to: 0 })
+                        }))
+                    })
                     .child(view().flex_1())
                     .when(!p.active, |v| {
                         v.child(
@@ -540,6 +706,13 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     .map(|u| usage_line(&u, crate::subscriptions::now()))
                     .filter(|line| !line.is_empty());
                 body = body
+                    .when(has_patch, |v| {
+                        v.child(
+                            text(f.patch_active)
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(accent()),
+                        )
+                    })
                     .when_some(minutes, |v, m| {
                         v.child(
                             text(f.auto_every(m))

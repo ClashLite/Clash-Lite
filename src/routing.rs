@@ -17,6 +17,8 @@ pub struct Routes {
     pub rule_sets: Vec<RuleSet>,
     #[serde(default, rename = ":groups", skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
+    #[serde(default, rename = ":patch", skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
     #[serde(flatten)]
     pub apps: BTreeMap<String, String>,
 }
@@ -108,6 +110,50 @@ fn overlay(v: &mut Value, routes: &Routes) -> Result<()> {
     overlay_in(v, routes, std::path::Path::new("."))
 }
 
+const PROTECTED_PATCH_KEYS: [&str; 7] = [
+    "external-controller",
+    "external-controller-unix",
+    "external-controller-pipe",
+    "external-controller-tls",
+    "external-ui",
+    "external-ui-url",
+    "secret",
+];
+
+fn merge_yaml(dst: &mut Value, src: Value, root: bool) {
+    match (dst, src) {
+        (Value::Mapping(dst_map), Value::Mapping(src_map)) => {
+            for (k, v) in src_map {
+                if root
+                    && k.as_str()
+                        .is_some_and(|name| PROTECTED_PATCH_KEYS.contains(&name))
+                {
+                    continue;
+                }
+                if let Some(existing) = dst_map.get_mut(&k) {
+                    merge_yaml(existing, v, false);
+                } else {
+                    dst_map.insert(k, v);
+                }
+            }
+        }
+        (dst, src) => *dst = src,
+    }
+}
+
+pub fn apply_patch(v: &mut Value, raw: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let patch: Value = serde_yaml::from_str(trimmed).map_err(|_| t().routing.invalid_patch)?;
+    if !patch.is_mapping() {
+        return Err(t().routing.invalid_patch);
+    }
+    merge_yaml(v, patch, true);
+    Ok(())
+}
+
 pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Result<()> {
     for (rule, target) in &routes.overrides {
         if !rule.matches(v) {
@@ -129,6 +175,9 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
         && routes.rule_sets.is_empty()
         && routes.groups.is_empty()
     {
+        if let Some(patch) = &routes.patch {
+            apply_patch(v, patch)?;
+        }
         return Ok(());
     }
     add_groups(v, &routes.groups)?;
@@ -192,6 +241,9 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
     v["rules"] = Value::Sequence(rules);
     if !routes.apps.is_empty() || routes.smart.as_ref().is_some_and(|s| s.settings.apps) {
         v["find-process-mode"] = "always".into();
+    }
+    if let Some(patch) = &routes.patch {
+        apply_patch(v, patch)?;
     }
     Ok(())
 }
@@ -677,5 +729,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn yaml_patch_deep_merges_and_protects_controller_keys() {
+        let mut v: Value = serde_yaml::from_str(
+            "external-controller: 127.0.0.1:9090\nsecret: keep\ndns:\n  enable: false\n  ipv6: false\n",
+        )
+        .unwrap();
+        let routes = Routes {
+            patch: Some(
+                "external-controller: 0.0.0.0:1234\nsecret: hacked\ndns:\n  enable: true\nlog-level: debug\n"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        overlay(&mut v, &routes).unwrap();
+        assert_eq!(v["external-controller"].as_str(), Some("127.0.0.1:9090"));
+        assert_eq!(v["secret"].as_str(), Some("keep"));
+        assert_eq!(v["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(v["dns"]["ipv6"].as_bool(), Some(false));
+        assert_eq!(v["log-level"].as_str(), Some("debug"));
+
+        let bad = Routes {
+            patch: Some("- not-a-mapping".into()),
+            ..Default::default()
+        };
+        assert!(overlay(&mut v, &bad).is_err());
     }
 }

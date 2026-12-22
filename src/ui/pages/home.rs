@@ -37,6 +37,20 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     } else {
         muted()
     };
+    let active_remote = s
+        .library
+        .cards
+        .iter()
+        .find(|c| c.active && c.remote)
+        .map(|c| c.id);
+    let active_node = running.then(session::groups).flatten().and_then(|snap| {
+        dashboard::exit_node(&snap, s.mode).map(|(_, name)| {
+            let node = snap.nodes.get(&name);
+            let flag = regions::node_flag(&name, node.map(|n| n.kind.as_str()));
+            let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
+            (name, flag, delay)
+        })
+    });
     let state = view()
         .flex_1()
         .min_w(px(200.))
@@ -61,7 +75,56 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 .font_weight(FontWeight::BOLD),
             )
         })
-        .child(subtle(hint));
+        .child(subtle(hint))
+        .when(active_node.is_some() || active_remote.is_some(), |v| {
+            let refresh_ready = !s.library.busy && s.phase != Phase::Starting;
+            let mut bar = view().flex_row().flex_wrap().items_center().gap_2().pt_1();
+            if let Some((node_name, flag, delay)) = active_node {
+                let display = regions::without_flag(&node_name).to_owned();
+                let ping_name = node_name.clone();
+                bar = bar
+                    .child(
+                        button()
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(CHIP_RADIUS))
+                            .bg(surface_alt())
+                            .border_1()
+                            .border_color(edge())
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(true, interactive)
+                            .on_press(move || navigate(page, Page::Proxy))
+                            .when_some(flag, |b, f| b.child(emoji(f, TEXT_SMALL)))
+                            .child(
+                                text(display)
+                                    .number_of_lines(1)
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(
+                                text(delay.map_or_else(|| "--".into(), |ms| format!("{ms} ms")))
+                                    .text_size(px(TEXT_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(delay.map_or_else(muted, pages::latency)),
+                            ),
+                    )
+                    .child(compact(t().home.test_delay, true, move || {
+                        session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
+                            ping_name.clone(),
+                        )))
+                    }));
+            }
+            if let Some(id) = active_remote {
+                bar = bar.child(compact(
+                    t().home.refresh_profile,
+                    refresh_ready,
+                    move || session::send(Message::Subscription(Operation::Update(id))),
+                ));
+            }
+            v.child(bar)
+        });
     let hero_row = view()
         .flex_row()
         .items_center()

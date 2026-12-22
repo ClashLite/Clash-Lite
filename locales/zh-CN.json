@@ -126,7 +126,8 @@
     "group_name": "分组名称为空、重复或与订阅中的节点和分组同名。",
     "group_members": "分组类型无效，或成员为空、不存在、包含分组自身。",
     "group_url": "测速地址必须是 http 或 https 链接。",
-    "invalid_rule_set": "规则集名称为空或重复、链接无效，或格式与类型不匹配（mrs 不支持 classical）。"
+    "invalid_rule_set": "规则集名称为空或重复、链接无效，或格式与类型不匹配（mrs 不支持 classical）。",
+    "invalid_patch": "YAML 覆写内容必须是合法的键值映射（Mapping）。"
   },
   "common": {
     "busy": "{label}中",
@@ -325,7 +326,10 @@
     "encrypt_failed": "订阅链接加密失败。",
     "links_select": "节点选择",
     "links_auto": "自动选择",
-    "links_name": "节点链接"
+    "links_name": "节点链接",
+    "merge_need_two": "请至少选择 2 个订阅进行合并。",
+    "merge_empty": "所选订阅中没有可合并的代理节点。",
+    "merged_name": "合并订阅"
   },
   "service": {
     "core_missing": "内置内核缺失，请重新解压完整软件包。",
@@ -423,6 +427,8 @@
     "mixed_port": "混合 127.0.0.1:{port}",
     "takeover_active": "接管已生效",
     "takeover_off": "未启用接管",
+    "test_delay": "测速",
+    "refresh_profile": "更新订阅",
     "note": {
       "recovery": "恢复未完成，已暂停网络接管。下次启动时会再次检查。",
       "mac_active": "Clash Lite 正在接管网页代理。TUN 首次授权后可直接切换。",
@@ -567,6 +573,10 @@
       "light": "浅色",
       "dark": "深色",
       "system": "系统",
+      "accent": "主题配色",
+      "accent_hex": "#RRGGBB",
+      "accent_invalid": "请输入 6 位十六进制色值（如 #00BCDF）",
+      "accent_reset": "默认",
       "shortcuts": "全局快捷键",
       "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
     },
@@ -783,6 +793,18 @@
     "edit_file": "编辑文件",
     "auto_every": "每 {n} 分钟自动更新",
     "nodes": "{n} 个节点",
+    "move_up": "上移",
+    "move_down": "下移",
+    "pin_top": "置顶",
+    "patch_label": "YAML 覆写（深合并，保存时自动校验）",
+    "patch_hint": "例如：dns:\\n  enable: true",
+    "patch_save": "应用覆写",
+    "patch_clear": "清除覆写",
+    "patch_active": "已启用 YAML 覆写",
+    "merge_title": "合并订阅",
+    "merge_name": "合并后的订阅名称",
+    "merge_action": "生成合并订阅",
+    "merge_selected": "已选 {n} 个",
     "backup": {
       "title": "备份与恢复",
       "hint": "备份包含设置、DNS、分流和各订阅的配置内容，配置中的节点密码会一并保存，请妥善保管。链接保护密钥不会导出。恢复时追加到现有订阅，逐份校验，不覆盖已有内容。",

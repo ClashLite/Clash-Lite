@@ -2,6 +2,36 @@
 use crate::preferences::Page;
 use nsh_base::button;
 use nsh_core::prelude::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Custom accent RGB stored with bit 24 set (`0` means default built-in blue).
+static ACCENT_RGB: AtomicU32 = AtomicU32::new(0);
+
+pub(in crate::ui) fn set_accent(accent: Option<u32>) {
+    let encoded = match accent {
+        Some(rgb) => 0x0100_0000 | (rgb & 0x00ff_ffff),
+        None => 0,
+    };
+    ACCENT_RGB.store(encoded, Ordering::Relaxed);
+}
+
+fn custom_accent() -> Option<u32> {
+    let raw = ACCENT_RGB.load(Ordering::Relaxed);
+    if raw & 0x0100_0000 != 0 {
+        Some(raw & 0x00ff_ffff)
+    } else {
+        None
+    }
+}
+
+fn blend_rgb(base: u32, target: u32, weight: f32) -> u32 {
+    let w = weight.clamp(0.0, 1.0);
+    let mix = |a: u32, b: u32| -> u32 { ((a as f32) * (1.0 - w) + (b as f32) * w).round() as u32 };
+    let r = mix((base >> 16) & 0xff, (target >> 16) & 0xff);
+    let g = mix((base >> 8) & 0xff, (target >> 8) & 0xff);
+    let b = mix(base & 0xff, target & 0xff);
+    (r << 16) | (g << 8) | b
+}
 
 pub(super) const BTN_H: f32 = 32.;
 pub(super) const CHIP_RADIUS: f32 = 6.;
@@ -64,10 +94,16 @@ pub(super) fn muted() -> AdaptiveColor {
     tone(0xb4bacb, 0x4a5060)
 }
 pub(super) fn accent() -> AdaptiveColor {
-    tone(0x7aa6ff, 0x2f63d0)
+    match custom_accent() {
+        Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.22), rgb),
+        None => tone(0x7aa6ff, 0x2f63d0),
+    }
 }
 fn primary_fill() -> AdaptiveColor {
-    tone(0x4b83f2, 0x2f63d0)
+    match custom_accent() {
+        Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
+        None => tone(0x4b83f2, 0x2f63d0),
+    }
 }
 pub(super) fn upload_tint() -> AdaptiveColor {
     tone(0x57c6ff, 0x06769c)
@@ -86,7 +122,22 @@ pub(super) fn edge_hex() -> u32 {
     if dark() { 0x323644 } else { 0xe3e7f0 }
 }
 pub(super) fn accent_hex() -> u32 {
-    if dark() { 0x7aa6ff } else { 0x2f63d0 }
+    match custom_accent() {
+        Some(rgb) => {
+            if dark() {
+                blend_rgb(rgb, 0xffffff, 0.22)
+            } else {
+                rgb
+            }
+        }
+        None => {
+            if dark() {
+                0x7aa6ff
+            } else {
+                0x2f63d0
+            }
+        }
+    }
 }
 pub(super) fn upload_tint_hex() -> u32 {
     if dark() { 0x57c6ff } else { 0x06769c }
@@ -101,10 +152,22 @@ pub(super) fn rail_hover() -> AdaptiveColor {
 }
 /// Fill and border of a selected or switched-on item.
 pub(super) fn selected_fill() -> AdaptiveColor {
-    tone(0x263552, 0xe8efff)
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x1c1e26, rgb, 0.22),
+            blend_rgb(0xffffff, rgb, 0.12),
+        ),
+        None => tone(0x263552, 0xe8efff),
+    }
 }
 pub(super) fn selected_edge() -> AdaptiveColor {
-    tone(0x3a5485, 0xc0d2fa)
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x1c1e26, rgb, 0.48),
+            blend_rgb(0xffffff, rgb, 0.35),
+        ),
+        None => tone(0x3a5485, 0xc0d2fa),
+    }
 }
 pub(super) fn danger_fill() -> AdaptiveColor {
     fixed(0xc73742)

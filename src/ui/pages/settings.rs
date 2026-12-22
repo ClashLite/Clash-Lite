@@ -405,7 +405,7 @@ fn sub_group(heading: &'static str, rows: Vec<AnyElement>) -> View {
         )
         .child(rows_body(rows))
 }
-fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
+fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings;
     let page = s.prefs.page;
     let current = move || {
@@ -442,6 +442,7 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
             ]),
         )
         .into_element(),
+        setting_row(st.basic.accent, None, accent_control(s.prefs.accent, i)).into_element(),
         setting_row(
             st.basic.start_page,
             None,
@@ -478,6 +479,57 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
         .into_element(),
     ]);
     rows_body(rows).into_element()
+}
+fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
+    let st = &t().settings.basic;
+    let active_rgb = current.unwrap_or(crate::preferences::ACCENT_PRESETS[0]);
+    let mut swatches = view().flex_row().flex_wrap().items_center().gap(px(6.));
+    for (idx, rgb) in crate::preferences::ACCENT_PRESETS.into_iter().enumerate() {
+        let selected = active_rgb == rgb && (current.is_some() || idx == 0);
+        let value = if idx == 0 { None } else { Some(rgb) };
+        let swatch = nsh_base::button()
+            .w(px(22.))
+            .h(px(22.))
+            .rounded(px(PILL_RADIUS))
+            .bg(AdaptiveColor::rgb(rgb, rgb))
+            .border(px(if selected { 2. } else { 1. }))
+            .border_color(if selected { ink() } else { edge() })
+            .cursor_pointer()
+            .on_press(move || {
+                i.accent_error.set(false);
+                session::send(Message::Set(Change::Accent(value)));
+            });
+        swatches = swatches.child(swatch);
+    }
+    let apply_hex = move || {
+        let raw = i.accent_hex.get_untracked();
+        if raw.trim().is_empty() {
+            i.accent_error.set(false);
+            session::send(Message::Set(Change::Accent(None)));
+            return;
+        }
+        if let Some(rgb) = crate::preferences::parse_accent_hex(&raw) {
+            i.accent_error.set(false);
+            session::send(Message::Set(Change::Accent(Some(rgb))));
+        } else {
+            i.accent_error.set(true);
+            i.notify(t().settings.basic.accent_invalid);
+        }
+    };
+    view().gap(px(6.)).items_end().child(swatches).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .child(view().w(px(110.)).child(field(i.accent_hex, st.accent_hex)))
+            .child(action(t().common.save, false, apply_hex))
+            .when(current.is_some(), |v| {
+                v.child(action(st.accent_reset, false, move || {
+                    i.accent_error.set(false);
+                    session::send(Message::Set(Change::Accent(None)));
+                }))
+            }),
+    )
 }
 fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings.system;

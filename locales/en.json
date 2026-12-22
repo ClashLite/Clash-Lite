@@ -126,7 +126,8 @@
     "group_name": "The group name is empty, duplicated or already used by a node or group in the profile.",
     "group_members": "The group type is invalid, or its members are empty, missing or include the group itself.",
     "group_url": "The test URL must be an http or https link.",
-    "invalid_rule_set": "The rule set name is empty or duplicated, the link is invalid, or the format doesn't fit the behavior (mrs doesn't support classical)."
+    "invalid_rule_set": "The rule set name is empty or duplicated, the link is invalid, or the format doesn't fit the behavior (mrs doesn't support classical).",
+    "invalid_patch": "YAML patch must be a valid key-value mapping."
   },
   "common": {
     "busy": "{label}…",
@@ -325,7 +326,10 @@
     "encrypt_failed": "Failed to encrypt the subscription link.",
     "links_select": "Proxy",
     "links_auto": "Auto",
-    "links_name": "Share links"
+    "links_name": "Share links",
+    "merge_need_two": "Select at least 2 subscriptions to merge.",
+    "merge_empty": "No proxy nodes found in the selected subscriptions.",
+    "merged_name": "Merged subscription"
   },
   "service": {
     "core_missing": "The bundled core is missing. Extract the complete package again.",
@@ -423,6 +427,8 @@
     "mixed_port": "Mixed 127.0.0.1:{port}",
     "takeover_active": "Takeover active",
     "takeover_off": "Takeover off",
+    "test_delay": "Ping",
+    "refresh_profile": "Refresh",
     "note": {
       "recovery": "Recovery did not finish, so network takeover is paused. It will be checked again at next launch.",
       "mac_active": "Clash Lite controls the web proxy. You can switch to TUN directly once it is authorized.",
@@ -567,6 +573,10 @@
       "light": "Light",
       "dark": "Dark",
       "system": "System",
+      "accent": "Accent color",
+      "accent_hex": "#RRGGBB",
+      "accent_invalid": "Enter a 6-digit hex color (e.g. #00BCDF)",
+      "accent_reset": "Default",
       "shortcuts": "Global shortcuts",
       "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
     },
@@ -783,6 +793,18 @@
     "edit_file": "Edit file",
     "auto_every": "Updates every {n} min",
     "nodes": "Nodes: {n}",
+    "move_up": "Up",
+    "move_down": "Down",
+    "pin_top": "Pin top",
+    "patch_label": "YAML override (deep merge, validated on save)",
+    "patch_hint": "e.g. dns:\\n  enable: true",
+    "patch_save": "Apply override",
+    "patch_clear": "Clear override",
+    "patch_active": "YAML override active",
+    "merge_title": "Merge subscriptions",
+    "merge_name": "Merged subscription name",
+    "merge_action": "Create merged",
+    "merge_selected": "{n} selected",
     "backup": {
       "title": "Backup and restore",
       "hint": "Backups include settings, DNS, routing and each subscription's configuration. Node passwords in configurations are included, so keep backups safe. Link protection keys are not exported. Restoring adds to existing subscriptions, checks each one, and never overwrites existing content.",

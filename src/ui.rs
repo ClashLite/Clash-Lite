@@ -120,6 +120,8 @@ struct Inputs {
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
+    accent_hex: Signal<String>,
+    accent_error: Signal<bool>,
     bypass: Signal<String>,
     bypass_error: Signal<bool>,
     process: Signal<String>,
@@ -286,6 +288,7 @@ pub fn App() -> impl IntoElement {
     let wake = session::take_wake();
     let open_task = open;
     set_color_scheme(appearance(session::status().prefs.dark));
+    set_accent(session::status().prefs.accent);
     let page_task = page;
     let rev_task = rev;
     spawn(async move {
@@ -296,6 +299,7 @@ pub fn App() -> impl IntoElement {
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
+        let mut last_accent = Some(session::status().prefs.accent);
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
@@ -374,6 +378,22 @@ pub fn App() -> impl IntoElement {
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);
                 set_color_scheme(appearance(status.prefs.dark));
+            }
+            if started && last_accent != Some(status.prefs.accent) {
+                last_accent = Some(status.prefs.accent);
+                set_accent(status.prefs.accent);
+                inputs.accent_hex.set(
+                    status
+                        .prefs
+                        .accent
+                        .map(crate::preferences::format_accent_hex)
+                        .unwrap_or_default(),
+                );
+                inputs.accent_error.set(false);
+                rev_task.set(rev_task.get_untracked().wrapping_add(1));
+                inputs
+                    .locale_rev
+                    .set(inputs.locale_rev.get_untracked().wrapping_add(1));
             }
             if started && status.prefs.global_shortcuts != shortcuts.get_untracked() {
                 shortcuts.set(status.prefs.global_shortcuts);
@@ -607,6 +627,7 @@ impl SettingsSnapshot {
         if old.language != new.language
             || old.page != new.page
             || old.dark != new.dark
+            || old.accent != new.accent
             || old.global_shortcuts != new.global_shortcuts
             || old.keep_in_dock != new.keep_in_dock
         {
@@ -803,6 +824,14 @@ impl Inputs {
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),
+            accent_hex: signal(
+                session::status()
+                    .prefs
+                    .accent
+                    .map(crate::preferences::format_accent_hex)
+                    .unwrap_or_default(),
+            ),
+            accent_error: signal(false),
             bypass: signal(String::new()),
             bypass_error: signal(false),
             process: signal(String::new()),
