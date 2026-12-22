@@ -143,6 +143,8 @@ use nsh_core::desktop::TitleBarControls;
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as nsh_platform;
 
 /// The app draws the full-width top bar on every platform.
 const TITLE_BAR_HEIGHT: f32 = 40.;
@@ -201,9 +203,15 @@ pub fn App() -> impl IntoElement {
     #[cfg(target_os = "macos")]
     {
         desktop::on_reopen(show_panel);
-        desktop::on_quit_request(|| session::send(Message::Quit));
+        desktop::on_quit_request(|| {
+            if session::is_helper() {
+                session::request_local_quit();
+            } else {
+                session::send(Message::Quit);
+            }
+        });
     }
-    let page = signal(session::status().prefs.page);
+    let page = signal(session::initial_page(session::status().prefs.page));
     let rev = signal(0u64);
     let collapsed = signal(false);
     let inputs = Inputs::new();
@@ -221,7 +229,9 @@ pub fn App() -> impl IntoElement {
             inputs
                 .locale_rev
                 .set(inputs.locale_rev.get_untracked().wrapping_add(1));
-            set_tray(menu(open, page, show_panel, inputs));
+            if !session::is_helper() {
+                set_tray(menu(open, page, show_panel, inputs));
+            }
         }
     });
     let shortcuts = signal(session::status().prefs.global_shortcuts);
@@ -256,6 +266,10 @@ pub fn App() -> impl IntoElement {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
+        if session::is_helper() {
+            #[cfg(target_os = "macos")]
+            crate::mac_lite::client_visible(visible, page.get());
+        }
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
@@ -266,7 +280,9 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
-        set_tray(menu(open, page, show_panel, inputs));
+        if !session::is_helper() {
+            set_tray(menu(open, page, show_panel, inputs));
+        }
         if visible {
             if page.get() == Page::Links {
                 inputs.link_rate.set(session::rate());
@@ -283,7 +299,9 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
-            session::release_ui_caches();
+            if !session::is_helper() {
+                session::release_ui_caches();
+            }
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
                 set_timeout(std::time::Duration::from_millis(400), move || {
@@ -316,6 +334,10 @@ pub fn App() -> impl IntoElement {
             if wake.recv().await.is_err() {
                 break;
             }
+            if session::is_helper() && session::take_local_quit() {
+                desktop::quit();
+                break;
+            }
             if session::quit_requested() {
                 #[cfg(debug_assertions)]
                 if session::data_dir().ends_with(crate::DEV_DIR) {
@@ -330,7 +352,15 @@ pub fn App() -> impl IntoElement {
                 break;
             }
             if session::take_show() {
+                if let Some(target) = session::take_show_page() {
+                    page_task.set(target);
+                    started = true;
+                    rev_task.set(rev_task.get_untracked().wrapping_add(1));
+                }
                 show_panel();
+            }
+            if session::take_run_checks() {
+                inputs.checks.run_all();
             }
             // The window is rebuilt when reopened, so hidden pages read fresh
             // session snapshots when they mount. Avoid invalidating detached
@@ -354,7 +384,9 @@ pub fn App() -> impl IntoElement {
                         .home_tick
                         .set(inputs.home_tick.get_untracked().wrapping_add(1));
                 }
-                if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
+                if !session::is_helper()
+                    && session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     #[cfg(target_os = "macos")]
                     tray::sync_speed(&session::status(), false);
                     #[cfg(not(target_os = "macos"))]
@@ -365,7 +397,9 @@ pub fn App() -> impl IntoElement {
             let status = session::status();
             if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
                 started = true;
-                page_task.set(status.prefs.page);
+                if !session::is_helper() {
+                    page_task.set(status.prefs.page);
+                }
             }
             // The service initializes onboarding before its first status publish. Only open
             // the onboarding modal popup when no subscriptions exist yet AND another proxy
@@ -490,7 +524,9 @@ pub fn App() -> impl IntoElement {
                     .set(inputs.update_overlay_rev.get_untracked().wrapping_add(1));
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            set_tray(menu(open_task, page_task, show_panel, inputs));
+            if !session::is_helper() {
+                set_tray(menu(open_task, page_task, show_panel, inputs));
+            }
         }
     });
     let shown = open;
@@ -511,7 +547,11 @@ pub fn App() -> impl IntoElement {
             {
                 session::send(Message::Update(crate::updater::Action::Dismiss));
             }
-            shown.set(false)
+            if session::is_helper() {
+                session::request_local_quit();
+            } else {
+                shown.set(false);
+            }
         })
         .content(move || {
             register_emoji_font();
@@ -556,6 +596,61 @@ fn main_window_attributes() -> WindowAttributes {
     }
     attrs.title_bar = Some(bar);
     attrs
+}
+
+/// The control process has no window of its own. It owns the tray menu and
+/// forwards every window-opening action to a lightweight helper.
+#[cfg(target_os = "macos")]
+#[component]
+pub fn AgentApp() -> impl IntoElement {
+    set_quit_mode(QuitMode::Explicit);
+    desktop::on_quit_request(|| session::send(Message::Quit));
+    let icon_rev = signal(0u64);
+    icons::init(icon_rev);
+    macos_icon::set_dock_visible(false, false);
+    let wake = session::take_wake();
+    spawn(async move {
+        set_tray(tray::agent_menu());
+        tray::sync_speed(&session::status(), true);
+        loop {
+            if wake.recv().await.is_err() {
+                break;
+            }
+            if session::quit_requested() {
+                desktop::quit();
+                break;
+            }
+            let _ = session::take_home_sample();
+            let _ = session::take_flow_change();
+            let _ = session::take_shell_change();
+            if session::take_show() {
+                crate::mac_lite::show_helper(session::take_show_page(), false);
+            }
+            let status = session::status();
+            set_tray(tray::agent_menu());
+            tray::sync_speed(&status, false);
+        }
+    });
+    view()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_agent(dir: std::path::PathBuf, dev: bool) {
+    let _ = dir;
+    let _ = nsh_platform::run_app(
+        nsh_platform::AppSource::Rust(nsh_platform::Root::of::<AgentApp>()),
+        nsh_platform::AppOptions {
+            login_item: true,
+            title: "Clash Lite".to_owned(),
+            app_id: if dev {
+                "app.clashlite.nsh.dev"
+            } else {
+                "app.clashlite.desktop"
+            }
+            .to_owned(),
+            ..Default::default()
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

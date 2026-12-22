@@ -122,6 +122,10 @@ pub(crate) fn init(dir: &Path) {
 
 #[cfg(not(any(test, feature = "experimental-workbenches")))]
 pub(crate) fn snapshot() -> Value {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::remote_snapshot("migration") {
+        return snapshot;
+    }
     native::snapshot()
 }
 

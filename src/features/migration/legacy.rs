@@ -213,6 +213,10 @@ fn snapshot_value(state: &State, root: &Path) -> Value {
 
 /// Read-only view for the panel; contains no subscription URLs, raw configs, passwords or tokens.
 pub(crate) fn snapshot() -> Value {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::super::remote_snapshot("migration") {
+        return snapshot;
+    }
     let g = STORE.lock().unwrap_or_else(|e| e.into_inner());
     match g.as_ref() {
         Some(s) => snapshot_value(&s.state, &s.root),

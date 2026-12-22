@@ -45,10 +45,20 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
 }
 
 pub(crate) fn snapshot() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::remote_snapshot("onboarding") {
+        return snapshot;
+    }
     engine::snapshot_value()
 }
 
 pub(crate) fn snapshot_typed() -> Snapshot {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::remote_snapshot("onboarding")
+        && let Ok(snapshot) = serde_json::from_value(snapshot)
+    {
+        return snapshot;
+    }
     engine::snapshot_typed()
 }
 

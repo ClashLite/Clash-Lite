@@ -932,6 +932,10 @@ pub(crate) fn publication(cmd: &FeatureCommand) -> Option<super::Draft> {
 }
 
 pub(crate) fn snapshot() -> Value {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::remote_snapshot("profiles") {
+        return snapshot;
+    }
     let mut rt = lock_runtime();
     snapshot_locked(&mut rt)
 }

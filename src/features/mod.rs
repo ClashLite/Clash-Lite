@@ -118,3 +118,69 @@ pub(crate) fn dispatch(command: common::FeatureCommand) {
     common::remember_reply(reply);
     crate::session::poke();
 }
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct RemoteFeatures {
+    snapshots: std::collections::BTreeMap<String, serde_json::Value>,
+    reply: Option<common::FeatureReply>,
+}
+
+#[cfg(target_os = "macos")]
+static REMOTE: std::sync::OnceLock<std::sync::Mutex<RemoteFeatures>> = std::sync::OnceLock::new();
+
+/// A lightweight window uses the snapshots produced by the process that owns
+/// the service thread. Keeping this cache at the module boundary avoids
+/// initializing a second backend in the UI process.
+#[cfg(target_os = "macos")]
+pub(crate) fn remote_snapshot(module: &str) -> Option<serde_json::Value> {
+    REMOTE
+        .get()?
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshots
+        .get(module)
+        .cloned()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn remote_wire() -> serde_json::Value {
+    let mut snapshots = serde_json::Map::new();
+    snapshots.insert("nodes".into(), nodes::snapshot());
+    snapshots.insert("enhance".into(), enhance::snapshot());
+    snapshots.insert("network".into(), network::snapshot());
+    snapshots.insert("migration".into(), migration::snapshot());
+    #[cfg(any(test, feature = "experimental-workbenches"))]
+    {
+        snapshots.insert("profiles".into(), profiles::snapshot());
+        snapshots.insert("compat".into(), compat::snapshot());
+        snapshots.insert("onboarding".into(), onboarding::snapshot());
+    }
+    serde_json::json!({
+        "snapshots": snapshots,
+        "reply": common::last_reply(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_remote_wire(value: serde_json::Value) {
+    let Some(fields) = value.as_object() else {
+        return;
+    };
+    let mut remote = REMOTE
+        .get_or_init(|| std::sync::Mutex::new(RemoteFeatures::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    remote.snapshots.clear();
+    if let Some(snapshots) = fields.get("snapshots").and_then(|value| value.as_object()) {
+        for (module, snapshot) in snapshots {
+            remote.snapshots.insert(module.clone(), snapshot.clone());
+        }
+    }
+    remote.reply = fields
+        .get("reply")
+        .and_then(|reply| serde_json::from_value(reply.clone()).ok());
+    if let Some(reply) = remote.reply.clone() {
+        common::remember_reply(reply);
+    }
+}

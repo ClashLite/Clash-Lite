@@ -171,6 +171,117 @@ pub(super) fn menu(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn agent_menu() -> nsh_core::element::desktop::Tray {
+    use std::sync::atomic::Ordering;
+
+    let status = session::status();
+    let label = commands::tray_label(&status);
+    let running = status.phase == Phase::Running;
+    let show = move |id: Page| crate::mac_lite::show_helper(Some(id), false);
+    let needs_profile = status.phase == Phase::Idle && status.yaml.is_empty();
+    let toggle = move |key: &str| {
+        let s = session::status();
+        if s.phase == Phase::Idle && s.yaml.is_empty() {
+            show(Page::Files);
+            return;
+        }
+        if s.phase == Phase::Idle {
+            show(Page::Home);
+        }
+        if let Some(msg) = commands::command(key, &s) {
+            session::send(msg);
+        }
+    };
+    let item = tray().icon(icons::TrayIcon::for_status(&status).image());
+    let service = if running {
+        MenuItem::new(t().common.stop).on_select(|| session::send(Message::Run(Action::Stop)))
+    } else if needs_profile {
+        MenuItem::new(t().common.import_subscription)
+            .on_select(move || crate::mac_lite::show_helper(Some(Page::Files), false))
+    } else {
+        MenuItem::new(t().common.start)
+            .disabled(!can_start(&status))
+            .on_select(|| session::send(Message::Run(Action::Start)))
+    };
+    let routing = MenuItem::submenu(
+        if running {
+            t().tray.routing(status.mode.label())
+        } else {
+            t().mode.title.into()
+        },
+        crate::proxy::ProxyMode::ALL.map(|mode| {
+            MenuItem::new(mode.label())
+                .checked(running && status.mode == mode)
+                .disabled(!running)
+                .on_select(move || session::send(Message::Proxy(crate::proxy::Request::Mode(mode))))
+        }),
+    );
+    let [system, tun] = [
+        MenuItem::new(if needs_profile {
+            t().tray.system_needs_profile
+        } else {
+            t().tray.system_takeover
+        })
+        .checked(status.network.system())
+        .disabled(
+            !needs_profile && !commands::can_toggle(&status, "system", status.network.system()),
+        )
+        .on_select(move || toggle("system")),
+        MenuItem::new(if needs_profile {
+            t().tray.tun_needs_profile
+        } else {
+            t().common.tun_mode
+        })
+        .checked(status.network.tun())
+        .disabled(!needs_profile && !commands::can_toggle(&status, "tun", status.network.tun()))
+        .on_select(move || toggle("tun")),
+    ];
+    let lite = MenuItem::new(t().tray.lite)
+        .checked(!crate::mac_lite::helper_connected())
+        .on_select(crate::mac_lite::toggle_helper);
+    let folders = MenuItem::submenu(
+        folder_label(),
+        [
+            MenuItem::new(t().tray.data_folder).on_select(|| reveal("data")),
+            MenuItem::new(t().tray.profiles_folder).on_select(|| reveal("profiles")),
+            MenuItem::new(t().tray.app_folder).on_select(|| reveal("bin")),
+        ],
+    );
+    let extra = [
+        MenuItem::new(t().pages.links).on_select(move || show(Page::Links)),
+        MenuItem::new(t().pages.logs).on_select(move || show(Page::Logs)),
+        MenuItem::new(t().pages.settings).on_select(move || show(Page::Settings)),
+    ];
+    let profiles = profile_menu(&status, move || show(Page::Files));
+    let nodes = node_menu(&status, move || show(Page::Proxy));
+    let tr = &t().tray;
+    let speed = session::TRAY_SPEED.load(Ordering::Relaxed);
+    let mut items = vec![
+        MenuItem::new(tr.open_app).on_select(|| crate::mac_lite::show_helper(None, false)),
+        MenuItem::new(label).disabled(true),
+        service,
+        MenuItem::separator(),
+        system,
+        tun,
+        MenuItem::separator(),
+        routing,
+        nodes,
+        MenuItem::new(tr.connectivity)
+            .disabled(!running || status.http_port.is_none())
+            .on_select(|| crate::mac_lite::show_helper(Some(Page::Test), true)),
+        MenuItem::separator(),
+        MenuItem::new(tr.show_speed).checked(speed).on_select(|| {
+            session::TRAY_SPEED.fetch_xor(true, Ordering::Relaxed);
+            session::poke();
+        }),
+        MenuItem::submenu(tr.more, [profiles, lite, folders].into_iter().chain(extra)),
+        MenuItem::separator(),
+        MenuItem::new(tr.quit_app).on_select(|| session::send(Message::Quit)),
+    ];
+    item.menu(items.drain(..))
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn sync_speed(status: &crate::service::Status, force: bool) {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(icons::TrayIcon, bool, String, String)>> = const { std::cell::RefCell::new(None) };
