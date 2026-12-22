@@ -428,6 +428,7 @@
     "takeover_active": "Takeover active",
     "takeover_off": "Takeover off",
     "test_delay": "Ping",
+    "testing_delay": "Pinging…",
     "refresh_profile": "Refresh",
     "note": {
       "recovery": "Recovery did not finish, so network takeover is paused. It will be checked again at next launch.",
@@ -578,7 +579,7 @@
       "accent_invalid": "Enter a 6-digit hex color (e.g. #00BCDF)",
       "accent_reset": "Default",
       "shortcuts": "Global shortcuts",
-      "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
+      "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+T toggles TUN, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
     },
     "startup": {
       "title": "Startup",
@@ -807,6 +808,7 @@
     "merge_name": "Merged subscription name",
     "merge_action": "Create merged",
     "merge_selected": "{n} selected",
+    "update_all": "Update all",
     "backup": {
       "title": "Backup and restore",
       "hint": "Backups include settings, DNS, routing and each subscription's configuration. Node passwords in configurations are included, so keep backups safe. Link protection keys are not exported. Restoring adds to existing subscriptions, checks each one, and never overwrites existing content.",

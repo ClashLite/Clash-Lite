@@ -1052,6 +1052,29 @@ pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoEleme
         .px_3()
 }
 
+pub(super) fn field_submit(
+    value: Signal<String>,
+    hint: &'static str,
+    on_submit: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::input()
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .on_key_press(move |k: &str| {
+            if k == "Enter" {
+                on_submit();
+            }
+        })
+        .placeholder(hint)
+        .flex_1()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3()
+}
+
 pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
     nsh_base::input()
         .masked(true)
@@ -1066,6 +1089,58 @@ pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl In
         .border_color(edge())
         .bg(control())
         .px_3()
+}
+
+pub(super) fn masked_field_submit(
+    value: Signal<String>,
+    hint: &'static str,
+    on_submit: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::input()
+        .masked(true)
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .on_key_press(move |k: &str| {
+            if k == "Enter" {
+                on_submit();
+            }
+        })
+        .placeholder(hint)
+        .flex_1()
+        .min_w(px(180.))
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3()
+}
+
+pub(super) fn menu_item(
+    label: &'static str,
+    enabled: bool,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let hover = hover_fill();
+    nsh_base::menu_item()
+        .disabled(!enabled)
+        .on_select(on_select)
+        .h(px(30.))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex_row()
+        .items_center()
+        .text_size(px(TEXT_SMALL))
+        .text_color(if enabled { ink() } else { muted() })
+        .when(!enabled, |m| m.opacity(DISABLED_OPACITY))
+        .when(enabled, move |m| {
+            m.cursor_pointer().hover(move |s| s.bg(hover))
+        })
+        .child(text(label).number_of_lines(1))
+}
+
+pub(super) fn menu_separator() -> impl IntoElement {
+    nsh_base::menu_separator().h(px(1.)).my_1().bg(edge())
 }
 
 pub(super) fn search_field(

@@ -46,9 +46,10 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
 
 /// System-wide keystrokes and what they do. Off unless the user turns them on,
 /// since another app may already rely on the same keys.
-pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
     ("ctrl+alt+c", "show"),
     ("ctrl+alt+p", "system"),
+    ("ctrl+alt+t", "tun"),
     ("ctrl+alt+m", "next_mode"),
 ];
 
@@ -57,6 +58,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
 pub(crate) fn shortcut(id: &str, s: &Status) -> Option<Message> {
     match id {
         "system" if can_toggle(s, "system", s.network.system()) => command("system", s),
+        "tun" if can_toggle(s, "tun", s.network.tun()) => command("tun", s),
         "next_mode" if s.phase == Phase::Running => {
             let all = crate::proxy::ProxyMode::ALL;
             let next = all[(all.iter().position(|m| *m == s.mode)? + 1) % all.len()];

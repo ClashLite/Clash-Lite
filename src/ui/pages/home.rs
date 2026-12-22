@@ -110,11 +110,19 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                                     .text_color(delay.map_or_else(muted, pages::latency)),
                             ),
                     )
-                    .child(compact(t().home.test_delay, true, move || {
-                        session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
-                            ping_name.clone(),
-                        )))
-                    }));
+                    .child(compact(
+                        if s.testing() {
+                            t().home.testing_delay
+                        } else {
+                            t().home.test_delay
+                        },
+                        !s.testing(),
+                        move || {
+                            session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
+                                ping_name.clone(),
+                            )))
+                        },
+                    ));
             }
             if let Some(id) = active_remote {
                 bar = bar.child(compact(

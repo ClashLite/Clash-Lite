@@ -222,6 +222,40 @@ pub(super) fn shell(
 ) -> impl IntoElement {
     let _ = &open;
     effect(move || {
+        let pages = [
+            ("mod+1", Page::Home),
+            ("mod+2", Page::Proxy),
+            ("mod+3", Page::Files),
+            ("mod+4", Page::Links),
+            ("mod+5", Page::Rules),
+            ("mod+6", Page::Logs),
+            ("mod+7", Page::Test),
+            ("mod+8", Page::Settings),
+        ];
+        for (keys, target) in pages {
+            on_key_with(
+                keys,
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| navigate(page, target),
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Files && inputs.files.is_dismissible() {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| inputs.files.dismiss(),
+            );
+        }
+    });
+    effect(move || {
         if page.get() == Page::Proxy {
             on_key_with(
                 "mod+f",

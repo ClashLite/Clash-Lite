@@ -184,6 +184,7 @@ pub enum Operation {
         text: String,
     },
     Update(u64),
+    UpdateAll,
     Select(u64),
     Remove(u64),
     Reorder {
@@ -918,6 +919,33 @@ impl Catalog {
                     p.source.clone().normalize()?,
                     Some(p.name.clone()),
                 )
+            }
+            UpdateAll => {
+                let ids: Vec<u64> = self
+                    .items
+                    .iter()
+                    .filter(|p| matches!(p.source, Source::Remote(_)))
+                    .map(|p| p.id)
+                    .collect();
+                if ids.is_empty() {
+                    return Err(t().subscription.remote_only);
+                }
+                let mut current = self;
+                let mut ok_count = 0usize;
+                let mut last_err = None;
+                for id in ids {
+                    match current.clone().apply_via(Update(id), dir, exe, port) {
+                        Ok(next) => {
+                            current = next;
+                            ok_count += 1;
+                        }
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                if ok_count == 0 {
+                    return Err(last_err.unwrap_or_else(fetch));
+                }
+                return Ok(current);
             }
             Edit {
                 id,

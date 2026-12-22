@@ -161,6 +161,28 @@ impl Editor {
         self.patch.set(SharedString::from(""));
         self.patch_open.set(false);
     }
+    pub(in crate::ui) fn is_dismissible(self) -> bool {
+        !self.saving.get()
+            && (self.confirm.get().is_some()
+                || self.merge_open.get()
+                || (self.id.get().is_some() && self.hash.get().is_none() && !self.loading.get()))
+    }
+    pub(in crate::ui) fn dismiss(self) {
+        if self.saving.get_untracked() {
+            return;
+        }
+        if self.confirm.get_untracked().is_some() {
+            self.confirm.set(None);
+        } else if self.merge_open.get_untracked() {
+            self.merge_open.set(false);
+            self.merge_ids.set(Vec::new());
+        } else if self.id.get_untracked().is_some()
+            && self.hash.get_untracked().is_none()
+            && !self.loading.get_untracked()
+        {
+            self.close();
+        }
+    }
     fn load(self, id: u64, path: std::path::PathBuf) {
         self.close();
         self.id.set(Some(id));
@@ -277,6 +299,29 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
     let e = i.files;
     let url = i.url;
     let f = &t().files;
+    let do_import = move || {
+        if !ready {
+            return;
+        }
+        let value = url.get_untracked().trim().to_owned();
+        if value.is_empty() {
+            e.notice.set(f.link_required.into());
+            return;
+        }
+        e.notice.set(String::new());
+        url.set(String::new());
+        let http = ["http://", "https://"].iter().any(|s| {
+            value
+                .get(..s.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(s))
+        });
+        submit(if http {
+            Operation::Import(Source::Remote(value))
+        } else {
+            Operation::Paste(value)
+        });
+    };
+    let has_remote = s.library.cards.iter().any(|c| c.remote);
     let out = view()
         .gap_4()
         .child(toolbar(
@@ -293,7 +338,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 .flex_1()
                                 .min_w(px(240.))
                                 .flex_row()
-                                .child(masked_field(url, f.paste_link)),
+                                .child(masked_field_submit(url, f.paste_link, do_import)),
                         )
                         .child(dynamic(move || {
                             view().when(!url.get().is_empty(), |v| {
@@ -302,25 +347,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                 }))
                             })
                         }))
-                        .child(primary_action(f.import, ready, move || {
-                            let value = url.get_untracked().trim().to_owned();
-                            if value.is_empty() {
-                                e.notice.set(f.link_required.into());
-                                return;
-                            }
-                            e.notice.set(String::new());
-                            url.set(String::new());
-                            let http = ["http://", "https://"].iter().any(|s| {
-                                value
-                                    .get(..s.len())
-                                    .is_some_and(|p| p.eq_ignore_ascii_case(s))
-                            });
-                            submit(if http {
-                                Operation::Import(Source::Remote(value))
-                            } else {
-                                Operation::Paste(value)
-                            });
-                        }))
+                        .child(primary_action(f.import, ready, do_import))
                         .child(action(f.local_file, ready, move || pick(i.owner, None))),
                 )
                 .when(!e.notice.get().is_empty(), |v| {
@@ -338,6 +365,11 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     muted(),
                     false,
                 ))
+                .when(has_remote, |v| {
+                    v.child(compact(f.update_all, ready, move || {
+                        submit(Operation::UpdateAll)
+                    }))
+                })
                 .when(s.library.cards.len() >= 2, |v| {
                     let open = e.merge_open.get();
                     v.child(compact(f.merge_title, ready, move || {
@@ -380,6 +412,17 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         ),
                 );
             }
+            let do_merge = move || {
+                let ids = e.merge_ids.get_untracked();
+                if !ready || ids.len() < 2 {
+                    return;
+                }
+                let name = e.merge_name.get_untracked();
+                e.merge_open.set(false);
+                e.merge_ids.set(Vec::new());
+                e.merge_name.set(String::new());
+                submit(Operation::Merge { name, ids });
+            };
             v.child(card(
                 view()
                     .gap_3()
@@ -403,7 +446,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     .flex_1()
                                     .min_w(px(200.))
                                     .flex_row()
-                                    .child(field(e.merge_name, f.merge_name)),
+                                    .child(field_submit(e.merge_name, f.merge_name, do_merge)),
                             )
                             .child(action(t().common.cancel, true, move || {
                                 e.merge_open.set(false);
@@ -412,14 +455,7 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                             .child(primary_action(
                                 f.merge_action,
                                 ready && selected_count >= 2,
-                                move || {
-                                    let ids = e.merge_ids.get_untracked();
-                                    let name = e.merge_name.get_untracked();
-                                    e.merge_open.set(false);
-                                    e.merge_ids.set(Vec::new());
-                                    e.merge_name.set(String::new());
-                                    submit(Operation::Merge { name, ids });
-                                },
+                                do_merge,
                             )),
                     ),
             ))
@@ -779,7 +815,56 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                     )
                     .child(actions);
             }
-            line = line.child(view().flex_1().child(body));
+            let card_el = if card_editing {
+                body.into_element()
+            } else {
+                let ctx_name = p.name.clone();
+                let ctx_patch = p.routes.patch.clone().unwrap_or_default();
+                let ctx_local = p.local.clone();
+                nsh_base::context_menu()
+                    .trigger(body)
+                    .popup_style(|s| {
+                        s.bg(surface())
+                            .border_1()
+                            .border_color(edge())
+                            .rounded(px(CONTROL_RADIUS))
+                            .p_1()
+                            .min_w(px(156.))
+                            .shadow_lg()
+                    })
+                    .when(!p.active, |m| {
+                        m.child(menu_item(t().common.switch, ready, move || {
+                            submit(Operation::Select(id))
+                        }))
+                    })
+                    .child(menu_item(t().common.update, ready, move || {
+                        submit(Operation::Update(id))
+                    }))
+                    .when(total_cards > 1 && card_idx > 0, |m| {
+                        m.child(menu_item(f.pin_top, ready, move || {
+                            submit(Operation::Reorder { id, to: 0 })
+                        }))
+                    })
+                    .when_some(ctx_local, |m, path| {
+                        m.child(menu_item(f.edit_file, ready, move || {
+                            e.load(id, path.clone())
+                        }))
+                    })
+                    .child(menu_item(t().common.manage, ready, move || {
+                        e.close();
+                        e.name.set(ctx_name.clone());
+                        e.auto.set(minutes.is_some());
+                        e.interval.set(minutes.unwrap_or(60).to_string());
+                        e.patch.set(SharedString::from(ctx_patch.clone()));
+                        e.id.set(Some(id));
+                    }))
+                    .child(menu_separator())
+                    .child(menu_item(t().common.remove, ready, move || {
+                        e.confirm.set(Some(id))
+                    }))
+                    .into_element()
+            };
+            line = line.child(view().flex_1().child(card_el));
         }
         for _ in chunk.len()..columns {
             line = line.child(

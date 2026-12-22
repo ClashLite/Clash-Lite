@@ -539,7 +539,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                     .w(px(100.))
                     .rounded(px(CONTROL_RADIUS))
                     .when(invalid, |v| v.border_1().border_color(danger_color()))
-                    .child(field(i.accent_hex, st.accent_hex)),
+                    .child(field_submit(i.accent_hex, st.accent_hex, apply_hex)),
             )
             .child(compact(t().common.save, true, apply_hex))
             .when(current.is_some(), |v| {
