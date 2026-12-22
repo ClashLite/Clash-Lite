@@ -149,10 +149,14 @@ pub(super) fn animate_next(moves: bool) {
 
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
-pub(super) const ARROW_DOWN: &str = include_str!("../../assets/ui/arrow-down.svg");
+pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
+pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
+pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
+pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
+pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
 pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
@@ -164,7 +168,7 @@ pub(super) const WIN_MINIMIZE: &str = include_str!("../../assets/ui/window-minim
 #[cfg(not(target_os = "macos"))]
 pub(super) const WIN_MAXIMIZE: &str = include_str!("../../assets/ui/window-maximize.svg");
 #[cfg(not(target_os = "macos"))]
-pub(super) const WIN_RESTORE: &str = include_str!("../../assets/ui/window-restore.svg");
+pub(super) const WIN_RESTORE: &str = COPY;
 pub(super) const WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.svg");
 
 pub(super) fn chevron(down: bool) -> impl IntoElement {
@@ -1105,6 +1109,10 @@ mod tests {
         check_svg("eye", EYE);
         check_svg("eye-off", EYE_OFF);
         check_svg("search", SEARCH);
+        check_svg("pin", PIN);
+        check_svg("check", CHECK);
+        check_svg("arrow-right", ARROW_RIGHT);
+        check_svg("copy", COPY);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

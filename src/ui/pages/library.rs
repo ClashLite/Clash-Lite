@@ -445,15 +445,8 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                         .flex_1()
                                         .text_size(px(TEXT_CAPTION)),
                                 )
-                                .child(icon(
-                                    if visible.is_some() {
-                                        include_str!("../../../assets/ui/eye-off.svg")
-                                    } else {
-                                        include_str!("../../../assets/ui/eye.svg")
-                                    },
-                                    false,
-                                ))
-                                .child(icon(include_str!("../../../assets/ui/copy.svg"), true)),
+                                .child(icon(if visible.is_some() { EYE_OFF } else { EYE }, false))
+                                .child(icon(COPY, true)),
                         )
                         .child(view().flex_row().child(masked_field(e.link, f.new_link)))
                         .child(view().flex_row().child(switch(
