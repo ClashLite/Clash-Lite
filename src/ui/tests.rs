@@ -419,9 +419,12 @@ fn edit_local_and_navigate() {
             assert!(
                 (about_card.origin.y.0 - (adv_card.origin.y.0 + adv_card.size.height.0)) <= 24.
             );
-            // Both columns keep their cards in order and finish at about the same height.
+            // Both columns finish at about the same height. Update and About are
+            // anchored to the bottoms of their columns, so include them here:
+            // measuring only the cards above them can report a large gap that
+            // those two cards close.
             let mut columns: Vec<(f32, f32)> = Vec::new();
-            for k in 0..8 {
+            for k in 0..SETTINGS_SECTIONS {
                 let b = bounds(&app, &format!("id:settings-card-{k}"));
                 let bottom = b.origin.y.0 + b.size.height.0;
                 if let Some((_, end)) = columns
