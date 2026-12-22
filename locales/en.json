@@ -505,6 +505,10 @@
     "no_match": "No matching settings",
     "view_cards": "Cards",
     "view_fold": "Collapse",
+    "group_general": "General & startup",
+    "group_network": "Network & security",
+    "group_data": "Advanced & data",
+    "group_about": "Updates & about",
     "system": {
       "tun": "Virtual network adapter (TUN)",
       "vault": "Protect subscription links",

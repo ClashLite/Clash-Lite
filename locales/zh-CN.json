@@ -505,6 +505,10 @@
     "no_match": "没有匹配的设置",
     "view_cards": "卡片",
     "view_fold": "折叠",
+    "group_general": "常规与启动",
+    "group_network": "网络与安全",
+    "group_data": "高级与数据",
+    "group_about": "版本与关于",
     "system": {
       "tun": "虚拟网卡模式（TUN）",
       "vault": "保护订阅链接",
