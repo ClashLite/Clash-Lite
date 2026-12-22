@@ -1033,7 +1033,7 @@ fn checkpoint(stage: &str, phase: FeaturePhase, done: usize, total: usize) -> Re
     .unwrap_or_else(|| Err("not_initialized".into()))
 }
 
-fn record_state_write_failure(s: &mut Store) -> Result<(), String> {
+fn record_state_write_failure(s: &mut Store) {
     let now = now_secs();
     let ev = ErrorView {
         code: "state_write_failed".into(),
@@ -1050,7 +1050,6 @@ fn record_state_write_failure(s: &mut Store) -> Result<(), String> {
         job.cancellable = false;
         job.error = Some(ev);
     }
-    Err("state_write_failed".into())
 }
 
 /// Saving is part of completing a job. If the write fails, keep the result in memory, expose a
@@ -1082,7 +1081,11 @@ fn complete_job(result: Value) -> Result<(), String> {
         };
         CANCEL.store(false, Ordering::Release);
         if saved.is_err() {
-            return record_state_write_failure(s);
+            record_state_write_failure(s);
+            // A single failed write must not make the job look idle before its failed
+            // phase is durable. Retry while still holding the store lock; a persistent
+            // storage failure is reported to the worker, which retries once more.
+            return s.save();
         }
         Ok(())
     })
@@ -1105,7 +1108,8 @@ fn fail_job(code: &str) -> Result<(), String> {
             let saved = s.save();
             CANCEL.store(false, Ordering::Release);
             if saved.is_err() {
-                return record_state_write_failure(s);
+                record_state_write_failure(s);
+                return Err("state_write_failed".into());
             }
             Ok(())
         })
@@ -1133,7 +1137,8 @@ fn fail_job(code: &str) -> Result<(), String> {
         let saved = s.save();
         CANCEL.store(false, Ordering::Release);
         if saved.is_err() {
-            return record_state_write_failure(s);
+            record_state_write_failure(s);
+            return Err("state_write_failed".into());
         }
         Ok(())
     })
