@@ -801,6 +801,8 @@
     "patch_save": "Apply override",
     "patch_clear": "Clear override",
     "patch_active": "YAML override active",
+    "patch_edit": "Edit override",
+    "patch_hide": "Hide override",
     "merge_title": "Merge subscriptions",
     "merge_name": "Merged subscription name",
     "merge_action": "Create merged",

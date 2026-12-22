@@ -30,6 +30,7 @@ pub(in crate::ui) struct Editor {
     links: Signal<bool>,
     restore: Signal<Option<std::path::PathBuf>>,
     patch: Signal<SharedString>,
+    patch_open: Signal<bool>,
     merge_open: Signal<bool>,
     merge_name: Signal<String>,
     merge_ids: Signal<Vec<u64>>,
@@ -58,6 +59,7 @@ impl Editor {
             links: signal(false),
             restore: signal(None),
             patch: signal(SharedString::from("")),
+            patch_open: signal(false),
             merge_open: signal(false),
             merge_name: signal(String::new()),
             merge_ids: signal(Vec::new()),
@@ -157,6 +159,7 @@ impl Editor {
         self.confirm.set(None);
         self.loading.set(false);
         self.patch.set(SharedString::from(""));
+        self.patch_open.set(false);
     }
     fn load(self, id: u64, path: std::path::PathBuf) {
         self.close();
@@ -456,6 +459,8 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
             let has_patch = p.routes.patch.is_some();
             let existing_patch = p.routes.patch.clone().unwrap_or_default();
             let color = accent();
+            let card_editing = e.confirm.get() == Some(id)
+                || (e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get());
             let mut body = view()
                 .flex_1()
                 .gap_3()
@@ -495,6 +500,36 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                                     .text_color(muted()),
                                 ),
                         )
+                        .when(!card_editing && total_cards > 1, |v| {
+                            let mini = |label: &'static str, to: usize| {
+                                button()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(CHIP_RADIUS))
+                                    .bg(control())
+                                    .border_1()
+                                    .border_color(edge())
+                                    .disabled(!ready)
+                                    .when(ready, interactive)
+                                    .on_press(move || submit(Operation::Reorder { id, to }))
+                                    .child(
+                                        text(label).text_size(px(TEXT_CAPTION)).text_color(muted()),
+                                    )
+                            };
+                            v.child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .when(card_idx > 0, |r| r.child(mini("↑", card_idx - 1)))
+                                    .when(card_idx + 1 < total_cards, |r| {
+                                        r.child(mini("↓", card_idx + 1))
+                                    })
+                                    .when(total_cards > 2 && card_idx > 0, |r| {
+                                        r.child(mini(f.pin_top, 0))
+                                    }),
+                            )
+                        })
                         .when(p.active, |v| {
                             v.child(status_badge(f.current.into(), accent(), true))
                         }),
@@ -567,53 +602,76 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         pick(i.owner, Some((id, name.clone())))
                     }));
                 }
+                let patch_open = e.patch_open.get();
                 body = body
                     .child(divider())
-                    .child(subtle(f.patch_label))
-                    .child(
-                        view()
-                            .h(px(120.))
-                            .rounded(px(CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(edge())
-                            .overflow_hidden()
-                            .bg(control())
-                            .child(
-                                nsh_base::editor()
-                                    .accessibility_label(f.patch_label)
-                                    .language("yaml")
-                                    .tab_size(2u32)
-                                    .line_numbers(true)
-                                    .default_value(e.patch.get_untracked())
-                                    .on_change(move |v: &SharedString| e.patch.set(v.clone()))
-                                    .size_full(),
-                            ),
-                    )
                     .child(
                         view()
                             .flex_row()
-                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
                             .gap_2()
-                            .child(compact(f.patch_save, ready && !e.saving.get(), move || {
-                                let text = e.patch.get_untracked().to_string();
-                                e.saving.set(true);
-                                submit(Operation::Patch {
-                                    id,
-                                    patch: (!text.trim().is_empty()).then_some(text),
-                                });
+                            .child(subtle(if has_patch {
+                                f.patch_active
+                            } else {
+                                f.patch_label
                             }))
-                            .when(has_patch, |v| {
-                                v.child(compact(
-                                    f.patch_clear,
-                                    ready && !e.saving.get(),
-                                    move || {
-                                        e.patch.set(SharedString::from(""));
-                                        e.saving.set(true);
-                                        submit(Operation::Patch { id, patch: None });
-                                    },
-                                ))
-                            }),
+                            .child(compact(
+                                if patch_open {
+                                    f.patch_hide
+                                } else {
+                                    f.patch_edit
+                                },
+                                true,
+                                move || e.patch_open.set(!patch_open),
+                            )),
                     )
+                    .when(patch_open, |v| {
+                        v.child(
+                            view()
+                                .h(px(140.))
+                                .rounded(px(CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(edge())
+                                .overflow_hidden()
+                                .bg(control())
+                                .child(
+                                    nsh_base::editor()
+                                        .accessibility_label(f.patch_label)
+                                        .language("yaml")
+                                        .tab_size(2u32)
+                                        .line_numbers(true)
+                                        .default_value(e.patch.get_untracked())
+                                        .on_change(move |v: &SharedString| e.patch.set(v.clone()))
+                                        .size_full(),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(compact(f.patch_save, ready && !e.saving.get(), move || {
+                                    let text = e.patch.get_untracked().to_string();
+                                    e.saving.set(true);
+                                    submit(Operation::Patch {
+                                        id,
+                                        patch: (!text.trim().is_empty()).then_some(text),
+                                    });
+                                }))
+                                .when(has_patch, |v| {
+                                    v.child(compact(
+                                        f.patch_clear,
+                                        ready && !e.saving.get(),
+                                        move || {
+                                            e.patch.set(SharedString::from(""));
+                                            e.saving.set(true);
+                                            submit(Operation::Patch { id, patch: None });
+                                        },
+                                    ))
+                                }),
+                        )
+                    })
                     .child(divider())
                     .child(
                         action(t().common.remove, ready, move || e.confirm.set(Some(id)))
@@ -671,27 +729,6 @@ pub(in crate::ui) fn files(i: Inputs) -> impl IntoElement {
                         e.patch.set(SharedString::from(existing_patch.clone()));
                         e.id.set(Some(id));
                     }))
-                    .when(total_cards > 1 && card_idx > 0, |v| {
-                        v.child(compact("↑", ready, move || {
-                            submit(Operation::Reorder {
-                                id,
-                                to: card_idx - 1,
-                            })
-                        }))
-                    })
-                    .when(total_cards > 1 && card_idx + 1 < total_cards, |v| {
-                        v.child(compact("↓", ready, move || {
-                            submit(Operation::Reorder {
-                                id,
-                                to: card_idx + 1,
-                            })
-                        }))
-                    })
-                    .when(total_cards > 2 && card_idx > 0, |v| {
-                        v.child(compact(f.pin_top, ready, move || {
-                            submit(Operation::Reorder { id, to: 0 })
-                        }))
-                    })
                     .child(view().flex_1())
                     .when(!p.active, |v| {
                         v.child(

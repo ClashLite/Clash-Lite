@@ -516,15 +516,34 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
             i.notify(t().settings.basic.accent_invalid);
         }
     };
+    let preview_rgb =
+        crate::preferences::parse_accent_hex(&i.accent_hex.get()).unwrap_or(active_rgb);
+    let invalid = i.accent_error.get();
     view().gap(px(6.)).items_end().child(swatches).child(
         view()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(view().w(px(110.)).child(field(i.accent_hex, st.accent_hex)))
-            .child(action(t().common.save, false, apply_hex))
+            .child(
+                view()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .rounded(px(PILL_RADIUS))
+                    .bg(AdaptiveColor::rgb(preview_rgb, preview_rgb))
+                    .border_1()
+                    .border_color(if invalid { danger_color() } else { edge() }),
+            )
+            .child(
+                view()
+                    .w(px(100.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .when(invalid, |v| v.border_1().border_color(danger_color()))
+                    .child(field(i.accent_hex, st.accent_hex)),
+            )
+            .child(compact(t().common.save, true, apply_hex))
             .when(current.is_some(), |v| {
-                v.child(action(st.accent_reset, false, move || {
+                v.child(compact(st.accent_reset, true, move || {
                     i.accent_error.set(false);
                     session::send(Message::Set(Change::Accent(None)));
                 }))

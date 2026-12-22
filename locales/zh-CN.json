@@ -801,6 +801,8 @@
     "patch_save": "应用覆写",
     "patch_clear": "清除覆写",
     "patch_active": "已启用 YAML 覆写",
+    "patch_edit": "展开覆写",
+    "patch_hide": "收起覆写",
     "merge_title": "合并订阅",
     "merge_name": "合并后的订阅名称",
     "merge_action": "生成合并订阅",
