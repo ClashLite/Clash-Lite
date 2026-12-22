@@ -26,7 +26,7 @@
 
 ## Highlights
 
-| | |
+| Feature | Description |
 | --- | --- |
 | **Close the window, stay online** | The window and tray share one process, and closing the window only frees the interface. The tray and the Concord core keep forwarding. If the core exits unexpectedly, it restarts and restores the system proxy or TUN. |
 | **Import almost anything** | Subscription URLs, local Clash YAML, ss / vmess / vless / trojan / hysteria2 / tuic share links and Base64 node lists. A profile is replaced only after it validates, and each subscription can update on its own schedule. |
@@ -92,6 +92,8 @@ python scripts/package.py    # portable ZIP in target/
 ```
 
 Development data is kept apart from your everyday install, but restarting the development instance briefly interrupts proxied connections. See the [architecture notes](docs/ARCHITECTURE.md) for how modules fit together and the [contributing guide](CONTRIBUTING.md) for formatting, tests and Clippy before you commit.
+
+[Roadmap](docs/ROADMAP.md) · [UI design guide](design.md) · [Security policy](SECURITY.md) (Chinese)
 
 ## License
 

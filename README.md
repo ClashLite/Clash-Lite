@@ -26,7 +26,7 @@
 
 ## 亮点
 
-| | |
+| 功能 | 说明 |
 | --- | --- |
 | **关窗不断网** | 窗口和托盘共用一个进程，关掉窗口只释放界面。托盘和 Concord 内核继续转发，内核意外退出会自动重启并恢复系统代理或 TUN。 |
 | **导入什么都行** | 订阅链接、本地 Clash YAML、ss / vmess / vless / trojan / hysteria2 / tuic 分享链接和 Base64 节点列表。校验通过才替换，可按订阅定时更新。 |
@@ -92,6 +92,8 @@ python scripts/package.py    # 打包便携 ZIP 到 target/
 ```
 
 开发数据目录与日常安装分开，但重启开发实例时代理连接会短暂中断。模块分工见[架构说明](docs/ARCHITECTURE.md)，提交前的格式、测试和 Clippy 要求见[贡献指南](CONTRIBUTING.md)。
+
+[路线图](docs/ROADMAP.md) · [界面设计指南](design.md) · [安全漏洞报告](SECURITY.md)
 
 ## 许可
 

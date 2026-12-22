@@ -1,0 +1,47 @@
+name: 缺陷报告
+description: 报告可复现的异常、崩溃或界面问题
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有问题。安全漏洞请按[安全报告指南](https://github.com/ClashLite/Clash-Lite/blob/main/SECURITY.md)私下反馈。
+        请勿上传真实订阅、配置、密钥、IP 地址或未脱敏的截图和日志。
+  - type: input
+    id: version
+    attributes:
+      label: Clash Lite 和 Concord 版本
+      description: 可在设置的「关于」中查看。
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 操作系统、版本和架构
+      placeholder: Windows 11 x64、macOS arm64 或 Ubuntu x64
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 接入方式
+      options:
+        - 未开启系统代理或 TUN
+        - 系统代理
+        - TUN
+        - 系统代理和 TUN 同时开启
+        - 不确定或无关
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从初始状态开始逐步描述，注明是否每次发生。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果和实际结果
+      description: 可附脱敏后的报错信息或截图。
+    validations:
+      required: true
