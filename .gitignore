@@ -4,6 +4,7 @@
 .env.*
 /target/
 /vendor/nsh-platform-windows/target/
+/vendor/nsh-platform-windows/Cargo.lock
 __pycache__/
 .claude/
 .cursor/
@@ -21,3 +22,12 @@ __pycache__/
 *.bak
 *.tmp
 *.swp
+*.swo
+*.orig
+*.rej
+Thumbs.db
+Desktop.ini
+/.vs/
+.pytest_cache/
+*.pyc
+!.env.example
