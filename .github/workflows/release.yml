@@ -59,7 +59,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install Pillow
-      - run: python -m unittest scripts/test_packaging.py scripts/test_update_manifest.py scripts/test_changelog.py
+      - run: python -m unittest scripts/test_packaging.py scripts/test_update_manifest.py scripts/test_changelog.py scripts/test_site_notes.py
       - name: Compute release plan
         id: plan
         env:
@@ -340,7 +340,7 @@ jobs:
           ref: main
           path: clashlite-web
           token: ${{ secrets.WEB_SYNC_TOKEN }}
-      - name: Sync website update.json
+      - name: Sync website update.json and release notes
         if: inputs.mode == 'publish'
         run: |
           python3 scripts/update_manifest.py \
@@ -350,11 +350,17 @@ jobs:
             --merge clashlite-web/update.json \
             --output clashlite-web/update.json \
             --prune-dead
-          if ! git -C clashlite-web diff --quiet -- update.json; then
+          python3 scripts/site_notes.py \
+            --tag "$TAG" \
+            --notes changes.md \
+            --log ChangeLog.md \
+            --merge clashlite-web/data/notes.json \
+            --output clashlite-web/data/notes.json
+          if ! git -C clashlite-web diff --quiet -- update.json data/notes.json; then
             git -C clashlite-web config user.name "github-actions[bot]"
             git -C clashlite-web config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git -C clashlite-web add -- update.json
-            git -C clashlite-web commit -m "chore: sync update.json for $TAG"
+            git -C clashlite-web add -- update.json data/notes.json
+            git -C clashlite-web commit -m "chore: sync website data for $TAG"
             git -C clashlite-web push origin HEAD:main
           fi
       - name: Verify live website update.json

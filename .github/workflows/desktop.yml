@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install Pillow
-      - run: python -m unittest scripts/test_changelog.py scripts/test_packaging.py scripts/test_update_manifest.py
+      - run: python -m unittest scripts/test_changelog.py scripts/test_packaging.py scripts/test_update_manifest.py scripts/test_site_notes.py
       - name: Check release entries
         if: runner.os == 'Linux'
         env:
