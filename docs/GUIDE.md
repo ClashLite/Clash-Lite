@@ -50,7 +50,7 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 ## 下载与更新
 
-从 [GitHub Releases](https://github.com/ClashLite/Clash-Lite/releases/latest) 下载与本机架构对应的包。Windows x64 和 ARM64 提供安装程序（EXE）和便携 ZIP。macOS Apple 芯片和 Intel 提供磁盘映像（DMG）、安装器（PKG）和便携 ZIP，应用未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。Linux x64 和 ARM64 提供 DEB、RPM、AppImage、TAR.GZ 和便携 ZIP，不按发行版命名。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
+从 [GitHub Releases](https://github.com/ClashLite/Clash-Lite/releases/latest) 下载与本机架构对应的包。Windows x64 和 ARM64 提供安装程序（EXE）和便携 ZIP。macOS Apple 芯片和 Intel 提供磁盘映像（DMG）、安装器（PKG）和便携 ZIP，从 v0.5.0 起提供，应用未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。Linux x64 和 ARM64 提供 DEB、RPM、AppImage、TAR.GZ 和便携 ZIP，不按发行版命名。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
 
 使用便携版时，将 ZIP 或 Linux TAR.GZ 完整解压到新目录，或直接运行对应架构的 AppImage。Windows 启动 `clashlite.exe`，macOS 打开 `Clash Lite.app`，Linux 运行 `./clashlite`（TAR.GZ 附带 `install-desktop.sh` / `uninstall-desktop.sh` 可选注册用户级桌面菜单图标）。macOS 仅做临时签名，未经 Apple 公证。Linux 包需要 GTK 4.14 和 glibc 2.38。GitHub 自动提供的 Source code 仅含源码。
 

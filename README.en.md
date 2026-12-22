@@ -26,7 +26,7 @@
 
 ## Highlights
 
-| | |
+| Feature | Description |
 | --- | --- |
 | **Close the window, stay online** | The window and tray share one process, and closing the window only frees the interface. The tray and the Concord core keep forwarding. If the core exits unexpectedly, it restarts and restores the system proxy or TUN. |
 | **Import almost anything** | Subscription URLs, local Clash YAML, ss / vmess / vless / trojan / hysteria2 / tuic share links and Base64 node lists. A profile is replaced only after it validates, and each subscription can update on its own schedule. |
@@ -34,11 +34,11 @@
 | **Routing your way** | Send apps or websites direct, through the proxy or to a group. Custom rules and remote rule sets are checked by the core before they apply. |
 | **Every way in** | System proxy, TUN and a kill switch. Set hosts that skip the proxy, turn off IPv6, or start silently in the tray. |
 | **Know your traffic** | Live rates and a 60-second chart on the home page, with today and this-month totals. Daily history is kept for 90 days on this device only. |
-| **See where you exit** | The home page shows the current exit node and exit IP details (country and region, provider, time zone), with the IP partly hidden by default. It is looked up through the local proxy from ipinfo.io and can be turned off in Edit cards. |
+| **See where you exit** | The home page shows the public IP, location, network type and risk score when available. IPQuery checks the local connection or proxy exit. Hide the card in Edit cards. |
 | **Easy troubleshooting** | One-click diagnosis with a redacted report to copy, site connectivity, streaming and WebRTC checks, node download tests and log export. |
 
 <p align="center">
-  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxies page: outbound mode and test settings on top, sort by latency, hide timed out and region filters, node cards with flags, protocol tags and latency">
+  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxy Groups in dark mode with sample nodes, region filters and latency indicators">
 </p>
 
 ## Download
@@ -92,6 +92,8 @@ python scripts/package.py    # portable ZIP in target/
 ```
 
 Development data is kept apart from your everyday install, but restarting the development instance briefly interrupts proxied connections. See the [architecture notes](docs/ARCHITECTURE.md) for how modules fit together and the [contributing guide](CONTRIBUTING.md) for formatting, tests and Clippy before you commit.
+
+[Roadmap](docs/ROADMAP.md) · [UI design guide](design.md) · [Security policy](SECURITY.md) (Chinese)
 
 ## License
 

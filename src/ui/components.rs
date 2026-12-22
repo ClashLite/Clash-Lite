@@ -2,6 +2,36 @@
 use crate::preferences::Page;
 use nsh_base::button;
 use nsh_core::prelude::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Custom accent RGB stored with bit 24 set (`0` means default built-in blue).
+static ACCENT_RGB: AtomicU32 = AtomicU32::new(0);
+
+pub(in crate::ui) fn set_accent(accent: Option<u32>) {
+    let encoded = match accent {
+        Some(rgb) => 0x0100_0000 | (rgb & 0x00ff_ffff),
+        None => 0,
+    };
+    ACCENT_RGB.store(encoded, Ordering::Relaxed);
+}
+
+fn custom_accent() -> Option<u32> {
+    let raw = ACCENT_RGB.load(Ordering::Relaxed);
+    if raw & 0x0100_0000 != 0 {
+        Some(raw & 0x00ff_ffff)
+    } else {
+        None
+    }
+}
+
+fn blend_rgb(base: u32, target: u32, weight: f32) -> u32 {
+    let w = weight.clamp(0.0, 1.0);
+    let mix = |a: u32, b: u32| -> u32 { ((a as f32) * (1.0 - w) + (b as f32) * w).round() as u32 };
+    let r = mix((base >> 16) & 0xff, (target >> 16) & 0xff);
+    let g = mix((base >> 8) & 0xff, (target >> 8) & 0xff);
+    let b = mix(base & 0xff, target & 0xff);
+    (r << 16) | (g << 8) | b
+}
 
 pub(super) const BTN_H: f32 = 32.;
 pub(super) const CHIP_RADIUS: f32 = 6.;
@@ -64,10 +94,16 @@ pub(super) fn muted() -> AdaptiveColor {
     tone(0xb4bacb, 0x4a5060)
 }
 pub(super) fn accent() -> AdaptiveColor {
-    tone(0x7aa6ff, 0x2f63d0)
+    match custom_accent() {
+        Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.22), rgb),
+        None => tone(0x7aa6ff, 0x2f63d0),
+    }
 }
 fn primary_fill() -> AdaptiveColor {
-    tone(0x4b83f2, 0x2f63d0)
+    match custom_accent() {
+        Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
+        None => tone(0x4b83f2, 0x2f63d0),
+    }
 }
 pub(super) fn upload_tint() -> AdaptiveColor {
     tone(0x57c6ff, 0x06769c)
@@ -86,7 +122,22 @@ pub(super) fn edge_hex() -> u32 {
     if dark() { 0x323644 } else { 0xe3e7f0 }
 }
 pub(super) fn accent_hex() -> u32 {
-    if dark() { 0x7aa6ff } else { 0x2f63d0 }
+    match custom_accent() {
+        Some(rgb) => {
+            if dark() {
+                blend_rgb(rgb, 0xffffff, 0.22)
+            } else {
+                rgb
+            }
+        }
+        None => {
+            if dark() {
+                0x7aa6ff
+            } else {
+                0x2f63d0
+            }
+        }
+    }
 }
 pub(super) fn upload_tint_hex() -> u32 {
     if dark() { 0x57c6ff } else { 0x06769c }
@@ -101,10 +152,22 @@ pub(super) fn rail_hover() -> AdaptiveColor {
 }
 /// Fill and border of a selected or switched-on item.
 pub(super) fn selected_fill() -> AdaptiveColor {
-    tone(0x263552, 0xe8efff)
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x1c1e26, rgb, 0.22),
+            blend_rgb(0xffffff, rgb, 0.12),
+        ),
+        None => tone(0x263552, 0xe8efff),
+    }
 }
 pub(super) fn selected_edge() -> AdaptiveColor {
-    tone(0x3a5485, 0xc0d2fa)
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x1c1e26, rgb, 0.48),
+            blend_rgb(0xffffff, rgb, 0.35),
+        ),
+        None => tone(0x3a5485, 0xc0d2fa),
+    }
 }
 pub(super) fn danger_fill() -> AdaptiveColor {
     fixed(0xc73742)
@@ -149,10 +212,14 @@ pub(super) fn animate_next(moves: bool) {
 
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
-pub(super) const ARROW_DOWN: &str = include_str!("../../assets/ui/arrow-down.svg");
+pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
+pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
+pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
+pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
+pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
 pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
@@ -164,7 +231,7 @@ pub(super) const WIN_MINIMIZE: &str = include_str!("../../assets/ui/window-minim
 #[cfg(not(target_os = "macos"))]
 pub(super) const WIN_MAXIMIZE: &str = include_str!("../../assets/ui/window-maximize.svg");
 #[cfg(not(target_os = "macos"))]
-pub(super) const WIN_RESTORE: &str = include_str!("../../assets/ui/window-restore.svg");
+pub(super) const WIN_RESTORE: &str = COPY;
 pub(super) const WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.svg");
 
 pub(super) fn chevron(down: bool) -> impl IntoElement {
@@ -1015,6 +1082,29 @@ pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoEleme
         .px_3()
 }
 
+pub(super) fn field_submit(
+    value: Signal<String>,
+    hint: &'static str,
+    on_submit: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::input()
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .on_key_press(move |k: &str| {
+            if k == "Enter" {
+                on_submit();
+            }
+        })
+        .placeholder(hint)
+        .flex_1()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3()
+}
+
 pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
     nsh_base::input()
         .masked(true)
@@ -1029,6 +1119,58 @@ pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl In
         .border_color(edge())
         .bg(control())
         .px_3()
+}
+
+pub(super) fn masked_field_submit(
+    value: Signal<String>,
+    hint: &'static str,
+    on_submit: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::input()
+        .masked(true)
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .on_key_press(move |k: &str| {
+            if k == "Enter" {
+                on_submit();
+            }
+        })
+        .placeholder(hint)
+        .flex_1()
+        .min_w(px(180.))
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3()
+}
+
+pub(super) fn menu_item(
+    label: &'static str,
+    enabled: bool,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let hover = hover_fill();
+    nsh_base::menu_item()
+        .disabled(!enabled)
+        .on_select(on_select)
+        .h(px(30.))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex_row()
+        .items_center()
+        .text_size(px(TEXT_SMALL))
+        .text_color(if enabled { ink() } else { muted() })
+        .when(!enabled, |m| m.opacity(DISABLED_OPACITY))
+        .when(enabled, move |m| {
+            m.cursor_pointer().hover(move |s| s.bg(hover))
+        })
+        .child(text(label).number_of_lines(1))
+}
+
+pub(super) fn menu_separator() -> impl IntoElement {
+    nsh_base::menu_separator().h(px(1.)).my_1().bg(edge())
 }
 
 pub(super) fn search_field(
@@ -1135,6 +1277,10 @@ mod tests {
         check_svg("eye", EYE);
         check_svg("eye-off", EYE_OFF);
         check_svg("search", SEARCH);
+        check_svg("pin", PIN);
+        check_svg("check", CHECK);
+        check_svg("arrow-right", ARROW_RIGHT);
+        check_svg("copy", COPY);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

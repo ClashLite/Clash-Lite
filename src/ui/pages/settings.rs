@@ -243,10 +243,75 @@ fn settings_content(
                 card(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())).into_element()
             })
     });
+    let update_banner = dynamic(move || {
+        let _ = rev.get();
+        let s = session::status();
+        let u = &t().update;
+        match s.update.as_ref() {
+            crate::updater::State::Available(pkg) => Some(
+                view()
+                    .p_4()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(selected_fill())
+                    .border_1()
+                    .border_color(selected_edge())
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .gap(px(2.))
+                            .child(
+                                text(u.available(&pkg.version, bytes(pkg.size)))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(TEXT_BODY)),
+                            )
+                            .child(subtle(u.title)),
+                    )
+                    .child(primary_action(u.download, true, || {
+                        session::send(Message::Update(crate::updater::Action::Download))
+                    }))
+                    .into_element(),
+            ),
+            crate::updater::State::Ready(pkg) => Some(
+                view()
+                    .p_4()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(selected_fill())
+                    .border_1()
+                    .border_color(selected_edge())
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .gap(px(2.))
+                            .child(
+                                text(format!("v{}", pkg.version))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(TEXT_BODY)),
+                            )
+                            .child(subtle(u.title)),
+                    )
+                    .child(action(u.open_folder, true, || {
+                        session::send(Message::Update(crate::updater::Action::Open))
+                    }))
+                    .into_element(),
+            ),
+            _ => None,
+        }
+    });
     view()
         .w_full()
         .gap_4()
         .child(failure)
+        .child(update_banner)
         .when(any, |v| v.child(panel))
         .when(!any, |v| v.child(card(subtle(st.no_match))))
 }
@@ -352,12 +417,91 @@ fn open_card(k: usize, section: &Section, i: Inputs) -> View {
     .key(format!("settings-card-{k}"))
     .test_id(&format!("settings-card-{k}"))
 }
-/// Fold view: each group is its own card region, so expanding or collapsing
-/// one group leaves every other card and its controls untouched.
+fn section_group(k: usize) -> usize {
+    match k {
+        0 | 1 => 0,
+        2..=5 => 1,
+        6 | 7 => 2,
+        _ => 3,
+    }
+}
+fn section_group_label(group: usize) -> &'static str {
+    let st = &t().settings;
+    match group {
+        0 => st.group_general,
+        1 => st.group_network,
+        2 => st.group_data,
+        _ => st.group_about,
+    }
+}
+fn section_summary(k: usize, i: Inputs) -> Option<(String, bool)> {
+    let s = session::status();
+    let st = &t().settings;
+    let c = &t().common;
+    match k {
+        0 => Some((
+            match s.prefs.dark {
+                Some(false) => st.basic.light,
+                Some(true) => st.basic.dark,
+                None => st.basic.system,
+            }
+            .to_owned(),
+            false,
+        )),
+        1 => i
+            .login
+            .get()
+            .map(|on| (if on { c.on } else { c.off }.to_owned(), on)),
+        2 => Some((
+            s.prefs
+                .mixed_port
+                .map_or_else(|| st.network.follow_profile.to_owned(), |p| format!(":{p}")),
+            false,
+        )),
+        3 => {
+            let count = usize::from(s.prefs.fail_closed) + usize::from(s.prefs.secure_dns);
+            if count == 0 {
+                Some((c.off.to_owned(), false))
+            } else {
+                Some((format!("{} ({count})", c.on), true))
+            }
+        }
+        4 => Some((
+            if s.dns.custom { c.on } else { c.off }.to_owned(),
+            s.dns.custom,
+        )),
+        6 => Some((s.prefs.probe_target.label().to_owned(), false)),
+        8 => match s.update.as_ref() {
+            crate::updater::State::Available(pkg) | crate::updater::State::Ready(pkg) => {
+                Some((format!("v{}", pkg.version), true))
+            }
+            _ => Some((format!("v{}", s.version), false)),
+        },
+        9 => Some((format!("v{}", s.version), false)),
+        _ => None,
+    }
+}
+/// Fold view: groups sections into 4 clear top-level categories (General &
+/// startup, Network & security, Advanced & data, Updates & about) with live
+/// trailing summaries, while keeping each card in its own reactive region.
 fn fold_cards(shown: Vec<(usize, Section)>, searching: bool, i: Inputs) -> AnyElement {
     let mut panel = view().w_full().gap_3();
     let first = shown.first().map(|(k, _)| *k);
+    let mut current_group: Option<usize> = None;
     for (k, section) in shown {
+        let group = section_group(k);
+        if current_group != Some(group) {
+            let first_group = current_group.is_none();
+            current_group = Some(group);
+            panel = panel.child(
+                view().when(!first_group, |v| v.pt_2()).px_1().child(
+                    text(section_group_label(group))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(accent()),
+                ),
+            );
+        }
         let open = computed(move || searching || (i.settings_open.get() & (1 << k)) != 0);
         let build = section.build.clone();
         let (label, icon) = (section.label, section.icon);
@@ -368,6 +512,18 @@ fn fold_cards(shown: Vec<(usize, Section)>, searching: bool, i: Inputs) -> AnyEl
                 animate_next(false);
                 i.toggle_settings_section(k);
             };
+            let summary = dynamic(move || {
+                let _ = i.settings_section_rev[k].get();
+                (!expanded)
+                    .then(|| section_summary(k, i))
+                    .flatten()
+                    .map(|(value, highlight)| {
+                        text(value)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(if highlight { accent() } else { muted() })
+                    })
+            });
             let header = button()
                 .on_press(toggle)
                 .accessibility_label(label)
@@ -385,6 +541,7 @@ fn fold_cards(shown: Vec<(usize, Section)>, searching: bool, i: Inputs) -> AnyEl
                         .flex_1()
                         .child(section_heading(icon, label, expanded)),
                 )
+                .child(summary)
                 .child(chevron(expanded));
             let mut section_card = view()
                 .key(format!("settings-card-{k}"))
@@ -431,7 +588,7 @@ fn sub_group(heading: &'static str, rows: Vec<AnyElement>) -> View {
         )
         .child(rows_body(rows))
 }
-fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
+fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings;
     let page = s.prefs.page;
     let current = move || {
@@ -468,6 +625,7 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
             ]),
         )
         .into_element(),
+        setting_row(st.basic.accent, None, accent_control(s.prefs.accent, i)).into_element(),
         setting_row(
             st.basic.start_page,
             None,
@@ -508,6 +666,76 @@ fn general(_: Inputs, s: &crate::service::Status) -> AnyElement {
         .into_element(),
     ]);
     rows_body(rows).into_element()
+}
+fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
+    let st = &t().settings.basic;
+    let active_rgb = current.unwrap_or(crate::preferences::ACCENT_PRESETS[0]);
+    let mut swatches = view().flex_row().flex_wrap().items_center().gap(px(6.));
+    for (idx, rgb) in crate::preferences::ACCENT_PRESETS.into_iter().enumerate() {
+        let selected = active_rgb == rgb && (current.is_some() || idx == 0);
+        let value = if idx == 0 { None } else { Some(rgb) };
+        let swatch = nsh_base::button()
+            .w(px(22.))
+            .h(px(22.))
+            .rounded(px(PILL_RADIUS))
+            .bg(AdaptiveColor::rgb(rgb, rgb))
+            .border(px(if selected { 2. } else { 1. }))
+            .border_color(if selected { ink() } else { edge() })
+            .cursor_pointer()
+            .on_press(move || {
+                i.accent_error.set(false);
+                session::send(Message::Set(Change::Accent(value)));
+            });
+        swatches = swatches.child(swatch);
+    }
+    let apply_hex = move || {
+        let raw = i.accent_hex.get_untracked();
+        if raw.trim().is_empty() {
+            i.accent_error.set(false);
+            session::send(Message::Set(Change::Accent(None)));
+            return;
+        }
+        if let Some(rgb) = crate::preferences::parse_accent_hex(&raw) {
+            i.accent_error.set(false);
+            session::send(Message::Set(Change::Accent(Some(rgb))));
+        } else {
+            i.accent_error.set(true);
+            i.notify(t().settings.basic.accent_invalid);
+        }
+    };
+    let preview_rgb =
+        crate::preferences::parse_accent_hex(&i.accent_hex.get()).unwrap_or(active_rgb);
+    let invalid = i.accent_error.get();
+    view().gap(px(6.)).items_end().child(swatches).child(
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                view()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .rounded(px(PILL_RADIUS))
+                    .bg(AdaptiveColor::rgb(preview_rgb, preview_rgb))
+                    .border_1()
+                    .border_color(if invalid { danger_color() } else { edge() }),
+            )
+            .child(
+                view()
+                    .w(px(100.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .when(invalid, |v| v.border_1().border_color(danger_color()))
+                    .child(field_submit(i.accent_hex, st.accent_hex, apply_hex)),
+            )
+            .child(compact(t().common.save, true, apply_hex))
+            .when(current.is_some(), |v| {
+                v.child(compact(st.accent_reset, true, move || {
+                    i.accent_error.set(false);
+                    session::send(Message::Set(Change::Accent(None)));
+                }))
+            }),
+    )
 }
 fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings.system;

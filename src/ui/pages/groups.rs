@@ -707,13 +707,9 @@ fn group_card(
         .min_w(px(0.))
         .child(caption(kind_text))
         .when(!g.now.is_empty(), |v| {
-            let v = v.child(caption("·".into())).when(g.fixed, |v| {
-                v.child(symbol(
-                    include_str!("../../../assets/ui/pin.svg"),
-                    12.,
-                    accent(),
-                ))
-            });
+            let v = v
+                .child(caption("·".into()))
+                .when(g.fixed, |v| v.child(symbol(PIN, 12., accent())));
             match &now_flag {
                 Some(flag) => v
                     .child(emoji(flag.clone(), TEXT_SMALL))
@@ -988,11 +984,7 @@ fn group_card(
             chip(true, move || {
                 session::send(Message::Proxy(Request::Unpin(id.clone())))
             })
-            .child(symbol(
-                include_str!("../../../assets/ui/pin.svg"),
-                13.,
-                accent(),
-            ))
+            .child(symbol(PIN, 13., accent()))
             .child(text(gt.unpin))
         });
 
@@ -1275,15 +1267,7 @@ fn node(
         .items_center()
         .gap(px(5.))
         .when(selected, |v| {
-            v.child(symbol(
-                if g.fixed {
-                    include_str!("../../../assets/ui/pin.svg")
-                } else {
-                    include_str!("../../../assets/ui/check.svg")
-                },
-                13.,
-                accent(),
-            ))
+            v.child(symbol(if g.fixed { PIN } else { CHECK }, 13., accent()))
         })
         .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_BODY)))
         .child(

@@ -469,13 +469,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             } else {
                 paths.get(&exe.to_lowercase()).copied().unwrap_or_default()
             };
-            let arrow = || {
-                symbol(
-                    include_str!("../../../assets/ui/arrow-right.svg"),
-                    14.,
-                    muted(),
-                )
-            };
+            let arrow = || symbol(ARROW_RIGHT, 14., muted());
             let name_text = |v: &str| {
                 text(v.to_owned())
                     .number_of_lines(1)

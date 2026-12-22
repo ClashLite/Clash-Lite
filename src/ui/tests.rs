@@ -187,8 +187,8 @@ fn edit_local_and_navigate() {
     app.wait_for("id:content-title-bar").unwrap();
     app.wait_for("Clash Lite").unwrap();
     let rows = [
-        "sidebar-tun",
         "sidebar-system",
+        "sidebar-tun",
         "sidebar-upload",
         "sidebar-download",
     ];
@@ -397,6 +397,10 @@ fn edit_local_and_navigate() {
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen().layout(label).unwrap().unwrap().bounds
             };
+            let settings_scroll = bounds(&app, "id:settings-scroll");
+            assert!(
+                (settings_scroll.origin.x.0 + settings_scroll.size.width.0 - 1450.).abs() <= 1.
+            );
             let card = bounds(&app, "id:settings-card-0");
             let divider = bounds(&app, "id:settings-header-divider");
             assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
@@ -469,7 +473,10 @@ fn edit_local_and_navigate() {
             session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = session::take_shell_change();
             let mut sample = session::status().as_ref().clone();
-            let amounts = ((4_823_449u64, 28_570u64), (249_141_658u64, 5_452_595u64));
+            let amounts = (
+                (3_994_320_000u64, 1_718_000_000u64),
+                (12_702_000_000u64, 4_059_000_000u64),
+            );
             sample.traffic = std::sync::Arc::new(crate::traffic::Summary {
                 today: amounts.0,
                 month: amounts.1,
@@ -513,10 +520,13 @@ fn edit_local_and_navigate() {
                         );
                     }
                 }
-                // The split card stacks download over upload so both fit its narrow columns.
-                let down = bounds(app, &figures[0]);
-                let up = bounds(app, &figures[1]);
-                assert!(up.origin.y.0 > down.origin.y.0);
+                for [down, up] in rects.as_chunks::<2>().0 {
+                    assert!(up.origin.y.0 + up.size.height.0 <= down.origin.y.0);
+                }
+                assert!(
+                    bounds(app, tr.dashboard.live_up).origin.x.0
+                        < bounds(app, tr.dashboard.live_down).origin.x.0
+                );
             };
             let assert_stacked = |app: &nsh_testing::Headless| {
                 for (above, below) in [
@@ -594,6 +604,20 @@ fn edit_local_and_navigate() {
             let service = bounds(&app, "id:home-service");
             let traffic = bounds(&app, "id:home-traffic");
             assert!(service.size.height.0 < traffic.size.height.0);
+            app.set_viewport(nsh_core::Size::new(px(903.), px(931.)))
+                .unwrap();
+            app.wait_until(
+                "traffic below service in a single column",
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    let service = screen.layout("id:home-service").ok().flatten();
+                    let traffic = screen.layout("id:home-traffic").ok().flatten();
+                    matches!((service, traffic), (Some(s), Some(t))
+                        if t.bounds.origin.y.0 >= s.bounds.origin.y.0 + s.bounds.size.height.0)
+                },
+            )
+            .unwrap();
+            assert_figures_clear(&app);
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                 .unwrap();
             app.wait_until(

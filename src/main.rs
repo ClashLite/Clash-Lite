@@ -5,6 +5,7 @@ mod cli;
 mod commands;
 mod connections;
 mod core;
+mod delay_cache;
 mod diagnose;
 mod dns;
 mod features;
@@ -71,6 +72,7 @@ fn main() {
         return;
     }
     std::fs::create_dir_all(&dir).expect("local storage");
+    delay_cache::init(&dir);
     if !platform::primary(&dir, silent, session::ask_show).expect("instance") {
         return;
     }

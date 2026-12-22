@@ -200,8 +200,17 @@ pub enum Operation {
         text: String,
     },
     Update(u64),
+    UpdateAll,
     Select(u64),
     Remove(u64),
+    Reorder {
+        id: u64,
+        to: usize,
+    },
+    Patch {
+        id: u64,
+        patch: Option<String>,
+    },
     Edit {
         #[serde(default)]
         interval: Option<u32>,
@@ -353,6 +362,106 @@ impl Source {
         })
     }
 }
+fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
+    use serde_yaml::{Mapping, Value};
+    use std::collections::HashSet;
+
+    let mut proxies = Vec::new();
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    for (label, raw) in sources {
+        let Ok(doc) = serde_yaml::from_str::<Value>(raw) else {
+            continue;
+        };
+        let Some(items) = doc.get("proxies").and_then(Value::as_sequence) else {
+            continue;
+        };
+        for item in items {
+            let mut proxy = item.clone();
+            let Some(orig) = proxy
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let mut unique = orig.clone();
+            if !seen.insert(unique.clone()) {
+                let base = format!("{orig} [{label}]");
+                unique = base.clone();
+                let mut n = 2usize;
+                while !seen.insert(unique.clone()) {
+                    unique = format!("{base} #{n}");
+                    n += 1;
+                }
+                if let Some(map) = proxy.as_mapping_mut() {
+                    map.insert(Value::String("name".into()), Value::String(unique.clone()));
+                }
+            }
+            names.push(unique);
+            proxies.push(proxy);
+        }
+    }
+    if proxies.is_empty() {
+        return Err(t().subscription.merge_empty);
+    }
+
+    let select_name = t().subscription.links_select.to_owned();
+    let auto_name = t().subscription.links_auto.to_owned();
+
+    let mut select_members = Vec::with_capacity(names.len() + 1);
+    select_members.push(Value::String(auto_name.clone()));
+    select_members.extend(names.iter().cloned().map(Value::String));
+
+    let mut select_group = Mapping::new();
+    select_group.insert(
+        Value::String("name".into()),
+        Value::String(select_name.clone()),
+    );
+    select_group.insert(Value::String("type".into()), Value::String("select".into()));
+    select_group.insert(
+        Value::String("proxies".into()),
+        Value::Sequence(select_members),
+    );
+
+    let mut auto_group = Mapping::new();
+    auto_group.insert(Value::String("name".into()), Value::String(auto_name));
+    auto_group.insert(
+        Value::String("type".into()),
+        Value::String("url-test".into()),
+    );
+    auto_group.insert(
+        Value::String("url".into()),
+        Value::String(crate::routing::TEST_URL.into()),
+    );
+    auto_group.insert(
+        Value::String("interval".into()),
+        Value::Number(300u64.into()),
+    );
+    auto_group.insert(
+        Value::String("proxies".into()),
+        Value::Sequence(names.into_iter().map(Value::String).collect()),
+    );
+
+    let mut root = Mapping::new();
+    root.insert(Value::String("mode".into()), Value::String("rule".into()));
+    root.insert(Value::String("proxies".into()), Value::Sequence(proxies));
+    root.insert(
+        Value::String("proxy-groups".into()),
+        Value::Sequence(vec![
+            Value::Mapping(select_group),
+            Value::Mapping(auto_group),
+        ]),
+    );
+    root.insert(
+        Value::String("rules".into()),
+        Value::Sequence(vec![Value::String(format!("MATCH,{select_name}"))]),
+    );
+    serde_yaml::to_string(&Value::Mapping(root)).map_err(|_| io())
+}
+
 /// Writes a profile the app owns, such as a restored backup or converted share links.
 fn keep(folder: &Path, prefix: &str, text: &str) -> Result<PathBuf> {
     fs::create_dir_all(folder).map_err(|_| io())?;
@@ -928,6 +1037,59 @@ impl Catalog {
                 }
                 return Ok(self);
             }
+            Reorder { id, to } => {
+                let from = self.index(id)?;
+                let to = to.min(self.items.len().saturating_sub(1));
+                if from != to {
+                    let item = self.items.remove(from);
+                    self.items.insert(to, item);
+                }
+                return Ok(self);
+            }
+            Patch { id, patch } => {
+                let i = self.index(id)?;
+                let patch = patch.and_then(|s| (!s.trim().is_empty()).then_some(s));
+                let mut routes = self.items[i].routes.clone();
+                routes.patch = patch;
+                let raw = read_snapshot(&self.items[i].path)?;
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &routes)?;
+                self.items[i].routes = routes;
+                return Ok(self);
+            }
+            Merge { name, ids } => {
+                let mut unique_ids = Vec::new();
+                for id in ids {
+                    if !unique_ids.contains(&id) {
+                        unique_ids.push(id);
+                    }
+                }
+                if unique_ids.len() < 2 {
+                    return Err(t().subscription.merge_need_two);
+                }
+                let trimmed = name.trim();
+                let final_name = if trimmed.is_empty() {
+                    t().subscription.merged_name.to_owned()
+                } else {
+                    if trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
+                        return Err(t().subscription.name_length);
+                    }
+                    trimmed.to_owned()
+                };
+                let mut loaded = Vec::with_capacity(unique_ids.len());
+                for id in unique_ids {
+                    let p = &self.items[self.index(id)?];
+                    let raw = read_snapshot(&p.path)?;
+                    loaded.push((p.name.clone(), raw));
+                }
+                let refs: Vec<(&str, &str)> = loaded
+                    .iter()
+                    .map(|(n, raw)| (n.as_str(), raw.as_str()))
+                    .collect();
+                let yaml = merge_profiles(&refs)?;
+                let path = keep(&dir.join("merged"), "merged-", &yaml)?;
+                (None, Source::Local(path).normalize()?, Some(final_name))
+            }
             Select(id) => {
                 let p = &self.items[self.index(id)?];
                 let raw = read(fs::File::open(&p.path).map_err(|_| t().subscription.no_cache)?)?;
@@ -946,27 +1108,6 @@ impl Catalog {
                     Some(t().subscription.links_name.to_owned()),
                 )
             }
-            Merge { name, ids } => {
-                let title = name.trim().to_owned();
-                if title.is_empty()
-                    || title.chars().count() > 64
-                    || title.chars().any(char::is_control)
-                {
-                    return Err(t().subscription.name_length);
-                }
-                let mut sources = Vec::new();
-                for pid in ids {
-                    if let Some(p) = self.items.iter().find(|item| item.id == pid) {
-                        sources.push((p.name.clone(), read_snapshot(&p.path)?));
-                    }
-                }
-                if sources.len() < 2 {
-                    return Err(t().subscription.merge_need_two);
-                }
-                let yaml = merge_profiles_yaml(&sources)?;
-                let path = keep(&dir.join("merged"), "merged-", &yaml)?;
-                (None, Source::Local(path).normalize()?, Some(title))
-            }
             Update(id) => {
                 let p = &self.items[self.index(id)?];
                 fetch_via = p.via;
@@ -975,6 +1116,33 @@ impl Catalog {
                     p.source.clone().normalize()?,
                     Some(p.name.clone()),
                 )
+            }
+            UpdateAll => {
+                let ids: Vec<u64> = self
+                    .items
+                    .iter()
+                    .filter(|p| matches!(p.source, Source::Remote(_)))
+                    .map(|p| p.id)
+                    .collect();
+                if ids.is_empty() {
+                    return Err(t().subscription.remote_only);
+                }
+                let mut current = self;
+                let mut ok_count = 0usize;
+                let mut last_err = None;
+                for id in ids {
+                    match current.clone().apply_via(Update(id), dir, exe, port) {
+                        Ok(next) => {
+                            current = next;
+                            ok_count += 1;
+                        }
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                if ok_count == 0 {
+                    return Err(last_err.unwrap_or_else(fetch));
+                }
+                return Ok(current);
             }
             Edit {
                 id,
@@ -1240,77 +1408,6 @@ impl Catalog {
                 .filter_map(|p| p.routes.smart.as_ref()),
         );
     }
-}
-
-/// Combines proxy nodes from two or more profiles into a standalone Clash YAML config.
-fn merge_profiles_yaml(sources: &[(String, String)]) -> Result<String> {
-    let mut proxies: Vec<serde_yaml::Value> = Vec::new();
-    let mut used = std::collections::HashSet::new();
-    let mut names = Vec::new();
-    for (source_name, raw) in sources {
-        let parsed: serde_yaml::Value =
-            serde_yaml::from_str(raw).map_err(|_| t().subscription.merge_need_two)?;
-        for item in parsed["proxies"].as_sequence().into_iter().flatten() {
-            let Some(mut map) = item.as_mapping().cloned() else {
-                continue;
-            };
-            let Some(orig) = map
-                .get(serde_yaml::Value::from("name"))
-                .and_then(serde_yaml::Value::as_str)
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            let chosen = if used.insert(orig.clone()) {
-                orig
-            } else {
-                let prefixed = format!("[{source_name}] {orig}");
-                if used.insert(prefixed.clone()) {
-                    prefixed
-                } else {
-                    let mut unique = prefixed.clone();
-                    for n in 2u32.. {
-                        let cand = format!("{prefixed} #{n}");
-                        if used.insert(cand.clone()) {
-                            unique = cand;
-                            break;
-                        }
-                    }
-                    unique
-                }
-            };
-            map.insert("name".into(), chosen.clone().into());
-            names.push(chosen);
-            proxies.push(serde_yaml::Value::Mapping(map));
-        }
-    }
-    if proxies.is_empty() {
-        return Err(t().subscription.merge_need_two);
-    }
-    let select_name = t().subscription.links_select;
-    let auto_name = t().subscription.links_auto;
-    let mut select_members = vec![auto_name.to_owned()];
-    select_members.extend(names.iter().cloned());
-    let doc = serde_json::json!({
-        "mode": "rule",
-        "proxies": proxies,
-        "proxy-groups": [
-            {
-                "name": select_name,
-                "type": "select",
-                "proxies": select_members,
-            },
-            {
-                "name": auto_name,
-                "type": "url-test",
-                "proxies": names,
-                "url": crate::routing::TEST_URL,
-                "interval": 300,
-            }
-        ],
-        "rules": [format!("MATCH,{select_name}")],
-    });
-    serde_yaml::to_string(&doc).map_err(|_| io())
 }
 
 #[cfg(test)]
@@ -1854,19 +1951,58 @@ mod tests {
     }
 
     #[test]
-    fn merge_profiles_dedupes_node_names_and_builds_groups() {
-        let a = "proxies:\n  - {name: HK, type: socks5, server: 127.0.0.1, port: 10001}\nrules:\n  - MATCH,DIRECT\n";
-        let b = "proxies:\n  - {name: HK, type: socks5, server: 127.0.0.1, port: 10002}\n  - {name: US, type: socks5, server: 127.0.0.1, port: 10003}\nrules:\n  - MATCH,DIRECT\n";
-        let merged =
-            merge_profiles_yaml(&[("SubA".into(), a.into()), ("SubB".into(), b.into())]).unwrap();
-        let v: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
-        let names: Vec<&str> = v["proxies"]
+    fn reorder_moves_and_pins_profiles() {
+        let mut catalog = Catalog {
+            items: [1u64, 2, 3]
+                .into_iter()
+                .map(|id| Profile {
+                    draft: None,
+                    via: FetchVia::Auto,
+                    choices: Default::default(),
+                    interval: None,
+                    attempted: 0,
+                    routes: Routes::default(),
+                    id,
+                    name: format!("p{id}"),
+                    source: Source::Remote(format!("https://example.com/{id}.yaml")),
+                    path: PathBuf::from(format!("/tmp/p{id}.yaml")),
+                    updated: 1,
+                    nodes: Some(1),
+                    usage: None,
+                })
+                .collect(),
+            active: Some(2),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        catalog = catalog
+            .apply(Operation::Reorder { id: 3, to: 0 }, dir.path(), &exe)
+            .unwrap();
+        let ids: Vec<u64> = catalog.items.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![3, 1, 2]);
+        assert_eq!(catalog.active, Some(2));
+
+        catalog = catalog
+            .apply(Operation::Reorder { id: 3, to: 99 }, dir.path(), &exe)
+            .unwrap();
+        let ids: Vec<u64> = catalog.items.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn merge_profiles_deduplicates_proxy_names() {
+        let a = "proxies:\n  - {name: HK-1, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: a}\n  - {name: JP-1, type: ss, server: 1.1.1.2, port: 443, cipher: aes-128-gcm, password: a}\n";
+        let b = "proxies:\n  - {name: HK-1, type: ss, server: 2.2.2.2, port: 443, cipher: aes-128-gcm, password: b}\n";
+        let merged = merge_profiles(&[("Alpha", a), ("Beta", b)]).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        let names: Vec<&str> = doc["proxies"]
             .as_sequence()
             .unwrap()
             .iter()
-            .filter_map(|p| p["name"].as_str())
+            .map(|p| p["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["HK", "[SubB] HK", "US"]);
-        assert_eq!(v["proxy-groups"].as_sequence().unwrap().len(), 2);
+        assert_eq!(names, vec!["HK-1", "JP-1", "HK-1 [Beta]"]);
+        assert_eq!(doc["proxy-groups"].as_sequence().unwrap().len(), 2);
+        assert_eq!(doc["rules"].as_sequence().unwrap().len(), 1);
     }
 }

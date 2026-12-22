@@ -166,11 +166,7 @@ def prepare(folder):
 
 
 def build_mac_icns(src_png, dest_icns):
-    """Rasterize the edge-to-edge rounded icon into an .icns.
-
-    icons/icon.png reaches the edges and keeps the mark inside the center,
-    so a second transparent margin would leave a gap inside the Dock icon.
-    """
+    """Use the heavier small-size cat for Finder and the full artwork for the Dock."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         iconset = tmp_path / "AppIcon.iconset"
@@ -188,8 +184,9 @@ def build_mac_icns(src_png, dest_icns):
             ("icon_512x512@2x.png", 1024),
         ]
         for filename, px in sizes:
+            source = src_png.with_name("tray-default.png") if px <= 32 else src_png
             subprocess.run(
-                ["sips", "-z", str(px), str(px), str(src_png), "--out", str(iconset / filename)],
+                ["sips", "-z", str(px), str(px), str(source), "--out", str(iconset / filename)],
                 check=True,
                 stdout=subprocess.DEVNULL,
             )

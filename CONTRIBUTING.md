@@ -20,6 +20,8 @@ cargo dev
 
 ### 界面
 
+新增或修改界面前先阅读 [界面设计与组件复用指南](design.md)。共享组件的用法、交互约定和验证清单以该文档为准。
+
 - 使用 NSH 和 `nsh/base` 的控件。界面在 [ui.rs](src/ui.rs)。优先复用现有组件和主题色，保持亮暗主题、边框和交互反馈一致。
 - 依据可用宽度排版。设置页窄窗单列、宽窗分栏，节点和测试卡片随宽度调整列数。长文本可截断并提供查看方式，操作按钮和关键数值应完整可见。
 - 输入框点击后显示光标，支持键盘焦点和取消操作。状态同时使用文字或图标，避免只靠颜色传达含义。为加载、空数据、失败和重试提供明确反馈。
@@ -92,7 +94,7 @@ cargo dev
 
 1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
 2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0`。同一版本不能从 Beta 回到 Alpha。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
-3. `draft` 和 `publish` 均需 `all`。六个目标全部通过后，校验 20 个安装包和便携包、生成校验和及更新清单。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
+3. `draft` 和 `publish` 均需 `all`。六个目标全部通过后，按[发布矩阵](scripts/release_matrix.py)校验安装包和便携包、生成校验和及更新清单。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
 4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
 5. 管理员应在 GitHub 为 `desktop-release` 环境设置受信任的审核人，审核所选分支的工作流和脚本。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
 6. `publish` 成功后会自动检出 `ClashLite/ClashLite-web` 的 `main` 分支，合并 Windows、Linux、macOS 三端记录并自动清理已失效的发行版下载链接，推送 `update.json` 后轮询校验 `https://clashlite.github.io/ClashLite-web/update.json` 已生效。正式版同时把本版更新说明写入官网 `data/notes.json`，并补齐当前 `ChangeLog.md` 中缺失的正式版条目，作为 GitHub API 不可用时的离线日志；预发布不修改该文件。需在仓库或 `desktop-release` 环境中配置具备 `ClashLite/ClashLite-web` 仓库 `Contents: Read and write` 权限的 `WEB_SYNC_TOKEN`。如需手动同步，可执行 `python3 scripts/update_manifest.py --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json --prune-dead` 和 `python3 scripts/site_notes.py --tag vX.Y.Z --notes changes.md --log ChangeLog.md --merge ../ClashLite-web/data/notes.json --output ../ClashLite-web/data/notes.json`，推送后再运行 `python3 scripts/update_manifest.py --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z`。预发布要保留官网现有有效稳定通道，不能直接覆盖整份清单。
@@ -113,10 +115,14 @@ git diff --check
 
 ## 4. 发起 Pull Request
 
+新增功能或修复问题时，先在[路线图](docs/ROADMAP.md)中查找对应项。实现并验证后勾选，部分完成则拆分记录。另按[待发布更新](#待发布更新)维护更新日志。
+
+提交标题使用 `类型: 简短说明` 或 `类型(范围): 简短说明`，使用英文冒号和一个空格。类型使用小写的 `feat`、`fix`、`perf`、`refactor`、`style`、`docs`、`test`、`ci`、`build`、`chore`、`release` 或 `revert`。
+
 将独立功能、清理和发布拆开评审。只暂存本次改动的文件，检查 `git diff --cached` 后提交。
 
 ```sh
-git commit -m "Fix truncated labels on narrow windows"
+git commit -m "fix(ui): 修复窄窗口下的文字截断"
 git push -u origin HEAD
 ```
 

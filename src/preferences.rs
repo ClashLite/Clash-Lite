@@ -26,11 +26,51 @@ pub enum Page {
     Settings,
 }
 
+pub const ACCENT_PRESETS: [u32; 8] = [
+    0x2f63d0, // Default Royal Blue
+    0x00bcdf, // Cyan Blue
+    0x6366f1, // Indigo
+    0x8b5cf6, // Violet
+    0xec4899, // Rose Pink
+    0xf97316, // Coral Orange
+    0x10b981, // Emerald
+    0x64748b, // Slate
+];
+
+pub fn parse_accent_hex(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    let s = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    if s.len() == 3 {
+        let b = s.as_bytes();
+        let expanded = format!(
+            "{0}{0}{1}{1}{2}{2}",
+            b[0] as char, b[1] as char, b[2] as char
+        );
+        return u32::from_str_radix(&expanded, 16)
+            .ok()
+            .map(|v| v & 0x00ff_ffff);
+    }
+    if s.len() == 6 {
+        return u32::from_str_radix(s, 16).ok().map(|v| v & 0x00ff_ffff);
+    }
+    None
+}
+
+pub fn format_accent_hex(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0x00ff_ffff)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub dashboard: Dashboard,
     pub dark: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<u32>,
     pub page: Page,
     pub mixed_port: Option<NonZeroU16>,
     pub fallback: bool,
@@ -112,6 +152,7 @@ impl Default for Preferences {
         Self {
             dashboard: Dashboard::default(),
             dark: None,
+            accent: None,
             page: Page::Home,
             mixed_port: None,
             fallback: true,
@@ -152,6 +193,7 @@ const SETTINGS_SECTIONS: u32 = 10;
 pub enum Change {
     Dashboard(Dashboard),
     Theme(Option<bool>),
+    Accent(Option<u32>),
     Open(Page),
     MixedPort(Option<NonZeroU16>),
     Fallback(bool),
@@ -182,6 +224,7 @@ impl Preferences {
         match change {
             Change::Dashboard(v) => self.dashboard = v,
             Change::Theme(v) => self.dark = v,
+            Change::Accent(v) => self.accent = v.map(|rgb| rgb & 0x00ff_ffff),
             Change::Open(v) => self.page = v,
             Change::MixedPort(v) => self.mixed_port = v,
             Change::Fallback(v) => self.fallback = v,
@@ -305,4 +348,22 @@ fn settings_view_roundtrips_and_masks_unknown_sections() {
     prefs.apply(Change::Reset);
     assert!(!prefs.settings_cards);
     assert_eq!(prefs.settings_open, DEFAULT_SETTINGS_OPEN);
+}
+
+#[cfg(test)]
+#[test]
+fn accent_hex_parse_and_roundtrip() {
+    assert_eq!(parse_accent_hex("#38bdf8"), Some(0x38BDF8));
+    assert_eq!(parse_accent_hex("38BDF8"), Some(0x38BDF8));
+    assert_eq!(parse_accent_hex("#abc"), Some(0xAABBCC));
+    assert_eq!(parse_accent_hex("#ab"), None);
+    assert_eq!(parse_accent_hex("#zzzzzz"), None);
+    assert_eq!(format_accent_hex(0x00A854), "#00A854");
+
+    let mut prefs = Preferences::default();
+    prefs.apply(Change::Accent(Some(0x138AE6)));
+    let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(loaded.accent, Some(0x138AE6));
+    prefs.apply(Change::Reset);
+    assert_eq!(prefs.accent, None);
 }

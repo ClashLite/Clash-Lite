@@ -430,6 +430,16 @@ impl State {
                     targets.sort_by_key(|(_, group)| !group);
                     self.route_targets = Arc::new(targets);
                 } else {
+                    if let Some(active_id) = self
+                        .status
+                        .library
+                        .cards
+                        .iter()
+                        .find(|c| c.active)
+                        .map(|c| c.id)
+                    {
+                        crate::delay_cache::sync(active_id, &mut snap, crate::subscriptions::now());
+                    }
                     self.groups = Some(Arc::new(snap));
                 }
             }

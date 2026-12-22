@@ -1,4 +1,20 @@
 use super::*;
+
+fn folder_label() -> String {
+    let label = t().tray.open_folder;
+    if cfg!(windows) {
+        // Win32 sizes the popup to its longest row. Reserve the running mode
+        // submenu's width on a static submenu with the same arrow gutter.
+        let reserve = if crate::i18n::current_tag() == "zh-CN" {
+            4
+        } else {
+            7
+        };
+        return format!("{label}{}", "\u{3000}".repeat(reserve));
+    }
+    label.into()
+}
+
 pub(super) fn menu(
     open: Signal<bool>,
     page: Signal<Page>,
@@ -26,23 +42,16 @@ pub(super) fn menu(
             session::send(msg);
         }
     };
-    let item = tray().icon(icons::tray_image(&status));
-    let start = MenuItem::new(if needs_profile {
-        t().common.import_subscription
+    let item = tray().icon(icons::TrayIcon::for_status(&status).image());
+    let service = if running {
+        MenuItem::new(t().common.stop).on_select(|| session::send(Message::Run(Action::Stop)))
+    } else if needs_profile {
+        MenuItem::new(t().common.import_subscription).on_select(move || show(Page::Files))
     } else {
-        t().common.start
-    })
-    .disabled(!needs_profile && !can_start(&status))
-    .on_select(move || {
-        if needs_profile {
-            show(Page::Files)
-        } else {
-            session::send(Message::Run(Action::Start))
-        }
-    });
-    let stop = MenuItem::new(t().common.stop)
-        .disabled(!running)
-        .on_select(|| session::send(Message::Run(Action::Stop)));
+        MenuItem::new(t().common.start)
+            .disabled(!can_start(&status))
+            .on_select(|| session::send(Message::Run(Action::Start)))
+    };
     let routing = MenuItem::submenu(
         if running && cfg!(target_os = "macos") {
             t().tray.routing(status.mode.label())
@@ -90,7 +99,7 @@ pub(super) fn menu(
             }
         });
     let folders = MenuItem::submenu(
-        t().tray.open_folder,
+        folder_label(),
         [
             MenuItem::new(t().tray.data_folder).on_select(|| reveal("data")),
             MenuItem::new(t().tray.profiles_folder).on_select(|| reveal("profiles")),
@@ -109,8 +118,7 @@ pub(super) fn menu(
             MenuItem::new(t().tray.dashboard).on_select(move || show(Page::Home)),
             MenuItem::separator(),
             MenuItem::new(label).disabled(true),
-            start,
-            stop,
+            service,
             MenuItem::separator(),
             routing,
             profiles,
@@ -132,7 +140,7 @@ pub(super) fn menu(
     let mut items = vec![
         MenuItem::new(tr.open_app).on_select(show_panel),
         MenuItem::new(label).disabled(true),
-        if running { stop } else { start },
+        service,
         MenuItem::separator(),
         system,
         tun,
@@ -165,12 +173,12 @@ pub(super) fn menu(
 #[cfg(target_os = "macos")]
 pub(super) fn sync_speed(status: &crate::service::Status, force: bool) {
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(bool, bool, String, String)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<Option<(icons::TrayIcon, bool, String, String)>> = const { std::cell::RefCell::new(None) };
     }
-    let on = status.phase == Phase::Running;
+    let icon = icons::TrayIcon::for_status(status);
     let enabled = session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed);
     let (up_line, down_line) = if enabled {
-        let (down, up) = if on {
+        let (down, up) = if status.phase == Phase::Running {
             status.rate.map_or((0, 0), |r| (r.down, r.up))
         } else {
             (0, 0)
@@ -181,23 +189,18 @@ pub(super) fn sync_speed(status: &crate::service::Status, force: bool) {
     };
     let unchanged = LAST.with_borrow_mut(|last| {
         let same = !force
-            && last.as_ref().is_some_and(|(p_on, p_en, p_up, p_down)| {
-                *p_on == on && *p_en == enabled && *p_up == up_line && *p_down == down_line
+            && last.as_ref().is_some_and(|(previous, p_en, p_up, p_down)| {
+                *previous == icon && *p_en == enabled && *p_up == up_line && *p_down == down_line
             });
         if !same {
-            *last = Some((on, enabled, up_line.clone(), down_line.clone()));
+            *last = Some((icon, enabled, up_line.clone(), down_line.clone()));
         }
         same
     });
     if unchanged {
         return;
     }
-    let (w, h, pixels) = icons::mac_tray_rgba(on);
-    if !enabled {
-        macos_icon::set_tray_speed(on, pixels, *w, *h, None);
-        return;
-    }
-    macos_icon::set_tray_speed(on, pixels, *w, *h, Some((&up_line, &down_line)));
+    macos_icon::set_tray_speed(icon, enabled.then_some((&up_line, &down_line)));
 }
 
 #[cfg(target_os = "macos")]

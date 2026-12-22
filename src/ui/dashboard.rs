@@ -57,7 +57,7 @@ pub(super) fn rate(value: u64) -> String {
 
 /// The chart sits in an inset panel with its legend and time axis; live rates and
 /// totals follow in a strip of equal columns.
-fn traffic(s: &session::HomeTraffic, compact: bool, window: Signal<usize>) -> View {
+fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
     let d = &t().dashboard;
     let secs = window.get();
     let legend = |color: AdaptiveColor, label: &str| {
@@ -108,9 +108,8 @@ fn traffic(s: &session::HomeTraffic, compact: bool, window: Signal<usize>) -> Vi
     let live = |label: &'static str, value: Option<u64>| {
         figure(label, text(value.map_or("—".into(), rate)).into_element())
     };
-    // In the split card the four columns are narrow, so totals stack their two
-    // directions instead of overflowing into the next figure.
-    let pair_min = if compact { 200. } else { 280. };
+    // Each pair needs room for two values, including the direction icons.
+    let pair_min = 240.;
     let strip = inset(
         view()
             .test_id("home-traffic-summary")
@@ -123,16 +122,16 @@ fn traffic(s: &session::HomeTraffic, compact: bool, window: Signal<usize>) -> Vi
                     .flex_row()
                     .flex_1()
                     .min_w(px(pair_min))
-                    .child(live(d.live_down, s.rate.map(|r| r.down)))
-                    .child(live(d.live_up, s.rate.map(|r| r.up))),
+                    .child(live(d.live_up, s.rate.map(|r| r.up)))
+                    .child(live(d.live_down, s.rate.map(|r| r.down))),
             )
             .child(
                 view()
                     .flex_row()
                     .flex_1()
                     .min_w(px(pair_min))
-                    .child(figure(d.today, totals(s.traffic.today, compact)))
-                    .child(figure(d.month, totals(s.traffic.month, compact))),
+                    .child(figure(d.today, totals(s.traffic.today)))
+                    .child(figure(d.month, totals(s.traffic.month))),
             ),
     );
     view()
@@ -156,6 +155,7 @@ fn traffic(s: &session::HomeTraffic, compact: bool, window: Signal<usize>) -> Vi
                     ))
                     .child(legend(accent(), d.download))
                     .child(legend(upload_tint(), d.upload))
+                    .child(legend(accent(), d.download))
                     .into_element(),
             ),
         ))
@@ -207,7 +207,7 @@ pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
 }
 
 /// Downloaded and uploaded bytes over one period.
-fn totals((down, up): (u64, u64), stacked: bool) -> AnyElement {
+fn totals((down, up): (u64, u64)) -> AnyElement {
     let amount = |arrow: &'static str, value: u64, color: AdaptiveColor| {
         view()
             .flex_row()
@@ -216,23 +216,12 @@ fn totals((down, up): (u64, u64), stacked: bool) -> AnyElement {
             .child(symbol(arrow, 14., color))
             .child(text(bytes(value)).number_of_lines(1))
     };
-    let down = amount(ARROW_DOWN, down, accent());
-    let up = amount(ARROW_UP, up, upload_tint());
-    if stacked {
-        view()
-            .gap_1()
-            .items_center()
-            .child(down)
-            .child(up)
-            .into_element()
-    } else {
-        view()
-            .flex_row()
-            .gap_3()
-            .child(down)
-            .child(up)
-            .into_element()
-    }
+    view()
+        .gap_1()
+        .items_center()
+        .child(amount(ARROW_UP, up, upload_tint()))
+        .child(amount(ARROW_DOWN, down, accent()))
+        .into_element()
 }
 
 /// The last 30 days of traffic recorded on this device.
@@ -317,7 +306,20 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     if let Some(c) = current {
         let source = if c.remote { d.remote } else { d.local };
         let nodes = c.nodes.map_or(String::new(), |n| d.nodes(n));
-        body = body.child(subtle(format!("{source}{nodes}  ·  {}", age(c.updated))));
+        let mut meta = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(subtle(format!("{source}{nodes}  ·  {}", age(c.updated))));
+        if c.remote {
+            let id = c.id;
+            let ready = !s.library.busy && s.phase != Phase::Starting;
+            meta = meta.child(compact(t().common.update, ready, move || {
+                session::send(Message::Subscription(Operation::Update(id)))
+            }));
+        }
+        body = body.child(meta);
         if let Some(line) = c
             .usage
             .map(|u| usage_line(&u, crate::subscriptions::now()))
@@ -701,7 +703,6 @@ pub(super) fn layout(
         let chart = card(dynamic(move || {
             let _ = i.home_tick.get();
             let _ = dark();
-            let compact = i.home_top_split.get();
             let expanded = i.traffic_history.get();
             let label = if expanded {
                 t().studio.back
@@ -711,7 +712,7 @@ pub(super) fn layout(
             let body = if expanded {
                 history(&session::home_traffic()).into_element()
             } else {
-                traffic(&session::home_traffic(), compact, i.traffic_window).into_element()
+                traffic(&session::home_traffic(), i.traffic_window).into_element()
             };
             view()
                 .gap_2()

@@ -46,9 +46,10 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
 
 /// System-wide keystrokes and what they do. Off unless the user turns them on,
 /// since another app may already rely on the same keys.
-pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
     ("ctrl+alt+c", "show"),
     ("ctrl+alt+p", "system"),
+    ("ctrl+alt+t", "tun"),
     ("ctrl+alt+m", "next_mode"),
 ];
 
@@ -57,6 +58,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
 pub(crate) fn shortcut(id: &str, s: &Status) -> Option<Message> {
     match id {
         "system" if can_toggle(s, "system", s.network.system()) => command("system", s),
+        "tun" if can_toggle(s, "tun", s.network.tun()) => command("tun", s),
         "next_mode" if s.phase == Phase::Running => {
             let all = crate::proxy::ProxyMode::ALL;
             let next = all[(all.iter().position(|m| *m == s.mode)? + 1) % all.len()];
@@ -96,12 +98,19 @@ pub(crate) fn open_url(url: &str) {
 // Native menus size themselves to their longest entry. Match the width
 // of “系统代理” without shortening the more detailed dashboard text.
 pub(crate) fn tray_label(s: &Status) -> String {
-    if !cfg!(target_os = "macos")
-        && s.phase == Phase::Running
-        && s.network_error.is_none()
-        && s.network == network::Mode::Local
-    {
-        return t().phase.running_local.into();
+    if s.phase == Phase::Running && !cfg!(target_os = "macos") {
+        // Keep transient status text within the native tray menu's width.
+        let tr = &t().tray;
+        return match s.network {
+            _ if s.proxy_authorizing => tr.proxy_auth,
+            _ if s.tun_authorizing => tr.tun_auth,
+            _ if s.network_error.is_some() => tr.network_warning,
+            network::Mode::Both => tr.both,
+            network::Mode::Local => t().phase.running_local,
+            network::Mode::System => t().phase.running_system,
+            network::Mode::Tun => t().phase.running_tun,
+        }
+        .into();
     }
     phase_label(s)
 }
@@ -239,6 +248,14 @@ mod tests {
         }
         status.network = network::Mode::System;
         assert_eq!(tray_label(&status), t().phase.running_system);
+        if !cfg!(target_os = "macos") {
+            status.network = network::Mode::Both;
+            assert_eq!(tray_label(&status), t().tray.both);
+            status.tun_authorizing = true;
+            assert_eq!(tray_label(&status), t().tray.tun_auth);
+            status.proxy_authorizing = true;
+            assert_eq!(tray_label(&status), t().tray.proxy_auth);
+        }
         // Chinese menus are sized by their longest entry; keep both labels one width.
         let zh = crate::i18n::LOCALES
             .iter()

@@ -231,6 +231,40 @@ pub(super) fn shell(
 ) -> impl IntoElement {
     let _ = &open;
     effect(move || {
+        let pages = [
+            ("mod+1", Page::Home),
+            ("mod+2", Page::Proxy),
+            ("mod+3", Page::Files),
+            ("mod+4", Page::Links),
+            ("mod+5", Page::Rules),
+            ("mod+6", Page::Logs),
+            ("mod+7", Page::Test),
+            ("mod+8", Page::Settings),
+        ];
+        for (keys, target) in pages {
+            on_key_with(
+                keys,
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| navigate(page, target),
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Files && inputs.files.is_dismissible() {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| inputs.files.dismiss(),
+            );
+        }
+    });
+    effect(move || {
         if page.get() == Page::Proxy {
             on_key_with(
                 "mod+f",
@@ -373,7 +407,7 @@ pub(super) fn shell(
                     .gap_2()
                     .text_color(accent())
                     .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                        image(icons::TrayIcon::Default.image())
                             .w(px(22.))
                             .h(px(22.)),
                     )
@@ -476,10 +510,10 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
-        .child(with_overlays(make_root(), page, rev, inputs))
+        .child(with_overlays(make_root(), page, inputs, rev))
 }
 
-fn with_overlays(root: View, page: Signal<Page>, rev: Signal<u64>, inputs: Inputs) -> View {
+fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, rev: Signal<u64>) -> View {
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -664,14 +698,14 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
                     .flex_1()
                     .gap_1()
                     .child(mode(
-                        "sidebar-tun",
-                        t().common.tun_mode,
-                        status.network.tun(),
-                    ))
-                    .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
                         status.network.system(),
+                    ))
+                    .child(mode(
+                        "sidebar-tun",
+                        t().common.tun_mode,
+                        status.network.tun(),
                     ))
                     .child(speed("sidebar-upload", t().links.up_speed, false))
                     .child(speed("sidebar-download", t().links.down_speed, true)),
@@ -759,7 +793,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                             .justify_center()
                             .text_color(accent())
                             .child(
-                                svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
+                                image(icons::TrayIcon::Default.image())
                                     .w(px(18.))
                                     .h(px(18.)),
                             ),
