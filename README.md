@@ -1,54 +1,41 @@
-<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
-
 <h1 align="center">
-  <img src="icons/icon.png" width="80" alt=""><br>
+  <img src="icons/icon.png" width="48" align="middle" alt="">
   Clash Lite
 </h1>
 
-<p align="center">
-  轻量的桌面代理客户端，Windows、macOS 和 Linux 可用。<br>
-  关掉窗口只收起界面，托盘里的代理继续工作。
-</p>
+<p align="center">适用于 Windows、macOS 和 Linux 的轻量桌面代理客户端</p>
 
 <p align="center">
   <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>下载稳定版</strong></a>
-  &nbsp;·&nbsp;
+  &nbsp; · &nbsp;
   <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a>
-  &nbsp;·&nbsp;
+  &nbsp; · &nbsp;
   <a href="docs/GUIDE.md">使用手册</a>
-  &nbsp;·&nbsp;
-  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram 交流群</a>
+  &nbsp; · &nbsp;
+  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a>
+  &nbsp; · &nbsp;
+  <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <img src="docs/preview.jpg" width="840" alt="深色首页：运行状态、出站模式和系统代理、TUN 开关集中在状态卡，实时流量显示 60 秒面积图和今日、本月用量">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview/home-zh-dark.webp">
+    <img src="docs/preview/home-zh-light.webp" width="100%" alt="首页显示当前节点、地区地图、实时流量、出口 IP 和代理组">
+  </picture>
 </p>
 
-## 亮点
+<p align="center"><sub>macOS 开发版截图 · 节点、IP 和流量均为演示数据</sub></p>
 
-| 功能 | 说明 |
-| --- | --- |
-| **关窗不断网** | 窗口和托盘共用一个进程，关掉窗口只释放界面。托盘和 Concord 内核继续转发，内核意外退出会自动重启并恢复系统代理或 TUN。 |
-| **导入什么都行** | 订阅链接、本地 Clash YAML、ss / vmess / vless / trojan / hysteria2 / tuic 分享链接和 Base64 节点列表。校验通过才替换，可按订阅定时更新。 |
-| **节点一眼看清** | 按节点名识别地区并显示国旗，可按地区筛选、按延迟排序、隐藏超时节点，一键测速；可新建自己的代理分组，不改订阅文件。 |
-| **分流按你来** | 按程序或网站指定直连、代理或分组；支持自定义规则和远程规则集，保存前由内核校验。 |
-| **接管方式齐全** | 系统代理、TUN、断网保护；可设置不走代理的地址，关闭 IPv6 或静默启动到托盘。 |
-| **流量心里有数** | 首页实时速度与 60 秒曲线，今日、本月用量；按天保存 90 天历史，只存在本机。 |
-| **出口一目了然** | 首页通过 IPQuery 查询本机直连或代理出口的公网 IP，显示所在地、网络类型和可用的风险评分。可在「编辑卡片」中隐藏。 |
-| **出问题好排查** | 一键诊断并复制脱敏报告，网站连通性、流媒体和 WebRTC 检测，节点下载测速，日志可导出。 |
+## 快速上手
 
-<p align="center">
-  <img src="docs/preview-proxy.jpg" width="840" alt="深色代理组页面，展示示例节点、地区筛选和延迟色条">
-</p>
+1. **安装客户端**　从[稳定版发布页](https://github.com/ClashLite/Clash-Lite/releases/latest)选择适合系统和芯片的安装包。便携版请完整解压后运行。
+2. **导入订阅**　在「订阅」粘贴订阅地址或节点分享链接，也可以导入本地 Clash YAML 文件。文件需使用 UTF-8 编码，最大 8 MiB。
+3. **选择节点**　导入有效配置后，服务会自动启动。在「节点」选择线路，回到「首页」开启系统代理或 TUN。
 
-## 下载
+关掉窗口后，代理继续运行。右键托盘图标可切换订阅和出站模式，选择「退出」才会停止服务。
 
-| 版本 | 适合谁 | 说明 |
-| --- | --- | --- |
-| [**稳定版**](https://github.com/ClashLite/Clash-Lite/releases/latest) | 日常使用 | 经过完整验证的最新正式版 |
-| [**预览版**](https://github.com/ClashLite/Clash-Lite/releases) | 想抢先体验、愿意反馈问题 | 版本号带 `-alpha` 或 `-beta`，包含最新功能，可能不稳定；应用内只推送给更新通道选了「预览版」的用户 |
-
-每个版本都提供以下安装包，在发布页按系统和架构选择：
+<details>
+<summary>安装包、系统要求与升级说明</summary>
 
 | 平台 | 安装包 | 便携版 |
 | --- | --- | --- |
@@ -63,7 +50,12 @@
 - macOS 版应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
 - 升级前先从托盘「退出」旧版。订阅、规则和设置保存在独立的数据目录，升级后继续使用。
 
-## 系统支持
+[预览版](https://github.com/ClashLite/Clash-Lite/releases)带有 `-alpha` 或 `-beta` 标记，可能不稳定。要在应用内接收预览版，请将更新通道切换为「预览版」。
+
+</details>
+
+<details>
+<summary>各平台功能支持情况</summary>
 
 | 功能 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
@@ -73,15 +65,30 @@
 | 全局快捷键 | 支持（实验性） | 支持（实验性） | 依赖桌面的全局快捷键门户（实验性） |
 | 开机自启、托盘 | 支持 | 支持（菜单栏） | 支持 |
 
-## 开始使用
+</details>
 
-1. 安装，或把便携包解压到新目录后启动。
-2. 在「订阅」导入链接、本地 Clash YAML 或分享链接。文件须为 UTF-8，最大 8 MiB。
-3. 有可用订阅后内核自动启动。到首页打开系统代理或 TUN，在「代理」选择节点。
+## 节点与分流
 
-右键托盘可以切换出站模式、订阅和接入方式，或退出程序。各页面和设置的详细说明见[使用手册](docs/GUIDE.md)。
+展开代理组，按地区筛选节点，测速后按延迟排序或隐藏超时节点。用「自定义分组」整理常用线路，原订阅保持不变。
 
-## 从源码运行
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview/nodes-zh-dark.webp">
+    <img src="docs/preview/nodes-zh-light.webp" width="100%" alt="展开的代理组，按地区筛选节点并比较延迟">
+  </picture>
+</p>
+
+- **按应用和网站分流**　在「规则」里指定直连、节点或代理组。自定义规则和远程规则集会在应用前交给内核校验。
+- **自动更新订阅**　每份订阅可单独设置更新周期。新配置通过校验后才会替换旧配置。
+- **查看流量和出口**　切换 1 分钟或 5 分钟流量曲线，查看今日和本月用量。IP 信息卡通过 IPQuery 查询出口，可在「编辑卡片」中隐藏。
+- **排查连接问题**　测试网站连通性、流媒体和 WebRTC，或复制脱敏诊断报告。
+
+## 开发与贡献
+
+[架构说明](docs/ARCHITECTURE.md) · [贡献指南](CONTRIBUTING.md) · [路线图](docs/ROADMAP.md) · [界面设计](design.md) · [安全漏洞报告](SECURITY.md)
+
+<details>
+<summary>从源码运行</summary>
 
 需要 Rust（版本见 [rust-toolchain.toml](rust-toolchain.toml)）、Python 3.9+ 和[平台依赖](docs/GUIDE.md#构建与启动)。Linux 把 `python` 换成 `python3`。
 
@@ -91,9 +98,9 @@ cargo test --locked          # 单元测试
 python scripts/package.py    # 打包便携 ZIP 到 target/
 ```
 
-开发数据目录与日常安装分开，但重启开发实例时代理连接会短暂中断。模块分工见[架构说明](docs/ARCHITECTURE.md)，提交前的格式、测试和 Clippy 要求见[贡献指南](CONTRIBUTING.md)。
+开发数据目录与日常安装分开，但重启开发实例时代理连接会短暂中断。
 
-[路线图](docs/ROADMAP.md) · [界面设计指南](design.md) · [安全漏洞报告](SECURITY.md)
+</details>
 
 ## 许可
 
@@ -101,7 +108,8 @@ python scripts/package.py    # 打包便携 ZIP 到 target/
 
 Concord 是随包分发的独立程序，许可为 GPL-3.0-or-later，不受上述非商业条款约束。国旗图标来自 [Twemoji](https://github.com/twitter/twemoji)（CC-BY 4.0）。再分发请保留 [NOTICE](NOTICE) 及包内的第三方声明。
 
-## 星标历史
+<details>
+<summary>星标历史</summary>
 
 <a href="https://www.star-history.com/#ClashLite/Clash-Lite&Date">
   <picture>
@@ -110,3 +118,5 @@ Concord 是随包分发的独立程序，许可为 GPL-3.0-or-later，不受上�
     <img alt="Clash Lite 星标历史" src="https://api.star-history.com/chart?repos=ClashLite/Clash-Lite&type=Date">
   </picture>
 </a>
+
+</details>
