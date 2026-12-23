@@ -14,7 +14,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc::Sender,
     },
     time::{Duration, Instant},
@@ -24,7 +24,6 @@ type Writer = Arc<Mutex<UnixStream>>;
 
 static CONNECTIONS: OnceLock<Mutex<Vec<(u64, Writer)>>> = OnceLock::new();
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
-static HELPER_CONNECTED: AtomicBool = AtomicBool::new(false);
 static SERVICE_TX: OnceLock<Sender<Message>> = OnceLock::new();
 
 fn connections() -> &'static Mutex<Vec<(u64, Writer)>> {
@@ -53,10 +52,6 @@ pub(crate) fn agent_dir(dir: &Path) -> PathBuf {
 
 fn socket_path(dir: &Path) -> PathBuf {
     agent_dir(dir).join("agent.sock")
-}
-
-pub(crate) fn helper_connected() -> bool {
-    HELPER_CONNECTED.load(Ordering::Acquire)
 }
 
 fn env_page() -> Option<Page> {
@@ -143,7 +138,6 @@ fn remove_connection(id: u64) {
     let mut list = connections().lock().unwrap_or_else(|e| e.into_inner());
     list.retain(|(connection, _)| *connection != id);
     if list.is_empty() {
-        HELPER_CONNECTED.store(false, Ordering::Release);
         drop(list);
         crate::session::set_remote_visibility(false, None);
         crate::session::poke();
@@ -160,7 +154,6 @@ fn serve_connection(dir: &Path, stream: UnixStream) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((id, Arc::clone(&writer)));
-    HELPER_CONNECTED.store(true, Ordering::Release);
     crate::session::poke();
 
     let write_stream = Arc::clone(&writer);
@@ -360,21 +353,6 @@ pub(crate) fn show_helper(page: Option<Page>, checks: bool) {
     drop(list);
     if !sent {
         spawn_helper(&crate::session::data_dir(), page, checks);
-    }
-}
-
-pub(crate) fn close_helper() {
-    let list = connections().lock().unwrap_or_else(|e| e.into_inner());
-    for (_, writer) in list.iter() {
-        let _ = write_line(writer, &serde_json::json!({"op": "close"}));
-    }
-}
-
-pub(crate) fn toggle_helper() {
-    if helper_connected() {
-        close_helper();
-    } else {
-        show_helper(None, false);
     }
 }
 

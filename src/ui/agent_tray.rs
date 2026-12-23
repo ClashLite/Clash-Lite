@@ -29,7 +29,6 @@ enum AgentAction {
     Command(String),
     Toggle(&'static str),
     ToggleSpeed,
-    ToggleLite,
     Reveal(&'static str),
     Quit,
 }
@@ -127,7 +126,6 @@ fn execute(action: &AgentAction) {
             session::TRAY_SPEED.fetch_xor(true, Ordering::Relaxed);
             session::poke();
         }
-        AgentAction::ToggleLite => crate::mac_lite::toggle_helper(),
         AgentAction::Reveal(id) => super::reveal(id),
         AgentAction::Quit => session::send(Message::Quit),
     }
@@ -244,8 +242,6 @@ fn build_spec(status: &Status) -> Vec<MenuSpec> {
         "tun",
         status.network.tun(),
     );
-    let lite = MenuSpec::item(t().tray.lite.to_owned(), AgentAction::ToggleLite)
-        .checked(!crate::mac_lite::helper_connected());
     let folders = MenuSpec::submenu(
         t().tray.open_folder.to_owned(),
         [
@@ -271,7 +267,7 @@ fn build_spec(status: &Status) -> Vec<MenuSpec> {
     let nodes = node_spec(status);
     let tr = &t().tray;
     let speed = session::TRAY_SPEED.load(Ordering::Relaxed);
-    let mut more = vec![profiles, lite, folders];
+    let mut more = vec![profiles, folders];
     more.extend(extra);
     vec![
         MenuSpec::item(tr.open_app.to_owned(), AgentAction::OpenApp),
