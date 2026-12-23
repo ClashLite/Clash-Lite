@@ -27,6 +27,21 @@
 
 <p align="center"><sub>Captured on macOS from a development build with sample nodes, IP and traffic</sub></p>
 
+## Memory usage
+
+<p>
+  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/macos-en-mobile.svg">
+    <img src="docs/readme/macos-en.svg" width="100%" alt="macOS physical footprint, 55.2 MiB open and 20.2 MiB in the menu bar">
+  </picture></a>
+</p>
+<p>
+  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/windows-en-mobile.svg">
+    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
+  </picture></a>
+</p>
+
 ## Quick start
 
 1. **Install Clash Lite.** Choose your OS and processor on the [stable release page](https://github.com/ClashLite/Clash-Lite/releases/latest). Extract portable packages fully before launching.
@@ -35,8 +50,9 @@
 
 The proxy keeps running when you close the window. Right-click the tray icon to switch profiles or modes. Choose **Quit** to stop the service.
 
-<details>
+<details open>
 <summary><strong>Packages and system requirements</strong></summary>
+<br>
 
 <p>
   <picture>
@@ -53,8 +69,9 @@ All packages include Concord and geo data. Verify downloads against <code>SHA256
 
 </details>
 
-<details>
+<details open>
 <summary><strong>Platform support</strong></summary>
+<br>
 
 <p>
   <picture>
@@ -89,21 +106,6 @@ Expand a group to filter nodes by region, test latency and hide timeouts. Create
 - **Schedule updates.** Set an interval for each subscription. New profiles replace cached copies only after validation.
 - **Monitor traffic.** Switch between 1-minute and 5-minute views and check daily and monthly totals. The IP card uses IPQuery to look up your exit address. You can hide it in Edit cards.
 - **Troubleshoot connections.** Check websites, streaming services and WebRTC, or copy a redacted diagnostic report.
-
-## Memory usage
-
-<p>
-  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
-    <source media="(max-width: 600px)" srcset="docs/readme/macos-en-mobile.svg">
-    <img src="docs/readme/macos-en.svg" width="100%" alt="macOS physical footprint, 55.2 MiB open and 20.2 MiB in the menu bar">
-  </picture></a>
-</p>
-<p>
-  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
-    <source media="(max-width: 600px)" srcset="docs/readme/windows-en-mobile.svg">
-    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
-  </picture></a>
-</p>
 
 ## Development
 
