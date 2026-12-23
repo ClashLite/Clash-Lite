@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "description": "Each whitelist field has a valid sample, a missing-field sample, and a wrong-type sample. Every sample is a complete synthetic profile.",
+  "cases": {
+    "mode": [
+      "port: 7890\nmode: global\n",
+      "port: 7890\n",
+      "port: 7890\nmode: 42\n"
+    ],
+    "port": [
+      "port: 7891\n",
+      "mode: direct\n",
+      "port: high\n"
+    ],
+    "socks-port": [
+      "port: 7890\nsocks-port: 7891\n",
+      "port: 7890\n",
+      "port: 7890\nsocks-port: lots\n"
+    ],
+    "mixed-port": [
+      "port: 7890\nmixed-port: 7891\n",
+      "port: 7890\n",
+      "port: 7890\nmixed-port: lots\n"
+    ],
+    "ipv6": [
+      "port: 7890\nipv6: true\n",
+      "port: 7890\n",
+      "port: 7890\nipv6: maybe\n"
+    ],
+    "proxies": [
+      "port: 7890\nproxies:\n  - {name: p1, type: ss, server: 127.0.0.1, port: 8080, cipher: aes-128-gcm, password: synthetic-provider-secret}\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nproxies: {}\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "proxy-providers": [
+      "port: 7890\nproxy-providers:\n  inline:\n    type: inline\n    payload:\n      - {name: p1, type: ss, server: 127.0.0.1, port: 8080, cipher: aes-128-gcm, password: synthetic-provider-secret}\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nproxy-providers: []\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "rule-providers": [
+      "port: 7890\nrule-providers:\n  r1:\n    type: inline\n    behavior: classical\n    payload: [DOMAIN,example.test]\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nrule-providers: []\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "proxy-groups": [
+      "port: 7890\nproxies:\n  - {name: p1, type: ss, server: 127.0.0.1, port: 8080, cipher: aes-128-gcm, password: synthetic-provider-secret}\nproxy-groups:\n  - {name: g1, type: select, proxies: [p1, DIRECT]}\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nproxy-groups: {}\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "rules": [
+      "port: 7890\nmode: rule\nrules: [\"DOMAIN,example.test,DIRECT\", \"MATCH,DIRECT\"]\n",
+      "port: 7890\n",
+      "port: 7890\nmode: rule\nrules: {MATCH: DIRECT}\n"
+    ],
+    "sub-rules": [
+      "port: 7890\nmode: rule\nsub-rules:\n  s1: [\"DOMAIN,example.test,DIRECT\"]\nrules: [\"SUB-RULES,s1,DIRECT\", \"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nsub-rules: []\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "hosts": [
+      "port: 7890\nhosts:\n  example.test: 127.0.0.1\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nhosts: []\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "authentication": [
+      "port: 7890\nauthentication: [user:synthetic-pass]\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nauthentication: {}\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "unified-delay": [
+      "port: 7890\nunified-delay: true\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nunified-delay: maybe\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "tcp-concurrent": [
+      "port: 7890\ntcp-concurrent: true\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\ntcp-concurrent: 1\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "find-process-mode": [
+      "port: 7890\nfind-process-mode: strict\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nfind-process-mode: 42\nrules: [\"MATCH,DIRECT\"]\n"
+    ],
+    "global-client-fingerprint": [
+      "port: 7890\nglobal-client-fingerprint: chrome\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nrules: [\"MATCH,DIRECT\"]\n",
+      "port: 7890\nmode: rule\nglobal-client-fingerprint: 7\nrules: [\"MATCH,DIRECT\"]\n"
+    ]
+  }
+}

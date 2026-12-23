@@ -1,0 +1,14 @@
+proxies:
+  - name: sample-node
+    type: ss
+    server: 127.0.0.1
+    port: 1
+    cipher: aes-128-gcm
+    password: fixture-only
+proxy-groups:
+  - name: Sample
+    type: select
+    proxies:
+      - sample-node
+rules:
+  - MATCH,DIRECT

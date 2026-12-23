@@ -1,11 +1,12 @@
 //! Daily download and upload totals, kept on this device only for the last 90 days.
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
 
 const KEEP_DAYS: i64 = 90;
 const SHOWN_DAYS: i64 = 30;
 
 /// What the interface shows. Days count from 1970-01-01 in local time.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
     pub today: (u64, u64),
     pub month: (u64, u64),

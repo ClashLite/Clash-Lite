@@ -17,6 +17,49 @@ pub(crate) fn current_tag() -> &'static str {
     LOCALES[current()].0
 }
 
+impl FeatureTable {
+    fn entry_at(&self, offset: u32) -> (&'static str, &'static str, &'static str) {
+        let rest = &self.blob[offset as usize..];
+        let mut parts = rest.split('\x1f');
+        let k = parts.next().unwrap_or("");
+        let en = parts.next().unwrap_or("");
+        let zh = parts.next().unwrap_or("");
+        (k, en, zh)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+        let this = *self;
+        this.offsets.iter().map(move |&off| this.entry_at(off))
+    }
+}
+
+pub(crate) fn feature_lookup(table: FeatureTable, tag: &str, key: &str) -> Option<&'static str> {
+    let idx = table
+        .offsets
+        .binary_search_by(|&off| table.entry_at(off).0.cmp(key))
+        .ok()?;
+    let (_, en, zh) = table.entry_at(table.offsets[idx]);
+    Some(if tag.starts_with("zh") { zh } else { en })
+}
+
+pub(crate) fn feature_tr(table: FeatureTable, key: &str) -> Option<&'static str> {
+    feature_lookup(table, current_tag(), key)
+}
+
+pub(crate) fn feature_format(template: &str, args: &[(&str, &str)]) -> String {
+    let mut out = template.to_owned();
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
 fn current() -> usize {
     match CURRENT.load(Ordering::Relaxed) {
         usize::MAX => index(FALLBACK).unwrap_or(0),

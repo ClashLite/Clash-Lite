@@ -6,6 +6,15 @@ pub struct Library {
     #[serde(default)]
     pub automatic: bool,
     pub result: Option<Result<String, String>>,
+    /// The batch refresh running now or just finished.
+    #[serde(default)]
+    pub updates: Option<crate::subscriptions::Batch>,
+    /// The user asked to stop the batch; the download in flight still finishes.
+    #[serde(default)]
+    pub cancelling: bool,
+    /// Name of the card removed last while the service can still put it back.
+    #[serde(default)]
+    pub removed: Option<String>,
 }
 /// Serialized in lowercase, as the earlier string values were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,11 +33,11 @@ pub struct Status {
     pub started_at: u64,
     #[serde(default)]
     pub bandwidth: Box<crate::bandwidth::Report>,
-    #[serde(skip)]
+    #[serde(default)]
     pub bandwidth_auto: bool,
-    #[serde(skip)]
+    #[serde(default)]
     pub delay_group: Option<String>,
-    #[serde(skip)]
+    #[serde(default)]
     pub delay_node: Option<String>,
     #[serde(default)]
     pub update: Box<crate::updater::State>,
@@ -38,9 +47,9 @@ pub struct Status {
     pub update_confirm: bool,
     #[serde(default)]
     pub network: Mode,
-    #[serde(skip)]
+    #[serde(default)]
     pub tun_authorizing: bool,
-    #[serde(skip)]
+    #[serde(default)]
     pub proxy_authorizing: bool,
     #[serde(default)]
     pub system_proxy: Option<crate::network::SystemProxy>,
@@ -65,7 +74,10 @@ pub struct Status {
     #[serde(default)]
     pub restart_exhausted: bool,
     pub version: String,
+    #[serde(default)]
     pub mode: crate::proxy::ProxyMode,
+    #[serde(default)]
+    pub favorites: std::collections::BTreeSet<String>,
     pub endpoint: String,
     #[serde(default)]
     pub http_port: Option<u16>,
@@ -77,8 +89,11 @@ pub struct Status {
     pub totals: (u64, u64),
     #[serde(skip)]
     pub traffic: std::sync::Arc<crate::traffic::Summary>,
-    #[serde(skip)]
+    #[serde(default)]
     pub geo: GeoState,
+    /// The last quick repair, kept only while it has something to show.
+    #[serde(default)]
+    pub repair: Option<RepairReport>,
 }
 impl Status {
     /// Equality of everything except the four live traffic fields. The session
@@ -112,9 +127,11 @@ impl Status {
             && self.restart_exhausted == other.restart_exhausted
             && self.version == other.version
             && self.mode == other.mode
+            && self.favorites == other.favorites
             && self.endpoint == other.endpoint
             && self.http_port == other.http_port
             && self.geo == other.geo
+            && self.repair == other.repair
     }
 
     pub fn testing(&self) -> bool {
@@ -145,6 +162,11 @@ impl Status {
             bypass: files.bypass.clone(),
             available: files.exe.is_file(),
             version: env!("CONCORD_VERSION").into(),
+            favorites: files
+                .profiles
+                .choices()
+                .map(|c| c.favorites.clone())
+                .unwrap_or_default(),
             error: (!files.exe.is_file()).then(|| t().service.core_missing.into()),
             yaml: cards
                 .iter()
@@ -152,6 +174,10 @@ impl Status {
                 .map_or_else(|| name(&files.yaml), |p| p.name.clone()),
             library: Box::new(Library {
                 cards,
+                removed: files
+                    .profiles
+                    .removed_card()
+                    .map(|kept| kept.name().to_owned()),
                 ..Default::default()
             }),
             phase: Phase::Idle,
@@ -168,23 +194,90 @@ pub enum Action {
     Stop,
     Restart,
 }
+
+/// Work the onboarding adapter needs the live `Files` for. The service loop runs it
+/// and answers on the request's channel; the adapter waits for that answer, so the
+/// loop itself must never wait on the feature worker.
+#[derive(Default)]
+pub(crate) enum OnboardingJob {
+    /// The library cards with the kernel and policy facts the adapter checks against.
+    #[default]
+    Cards,
+    /// `preview_native`, `apply_native` or `undo_native` with the live `Files`.
+    Migration(crate::features::common::FeatureCommand),
+    /// Validate one configuration with the kernel the service would run.
+    Kernel { yaml: String },
+    /// Make one card the enabled configuration.
+    Select { id: u64 },
+}
+
+pub(crate) struct OnboardingRequest {
+    pub(crate) job: OnboardingJob,
+    /// Only the serde default value has no channel to answer on.
+    pub(crate) ack: Option<std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,
+}
+
+impl Default for OnboardingRequest {
+    fn default() -> Self {
+        Self {
+            job: OnboardingJob::Cards,
+            ack: None,
+        }
+    }
+}
+
+impl OnboardingRequest {
+    pub(crate) fn new(
+        job: OnboardingJob,
+        ack: std::sync::mpsc::Sender<Result<serde_json::Value, String>>,
+    ) -> Self {
+        Self {
+            job,
+            ack: Some(ack),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Message {
     #[cfg(test)]
     #[serde(skip)]
     CrashTestCore,
+    #[serde(skip)]
+    Onboarding(OnboardingRequest),
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
     Network(Mode),
     ReadRules,
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),
+    #[serde(skip)]
+    ReadHistory(
+        u64,
+        async_channel::Sender<Vec<crate::subscriptions::Version>>,
+    ),
+    #[serde(skip)]
+    ReadVersion {
+        id: u64,
+        version: String,
+        tx: async_channel::Sender<Result<String, String>>,
+    },
+    /// Ends the undo window of the last removal from its strip.
+    DismissRemoval,
+    #[serde(skip)]
+    RenderConfig(async_channel::Sender<Result<String, String>>),
+    QuickRepair,
     Connections(u64),
     CloseConnections(Option<String>),
     Subscription(Operation),
+    /// Stops the running batch refresh after the download in flight.
+    CancelUpdates,
+    Feature(crate::features::common::FeatureCommand),
 
     #[serde(skip)]
     Prepared(crate::subscriptions::Prepared),
+    #[serde(skip)]
+    EnhanceDrafts(Vec<crate::features::Draft>),
     Proxy(crate::proxy::Request),
     Run(Action),
     Pick(PathBuf),
@@ -198,6 +291,11 @@ pub enum Message {
         links: bool,
     },
     Restore(PathBuf),
+    #[serde(skip)]
+    RestoreBundle(crate::backup::Bundle),
+    /// Onboarding's no-kernel import: the same restore, stored unverified and unenabled.
+    #[serde(skip)]
+    RestoreBundleUnverified(crate::backup::Bundle),
     Geo(GeoRequest),
     Quit,
 }
@@ -210,11 +308,46 @@ pub enum GeoRequest {
     },
     Reset,
 }
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GeoState {
     pub meta: crate::geo::Meta,
     pub busy: bool,
-    pub result: Option<Result<&'static str, &'static str>>,
+    pub result: Option<Result<String, String>>,
+}
+
+/// UI-independent control handle over the Rust service thread, shared by desktop UI,
+/// headless tests, and future Web dashboard backends.
+#[derive(Clone)]
+pub struct ServiceClient {
+    tx: mpsc::Sender<Message>,
+}
+
+#[allow(dead_code)]
+impl ServiceClient {
+    pub fn new(tx: mpsc::Sender<Message>) -> Self {
+        Self { tx }
+    }
+    pub fn send(&self, msg: Message) -> bool {
+        self.tx.send(msg).is_ok()
+    }
+    pub fn run(&self, action: Action) -> bool {
+        self.send(Message::Run(action))
+    }
+    pub fn set_pref(&self, change: Change) -> bool {
+        self.send(Message::Set(change))
+    }
+    pub fn set_network(&self, mode: Mode) -> bool {
+        self.send(Message::Network(mode))
+    }
+    pub fn proxy(&self, req: crate::proxy::Request) -> bool {
+        self.send(Message::Proxy(req))
+    }
+    pub fn quick_repair(&self) -> bool {
+        self.send(Message::QuickRepair)
+    }
+    pub fn quit(&self) -> bool {
+        self.send(Message::Quit)
+    }
 }
 
 #[cfg(test)]
@@ -289,5 +422,14 @@ mod tests {
         let mut geo = base.clone();
         geo.geo.busy = true;
         assert!(!base.same_without_live_samples(&geo));
+        let mut removed = base.clone();
+        removed.library.removed = Some("removed last".into());
+        assert!(!base.same_without_live_samples(&removed));
+        changed!(
+            repair = Some(RepairReport {
+                blocked: Some(RepairBlock::NoConfig),
+                steps: Vec::new(),
+            })
+        );
     }
 }

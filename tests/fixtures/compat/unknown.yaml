@@ -1,0 +1,17 @@
+port: 7890
+sniffer:
+  enable: true
+  sniff:
+    HTTP: {ports: [80, 8080]}
+profile:
+  store-selected: true
+  store-fake-ip: true
+external-controller: 0.0.0.0:9090
+secret: synthetic-controller-secret
+allow-lan: true
+lan-allowed-ips: [0.0.0.0/0]
+geodata-mode: true
+keep-alive: true
+interface-name: eth0
+routing-mark: 7
+unknown-future-option: mystery-value

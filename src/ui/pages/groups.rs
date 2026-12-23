@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 const MODE_TAB_W: f32 = 58.;
+/// Home mode segments: equal width, tall enough to read as the primary
+/// outbound choice; with the track padding and border the bar is 44 tall.
+const MODE_BAR_SEGMENT_W: f32 = 88.;
+const MODE_BAR_SEGMENT_H: f32 = 38.;
 const MODE_TAB_GAP: f32 = 4.;
 const MODE_INDICATOR_W: f32 = 28.;
 
@@ -39,12 +43,14 @@ fn matches_query(name: &str, meta: Option<&Node>, query: &str) -> bool {
     name.to_lowercase().contains(query)
         || meta.is_some_and(|v| v.kind.to_lowercase().contains(query))
 }
+#[allow(clippy::too_many_arguments)]
 fn filtered_members<'a>(
     g: &'a Group,
     nodes: &BTreeMap<String, Node>,
     global_q: &str,
     group_q: &str,
     hide: bool,
+    favorites: Option<&std::collections::BTreeSet<String>>,
     region: Option<&str>,
     by_delay: bool,
 ) -> Vec<&'a String> {
@@ -57,6 +63,7 @@ fn filtered_members<'a>(
             (group_matches_global || matches_query(n, meta, global_q))
                 && (group_q.is_empty() || matches_query(n, meta, group_q))
                 && !(hide && meta.and_then(|v| v.delay) == Some(0))
+                && favorites.is_none_or(|favs| favs.contains(n.as_str()))
                 && region.is_none_or(|r| {
                     node_region(n, meta.map(|v| v.kind.as_str())).as_deref() == Some(r)
                 })
@@ -93,26 +100,6 @@ fn group_kind_label(kind: &str) -> String {
         "Fallback" => gt.kind_fallback.to_owned(),
         "LoadBalance" => gt.kind_load_balance.to_owned(),
         other => other.to_owned(),
-    }
-}
-fn signal_level(ms: Option<u64>) -> (usize, AdaptiveColor) {
-    match ms {
-        Some(1..=99) => (4, mint()),
-        Some(100..=249) => (3, accent()),
-        Some(250..=499) => (2, warn_color()),
-        Some(500..) => (1, danger_color()),
-        Some(0) => (0, danger_color()),
-        None => (0, muted()),
-    }
-}
-fn latency_bar(ms: Option<u64>) -> Option<(f32, AdaptiveColor)> {
-    match ms {
-        Some(1..=99) => Some((1.0, mint())),
-        Some(100..=299) => Some((0.72, accent())),
-        Some(300..=500) => Some((0.46, warn_color())),
-        Some(501..) => Some((0.26, danger_color())),
-        Some(0) => Some((0.18, with_alpha(danger_color(), 160))),
-        None => None,
     }
 }
 fn format_delay(ms: Option<u64>) -> String {
@@ -221,42 +208,89 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
         .translate_x(px(offset));
     view().gap(px(2.)).child(row).child(indicator)
 }
-/// The mode control stretched across its parent, with equal segments.
+/// The outbound mode as one shared pill: the selected segment carries the
+/// accent fill and its icon, the rest stay quiet until hovered.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    segmented_bar(
-        ProxyMode::ALL
-            .into_iter()
-            .map(|m| {
-                segment_button(m.label(), mode == m, running, move || {
-                    session::send(Message::Proxy(Request::Mode(m)))
-                })
-                .flex_1()
-                .into_element()
+    let mut bar = view()
+        .flex_row()
+        .flex_shrink(0.)
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(PILL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .test_id("home-mode-bar");
+    for m in ProxyMode::ALL {
+        let active = m == mode;
+        let fill = primary_fill();
+        let icon: AnyElement = match m {
+            ProxyMode::Rule => glyph(Page::Rules).into_element(),
+            ProxyMode::Global => glyph(Page::Proxy).into_element(),
+            ProxyMode::Direct => symbol(
+                ARROW_RIGHT,
+                15.,
+                if active && running {
+                    rgb(0xffffff).into()
+                } else if active {
+                    accent()
+                } else {
+                    muted()
+                },
+            )
+            .into_element(),
+        };
+        let b = button()
+            .disabled(!running)
+            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .w(px(MODE_BAR_SEGMENT_W))
+            .h(px(MODE_BAR_SEGMENT_H))
+            .rounded(px(PILL_RADIUS))
+            .test_id(match m {
+                ProxyMode::Rule => "home-mode-rule",
+                ProxyMode::Global => "home-mode-global",
+                ProxyMode::Direct => "home-mode-direct",
             })
-            .collect(),
-    )
-}
-
-fn signal_bars(ms: Option<u64>) -> impl IntoElement {
-    let (lit, color) = signal_level(ms);
-    let dim = if ms == Some(0) {
-        with_alpha(danger_color(), 55)
-    } else {
-        with_alpha(muted(), 48)
-    };
-    let mut bars = view().flex_row().items_end().gap(px(2.)).h(px(13.));
-    for (idx, height) in [4.0_f32, 7.0, 10.0, 13.0].into_iter().enumerate() {
-        bars = bars.child(
-            view()
-                .w(px(3.))
-                .h(px(height))
-                .rounded(px(1.5))
-                .bg(if idx < lit { color } else { dim })
-                .transition_colors()
-                .duration(MOTION_FAST),
-        );
+            .text_color(if active && running {
+                rgb(0xffffff).into()
+            } else if active {
+                accent()
+            } else {
+                muted()
+            })
+            .bg(if active && running {
+                fill
+            } else if active {
+                selected_fill()
+            } else {
+                control()
+            })
+            .child(icon)
+            .child(text(m.label()).font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }));
+        let b = if !running {
+            b.opacity(DISABLED_OPACITY)
+        } else if active {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(fill))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        } else {
+            let hover = hover_fill();
+            b.cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        };
+        bar = bar.child(b);
     }
-    bars
+    bar
 }
 
 fn icon_tooltip(label: &'static str) -> View {
@@ -508,6 +542,71 @@ fn node_detail_dialog(
     })
 }
 
+pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    dynamic(move || {
+        let _ = rev.get();
+        let _ = i.locale_rev.get();
+        let status = session::status();
+        let running = status.phase == Phase::Running;
+        let snapshot = session::groups().unwrap_or_default();
+        let mode = if running { status.mode } else { snapshot.mode };
+        let chain_count = custom::chain_names().len();
+        let group_count = custom::group_names().len();
+        let chains_label = if chain_count > 0 {
+            format!("{} {chain_count}", t().custom.chains_title)
+        } else {
+            t().custom.chains_title.to_owned()
+        };
+        let groups_label = if group_count > 0 {
+            format!("{} {group_count}", t().custom.groups_title)
+        } else {
+            t().custom.groups_title.to_owned()
+        };
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                ghost_action(&chains_label, !status.yaml.is_empty(), move || {
+                    i.proxy_modal.set(Some(0));
+                })
+                .test_id("proxy-chains-btn"),
+            )
+            .child(
+                ghost_action(&groups_label, !status.yaml.is_empty(), move || {
+                    i.proxy_modal.set(Some(1));
+                })
+                .test_id("proxy-custom-groups-btn"),
+            )
+            .child(mode_tabs(mode, running))
+    })
+}
+
+fn proxy_management_modal(i: Inputs) -> impl IntoElement {
+    dynamic(move || {
+        let Some(kind) = i.proxy_modal.get() else {
+            return view().into_element();
+        };
+        let close = move || i.proxy_modal.set(None);
+        let content = if kind == 0 {
+            custom::chains_card(i).into_element()
+        } else {
+            custom::groups_card(i).into_element()
+        };
+        modal_shell(
+            620.,
+            None,
+            true,
+            close,
+            view().gap_3().child(content).child(dialog_footer(vec![
+                action(t().common.close, true, close).into_element(),
+            ])),
+        )
+        .into_element()
+    })
+}
+
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
@@ -538,9 +637,6 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     v.child(compact(t().common.refresh, true, || refresh(Page::Proxy)))
                 }),
         );
-    }
-    if !running {
-        out = out.child(empty(page, gt.preview));
     }
     let mut groups: Vec<_> = snapshot
         .groups
@@ -604,7 +700,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 })),
         )
         .when_some(sources, |v, c| v.child(c))
-        .child(custom::groups_card(i))
+        .child(proxy_management_modal(i))
         .child(detail),
     )
 }
@@ -644,6 +740,7 @@ fn group_card(
     let count_badge = {
         let g = g.clone();
         let snapshot = Arc::clone(&snapshot);
+        let status = Arc::clone(&status);
         let global_q = global_q.clone();
         dynamic(move || {
             let group_q = i
@@ -653,6 +750,7 @@ fn group_card(
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_default();
             let hide = i.group_hide_timeouts.get().contains(&g.name);
+            let only_fav = i.group_only_favorites.get().contains(&g.name);
             let region = i.group_regions.get().get(&g.name).cloned();
             let count = filtered_members(
                 &g,
@@ -660,11 +758,14 @@ fn group_card(
                 &global_q,
                 &group_q,
                 hide,
+                only_fav.then_some(&status.favorites),
                 region.as_deref(),
                 false,
             )
             .len();
-            status_badge(count.to_string(), muted(), false)
+            text(count.to_string())
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted())
         })
     };
 
@@ -715,37 +816,26 @@ fn group_card(
     let is_open_global = !global_q.is_empty();
     let is_open = move || is_open_global || i.group_open.get().contains(&is_open_name);
 
-    let delay_view = {
-        let is_open = is_open.clone();
-        view()
-            .items_end()
-            .gap(px(4.))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.))
-                    .when(testing_this, |v| {
-                        v.child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
-                                .w(px(13.))
-                                .h(px(13.))
-                                .text_color(accent())
-                                .animate_spin(),
-                        )
-                    })
-                    .child(
-                        text(format_delay(current_delay))
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(delay_color)
-                            .number_of_lines(1),
-                    ),
+    let delay_view = view()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .when(testing_this, |v| {
+            v.child(
+                svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                    .w(px(13.))
+                    .h(px(13.))
+                    .text_color(accent())
+                    .animate_spin(),
             )
-            .child(dynamic(move || {
-                view().when(!is_open(), |v| v.child(signal_bars(current_delay)))
-            }))
-    };
+        })
+        .child(
+            text(format_delay(current_delay))
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(delay_color)
+                .number_of_lines(1),
+        );
 
     // Collapsed header shows only status (group identity, active node, latency & signal);
     // clicking anywhere on it expands the smart action toolbar and nodes below.
@@ -827,10 +917,16 @@ fn group_card(
                 }))
             })
             .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                i.proxy_modal.set(Some(1));
                 custom::new_group(i, None)
+            }))
+            .child(ctx_menu_item(t().custom.new_chain, can_custom, move || {
+                i.proxy_modal.set(Some(0));
+                custom::new_chain(i)
             }))
             .when(is_custom, |m| {
                 m.child(ctx_menu_item(t().common.edit, can_custom, move || {
+                    i.proxy_modal.set(Some(1));
                     custom::edit_group(i, &edit_id)
                 }))
             })
@@ -932,16 +1028,43 @@ fn group_card(
             })
         };
 
+        let fav_count = g
+            .members
+            .iter()
+            .filter(|n| status.favorites.contains(n.as_str()))
+            .count();
+        let fav_chip = {
+            let name = g_name.clone();
+            dynamic(move || {
+                let only_fav = i.group_only_favorites.get().contains(&name);
+                if fav_count == 0 && !only_fav {
+                    return view().into_element();
+                }
+                let id = name.clone();
+                chip(only_fav, move || toggle(i.group_only_favorites, &id))
+                    .child(text(gt.favorites(fav_count)))
+                    .into_element()
+            })
+        };
+
+        // Keep the lightning button in place during testing: clicking the spinning
+        // button cancels the active probe without injecting extra toolbar buttons.
         let test_btn = {
             let id = g_name.clone();
-            group_icon_button(
-                if testing_this { LOADER } else { ZAP },
-                gt.test_delay,
-                testing_this,
-                can_test && !status.testing(),
-                testing_this,
-                move || session::send(Message::Proxy(Request::Delay(id.clone()))),
-            )
+            if testing_this {
+                group_icon_button(LOADER, gt.cancel_delay, true, true, true, || {
+                    session::send(Message::Proxy(Request::CancelDelay))
+                })
+            } else {
+                group_icon_button(
+                    ZAP,
+                    gt.test_delay,
+                    false,
+                    can_test && !status.testing(),
+                    false,
+                    move || session::send(Message::Proxy(Request::Delay(id.clone()))),
+                )
+            }
         };
 
         let unpin_btn = (g.fixed && running).then(|| {
@@ -961,15 +1084,18 @@ fn group_card(
             .child(search_box)
             .child(view().flex_1())
             .when_some(unpin_btn, |v, b| v.child(b))
+            .child(fav_chip)
             .child(sort_chip)
             .child(hide_chip)
             .child(test_btn);
 
         let body = dynamic(move || {
+            let chains = custom::chain_names();
             let cols = i.columns.get();
             let all = i.more.get();
             let by_delay = i.group_sort.get().contains(&g.name);
             let hide = i.group_hide_timeouts.get().contains(&g.name);
+            let only_fav = i.group_only_favorites.get().contains(&g.name);
             let group_q = i
                 .group_queries
                 .get()
@@ -990,11 +1116,12 @@ fn group_card(
                 &global_q,
                 &group_q,
                 hide,
+                only_fav.then_some(&status.favorites),
                 region.as_deref(),
                 by_delay,
             );
             let any_filter =
-                !global_q.is_empty() || !group_q.is_empty() || hide || region.is_some();
+                !global_q.is_empty() || !group_q.is_empty() || hide || only_fav || region.is_some();
 
             let mut body = view().gap_3();
 
@@ -1036,7 +1163,15 @@ fn group_card(
             for chunk in members.chunks(cols) {
                 let mut row = view().flex_row().gap_2();
                 for n in chunk {
-                    row = row.child(node(i, &g, n, &snapshot, running, &status));
+                    row = row.child(node(
+                        i,
+                        &g,
+                        n,
+                        &snapshot,
+                        running,
+                        &status,
+                        chains.contains(n.as_str()),
+                    ));
                 }
                 for _ in chunk.len()..cols {
                     row = row.child(view().flex_1());
@@ -1086,12 +1221,10 @@ fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
         .items_center()
         .gap(px(5.))
         .h(px(28.))
-        .px(px(10.))
+        .px(px(9.))
         .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(if active { selected_edge() } else { edge() })
-        .bg(if active { selected_fill() } else { control() })
-        .text_color(if active { accent() } else { ink() })
+        .when(active, |b| b.bg(selected_fill()))
+        .text_color(if active { accent() } else { muted() })
         .text_size(px(TEXT_SMALL))
         .font_weight(if active {
             FontWeight::SEMIBOLD
@@ -1101,7 +1234,9 @@ fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
         .cursor_pointer()
         .transition()
         .duration(MOTION_FAST)
-        .when(!active, move |b| b.hover(move |v| v.bg(hover)))
+        .when(!active, move |b| {
+            b.hover(move |v| v.bg(hover).text_color(ink()))
+        })
         .active(|v| v.opacity(PRESSED_OPACITY))
 }
 
@@ -1112,7 +1247,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
             .items_center()
             .gap_3()
             .py(px(48.))
-            .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
+            .child(view().text_color(muted()).child(glyph(Page::Files)))
             .child(
                 text(gt.empty_title)
                     .text_size(px(TEXT_TITLE))
@@ -1174,7 +1309,7 @@ fn providers_card() -> Option<AnyElement> {
                 .items_center()
                 .gap_3()
                 .py_1()
-                .child(status_badge(kind.into(), muted(), false))
+                .child(subtle(kind))
                 .child(text(p.name.clone()).number_of_lines(1).flex_1())
                 .child(subtle(format!("{count}  ·  {updated}")))
                 .when(remote, |v| {
@@ -1191,6 +1326,7 @@ fn providers_card() -> Option<AnyElement> {
     Some(card(body).into_element())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node(
     i: Inputs,
     g: &Group,
@@ -1198,13 +1334,16 @@ fn node(
     data: &Snapshot,
     running: bool,
     status: &crate::service::Status,
+    is_chain: bool,
 ) -> impl IntoElement {
     let gt = &t().groups;
     let can_test = running && !status.testing();
+    let group_testing = status.delay_group.as_deref() == Some(g.name.as_str());
     let busy = status.delay_node.as_deref() == Some(n);
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let ms = meta.and_then(|v| v.delay);
+    let pending_probe = busy || (group_testing && ms.is_none());
     let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     let group = g.name.clone();
@@ -1231,13 +1370,50 @@ fn node(
     let _ = &mut top;
     let bottom = view()
         .flex_row()
-        .gap_1()
+        .gap(px(6.))
         .items_center()
         .overflow_hidden()
-        .child(tag(kind, muted()))
+        .child(
+            text(kind.to_owned())
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
+        .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
         .when(meta.is_some_and(|v| v.udp), |v| {
-            v.child(tag("UDP", muted()))
+            v.child(
+                text("UDP")
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        })
+        .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
+            v.child(
+                text(t().custom.chain_no_udp)
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
         });
+    let fav_name = n.to_owned();
+    let is_fav = status.favorites.contains(n);
+    let fav = button()
+        .w(px(22.))
+        .h(px(22.))
+        .items_center()
+        .justify_center()
+        .rounded(px(CHIP_RADIUS))
+        .cursor_pointer()
+        .hover(|v| v.bg(hover_fill()))
+        .accessibility_label(gt.favorite_toggle)
+        .tooltip(icon_tooltip(gt.favorite_toggle))
+        .on_press(move || session::send(Message::Proxy(Request::ToggleFavorite(fav_name.clone()))))
+        .child(
+            text(if is_fav { "★" } else { "☆" })
+                .text_size(px(TEXT_CAPTION))
+                .text_color(if is_fav { accent() } else { muted() }),
+        );
     let probe = n.to_owned();
     let badge_hover = with_alpha(ink(), 18);
     let test = button()
@@ -1257,7 +1433,7 @@ fn node(
                 .active(|s| s.opacity(PRESSED_OPACITY))
         })
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
-        .when(busy, |b| {
+        .when(pending_probe, |b| {
             b.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
                     .w(px(12.))
@@ -1266,32 +1442,22 @@ fn node(
                     .animate_spin(),
             )
         })
-        .child(
-            text(format_delay(ms))
-                .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
-                .number_of_lines(1),
-        );
-
-    let bar = latency_bar(ms);
-    let quality_strip = view().h(px(2.)).w_full().when_some(bar, |v, (ratio, c)| {
-        v.child(
-            view()
-                .h(px(2.))
-                .w(relative(ratio))
-                .bg(c)
-                .transition()
-                .duration(MOTION_FAST),
-        )
-    });
+        .when(!pending_probe, |b| {
+            b.child(
+                text(format_delay(ms))
+                    .text_size(px(TEXT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .number_of_lines(1),
+            )
+        });
 
     let select_top_group = group.clone();
     let select_top_id = id.clone();
     let select_bottom_group = group.clone();
     let select_bottom_id = id.clone();
     let card_hover = if selected {
-        tone(0x2d3f62, 0xdde8ff)
+        tone(0x23354c, 0xdeecff)
     } else {
         hover_fill()
     };
@@ -1375,11 +1541,11 @@ fn node(
                                         })
                                         .child(bottom),
                                 )
+                                .child(fav)
                                 .child(test),
                         ),
                 ),
-        )
-        .child(quality_strip);
+        );
 
     let ctx_select_group = group.clone();
     let ctx_select_id = id.clone();
@@ -1424,6 +1590,7 @@ fn node(
             }))
             .child(ctx_separator())
             .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                i.proxy_modal.set(Some(1));
                 custom::new_group(i, Some(ctx_custom_id.clone()))
             })),
     )
@@ -1490,26 +1657,18 @@ fn group_filter_and_effective_delay_resolve_nested_groups() {
     };
     let all_groups = [root.clone(), auto.clone()];
     assert_eq!(effective_delay(&root, &all_groups, &nodes), Some(45));
-    assert_eq!(signal_level(Some(45)).0, 4);
-    assert_eq!(signal_level(Some(180)).0, 3);
-    assert_eq!(signal_level(Some(320)).0, 2);
-    assert_eq!(signal_level(Some(700)).0, 1);
-    assert_eq!(signal_level(Some(0)).0, 0);
-    assert_eq!(signal_level(None).0, 0);
-    assert!(latency_bar(None).is_none());
-    assert_eq!(latency_bar(Some(45)).map(|(r, _)| r), Some(1.0));
 
     let (servers, regions) = group_regions(&auto, &nodes);
     assert_eq!(servers, 4);
     assert_eq!(regions.len(), 3);
     assert_eq!(regions[0], ("HK".into(), 2));
 
-    let visible = filtered_members(&auto, &nodes, "", "", true, None, true);
+    let visible = filtered_members(&auto, &nodes, "", "", true, None, None, true);
     assert_eq!(visible, ["SG-01", "JP-01", "HK-01"]);
 
-    let hk_live = filtered_members(&auto, &nodes, "", "", true, Some("HK"), false);
+    let hk_live = filtered_members(&auto, &nodes, "", "", true, None, Some("HK"), false);
     assert_eq!(hk_live, ["HK-01"]);
 
-    let searched = filtered_members(&auto, &nodes, "", "sg", false, None, false);
+    let searched = filtered_members(&auto, &nodes, "", "sg", false, None, None, false);
     assert_eq!(searched, ["SG-01"]);
 }

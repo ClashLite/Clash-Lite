@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="320" viewBox="0 0 840 320" role="img">
+<title>平台支持</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;fill:#1f2328}
+.panel{fill:#fff;stroke:#d1d9e0}.head{fill:#f6f8fa}.rule{fill:#d8dee4}
+.muted{fill:#59636e}.accent{fill:#0969da}.track{fill:#eaeef2}.bar{fill:#218bff}.other{fill:#8c9bab}
+@media(prefers-color-scheme:dark){
+text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fill:#30363d}
+.muted{fill:#9da7b3}.accent{fill:#58a6ff}.track{fill:#212830}.bar{fill:#4493f8}.other{fill:#768390}}
+</style>
+<rect x="0.5" y="0.5" width="839" height="319" rx="9" class="panel"/>
+<rect x="1" y="1" width="838" height="44" rx="8" class="head"/>
+<rect x="1" y="36" width="838" height="9" rx="0" class="head"/>
+<rect x="1" y="44" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">功能</text>
+<text x="217" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">Windows</text>
+<text x="432" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">macOS</text>
+<text x="610" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">Linux</text>
+<text x="20" y="72" font-size="15" font-weight="600" text-anchor="start" class="">系统代理</text>
+<text x="217" y="72" font-size="15" font-weight="400" text-anchor="start" class="">支持</text>
+<text x="432" y="72" font-size="15" font-weight="400" text-anchor="start" class="">首次授权</text>
+<text x="610" y="72" font-size="15" font-weight="400" text-anchor="start" class="">GNOME / KDE ¹</text>
+<rect x="1" y="88" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="116" font-size="15" font-weight="600" text-anchor="start" class="">TUN</text>
+<text x="217" y="116" font-size="15" font-weight="400" text-anchor="start" class="">管理员权限</text>
+<text x="432" y="116" font-size="15" font-weight="400" text-anchor="start" class="">首次授权</text>
+<text x="610" y="116" font-size="15" font-weight="400" text-anchor="start" class="">pkexec ²</text>
+<rect x="1" y="132" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="160" font-size="15" font-weight="600" text-anchor="start" class="">局域网连接</text>
+<text x="217" y="160" font-size="15" font-weight="400" text-anchor="start" class="">支持</text>
+<text x="432" y="160" font-size="15" font-weight="400" text-anchor="start" class="">不支持</text>
+<text x="610" y="160" font-size="15" font-weight="400" text-anchor="start" class="">支持</text>
+<rect x="1" y="176" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="204" font-size="15" font-weight="600" text-anchor="start" class="">全局快捷键</text>
+<text x="217" y="204" font-size="15" font-weight="400" text-anchor="start" class="">实验性</text>
+<text x="432" y="204" font-size="15" font-weight="400" text-anchor="start" class="">实验性</text>
+<text x="610" y="204" font-size="15" font-weight="400" text-anchor="start" class="">桌面门户 ²</text>
+<rect x="1" y="220" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="248" font-size="15" font-weight="600" text-anchor="start" class="">开机自启与托盘</text>
+<text x="217" y="248" font-size="15" font-weight="400" text-anchor="start" class="">支持</text>
+<text x="432" y="248" font-size="15" font-weight="400" text-anchor="start" class="">支持（菜单栏）</text>
+<text x="610" y="248" font-size="15" font-weight="400" text-anchor="start" class="">支持</text>
+<rect x="1" y="264" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="288" font-size="13" font-weight="400" text-anchor="start" class="muted">¹ 其他 Linux 桌面可通过 GNOME 代理设置接管，|属实验性支持。</text>
+<text x="20" y="307" font-size="13" font-weight="400" text-anchor="start" class="muted">² Linux 的 TUN 和全局快捷键均为实验性功能。|首次启用 TUN 需授权。</text>
+</svg>

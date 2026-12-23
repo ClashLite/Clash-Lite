@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::features::Tab;
 use std::rc::Rc;
 
 /// Card layout balance weights for each Settings section (general, startup,
@@ -6,15 +7,19 @@ use std::rc::Rc;
 /// from the expanded cards; keeping them as weights avoids remounting cards
 /// when a card grows or shrinks.
 const CARD_WEIGHTS: [f32; SETTINGS_SECTIONS] =
-    [394., 345., 604., 223., 430., 380., 471., 194., 311., 506.];
+    [418., 476., 604., 223., 430., 380., 471., 420., 311., 506.];
 const UPDATE_INDEX: usize = 8;
 const ABOUT_INDEX: usize = 9;
 
-pub(in crate::ui) fn settings(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+pub(in crate::ui) fn settings(
+    i: Inputs,
+    rev: Signal<u64>,
+    selected: Signal<Option<Tab>>,
+) -> impl IntoElement {
     // The outer region only tracks layout-level signals. Section bodies are
     // separate regions driven by their own revision signal, so editing a
     // control or receiving a service update never rebuilds the whole page.
-    dynamic(move || settings_content(i, rev))
+    dynamic(move || settings_content(i, rev, selected))
 }
 type Build = Rc<dyn Fn(Inputs) -> AnyElement>;
 struct Section {
@@ -23,8 +28,21 @@ struct Section {
     shown: bool,
     build: Build,
 }
-fn hint(text: &str) -> Option<String> {
-    Some(text.to_owned())
+fn hint(text: &'static str) -> SettingHint {
+    SettingHint {
+        status: None,
+        help: Some(text),
+    }
+}
+
+impl SettingHint {
+    fn with_status(mut self, status: Option<&str>) -> Self {
+        self.status = status.map(str::to_owned);
+        self
+    }
+    fn restart(self, running: bool) -> Self {
+        self.with_status(running.then_some(t().settings.restart_notice))
+    }
 }
 fn section_body(i: Inputs, k: usize, build: &Build) -> AnyElement {
     let build = build.clone();
@@ -34,7 +52,11 @@ fn section_body(i: Inputs, k: usize, build: &Build) -> AnyElement {
     })
     .into_element()
 }
-fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+fn settings_content(
+    i: Inputs,
+    rev: Signal<u64>,
+    selected: Signal<Option<Tab>>,
+) -> impl IntoElement {
     let query = i.settings_query.get().trim().to_lowercase();
     let show = |words: &[&str]| words.join(" ").to_lowercase().contains(&query);
     let st = &t().settings;
@@ -51,11 +73,11 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
             shown: show(&[
                 st.basic.title,
                 st.basic.keywords,
-                st.basic.start_page,
                 st.basic.theme,
                 st.basic.light,
                 st.basic.dark,
                 st.basic.system,
+                st.basic.accent,
                 t().language.title,
                 t().language.follow_system,
                 st.basic.shortcuts,
@@ -70,9 +92,19 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
             shown: show(&[
                 st.startup.title,
                 st.startup.keywords,
+                st.startup.silent,
+                st.startup.window_display,
+                st.startup.show_window,
+                st.startup.tray_only,
+                st.startup.default_open,
+                st.startup.when_window_opens,
+                st.startup.behavior,
+                st.startup.recovery,
+                st.basic.start_page,
                 st.system.login,
                 st.system.startup_proxy,
                 st.system.auto_restart,
+                st.system.auto_restart_hint,
             ]),
             build: state(startup),
         },
@@ -81,6 +113,7 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
             icon: ICON_NETWORK,
             shown: show(&[
                 st.network.title,
+                t().studio.network,
                 st.network.keywords,
                 st.network.port,
                 st.network.follow_profile,
@@ -92,7 +125,7 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
                 t().common.tun_mode,
                 st.system.keywords,
             ]),
-            build: state(network),
+            build: Rc::new(move |i| network(i, &session::status(), selected)),
         },
         Section {
             label: st.security.title,
@@ -116,6 +149,7 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
                 st.dns.main,
                 st.dns.fallback,
                 st.dns.policy,
+                st.dns.fake_ip_filter,
                 st.dns.flush,
             ]),
             build: Rc::new(|i| {
@@ -156,11 +190,21 @@ fn settings_content(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
             icon: ICON_STORAGE,
             shown: show(&[
                 st.folders.title,
+                t().studio.migration,
+                t().onboarding.reopen,
+                t().onboarding.reopen_hint,
+                t().onboarding.resume,
+                t().onboarding.unfinished_hint,
+                "WebDAV",
+                t().studio.migration_keywords,
                 t().tray.data_folder,
                 t().tray.profiles_folder,
                 t().tray.app_folder,
+                t().files.backup.title,
+                t().files.backup.export,
+                t().files.backup.restore,
             ]),
-            build: Rc::new(|_| storage().into_element()),
+            build: Rc::new(move |i: Inputs| storage(selected, i).into_element()),
         },
         Section {
             label: t().update.title,
@@ -327,13 +371,15 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
         let mut left = Vec::new();
         let mut right = Vec::new();
         let (mut lh, mut rh) = (0f32, 0f32);
-        // Keep General, Startup and Network together. Geo now includes scheduling
-        // controls, so place it with DNS. Only pack by weight for filtered results.
+        // Place General (0), Network (2), Geo (5) and Folders (7) in the left
+        // column and Startup (1), Security (3), DNS (4) and Advanced (6) in the
+        // right column so General and Startup sit side by side at the top while
+        // keeping both columns balanced across macOS (Dock), Linux, and Windows (UWP).
         let full = items.len() == UPDATE_INDEX;
         for (k, card) in items {
             let weight = CARD_WEIGHTS[k];
             let use_left = if full {
-                matches!(k, 0..=2 | 7)
+                matches!(k, 0 | 2 | 5 | 7)
             } else {
                 lh <= rh
             };
@@ -456,11 +502,10 @@ fn section_summary(k: usize, i: Inputs) -> Option<(String, bool)> {
         6 => Some((s.prefs.probe_target.label().to_owned(), false)),
         8 => match s.update.as_ref() {
             crate::updater::State::Available(pkg) | crate::updater::State::Ready(pkg) => {
-                Some((format!("v{}", pkg.version), true))
+                Some((format!("v{}", pkg.version.trim_start_matches('v')), true))
             }
-            _ => Some((format!("v{}", s.version), false)),
+            _ => Some((format!("v{}", env!("CARGO_PKG_VERSION")), false)),
         },
-        9 => Some((format!("v{}", s.version), false)),
         _ => None,
     }
 }
@@ -571,15 +616,185 @@ fn sub_group(heading: &'static str, rows: Vec<AnyElement>) -> View {
         )
         .child(rows_body(rows))
 }
+const STARTUP_WINDOW_PNG: &[u8] = include_bytes!("../../../assets/settings/startup-window@3x.png");
+const STARTUP_TRAY_PNG: &[u8] = include_bytes!("../../../assets/settings/startup-tray@3x.png");
+const THEME_LIGHT_SVG: &str = include_str!("../../../assets/settings/theme-light.svg");
+const THEME_DARK_SVG: &str = include_str!("../../../assets/settings/theme-dark.svg");
+const THEME_SYSTEM_SVG: &str = include_str!("../../../assets/settings/theme-system.svg");
+
+fn startup_scene_image(tray: bool) -> nsh_core::element::ImageSrc {
+    thread_local! {
+        static SCENES: std::cell::OnceCell<[nsh_core::element::ImageSrc; 2]> =
+            const { std::cell::OnceCell::new() };
+    }
+    SCENES.with(|cell| {
+        let pair = cell.get_or_init(|| {
+            let decode = |bytes: &[u8]| {
+                let img = image::load_from_memory(bytes)
+                    .expect("bundled settings startup illustration")
+                    .into_rgba8();
+                let (w, h) = img.dimensions();
+                nsh_core::element::ImageSrc::rgba(w, h, img.into_raw())
+            };
+            [decode(STARTUP_WINDOW_PNG), decode(STARTUP_TRAY_PNG)]
+        });
+        pair[usize::from(tray)].clone()
+    })
+}
+
+fn theme_preview_markup(choice: Option<bool>, accent_rgb: u32) -> String {
+    let raw = match choice {
+        Some(false) => THEME_LIGHT_SVG,
+        Some(true) => THEME_DARK_SVG,
+        None => THEME_SYSTEM_SVG,
+    };
+    raw.replace("#589dff", &format!("#{accent_rgb:06x}"))
+}
+
+fn theme_preview_image(choice: Option<bool>, accent_rgb: u32) -> nsh_core::element::ImageSrc {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<(u8, u32), nsh_core::element::ImageSrc>> =
+            RefCell::default();
+    }
+    let kind = match choice {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    };
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(src) = cache.get(&(kind, accent_rgb)) {
+            return src.clone();
+        }
+        if cache.len() >= 24 {
+            cache.clear();
+        }
+        let markup = theme_preview_markup(choice, accent_rgb);
+        let src = nsh_core::element::ImageSrc::svg_markup(&markup);
+        cache.insert((kind, accent_rgb), src.clone());
+        src
+    })
+}
+
+fn visual_choice_card(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    tip: Option<&'static str>,
+    size: (f32, f32),
+    preview: AnyElement,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let (width, height) = size;
+    button()
+        .test_id(id)
+        .accessibility_label(label)
+        .cursor_pointer()
+        .flex_col()
+        .items_center()
+        .gap(px(10.))
+        .w(px(width + 8.))
+        .rounded(px(12.))
+        .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
+        .active(|b| b.opacity(PRESSED_OPACITY))
+        .on_press(press)
+        .child(
+            view()
+                .p(px(2.))
+                .rounded(px(10.))
+                .border(px(2.))
+                .border_color(if selected {
+                    accent()
+                } else {
+                    with_alpha(accent(), 0)
+                })
+                .child(
+                    view()
+                        .w(px(width))
+                        .h(px(height))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if selected {
+                            with_alpha(edge(), 0)
+                        } else {
+                            edge()
+                        })
+                        .child(preview),
+                ),
+        )
+        .child(
+            text(label)
+                .text_size(px(TEXT_BODY))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if selected { ink() } else { muted() }),
+        )
+}
+
+fn theme_selector(current: Option<bool>) -> impl IntoElement {
+    let st = &t().settings.basic;
+    let accent_rgb = accent_hex();
+    let width_bucket = signal(540u16);
+    view()
+        .w_full()
+        .py(px(10.))
+        .gap(px(10.))
+        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            let w = frame.size.width.0;
+            if w <= 0. {
+                return;
+            }
+            let bucket = ((w / 16.).floor() as u16).max(1) * 16;
+            if bucket != width_bucket.get_untracked() {
+                width_bucket.set(bucket);
+            }
+        })
+        .child(
+            text(st.theme)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(TEXT_BODY)),
+        )
+        .child(dynamic(move || {
+            let avail = f32::from(width_bucket.get()).min(564.);
+            let gap = if avail < 360. { 8. } else { 12. };
+            // 3 equal-width cards, each with 8px ring+padding overhead.
+            let card_w = ((avail - gap * 2.) / 3. - 8.).clamp(72., 172.);
+            let card_h = (card_w * 84. / 180.).round();
+            let options = [
+                ("theme-choice-light", st.light, Some(false)),
+                ("theme-choice-dark", st.dark, Some(true)),
+                ("theme-choice-system", st.system, None),
+            ];
+            let mut row = view().flex_row().flex_wrap().items_start().gap(px(gap));
+            for (id, label, value) in options {
+                let src = theme_preview_image(value, accent_rgb);
+                let preview = svg(src).w(px(card_w)).h(px(card_h)).into_element();
+                row = row.child(visual_choice_card(
+                    id,
+                    label,
+                    current == value,
+                    None,
+                    (card_w, card_h),
+                    preview,
+                    move || {
+                        set_color_scheme(appearance(value));
+                        if session::status().prefs.dark != value {
+                            session::send(Message::Set(Change::Theme(value)));
+                        }
+                    },
+                ));
+            }
+            row
+        }))
+}
+
 fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings;
-    let page = s.prefs.page;
-    let current = move || {
-        pages()
-            .iter()
-            .find(|(id, _)| *id == page)
-            .map_or("", |(_, label)| *label)
-    };
     let mut rows = Vec::new();
     #[cfg(target_os = "macos")]
     rows.push(
@@ -598,42 +813,15 @@ fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
     );
     rows.extend([
         setting_row(t().language.title, None, language_control(s.prefs.language)).into_element(),
-        setting_row(
-            st.basic.theme,
-            None,
-            segmented_bar(vec![
-                theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
-                theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
-                theme_button(st.basic.system, None, s.prefs.dark).into_element(),
-            ]),
-        )
-        .into_element(),
+        theme_selector(s.prefs.dark).into_element(),
         setting_row(st.basic.accent, None, accent_control(s.prefs.accent, i)).into_element(),
-        setting_row(
-            st.basic.start_page,
-            None,
-            dropdown(move || current().to_owned())
-                .items(
-                    pages()
-                        .iter()
-                        .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
-                        .collect::<Vec<_>>(),
-                )
-                .value(Some(SharedString::from(current())))
-                .on_change(|value: &Option<SharedString>| {
-                    if let Some((id, _)) = pages()
-                        .iter()
-                        .find(|(_, name)| value.as_deref() == Some(*name))
-                    {
-                        session::send(Message::Set(Change::Open(*id)));
-                    }
-                })
-                .w(px(SETTING_CHOICE_WIDTH)),
-        )
-        .into_element(),
         setting_toggle(
             st.basic.shortcuts,
-            hint(st.basic.shortcuts_hint),
+            hint(if cfg!(target_os = "linux") {
+                st.basic.shortcuts_hint_linux
+            } else {
+                st.basic.shortcuts_hint
+            }),
             s.prefs.global_shortcuts,
             true,
             || {
@@ -649,7 +837,12 @@ fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
 fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let st = &t().settings.basic;
     let active_rgb = current.unwrap_or(crate::preferences::ACCENT_PRESETS[0]);
-    let mut swatches = view().flex_row().flex_wrap().items_center().gap(px(6.));
+    let mut swatches = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(6.));
     for (idx, rgb) in crate::preferences::ACCENT_PRESETS.into_iter().enumerate() {
         let selected = active_rgb == rgb && (current.is_some() || idx == 0);
         let value = if idx == 0 { None } else { Some(rgb) };
@@ -690,6 +883,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
             .flex_row()
             .flex_wrap()
             .items_center()
+            .justify_end()
             .gap(px(6.))
             .child(
                 view()
@@ -716,60 +910,305 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
             }),
     )
 }
+fn compact_toggle_track(active: bool) -> impl IntoElement {
+    view()
+        .w(px(34.))
+        .h(px(20.))
+        .p(px(2.))
+        .flex_row()
+        .items_center()
+        .rounded(px(PILL_RADIUS))
+        .bg(if active {
+            primary_fill()
+        } else {
+            tone(0x4a505b, 0xb9c1cd)
+        })
+        .transition_colors()
+        .duration(MOTION_FAST)
+        .child(
+            view()
+                .w(px(16.))
+                .h(px(16.))
+                .rounded(px(PILL_RADIUS))
+                .bg(rgb(0xffffff))
+                .transition_transform()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .translate_x(px(if active { 14. } else { 0. })),
+        )
+}
+
+/// Left-aligned switch row used in Startup preferences so the switch and label
+/// share one click target and emit a single action per activation.
+fn left_toggle(
+    label: &'static str,
+    tip: Option<&'static str>,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let hover = hover_fill();
+    button()
+        .accessibility_label(label)
+        .flex_row()
+        .items_center()
+        .gap(px(13.))
+        .min_h(px(36.))
+        .py(px(4.))
+        .px(px(6.))
+        .mx(px(-6.))
+        .rounded(px(CONTROL_RADIUS))
+        .disabled(!enabled)
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
+        .on_press(press)
+        .child(compact_toggle_track(active))
+        .child(
+            text(label)
+                .flex_1()
+                .text_size(px(TEXT_BODY))
+                .text_color(ink()),
+        )
+}
+
+fn startup_group(
+    stacked: bool,
+    label: &'static str,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    if stacked {
+        view()
+            .w_full()
+            .gap(px(8.))
+            .child(
+                text(label)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(TEXT_BODY))
+                    .text_color(muted()),
+            )
+            .child(content)
+    } else {
+        view()
+            .w_full()
+            .flex_row()
+            .items_start()
+            .gap(px(10.))
+            .child(
+                view().w(px(107.)).pt(px(4.)).child(
+                    text(label)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_BODY))
+                        .text_color(muted()),
+                ),
+            )
+            .child(view().flex_1().min_w(px(0.)).child(content))
+    }
+}
+
 fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
-    let st = &t().settings.system;
+    let st = &t().settings;
+    let sys = &st.system;
+    let silent = s.prefs.silent_start;
+    let startup_proxy = s.prefs.startup_proxy;
+    let auto_restart = s.prefs.auto_restart;
+    let page = s.prefs.page;
     let login = i.login.get();
-    rows_body(vec![
-        setting_toggle(
-            st.login,
-            hint(st.login_hint),
-            login.unwrap_or(false),
-            login.is_some(),
-            move || i.toggle_login(),
-        )
-        .into_element(),
-        setting_toggle(
-            t().settings.startup.silent,
-            hint(if cfg!(target_os = "linux") {
-                t().settings.startup.silent_hint_linux
+    let width_bucket = signal(624u16);
+    let tray_tip = if cfg!(target_os = "linux") {
+        st.startup.silent_hint_linux
+    } else {
+        st.startup.silent_hint
+    };
+
+    view()
+        .w_full()
+        .max_w(px(624.))
+        .py_3()
+        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            let w = frame.size.width.0;
+            if w <= 0. {
+                return;
+            }
+            let bucket = ((w / 16.).floor() as u16).max(1) * 16;
+            if bucket != width_bucket.get_untracked() {
+                width_bucket.set(bucket);
+            }
+        })
+        .child(dynamic(move || {
+            let avail = f32::from(width_bucket.get()).min(624.);
+            let stacked = avail < 506.;
+            let single_col = avail < 300.;
+            let right_w = if stacked {
+                avail
             } else {
-                t().settings.startup.silent_hint
-            }),
-            s.prefs.silent_start,
-            true,
-            || {
-                session::send(Message::Set(Change::SilentStart(
-                    !session::status().prefs.silent_start,
-                )))
-            },
-        )
-        .into_element(),
-        setting_toggle(
-            st.startup_proxy,
-            hint(st.startup_proxy_hint),
-            s.prefs.startup_proxy,
-            crate::network::supported(),
-            || {
-                session::send(Message::Set(Change::StartupProxy(
-                    !session::status().prefs.startup_proxy,
-                )))
-            },
-        )
-        .into_element(),
-        setting_toggle(
-            st.auto_restart,
-            hint(st.auto_restart_hint),
-            s.prefs.auto_restart,
-            true,
-            || {
-                session::send(Message::Set(Change::AutoRestart(
-                    !session::status().prefs.auto_restart,
-                )))
-            },
-        )
-        .into_element(),
-    ])
-    .into_element()
+                (avail - 107. - 10.).max(200.)
+            };
+            let gap = if stacked { 11. } else { 17. };
+            let card_outer = if single_col {
+                right_w.min(230.)
+            } else {
+                ((right_w - gap) / 2.).clamp(116., 230.)
+            };
+            let img_w = (card_outer - 8.).max(96.);
+            let img_h = (img_w * 106. / 204.).round();
+            let current_page = move || {
+                pages()
+                    .iter()
+                    .find(|(id, _)| *id == page)
+                    .map_or("", |(_, label)| *label)
+            };
+
+            let window_card = visual_choice_card(
+                "startup-choice-window",
+                st.startup.show_window,
+                !silent,
+                None,
+                (img_w, img_h),
+                image(startup_scene_image(false))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    .into_element(),
+                || {
+                    if session::status().prefs.silent_start {
+                        session::send(Message::Set(Change::SilentStart(false)));
+                    }
+                },
+            );
+            let tray_card = visual_choice_card(
+                "startup-choice-tray",
+                st.startup.tray_only,
+                silent,
+                Some(tray_tip),
+                (img_w, img_h),
+                image(startup_scene_image(true))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    .into_element(),
+                || {
+                    if !session::status().prefs.silent_start {
+                        session::send(Message::Set(Change::SilentStart(true)));
+                    }
+                },
+            );
+
+            let gallery = if single_col {
+                view().gap(px(12.)).child(window_card).child(tray_card)
+            } else {
+                view()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(gap))
+                    .child(window_card)
+                    .child(tray_card)
+            };
+
+            let start_page_row = view()
+                .pt(px(if stacked { 14. } else { 18. }))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(14.))
+                .child(
+                    text(if silent {
+                        st.startup.when_window_opens
+                    } else {
+                        st.startup.default_open
+                    })
+                    .text_size(px(TEXT_BODY))
+                    .text_color(muted()),
+                )
+                .child(
+                    dropdown(move || current_page().to_owned())
+                        .items(
+                            pages()
+                                .iter()
+                                .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
+                                .collect::<Vec<_>>(),
+                        )
+                        .value(Some(SharedString::from(current_page())))
+                        .on_change(|value: &Option<SharedString>| {
+                            if let Some((id, _)) = pages()
+                                .iter()
+                                .find(|(_, name)| value.as_deref() == Some(*name))
+                            {
+                                session::send(Message::Set(Change::Open(*id)));
+                            }
+                        })
+                        .w(px(146.)),
+                );
+
+            let display_section = startup_group(
+                stacked,
+                st.startup.window_display,
+                view().child(gallery).child(start_page_row),
+            );
+
+            let behavior_section = startup_group(
+                stacked,
+                st.startup.behavior,
+                view()
+                    .gap(px(6.))
+                    .child(left_toggle(
+                        sys.login,
+                        Some(sys.login_hint),
+                        login.unwrap_or(false),
+                        login.is_some(),
+                        move || i.toggle_login(),
+                    ))
+                    .child(left_toggle(
+                        sys.startup_proxy,
+                        Some(sys.startup_proxy_hint),
+                        startup_proxy,
+                        crate::network::supported(),
+                        || {
+                            session::send(Message::Set(Change::StartupProxy(
+                                !session::status().prefs.startup_proxy,
+                            )))
+                        },
+                    )),
+            );
+
+            let recovery_section = startup_group(
+                stacked,
+                st.startup.recovery,
+                view()
+                    .gap(px(2.))
+                    .child(left_toggle(
+                        sys.auto_restart,
+                        None,
+                        auto_restart,
+                        true,
+                        || {
+                            session::send(Message::Set(Change::AutoRestart(
+                                !session::status().prefs.auto_restart,
+                            )))
+                        },
+                    ))
+                    .child(
+                        view().pl(px(47.)).child(
+                            text(sys.auto_restart_hint)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted()),
+                        ),
+                    ),
+            );
+
+            view()
+                .w_full()
+                .child(display_section)
+                .child(view().py(px(16.)).child(divider()))
+                .child(behavior_section)
+                .child(view().py(px(16.)).child(divider()))
+                .child(recovery_section)
+        }))
+        .into_element()
 }
 /// What the system proxy switch changes on this platform and desktop.
 fn proxy_hint() -> &'static str {
@@ -796,7 +1235,7 @@ fn tun_hint() -> &'static str {
         n.tun_linux
     }
 }
-fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
+fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>) -> AnyElement {
     let st = &t().settings;
     let mut takeover = Vec::new();
     for (key, label, active, detail) in [
@@ -814,7 +1253,15 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
         takeover.push(
             setting_toggle(
                 label,
-                hint(detail),
+                hint(detail).with_status(match key {
+                    "tun" if !active && cfg!(windows) => Some(st.admin_needed),
+                    "tun" if !active => Some(st.authorization),
+                    "system" if !crate::network::supported() || crate::network::experimental() => {
+                        Some(detail)
+                    }
+                    "system" if !active && cfg!(target_os = "macos") => Some(st.authorization),
+                    _ => None,
+                }),
                 active,
                 commands::can_toggle(s, key, active),
                 move || {
@@ -826,9 +1273,12 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
             .into_element(),
         );
     }
-    if cfg!(not(target_os = "macos")) && crate::network::supported() {
+    if crate::network::supported() {
         takeover.push(bypass_row(i, s));
     }
+    takeover.push(
+        setting_nav(t().studio.network, move || selected.set(Some(Tab::Network))).into_element(),
+    );
     let port = i.port;
     let saved = s
         .prefs
@@ -908,9 +1358,13 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 .into_element(),
                 setting_toggle(
                     st.network.allow_lan,
-                    Some(lan_hint(s)),
+                    if s.prefs.allow_lan {
+                        SettingHint::from(Some(lan_hint(s)))
+                    } else {
+                        hint(st.lan.off).restart(s.phase == Phase::Running)
+                    },
                     s.prefs.allow_lan,
-                    cfg!(not(target_os = "macos")) && !s.library.busy && s.phase != Phase::Starting,
+                    !s.library.busy && s.phase != Phase::Starting,
                     || {
                         session::send(Message::Set(Change::AllowLan(
                             !session::status().prefs.allow_lan,
@@ -920,10 +1374,22 @@ fn network(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 .into_element(),
                 setting_toggle(
                     st.network.ipv6,
-                    hint(st.network.ipv6_hint),
+                    hint(st.network.ipv6_hint).restart(s.phase == Phase::Running),
                     s.prefs.ipv6,
                     !s.library.busy && s.phase != Phase::Starting,
                     || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
+                )
+                .into_element(),
+                setting_toggle(
+                    st.network.sniffer,
+                    hint(st.network.sniffer_hint).restart(s.phase == Phase::Running),
+                    s.prefs.sniffer,
+                    !s.library.busy && s.phase != Phase::Starting,
+                    || {
+                        session::send(Message::Set(Change::Sniffer(
+                            !session::status().prefs.sniffer,
+                        )))
+                    },
                 )
                 .into_element(),
             ],
@@ -935,6 +1401,7 @@ fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let n = &t().settings.network;
     let value = i.bypass;
     let saved = s.bypass.join(", ");
+    let active = s.network.system();
     let ready =
         s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
     view()
@@ -952,6 +1419,7 @@ fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
         ))
         .child(dynamic(move || {
             view().when(value.get() != saved, |v| {
+                let v = v.when(active, |v| v.child(subtle(n.bypass_apply)));
                 v.pb_2().child(
                     view()
                         .flex_row()
@@ -1035,7 +1503,11 @@ fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
             .into_element(),
         setting_toggle(
             st.secure_dns,
-            hint(st.secure_dns_hint),
+            if s.dns.custom {
+                hint(st.secure_dns_hint).with_status(Some(t().settings.dns.custom_priority))
+            } else {
+                hint(st.secure_dns_hint).restart(s.phase == Phase::Running)
+            },
             s.prefs.secure_dns,
             !s.library.busy && s.phase != Phase::Starting && !s.dns.custom,
             || {
@@ -1107,7 +1579,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let reset = view()
         .child(setting_row(
             at.reset,
-            hint(at.reset_hint),
+            Some(at.reset_hint.to_owned()),
             danger_action(at.reset_action, settled, move || i.confirm_reset.set(true)),
         ))
         .when(i.confirm_reset.get() && settled, |v| {
@@ -1178,7 +1650,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
     rows.push(
         setting_row(
             at.uwp,
-            hint(at.uwp_hint),
+            hint(at.uwp_hint).with_status(Some(t().settings.admin_needed)),
             action(at.uwp_action, !i.loopback_busy.get(), move || {
                 i.loopback_busy.set(true);
                 let (tx, rx) = async_channel::bounded(1);
@@ -1204,11 +1676,61 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         )
         .into_element(),
     );
+    rows.push(
+        setting_row(
+            at.view_config,
+            hint(at.view_config_hint),
+            action(at.view_config_action, !s.yaml.is_empty(), move || {
+                let (tx, rx) = async_channel::bounded(1);
+                session::send(Message::RenderConfig(tx));
+                run_task(i.owner, async move {
+                    match rx.recv().await {
+                        Ok(Ok(yaml)) => i.generated_config.set(Some(yaml)),
+                        Ok(Err(e)) => i.notify(&e),
+                        Err(_) => i.notify(t().settings.advanced.view_config_empty),
+                    }
+                });
+            }),
+        )
+        .into_element(),
+    );
     rows.push(reset.into_element());
-    rows_body(rows).into_element()
+    let viewer = i.generated_config.get().map(|yaml| {
+        let copy_text = yaml.clone();
+        popup(
+            view()
+                .gap_3()
+                .child(title(at.view_config_title))
+                .child(
+                    scroll()
+                        .max_h(px(360.))
+                        .p_3()
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(surface_alt())
+                        .child(text(yaml).text_size(px(TEXT_CAPTION))),
+                )
+                .child(dialog_footer(vec![
+                    action(at.view_config_copy, true, move || {
+                        let text = copy_text.clone();
+                        run_task(i.owner, async move {
+                            let _ = nsh_core::element::set_clipboard_text(text).await;
+                            i.notify(t().settings.advanced.view_config_copied);
+                        });
+                    })
+                    .into_element(),
+                    primary_action(t().common.close, true, move || i.generated_config.set(None))
+                        .into_element(),
+                ])),
+            move || i.generated_config.set(None),
+        )
+    });
+    view()
+        .child(rows_body(rows))
+        .when_some(viewer, |v, p| v.child(p))
+        .into_element()
 }
-fn storage() -> impl IntoElement {
-    let rows = [
+fn storage(selected: Signal<Option<Tab>>, i: Inputs) -> impl IntoElement {
+    let mut rows: Vec<_> = [
         (t().tray.data_folder, "data"),
         (t().tray.profiles_folder, "profiles"),
         (t().tray.app_folder, "bin"),
@@ -1216,7 +1738,37 @@ fn storage() -> impl IntoElement {
     .into_iter()
     .map(|(label, key)| setting_nav(label, move || reveal(key)).into_element())
     .collect();
-    rows_body(rows)
+    rows.insert(
+        0,
+        setting_nav(t().studio.migration, move || {
+            selected.set(Some(Tab::Migration))
+        })
+        .into_element(),
+    );
+    // The guide is a page of its own and can be reopened any time; it does not replace
+    // the migration panel next to it. An import that is not finished continues where it
+    // stopped instead of starting over.
+    let resume = crate::features::onboarding::unfinished();
+    rows.insert(
+        1,
+        setting_nav(
+            if resume {
+                t().onboarding.resume
+            } else {
+                t().onboarding.reopen
+            },
+            move || {
+                crate::ui::features::open_onboarding(&i, i.page, !resume);
+            },
+        )
+        .into_element(),
+    );
+    let s = session::status();
+    let ready = !s.library.busy && s.phase != Phase::Starting;
+    view()
+        .child(rows_body(rows))
+        .child(divider())
+        .child(super::library::backup_controls(i, ready))
 }
 const ICON_GENERAL: &str =
     "M4 21V14M4 10V3M12 21V12M12 8V3M20 21V16M20 12V3M1 14H7M9 8H15M17 16H23";
@@ -1239,7 +1791,7 @@ fn section_icon(path: &str) -> impl IntoElement {
     .h(px(16.))
 }
 /// Wide enough for the longest page and language names in every locale.
-const SETTING_CHOICE_WIDTH: f32 = 168.;
+const SETTING_CHOICE_WIDTH: f32 = 156.;
 const SOURCE_URL: &str = "https://github.com/ClashLite/Clash-Lite";
 const RELEASES_URL: &str = "https://github.com/ClashLite/Clash-Lite/releases";
 const WEBSITE_URL: &str = "https://clashlite.github.io/ClashLite-web/";
@@ -1381,12 +1933,6 @@ fn language_flag(tag: Option<&str>) -> &'static str {
 }
 fn lan_hint(s: &crate::service::Status) -> String {
     let lan = &t().settings.lan;
-    if cfg!(target_os = "macos") {
-        return lan.mac.into();
-    }
-    if !s.prefs.allow_lan {
-        return lan.off.into();
-    }
     let state = match (
         s.phase == Phase::Running,
         crate::core::lan_address(),
@@ -1404,6 +1950,8 @@ impl Inputs {
         self.dns_fallback
             .set(crate::dns::format_servers(&dns.fallback));
         self.dns_policy.set(crate::dns::format_policy(&dns.policy));
+        self.dns_filter
+            .set(crate::dns::format_filter(&dns.fake_ip_filter));
         self.dns_error.set(String::new());
     }
     fn edited_dns(self, base: &crate::dns::Settings) -> Result<crate::dns::Settings, &'static str> {
@@ -1413,6 +1961,8 @@ impl Inputs {
             fallback: crate::dns::parse_servers(&self.dns_fallback.get_untracked())?,
             policy: crate::dns::parse_policy(&self.dns_policy.get_untracked())?,
             fake_ip: base.fake_ip,
+            fake_ip_filter: crate::dns::parse_filter(&self.dns_filter.get_untracked())?,
+            advanced: base.advanced.clone(),
         };
         next.validate()?;
         Ok(next)
@@ -1441,7 +1991,15 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
             d.custom_on
         } else {
             d.custom_off
-        }),
+        })
+        .with_status(
+            match (!saved.custom && i.dns_main.get().trim().is_empty(), running) {
+                (true, true) => Some(d.main_restart),
+                (true, false) => Some(d.main_needed),
+                (false, true) => Some(t().settings.restart_notice),
+                _ => None,
+            },
+        ),
         saved.custom,
         ready,
         {
@@ -1478,13 +2036,24 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
             d.policy,
             i.dns_policy,
             "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
+        ))
+        .child(labeled_field(
+            d.fake_ip_filter,
+            i.dns_filter,
+            "*.lan, +.local, time.*.com",
         ));
     if crate::dns::FAKE_IP_SUPPORTED {
         let fake = saved.fake_ip;
         let base = saved.clone();
         body = body.child(setting_toggle(
             d.fake_ip,
-            hint(d.fake_ip_hint),
+            hint(d.fake_ip_hint).with_status(if !saved.custom {
+                Some(d.custom_needed)
+            } else if running {
+                Some(t().settings.restart_notice)
+            } else {
+                None
+            }),
             fake,
             ready && saved.custom,
             move || {
@@ -1497,7 +2066,8 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     }
     let edited = i.dns_main.get() != crate::dns::format_servers(&saved.nameserver)
         || i.dns_fallback.get() != crate::dns::format_servers(&saved.fallback)
-        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy);
+        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy)
+        || i.dns_filter.get() != crate::dns::format_filter(&saved.fake_ip_filter);
     let error = i.dns_error.get();
     body.when(!error.is_empty(), |v| v.child(warning(error)))
         .child(
@@ -1526,6 +2096,46 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 })),
         )
 }
+#[test]
+fn settings_illustrations_load_and_rasterize() {
+    for bytes in [STARTUP_WINDOW_PNG, STARTUP_TRAY_PNG] {
+        let img = image::load_from_memory(bytes).expect("decode startup png");
+        assert_eq!((img.width(), img.height()), (612, 318));
+    }
+    let accent = 0x1689fa;
+    let mut rendered = Vec::new();
+    for choice in [Some(false), Some(true), None] {
+        let markup = theme_preview_markup(choice, accent);
+        assert!(!markup.contains("#589dff"));
+        assert!(markup.contains("#1689fa"));
+        let raster = nsh_core::svg::rasterize(markup.as_bytes(), 180).expect("rasterize theme svg");
+        assert_eq!(raster.width, 180);
+        assert!(raster.height >= 80);
+        let img = image::RgbaImage::from_raw(raster.width, raster.height, raster.pixels)
+            .expect("theme raster dimensions");
+        rendered.push(img);
+    }
+    // Verify light is bright, dark is dark, and system splits light on left / dark on right.
+    let luma = |px: &image::Rgba<u8>| u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]);
+    let light_left = luma(rendered[0].get_pixel(20, 42));
+    let dark_right = luma(rendered[1].get_pixel(160, 42));
+    let sys_left = luma(rendered[2].get_pixel(20, 42));
+    let sys_right = luma(rendered[2].get_pixel(160, 42));
+    assert!(
+        light_left > 500,
+        "light theme should be bright: {light_left}"
+    );
+    assert!(dark_right < 300, "dark theme should be dark: {dark_right}");
+    assert!(
+        sys_left > 500,
+        "system left half should be light: {sys_left}"
+    );
+    assert!(
+        sys_right < 300,
+        "system right half should be dark: {sys_right}"
+    );
+}
+
 #[test]
 fn every_language_flag_is_in_the_bundled_font() {
     let kept: Vec<_> = include_str!("../../../assets/emoji/emoji.txt")

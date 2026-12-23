@@ -2,7 +2,7 @@ use super::*;
 
 // Shell previews share process-wide status. A mocked service receives Dismiss
 // but never publishes the next status, so a later preview could inherit a modal.
-fn preview_session() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn preview_session() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
@@ -42,7 +42,8 @@ fn preview_shell(mut i: Inputs) -> impl IntoElement {
         })
     };
     let visible = signal(true);
-    let page = signal(Page::Files);
+    i.page = signal(Page::Files);
+    let page = i.page;
     let rev = signal(0);
     let collapsed = signal(false);
     shell(visible, page, rev, collapsed, i)
@@ -162,6 +163,7 @@ fn edit_local_and_navigate() {
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
     state.library.cards.push(crate::subscriptions::Card {
+        draft: None,
         missing_targets: vec![],
         id: 1,
         name: "demo".into(),
@@ -174,6 +176,9 @@ fn edit_local_and_navigate() {
         usage: None,
         routes: Default::default(),
         interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
     });
     session::note_status(state);
     let config = nsh_engine::EngineConfig {
@@ -222,7 +227,7 @@ fn edit_local_and_navigate() {
     )
     .unwrap();
     let tr = t();
-    app.wait_for(tr.files.edit_file).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
     let saved = session::status().as_ref().clone();
     session::note_status(crate::service::Status {
         phase: Phase::Idle,
@@ -233,7 +238,7 @@ fn edit_local_and_navigate() {
     app.wait_for(tr.home.hint_empty).unwrap();
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.common.import_subscription).unwrap();
-    app.wait_for(tr.files.local_file).unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
     session::note_status(crate::service::Status {
         phase: Phase::Idle,
         available: true,
@@ -270,15 +275,28 @@ fn edit_local_and_navigate() {
     app.press(tr.pages.home).unwrap();
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.pages.files).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.studio.copy_custom).unwrap();
+    app.press(tr.studio.copy_custom).unwrap();
+    app.wait_for("id:custom-create").unwrap();
+    app.wait_for(tr.studio.copy_custom).unwrap();
+    app.press(tr.studio.back).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
-    app.wait_for(tr.files.edit_file).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
     std::fs::remove_file(&path).unwrap();
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.subscription.io).unwrap();
     std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
@@ -291,7 +309,7 @@ fn edit_local_and_navigate() {
         (p.logs, tr.logs.clear),
         (p.test, tr.probes.sites),
         (p.settings, tr.settings.network.title),
-        (p.files, tr.files.edit_file),
+        (p.files, "id:library-card-menu-1"),
     ] {
         if page == p.home || page == p.settings {
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
@@ -321,6 +339,10 @@ fn edit_local_and_navigate() {
         app.press(page).unwrap();
         app.wait_for(expected).unwrap();
         if page == p.home {
+            app.press(tr.probes.tab_traffic).unwrap();
+            app.wait_for(tr.dashboard.history_title).unwrap();
+            app.press(tr.studio.back).unwrap();
+            app.wait_for(tr.dashboard.traffic).unwrap();
             let bounds = app
                 .screen()
                 .layout("id:home-scroll")
@@ -328,6 +350,9 @@ fn edit_local_and_navigate() {
                 .unwrap()
                 .bounds;
             assert!((bounds.origin.x.0 + bounds.size.width.0 - 1450.).abs() <= 1.);
+        }
+        if page == p.proxy {
+            assert!(!app.shows(tr.studio.nodes));
         }
         if page == p.rules {
             app.press(tr.smart.title).unwrap();
@@ -344,6 +369,11 @@ fn edit_local_and_navigate() {
             app.wait_for(tr.smart.abroad_hint).unwrap();
             app.press(tr.smart.original).unwrap();
             app.wait_for(tr.smart.off).unwrap();
+            app.press(tr.studio.back).unwrap();
+            app.press(tr.custom.rules_title).unwrap();
+            app.press(tr.custom.sets_title).unwrap();
+            app.press(tr.studio.back).unwrap();
+            app.wait_for(tr.custom.match_title).unwrap();
             app.press(tr.rules.title).unwrap();
         }
         if page == p.test {
@@ -361,10 +391,13 @@ fn edit_local_and_navigate() {
                 assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
             }
             app.press(tr.probes.tab_speed).unwrap();
+            app.wait_for(tr.probes.speed_title).unwrap();
+            assert!(!app.shows(tr.probes.local_title));
+            app.press(tr.probes.tab_diagnose).unwrap();
             app.wait_for(tr.probes.local_title).unwrap();
-            let speed = bounds(&app, tr.probes.speed_title);
-            let local = bounds(&app, tr.probes.local_title);
-            assert!(local.origin.x > speed.origin.x);
+            app.press(p.home).unwrap();
+            app.press(tr.dashboard.sites).unwrap();
+            app.wait_for(tr.probes.sites).unwrap();
         }
         if page == p.settings {
             assert!(app.shows(tr.language.title));
@@ -415,9 +448,12 @@ fn edit_local_and_navigate() {
             assert!(
                 (about_card.origin.y.0 - (adv_card.origin.y.0 + adv_card.size.height.0)) <= 24.
             );
-            // Both columns keep their cards in order and finish at about the same height.
+            // Both columns finish at about the same height. Update and About are
+            // anchored to the bottoms of their columns, so include them here:
+            // measuring only the cards above them can report a large gap that
+            // those two cards close.
             let mut columns: Vec<(f32, f32)> = Vec::new();
-            for k in 0..8 {
+            for k in 0..SETTINGS_SECTIONS {
                 let b = bounds(&app, &format!("id:settings-card-{k}"));
                 let bottom = b.origin.y.0 + b.size.height.0;
                 if let Some((_, end)) = columns
@@ -482,7 +518,6 @@ fn edit_local_and_navigate() {
                 sample.samples.push_back((down, 0));
                 sample.rate = Some(crate::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
-                app.wait_for(&tr.dashboard.samples(n as usize)).unwrap();
                 app.wait_for(&dashboard::rate(down)).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
@@ -510,11 +545,11 @@ fn edit_local_and_navigate() {
                     }
                 }
                 for [down, up] in rects.as_chunks::<2>().0 {
-                    assert!(up.origin.y.0 + up.size.height.0 <= down.origin.y.0);
+                    assert!(down.origin.x.0 + down.size.width.0 <= up.origin.x.0);
                 }
                 assert!(
-                    bounds(app, tr.dashboard.live_up).origin.x.0
-                        < bounds(app, tr.dashboard.live_down).origin.x.0
+                    bounds(app, tr.dashboard.live_down).origin.y.0
+                        < bounds(app, tr.dashboard.live_up).origin.y.0
                 );
             };
             let assert_stacked = |app: &nsh_testing::Headless| {
@@ -628,21 +663,21 @@ fn edit_local_and_navigate() {
             session::note_status(sample.clone());
             app.wait_for(tr.dashboard.waiting).unwrap();
             app.wait_until(
-                "empty chart shrinks",
+                "empty chart stays compact",
                 std::time::Duration::from_secs(2),
                 |screen| {
                     screen
                         .layout("id:home-traffic")
                         .ok()
                         .flatten()
-                        .is_some_and(|t| t.bounds.size.height.0 + 40. < with_data)
+                        .is_some_and(|t| t.bounds.size.height.0 <= with_data + 1.)
                 },
             )
             .unwrap();
             sample.samples = samples;
             sample.rate = Some(crate::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
-            app.wait_for(&tr.dashboard.samples(2)).unwrap();
+            app.wait_for(&dashboard::rate(202)).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
             assert!(session::take_shell_change());
@@ -650,12 +685,86 @@ fn edit_local_and_navigate() {
             session::note_status(sample);
             session::VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
             assert!(!app.shows("重启"));
+            // The default compact switch and the mode pill are on the home card.
+            // Judge the style by the controls it actually shows, not by size:
+            // the standard switch is a label with a toggle track and no icon,
+            // the compact button adds the icon, and the detailed style adds
+            // the status line (here the inactive detail) under the name.
+            let system_detail: &'static str = if cfg!(target_os = "macos") {
+                tr.home.takeover_off
+            } else {
+                tr.common.off
+            };
+            let switch_has = |screen: &nsh_testing::Screen| -> (bool, bool) {
+                let nodes = screen.layout_nodes();
+                let Some(root) = nodes
+                    .iter()
+                    .find(|n| n.test_id.as_deref() == Some("home-switch-system"))
+                else {
+                    return (false, false);
+                };
+                let root_id = root.id;
+                let mut has_icon = false;
+                let mut has_detail = false;
+                for node in &nodes {
+                    let mut current = node;
+                    let mut inside = false;
+                    loop {
+                        if current.id == root_id {
+                            inside = true;
+                            break;
+                        }
+                        let Some(parent) = nodes.iter().find(|p| p.id == current.parent) else {
+                            break;
+                        };
+                        current = parent;
+                    }
+                    if !inside {
+                        continue;
+                    }
+                    // The SVG glyph mounts as a canvas; the standard
+                    // switch's toggle track is plain views without one.
+                    has_icon |= node.kind == nsh_core::ViewKind::Canvas;
+                    has_detail |= node
+                        .text
+                        .as_ref()
+                        .is_some_and(|t| t.text.visible_text().trim() == system_detail);
+                }
+                (has_icon, has_detail)
+            };
+            assert!(app.screen().layout("id:home-mode-bar").unwrap().is_some());
+            assert_eq!(
+                switch_has(app.screen()),
+                (true, false),
+                "default style is the compact button: icon, no status line"
+            );
             app.press(tr.shell.edit_cards).unwrap();
             app.wait_for(tr.dashboard.customize).unwrap();
             app.press(&format!("id:card-options >> {}", tr.dashboard.protection))
                 .unwrap();
             app.wait_for_gone("id:home-protection", std::time::Duration::from_secs(2))
                 .unwrap();
+            app.press(tr.dashboard.proxy_switch_standard).unwrap();
+            app.wait_until(
+                "standard switch style",
+                std::time::Duration::from_secs(2),
+                |screen| switch_has(screen) == (false, false),
+            )
+            .unwrap();
+            app.press(tr.dashboard.proxy_switch_detailed).unwrap();
+            app.wait_until(
+                "detailed switch style",
+                std::time::Duration::from_secs(2),
+                |screen| switch_has(screen) == (true, true),
+            )
+            .unwrap();
+            app.press(tr.dashboard.reset).unwrap();
+            app.wait_until(
+                "default switch style restored",
+                std::time::Duration::from_secs(2),
+                |screen| switch_has(screen) == (true, false),
+            )
+            .unwrap();
             app.press(tr.common.close).unwrap();
             app.wait_for_gone(tr.dashboard.customize, std::time::Duration::from_secs(2))
                 .unwrap();
@@ -664,13 +773,13 @@ fn edit_local_and_navigate() {
         if page == p.links {
             app.wait_for("row-0.test").unwrap();
             // macOS can retain row zero as a measurement row in the test tree.
-            // At this viewport the compact rows are 54 points tall.
+            // At this viewport the compact rows are 64 points tall.
             assert!(!app.shows("row-62.test"));
-            app.scroll("text:row-0.test", px(3200.)).unwrap();
+            app.scroll("text:row-0.test", px(4200.)).unwrap();
             app.wait_for("row-62.test").unwrap();
             app.wait_for_gone("text:row-3.test", std::time::Duration::from_secs(5))
                 .unwrap();
-            app.press(tr.links.down).unwrap();
+            app.press(tr.links.sort_default).unwrap();
             app.wait_for("row-4999.test").unwrap();
             app.press(tr.links.pause).unwrap();
             app.wait_for(tr.links.resume).unwrap();
@@ -796,6 +905,8 @@ fn edit_local_and_navigate() {
         )
     );
     let ed = &tr.files.editor;
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(ed.save).unwrap();
     app.wait_for("text:2").unwrap();
@@ -1042,9 +1153,10 @@ fn macos_dock_policy_hides_on_close_by_default_and_respects_toggle() {
 #[cfg(target_os = "macos")]
 #[component]
 fn SettingsPreview() -> impl IntoElement {
-    let i = Inputs::new();
+    let mut i = Inputs::new();
     let visible = signal(true);
-    let page = signal(Page::Settings);
+    i.page = signal(Page::Settings);
+    let page = i.page;
     let rev = signal(0);
     let collapsed = signal(false);
     shell(visible, page, rev, collapsed, i)
@@ -1060,6 +1172,129 @@ fn macos_settings_shows_dock_toggle_on_default_general_tab() {
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for(t().settings.basic.dock_icon).unwrap();
+}
+
+#[test]
+fn welcome_is_transient_and_not_a_navigation_destination() {
+    assert_eq!(pages().len(), 8);
+    assert!(!pages().iter().any(|(page, _)| *page == Page::Welcome));
+    assert_eq!(
+        serde_json::from_str::<Page>(r#""Studio""#).unwrap(),
+        Page::Home
+    );
+    assert!(serde_json::to_string(&Page::Welcome).is_err());
+}
+
+#[component]
+fn WelcomePreview() -> impl IntoElement {
+    let mut inputs = Inputs::new();
+    inputs.page = signal(Page::Welcome);
+    inputs.welcome_from = signal(Page::Home);
+    shell(signal(true), inputs.page, signal(0), signal(false), inputs)
+}
+
+#[test]
+fn isolated_welcome_opens_native_library_and_settings() {
+    let _session = preview_session();
+    let original = session::status();
+    let mut state = original.as_ref().clone();
+    state.library.cards = vec![crate::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        id: 1,
+        name: "demo".into(),
+        origin: "demo.yaml".into(),
+        local: None,
+        active: true,
+        updated: 0,
+        remote: false,
+        nodes: None,
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+    }];
+    session::note_status(state);
+    let _guard = crate::features::onboarding::engine_tests::lock();
+    let dir = tempfile::tempdir().unwrap();
+    crate::features::onboarding::set_observer(None);
+    crate::features::onboarding::init(dir.path());
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(1100.), px(780.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WelcomePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    // The guide is a page of its own: the sidebar is hidden until it closes.
+    app.wait_for("id:onboarding-begin").unwrap();
+    app.wait_for("id:onboarding-page-close").unwrap();
+    app.wait_for_gone(t().pages.settings, std::time::Duration::from_secs(1))
+        .unwrap();
+    app.press("id:onboarding-page-close").unwrap();
+    app.wait_for(t().pages.settings).unwrap();
+    app.press(t().pages.files).unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    app.press(t().studio.enhance_global).unwrap();
+    let tr = crate::features::enhance::i18n::tr;
+    app.wait_for(tr("enhance.ui.new_script")).unwrap();
+    assert!(!app.shows("id:enhance-editor"));
+    app.press(tr("enhance.ui.new_script")).unwrap();
+    app.wait_for("id:enhance-editor").unwrap();
+    app.wait_for("JavaScript").unwrap();
+    app.press(t().studio.back).unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    session::note_status(original.as_ref().clone());
+    app.press(t().pages.settings).unwrap();
+    if !app.shows(t().studio.network) {
+        app.press(t().settings.network.title).unwrap();
+    }
+    if !app.shows(t().studio.migration) {
+        app.press(t().settings.folders.title).unwrap();
+    }
+    app.wait_for(t().studio.network).unwrap();
+    app.wait_for(t().studio.migration).unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.press(t().studio.network).unwrap();
+    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press(t().studio.back).unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.press(t().studio.migration).unwrap();
+    app.wait_for(t().studio.back).unwrap();
+    app.press(t().studio.back).unwrap();
+    // Reopened from settings, the guide returns to settings when it closes.
+    app.wait_for(t().onboarding.reopen).unwrap();
+    app.press(t().onboarding.reopen).unwrap();
+    app.wait_for("id:onboarding-page-done").unwrap();
+    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press("id:onboarding-page-done").unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.wait_for(t().pages.settings).unwrap();
+}
+
+#[test]
+fn empty_library_offers_the_guide_next_to_a_direct_import() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let _guard = crate::features::onboarding::engine_tests::lock();
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("id:library-onboarding-begin").unwrap();
+    app.press("id:library-onboarding-begin").unwrap();
+    app.wait_for("id:onboarding-page-done").unwrap();
+    app.wait_for_gone(
+        "id:library-onboarding-begin",
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    app.press("id:onboarding-page-files").unwrap();
+    app.wait_for("id:library-onboarding-begin").unwrap();
 }
 
 #[test]
@@ -1119,10 +1354,94 @@ fn settings_snapshot_only_marks_changed_sections() {
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 1 << 1);
     let mut next = base.clone();
+    next.prefs.page = Page::Proxy;
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), 1 << 1);
+    let mut next = base.clone();
+    next.prefs.accent = Some(0x00bcdf);
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), (1 << 0) | (1 << 1));
+    let mut next = base.clone();
     next.prefs.settings_cards = true;
     next.prefs.settings_open = 0;
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 0);
+}
+
+#[test]
+fn settings_startup_visual_preferences_and_responsive_layout() {
+    let _session = preview_session();
+    let saved = session::status().as_ref().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let mut initial = crate::service::Status::default();
+    initial.prefs.silent_start = false;
+    initial.prefs.page = Page::Proxy;
+    initial.prefs.auto_restart = true;
+    session::note_status(initial);
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(840.)))
+        .unwrap();
+    app.wait_for("id:content-title-bar").unwrap();
+    app.press(t().pages.settings).unwrap();
+    app.wait_for(t().settings.startup.title).unwrap();
+    // Theme visual thumbnails are rendered in General.
+    app.wait_for("id:theme-choice-light").unwrap();
+    app.wait_for("id:theme-choice-dark").unwrap();
+    app.wait_for("id:theme-choice-system").unwrap();
+
+    // Expand Startup section and verify visual choices + left-aligned switches.
+    app.press(t().settings.startup.title).unwrap();
+    app.wait_for("id:startup-choice-window").unwrap();
+    app.wait_for("id:startup-choice-tray").unwrap();
+    assert!(app.shows(t().settings.startup.default_open));
+    assert!(app.shows(t().settings.system.auto_restart_hint));
+
+    // Drain navigation messages before checking clicks.
+    while rx.try_recv().is_ok() {}
+
+    // Clicking the already-selected window choice must not emit SilentStart.
+    app.press("id:startup-choice-window").unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "re-selecting current startup mode should not emit a message"
+    );
+
+    // Clicking the tray choice emits exactly one SilentStart(true) and preserves page.
+    app.press("id:startup-choice-tray").unwrap();
+    let msg = rx.try_recv().expect("SilentStart(true) sent");
+    assert!(matches!(msg, Message::Set(Change::SilentStart(true))));
+    assert!(rx.try_recv().is_err(), "single click must send one message");
+
+    // Verify left-aligned auto-restart toggle sends a single AutoRestart(false).
+    app.press(t().settings.system.auto_restart).unwrap();
+    let msg = rx.try_recv().expect("AutoRestart(false) sent");
+    assert!(matches!(msg, Message::Set(Change::AutoRestart(false))));
+    assert!(rx.try_recv().is_err());
+
+    // Check responsive layout across 640 / 860 / 1100 viewports without clipping.
+    let layout_bounds = |app: &nsh_testing::Headless, id: &str| {
+        app.screen()
+            .layout(id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .bounds
+    };
+    for width in [640., 860., 1100.] {
+        app.set_viewport(nsh_core::Size::new(px(width), px(840.)))
+            .unwrap();
+        app.wait_for("id:startup-choice-window").unwrap();
+        let win_b = layout_bounds(&app, "id:startup-choice-window");
+        let tray_b = layout_bounds(&app, "id:startup-choice-tray");
+        assert!(win_b.size.width.0 > 100. && win_b.size.height.0 > 60.);
+        assert!(tray_b.size.width.0 > 100. && tray_b.size.height.0 > 60.);
+    }
+    session::note_status(saved);
 }
 
 #[test]
@@ -1176,10 +1495,11 @@ fn settings_theme_switch_keeps_controls_mounted() {
 #[component]
 fn SettingsRevPreview() -> impl IntoElement {
     let visible = signal(true);
-    let page = signal(Page::Settings);
     let rev = signal(0u64);
     let collapsed = signal(false);
-    let inputs = Inputs::new();
+    let mut inputs = Inputs::new();
+    inputs.page = signal(Page::Settings);
+    let page = inputs.page;
     view()
         .flex_1()
         .child(shell(visible, page, rev, collapsed, inputs))
@@ -1272,6 +1592,45 @@ fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
     let mut modal_shown = base.clone();
     modal_shown.update_prompt = true;
     assert!(UpdateOverlaySnapshot::from(&modal_shown) != overlay_a);
+}
+
+#[test]
+fn settings_help_appears_on_hover_without_reflow() {
+    let _session = preview_session();
+    let mut config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(980.), px(900.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
+    };
+    config.environment.os = nsh_core::platform::Os::Windows;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    let st = &t().settings;
+    app.wait_for(st.view_cards).unwrap();
+    app.press(st.view_cards).unwrap();
+    app.wait_for(st.basic.shortcuts).unwrap();
+    let help = if cfg!(target_os = "linux") {
+        st.basic.shortcuts_hint_linux
+    } else {
+        st.basic.shortcuts_hint
+    };
+    assert!(!app.shows(help));
+    assert!(!app.shows(st.system.fail_closed_hint));
+    assert!(!app.shows(st.dns.custom_off));
+    let card = |a: &nsh_testing::Headless| {
+        a.screen()
+            .layout("id:settings-card-0")
+            .unwrap()
+            .unwrap()
+            .bounds
+    };
+    let before = card(&app);
+    app.hover(st.basic.shortcuts).unwrap();
+    app.wait_for(help).unwrap();
+    assert_eq!(before, card(&app));
+    app.hover(st.basic.title).unwrap();
+    app.wait_for_gone(help, std::time::Duration::from_secs(2))
+        .unwrap();
 }
 
 #[test]

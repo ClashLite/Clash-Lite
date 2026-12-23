@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 
 const PREFIX: &str = "dpapi:v1:";
 
-fn transform(bytes: &[u8], protect: bool) -> Option<Vec<u8>> {
+pub(crate) fn dpapi_transform(bytes: &[u8], protect: bool) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into().ok()?,
         pbData: bytes.as_ptr().cast_mut(),
@@ -56,7 +56,7 @@ pub(super) fn serialize<S: Serializer>(source: &Source, s: S) -> Result<S::Ok, S
     if let Source::Remote(url) = source
         && !url.starts_with("dpapi:")
     {
-        let bytes = transform(url.as_bytes(), true).ok_or_else(|| {
+        let bytes = dpapi_transform(url.as_bytes(), true).ok_or_else(|| {
             serde::ser::Error::custom(crate::i18n::t().subscription.encrypt_failed)
         })?;
         let mut value = PREFIX.to_string();
@@ -79,7 +79,7 @@ fn unlock(value: &str) -> Option<String> {
         .map(|i| u8::from_str_radix(&data[i..i + 2], 16))
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    String::from_utf8(transform(&bytes, false)?).ok()
+    String::from_utf8(dpapi_transform(&bytes, false)?).ok()
 }
 pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Source, D::Error> {
     let mut source = Source::deserialize(d)?;

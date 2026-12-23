@@ -239,7 +239,7 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
         LSApplicationCategoryType="public.app-category.utilities",
         NSHumanReadableCopyright="PolyForm Noncommercial 1.0.0",
         NSHighResolutionCapable=True,
-        LSUIElement=False,
+        LSUIElement=True,
     )
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)

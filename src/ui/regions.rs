@@ -44,11 +44,15 @@ pub(super) fn node_flag(name: &str, kind: Option<&str>) -> Option<String> {
 
 /// The ISO code of a server's region, empty when the name gives none, and `None`
 /// for groups and built-ins.
-pub(super) fn node_region(name: &str, kind: Option<&str>) -> Option<String> {
+pub(crate) fn node_region(name: &str, kind: Option<&str>) -> Option<String> {
     if kind.is_none_or(|k| NOT_SERVERS.contains(&k)) {
         return None;
     }
     Some(region(name).unwrap_or_default())
+}
+
+pub(crate) fn is_known_region_code(code: &str) -> bool {
+    regions().iter().any(|(c, _)| c == code)
 }
 
 /// The flag for a code from [`node_region`], a globe for an unknown region.
@@ -75,7 +79,7 @@ pub(super) fn without_flag(name: &str) -> &str {
 }
 
 /// The ISO 3166 code of the region `name` mentions first.
-fn region(name: &str) -> Option<String> {
+pub(crate) fn region(name: &str) -> Option<String> {
     let chars: Vec<char> = name.chars().collect();
     if let Some(pair) = chars
         .windows(2)

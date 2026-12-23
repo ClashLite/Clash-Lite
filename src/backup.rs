@@ -19,6 +19,8 @@ pub struct Bundle {
     prefs: Preferences,
     #[serde(default)]
     dns: crate::dns::Settings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bypass: Vec<String>,
     #[serde(default)]
     pub profiles: Vec<Exported>,
 }
@@ -35,9 +37,34 @@ impl Bundle {
             created: crate::subscriptions::now(),
             prefs,
             dns: files.dns.clone(),
+            bypass: files.bypass.clone(),
             profiles,
         };
         (bundle, skipped)
+    }
+    /// Constructs a validated native backup bundle from migration sources.
+    pub(crate) fn from_parts(
+        mut prefs: Preferences,
+        dns: crate::dns::Settings,
+        profiles: Vec<Exported>,
+    ) -> Self {
+        prefs.vault = None;
+        Self {
+            format: FORMAT.into(),
+            version: VERSION,
+            created: crate::subscriptions::now(),
+            prefs,
+            dns,
+            bypass: Vec::new(),
+            profiles,
+        }
+    }
+    /// Validated system-proxy bypass list from the backup, when present.
+    pub fn bypass(&self) -> Option<Vec<String>> {
+        if self.bypass.is_empty() {
+            return None;
+        }
+        crate::network::parse_bypass(&self.bypass.join(", ")).ok()
     }
     /// Settings from the backup, keeping what only makes sense on this machine.
     pub fn settings(&self, current: Preferences) -> (Preferences, crate::dns::Settings) {
@@ -79,16 +106,12 @@ pub fn write(path: &Path, bundle: &Bundle) -> Result<()> {
     Ok(())
 }
 
-pub fn read(path: &Path) -> Result<Bundle> {
+pub fn from_slice(data: &[u8]) -> Result<Bundle> {
     let invalid = t().backup.invalid;
-    let mut data = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
-        .map_err(|_| t().backup.read_failed)?;
     if data.len() as u64 > MAX {
         return Err(t().backup.too_large);
     }
-    let bundle: Bundle = serde_json::from_slice(&data).map_err(|_| invalid)?;
+    let bundle: Bundle = serde_json::from_slice(data).map_err(|_| invalid)?;
     if bundle.format != FORMAT {
         return Err(invalid);
     }
@@ -99,6 +122,14 @@ pub fn read(path: &Path) -> Result<Bundle> {
         return Err(t().backup.too_many);
     }
     Ok(bundle)
+}
+
+pub fn read(path: &Path) -> Result<Bundle> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
+        .map_err(|_| t().backup.read_failed)?;
+    from_slice(&data)
 }
 
 #[cfg(test)]
@@ -201,7 +232,86 @@ mod tests {
         bundle.dns.nameserver = vec!["not a server".into()];
         let (prefs, dns) = bundle.settings(Preferences::default());
         assert_eq!(prefs.probe_timeout_ms, 8000);
-        assert_eq!(prefs.allow_lan, cfg!(not(target_os = "macos")));
+        assert!(prefs.allow_lan);
         assert_eq!(dns, Default::default());
+    }
+
+    #[test]
+    fn backup_preserves_custom_rules_groups_and_chains_and_loads_legacy_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("demo.yaml");
+        std::fs::write(
+            &yaml,
+            "proxies:\n  - {name: A, type: socks5, server: 127.0.0.1, port: 10001}\n  - {name: B, type: socks5, server: 127.0.0.1, port: 10002}\nrules: ['MATCH,A']\n",
+        )
+        .unwrap();
+        let routes = crate::routing::Routes {
+            custom: vec![crate::routing::Custom {
+                kind: "DOMAIN-SUFFIX".into(),
+                value: "example.test".into(),
+                target: "AB".into(),
+            }],
+            rule_sets: vec![crate::routing::RuleSet {
+                name: "lan".into(),
+                url: "https://example.org/lan.txt".into(),
+                behavior: "ipcidr".into(),
+                format: "text".into(),
+            }],
+            groups: vec![crate::routing::Group {
+                name: "MyGroup".into(),
+                kind: "select".into(),
+                members: vec!["AB".into(), "DIRECT".into()],
+                url: String::new(),
+                interval: 0,
+            }],
+            chains: vec![crate::routing::Chain {
+                name: "AB".into(),
+                hops: vec!["A".into(), "B".into()],
+            }],
+            transform: crate::routing::NodeTransform {
+                include: vec!["A".into()],
+                exclude: vec!["Expired".into()],
+                rename: vec![("A".into(), "Entry".into())],
+            },
+            patch: Some("dns:\n  ipv6: false\n".into()),
+            ..Default::default()
+        };
+        let exported = Exported {
+            name: "Demo".into(),
+            link: None,
+            interval: None,
+            via: crate::subscriptions::FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+            routes: routes.clone(),
+            choices: Default::default(),
+            active: true,
+            config: std::fs::read_to_string(&yaml).unwrap(),
+        };
+        let mut bundle =
+            Bundle::from_parts(Preferences::default(), Default::default(), vec![exported]);
+        bundle.bypass = vec!["localhost".into(), "10.0.0.0/8".into()];
+        let path = dir.path().join("full-backup.json");
+        write(&path, &bundle).unwrap();
+        let loaded = read(&path).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert!(loaded.profiles[0].routes == routes);
+        assert_eq!(
+            loaded.bypass(),
+            Some(vec!["localhost".into(), "10.0.0.0/8".into()])
+        );
+
+        // Legacy backup without `:chains` field still imports cleanly.
+        let mut raw_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw_json["profiles"][0]["routes"]
+            .as_object_mut()
+            .unwrap()
+            .remove(":chains");
+        let legacy_path = dir.path().join("legacy-backup.json");
+        std::fs::write(&legacy_path, serde_json::to_vec(&raw_json).unwrap()).unwrap();
+        let legacy_loaded = read(&legacy_path).unwrap();
+        assert!(legacy_loaded.profiles[0].routes.chains.is_empty());
+        assert_eq!(legacy_loaded.profiles[0].routes.groups, routes.groups);
     }
 }

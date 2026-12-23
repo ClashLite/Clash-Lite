@@ -650,7 +650,7 @@ impl<'a> Session<'a> {
         #[cfg(target_os = "macos")]
         let ours = if let Some(rows) = &before.services {
             Settings {
-                services: Some(macos::enable(rows, port)?),
+                services: Some(macos::enable(rows, port, &self.bypass)?),
                 flags: 3,
                 ..before.clone()
             }

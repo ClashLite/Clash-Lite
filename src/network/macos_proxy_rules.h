@@ -5,7 +5,26 @@
 
 static NSArray<NSString *> *lite_proxy_editable_keys(void) {
     return @[@"HTTPEnable", @"HTTPProxy", @"HTTPPort",
-             @"HTTPSEnable", @"HTTPSProxy", @"HTTPSPort"];
+             @"HTTPSEnable", @"HTTPSProxy", @"HTTPSPort",
+             @"ExceptionsList"];
+}
+
+static BOOL lite_proxy_valid_exceptions_value(id value) {
+    if (!value || value == [NSNull null]) return YES;
+    if (![value isKindOfClass:NSArray.class]) return NO;
+    NSArray *list = (NSArray *)value;
+    if (list.count > 128) return NO;
+    for (id item in list) {
+        if (![item isKindOfClass:NSString.class]) return NO;
+        NSString *str = (NSString *)item;
+        NSData *utf8 = [str dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8 || utf8.length == 0 || utf8.length > 253) return NO;
+        const uint8_t *bytes = (const uint8_t *)utf8.bytes;
+        for (NSUInteger i = 0; i < utf8.length; i++) {
+            if (bytes[i] < 0x20 || bytes[i] == 0x7f) return NO;
+        }
+    }
+    return YES;
 }
 
 static BOOL lite_proxy_is_bool_number(id value) {
@@ -147,6 +166,15 @@ static BOOL lite_proxy_validate_transition(NSDictionary *before, NSDictionary *d
             } else {
                 return NO;
             }
+        }
+
+        if (!lite_proxy_values_equal(b_row[@"ExceptionsList"], d_row[@"ExceptionsList"])) {
+            if (!lite_proxy_valid_exceptions_value(d_row[@"ExceptionsList"])) return NO;
+            BOOL owns_before = lite_proxy_is_loopback_endpoint(b_row, @"HTTP", NULL) ||
+                               lite_proxy_is_loopback_endpoint(b_row, @"HTTPS", NULL);
+            BOOL owns_after = lite_proxy_is_loopback_endpoint(d_row, @"HTTP", NULL) ||
+                              lite_proxy_is_loopback_endpoint(d_row, @"HTTPS", NULL);
+            if (!owns_before && !owns_after) return NO;
         }
     }
     return YES;

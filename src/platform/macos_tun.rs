@@ -293,7 +293,17 @@ impl Process {
         session
             .rpc(
                 "config.patch",
-                json!({"tun":{"enable":enable,"autoRoute":true,"device":"ClashLite"}}),
+                json!({
+                    "tun": {
+                        "enable": enable,
+                        "autoRoute": true,
+                        "autoDetectInterface": true,
+                        "strictRoute": true,
+                        "stack": "mixed",
+                        "device": "ClashLite",
+                        "dnsHijack": ["any:53", "tcp://any:53"]
+                    }
+                }),
                 Duration::from_secs(30),
             )
             .map_err(|_| fail)?;

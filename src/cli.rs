@@ -1,0 +1,132 @@
+//! Centralized command-line argument parser with `--help` and unknown-flag diagnostics.
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Parsed launch options.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub local_once: bool,
+    pub silent: bool,
+    pub dev_host: bool,
+    pub watch_pipe: bool,
+    pub reload: bool,
+    pub proxy_guard: bool,
+    pub data_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Run(Options),
+    Help(String),
+    Error(String),
+}
+
+pub fn usage() -> String {
+    let mut text = String::from(
+        "Usage: clashlite [OPTIONS]\n\n\
+         Options:\n  \
+         -h, --help            Show this help message and exit\n  \
+         --tray                Start minimized to the system tray\n  \
+         --local-once          Keep existing network settings for this launch\n  \
+         --data-dir=<PATH>     Use a custom data directory\n  \
+         --proxy-guard         Run internal system-proxy watchdog helper\n",
+    );
+    if cfg!(debug_assertions) {
+        text.push_str(
+            "  --dev-host            Use isolated dev data directory (debug builds)\n  \
+             --watch-pipe          Exit when stdin closes (with --dev-host)\n  \
+             --reload              Restore previous window visibility (with --watch-pipe)\n",
+        );
+    }
+    text
+}
+
+pub fn parse<I, S>(args: I) -> Outcome
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let mut opts = Options::default();
+    let mut iter = args.into_iter().skip(1);
+    while let Some(raw) = iter.next() {
+        let os: OsString = raw.into();
+        let Some(s) = os.to_str() else {
+            return Outcome::Error(format!(
+                "Unknown option: {}\n\n{}",
+                os.to_string_lossy(),
+                usage()
+            ));
+        };
+        match s {
+            "-h" | "--help" => return Outcome::Help(usage()),
+            "--tray" => opts.silent = true,
+            "--local-once" => opts.local_once = true,
+            "--proxy-guard" => opts.proxy_guard = true,
+            "--dev-host" if cfg!(debug_assertions) => opts.dev_host = true,
+            "--watch-pipe" if cfg!(debug_assertions) => opts.watch_pipe = true,
+            "--reload" if cfg!(debug_assertions) => opts.reload = true,
+            // Finder / LaunchServices on macOS may pass a Process Serial Number flag.
+            _ if cfg!(target_os = "macos") && s.starts_with("-psn_") => {}
+            "--data-dir" => match iter.next().map(Into::into) {
+                Some(path) if !path.is_empty() => {
+                    opts.data_dir = Some(PathBuf::from(path));
+                }
+                _ => {
+                    return Outcome::Error(format!(
+                        "Missing path for --data-dir=<PATH>.\n\n{}",
+                        usage()
+                    ));
+                }
+            },
+            _ if s.starts_with("--data-dir=") => {
+                let value = &s["--data-dir=".len()..];
+                if value.is_empty() {
+                    return Outcome::Error(format!(
+                        "Empty path for --data-dir=<PATH>.\n\n{}",
+                        usage()
+                    ));
+                }
+                opts.data_dir = Some(PathBuf::from(value));
+            }
+            _ => {
+                return Outcome::Error(format!("Unknown option: {s}\n\n{}", usage()));
+            }
+        }
+    }
+    if !opts.dev_host {
+        opts.watch_pipe = false;
+        opts.reload = false;
+    } else if !opts.watch_pipe {
+        opts.reload = false;
+    }
+    Outcome::Run(opts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_known_flags_help_and_rejects_unknown_options() {
+        assert_eq!(parse(["clashlite"]), Outcome::Run(Options::default()));
+        assert_eq!(
+            parse(["clashlite", "--tray", "--local-once", "--data-dir=/tmp/cl"]),
+            Outcome::Run(Options {
+                silent: true,
+                local_once: true,
+                data_dir: Some(PathBuf::from("/tmp/cl")),
+                ..Default::default()
+            })
+        );
+        assert!(matches!(parse(["clashlite", "--help"]), Outcome::Help(t) if t.contains("--tray")));
+        assert!(matches!(parse(["clashlite", "-h"]), Outcome::Help(_)));
+        assert!(matches!(
+            parse(["clashlite", "--bogus"]),
+            Outcome::Error(msg) if msg.contains("--bogus") && msg.contains("Usage:")
+        ));
+        assert!(matches!(
+            parse(["clashlite", "--data-dir="]),
+            Outcome::Error(_)
+        ));
+    }
+}

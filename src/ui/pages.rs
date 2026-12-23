@@ -1,7 +1,7 @@
 use super::*;
 mod custom;
 mod home;
-mod library;
+pub(in crate::ui) mod library;
 mod links;
 pub(crate) mod logs;
 mod probes;
@@ -40,21 +40,6 @@ impl Filter {
     pub(in crate::ui) fn clear(self) {
         self.query.set(String::new());
     }
-    fn tabs(self, labels: &[&str]) -> impl IntoElement {
-        let active = self.tab.get();
-        let items = labels
-            .iter()
-            .enumerate()
-            .map(|(k, label)| {
-                segment_button(label, k == active, true, move || {
-                    self.tab.set(k);
-                    self.page.set(0);
-                })
-                .into_element()
-            })
-            .collect();
-        segmented_bar(items)
-    }
 }
 pub(super) fn title(t: impl Into<String>) -> impl IntoElement {
     text(t.into())
@@ -74,11 +59,11 @@ fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
             .flex_row()
             .gap_3()
             .items_center()
-            .child(icon_badge(
-                if missing { Page::Files } else { Page::Home },
-                accent(),
-                ICON_BADGE_SIZE,
-            ))
+            .child(view().text_color(muted()).child(glyph(if missing {
+                Page::Files
+            } else {
+                Page::Home
+            })))
             .child(view().flex_1().child(subtle(msg)))
             .child(action(
                 if missing {
@@ -99,7 +84,7 @@ fn blank_state(icon: Page, msg: impl Into<String>) -> View {
         .gap_3()
         .py(px(40.))
         .px_4()
-        .child(icon_badge(icon, muted(), ICON_BADGE_SIZE))
+        .child(view().text_color(muted()).child(glyph(icon)))
         .child(
             text(msg.into())
                 .text_center()
@@ -124,9 +109,9 @@ pub(super) fn bytes(n: u64) -> String {
         _ => format!("{:.2} GiB", n as f64 / 1073741824.),
     }
 }
-mod groups;
+pub(in crate::ui) mod groups;
 use groups::options_bar;
-pub(super) use groups::{mode_bar_wide, mode_tabs, node_columns, proxies};
+pub(super) use groups::{mode_bar_wide, node_columns, proxies};
 
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
     modal_shell(

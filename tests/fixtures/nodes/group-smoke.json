@@ -1,0 +1,18 @@
+{
+  "group": {
+    "name": "香港",
+    "type": "select",
+    "sources": [
+      {
+        "kind": "region",
+        "region": "HK"
+      }
+    ],
+    "excludes": [
+      {
+        "kind": "keyword",
+        "keyword": "剩余流量"
+      }
+    ]
+  }
+}

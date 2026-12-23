@@ -1,10 +1,69 @@
 use super::*;
 const LOG_PAGE: usize = 200;
-type LogRow = (u64, &'static str, String);
+type LogRow = (u64, String, String);
+
+#[cfg(target_os = "macos")]
+const MONO_FONT: &str = "SF Mono";
+#[cfg(windows)]
+const MONO_FONT: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", windows)))]
+const MONO_FONT: &str = "monospace";
+
+const ICON_EXPORT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"##;
+const ICON_CLEAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>"##;
+
+/// Header action buttons (Export + Clear) placed at the top-right of the Logs page header.
+pub(in crate::ui) fn header_controls(i: Inputs) -> impl IntoElement {
+    fn icon_btn(
+        icon: &'static str,
+        label: &'static str,
+        press: impl Fn() + 'static,
+    ) -> impl IntoElement {
+        let hover = hover_fill();
+        button()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .h(px(BTN_H))
+            .px(px(10.))
+            .rounded(px(CONTROL_RADIUS))
+            .cursor_pointer()
+            .text_size(px(TEXT_SMALL))
+            .text_color(muted())
+            .transition()
+            .duration(MOTION_FAST)
+            .hover(move |s| s.bg(hover).text_color(ink()))
+            .active(|s| s.opacity(PRESSED_OPACITY))
+            .on_press(press)
+            .child(symbol(icon, 15., muted()))
+            .child(text(label).font_weight(FontWeight::MEDIUM))
+    }
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(icon_btn(ICON_EXPORT, t().logs.export, move || {
+            export(i, i.log_core.get_untracked())
+        }))
+        .child(icon_btn(ICON_CLEAR, t().logs.clear, session::clear))
+}
+
+fn copy_log_line(i: Inputs, line: String) {
+    run_task(i.owner, async move {
+        let result = nsh_core::element::set_clipboard_text(line).await;
+        i.notify(
+            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                t().files.copy_failed
+            } else {
+                t().groups.copied
+            },
+        );
+    });
+}
 
 /// Counts every matching record in source order, but owns messages only for rows on screen.
 pub(crate) fn visible_rows<'a>(
-    entries: impl IntoIterator<Item = (u64, &'static str, &'a str)>,
+    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
     level: Option<&str>,
     query: &str,
     limit: usize,
@@ -21,10 +80,24 @@ pub(crate) fn visible_rows<'a>(
         }
         total += 1;
         if rows.len() < limit {
-            rows.push((time, entry_level, msg.to_owned()));
+            rows.push((time, entry_level.to_owned(), msg.to_owned()));
         }
     }
     (total, rows)
+}
+
+fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str]) -> Vec<usize> {
+    let mut counts = vec![0usize; levels.len()];
+    for entry_level in entries {
+        counts[0] += 1;
+        for (idx, &lvl) in levels.iter().enumerate().skip(1) {
+            if entry_level == lvl {
+                counts[idx] += 1;
+                break;
+            }
+        }
+    }
+    counts
 }
 
 pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
@@ -38,120 +111,296 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     };
     let tab = f.tab.get().min(levels.len() - 1);
     let q = f.query.get().trim().to_lowercase();
-    let source = segmented_bar(
-        [(t().logs.app_events, false), (t().logs.core_logs, true)]
-            .into_iter()
-            .map(|(label, value)| {
-                segment_button(label, core == value, true, move || {
-                    i.log_core.set(value);
-                    f.tab.set(0);
-                    f.page.set(0);
-                })
-                .into_element()
-            })
-            .collect(),
-    );
-    let mut controls = view().gap_3().child(
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .child(source)
-            .child(f.tabs(levels))
-            .child(f.search(t().logs.search))
-            .child(compact(t().logs.export, true, move || export(i, core)))
-            .child(compact(t().logs.clear, true, session::clear)),
-    );
     let level = (tab != 0).then(|| levels[tab]);
     let limit = LOG_PAGE * (f.page.get() + 1);
-    let (total, matching): (usize, Vec<LogRow>) = if core {
+
+    let (level_counts, total, matching, core_bar): (
+        Vec<usize>,
+        usize,
+        Vec<LogRow>,
+        Option<AnyElement>,
+    ) = if core {
         let s = session::status();
         let chosen = s.prefs.core_log;
         let picker = segmented_bar(
             crate::logs::Level::ALL
                 .into_iter()
-                .map(|level| {
-                    segment_button(level.label(), level == chosen, true, move || {
-                        session::send(Message::Set(crate::preferences::Change::CoreLog(level)))
+                .map(|lvl| {
+                    segment_button(lvl.label(), lvl == chosen, true, move || {
+                        session::send(Message::Set(crate::preferences::Change::CoreLog(lvl)))
                     })
                     .into_element()
                 })
                 .collect(),
         );
-        controls = controls.child(divider()).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .flex_wrap()
-                .child(subtle(t().logs.record_level))
-                .child(picker)
-                .child(subtle(if s.phase != Phase::Running {
-                    t().logs.not_running
-                } else if chosen == crate::logs::Level::Off {
-                    t().logs.off
-                } else {
-                    t().logs.live
-                })),
-        );
+        let bar = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(subtle(t().logs.record_level))
+            .child(picker)
+            .child(subtle(if s.phase != Phase::Running {
+                t().logs.not_running
+            } else if chosen == crate::logs::Level::Off {
+                t().logs.off
+            } else {
+                t().logs.live
+            }))
+            .into_element();
         let entries = session::core_logs();
-        visible_rows(
+        let counts = count_levels(entries.iter().map(|e| e.level.badge()), levels);
+        let (total, rows) = visible_rows(
             entries
                 .iter()
                 .map(|e| (e.time, e.level.badge(), e.text.as_str())),
             level,
             &q,
             limit,
-        )
+        );
+        (counts, total, rows, Some(bar))
     } else {
-        controls = controls.child(subtle(t().logs.session));
         let entries = session::events();
-        visible_rows(
+        let counts = count_levels(entries.iter().map(|(_, lvl, _)| lvl.as_str()), levels);
+        let (total, rows) = visible_rows(
             entries
                 .iter()
-                .map(|(time, level, msg)| (*time, *level, msg.as_str())),
+                .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
             level,
             &q,
             limit,
-        )
+        );
+        (counts, total, rows, None)
     };
-    let mut rows = view().px_4().py_2();
-    let mut found = false;
-    for (time, level, msg) in matching {
-        if found {
-            rows = rows.child(divider());
-        }
-        found = true;
-        let level_color = match level {
-            "ERROR" => danger_color(),
-            "WARN" => warn_color(),
-            "DEBUG" => muted(),
-            _ => accent(),
+
+    // Primary underline tabs: App events | Core logs
+    let mut source_tabs = view().flex_row().items_center().gap_5();
+    for (label, value) in [(t().logs.app_events, false), (t().logs.core_logs, true)] {
+        let active = core == value;
+        source_tabs = source_tabs.child(
+            button()
+                .cursor_pointer()
+                .pb(px(8.))
+                .border_b(px(2.))
+                .border_color(if active {
+                    accent()
+                } else {
+                    with_alpha(accent(), 0)
+                })
+                .text_size(px(TEXT_BODY))
+                .text_color(if active { ink() } else { muted() })
+                .transition()
+                .duration(MOTION_FAST)
+                .when(!active, |b| b.hover(|s| s.text_color(ink())))
+                .on_press(move || {
+                    i.log_core.set(value);
+                    f.tab.set(0);
+                    f.page.set(0);
+                })
+                .child(text(label).font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })),
+        );
+    }
+
+    // Level filters with live counts
+    let mut level_bar = view().flex_row().flex_wrap().items_center().gap_1();
+    for (idx, &lvl) in levels.iter().enumerate() {
+        let active = tab == idx;
+        let count = level_counts.get(idx).copied().unwrap_or(0);
+        let count_color = match lvl {
+            "WARN" if count > 0 => warn_color(),
+            "ERROR" if count > 0 => danger_color(),
+            _ => muted(),
         };
-        rows = rows.child(
+        let hover = hover_fill();
+        level_bar = level_bar.child(
+            button()
+                .cursor_pointer()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(CONTROL_RADIUS))
+                .when(active, |b| b.bg(surface_alt()))
+                .transition()
+                .duration(MOTION_FAST)
+                .when(!active, move |b| b.hover(move |s| s.bg(hover)))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || {
+                    f.tab.set(idx);
+                    f.page.set(0);
+                })
+                .child(
+                    text(lvl)
+                        .text_size(px(TEXT_SMALL))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active { ink() } else { muted() }),
+                )
+                .child(
+                    text(count.to_string())
+                        .text_size(px(TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(count_color),
+                ),
+        );
+    }
+
+    // Search input with leading search icon
+    let search_box = view()
+        .w(px(240.))
+        .min_w(px(150.))
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(symbol(SEARCH, 14., muted()))
+        .child(
+            nsh_base::input()
+                .value(move || f.query.get())
+                .on_change(move |q: &str| {
+                    f.query.set(q.to_owned());
+                    f.page.set(0);
+                })
+                .placeholder(t().logs.search)
+                .flex_1()
+                .h(px(30.))
+                .bg(rgba(0)),
+        );
+
+    let filter_row = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(level_bar)
+        .child(search_box);
+
+    // Table header
+    let table_head = view()
+        .gap(px(0.))
+        .child(divider())
+        .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .py(px(7.))
+                .px_3()
+                .py(px(8.))
                 .child(
-                    text(crate::traffic::clock(time))
-                        .w(px(64.))
-                        .text_size(px(TEXT_SMALL))
+                    text(t().logs.col_time)
+                        .w(px(76.))
+                        .text_size(px(TEXT_CAPTION))
                         .text_color(muted()),
                 )
                 .child(
-                    view().w(px(52.)).child(
-                        text(level)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(level_color),
-                    ),
+                    text(t().logs.col_level)
+                        .w(px(58.))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
                 )
-                .child(text(msg).flex_1().text_size(px(TEXT_SMALL))),
-        );
+                .child(
+                    text(t().logs.col_message)
+                        .flex_1()
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                ),
+        )
+        .child(divider());
+
+    let top_chrome = view()
+        .gap_3()
+        .child(view().child(source_tabs).child(divider()))
+        .child(filter_row)
+        .when_some(core_bar, |v, bar| v.child(bar))
+        .child(table_head);
+
+    let mut rows = view().gap(px(1.));
+    let found = !matching.is_empty();
+    for (time, lvl, msg) in matching {
+        let clock = crate::traffic::clock(time);
+        let copy_text = format!("{clock} {lvl} {msg}");
+        let is_warn = lvl == "WARN";
+        let is_error = lvl == "ERROR";
+        let level_color = if is_error {
+            danger_color()
+        } else if is_warn {
+            warn_color()
+        } else {
+            muted()
+        };
+        let row_bg = if is_error {
+            Some(with_alpha(danger_color(), 22))
+        } else if is_warn {
+            Some(with_alpha(warn_color(), 20))
+        } else {
+            None
+        };
+        let stripe_color = if is_error {
+            Some(danger_color())
+        } else if is_warn {
+            Some(warn_color())
+        } else {
+            None
+        };
+        let hover = hover_fill();
+        let row = button()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .pr_3()
+            .pl(px(if stripe_color.is_some() { 9. } else { 12. }))
+            .py(px(8.))
+            .cursor_pointer()
+            .when_some(row_bg, |b, bg| b.bg(bg))
+            .when_some(stripe_color, |b, c| b.border_l(px(3.)).border_color(c))
+            .transition()
+            .duration(MOTION_FAST)
+            .hover(move |s| s.bg(hover))
+            .active(|s| s.opacity(PRESSED_OPACITY))
+            .on_press(move || copy_log_line(i, copy_text.clone()))
+            .child(
+                text(clock)
+                    .w(px(76.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(muted()),
+            )
+            .child(
+                text(lvl)
+                    .w(px(58.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(TEXT_SMALL))
+                    .font_weight(if is_warn || is_error {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(level_color),
+            )
+            .child(
+                text(msg)
+                    .flex_1()
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(ink()),
+            );
+        rows = rows.child(row);
     }
+
     let list = rows
         .when(!found, |v| {
             v.child(blank_state(Page::Logs, t().common.no_records))
@@ -162,21 +411,53 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     .flex_row()
                     .justify_between()
                     .items_center()
+                    .px_3()
+                    .py_3()
                     .child(subtle(t().common.showing(limit, total)))
-                    .child(compact(t().common.show_more, true, move || {
+                    .child(ghost_action(t().common.show_more, true, move || {
                         f.page.set(f.page.get_untracked() + 1)
                     })),
             )
         });
+
+    let footer_left = if core {
+        t().logs.core_count(total)
+    } else {
+        t().logs.session_count(t().logs.session, total)
+    };
+    let footer = view().px_5().items_center().child(
+        view()
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .child(divider())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py_2()
+                    .child(
+                        text(footer_left)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    )
+                    .child(
+                        text(t().logs.copy_hint)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    ),
+            ),
+    );
+
     view()
         .flex_1()
-        .gap_4()
+        .gap_2()
         .child(
             view().px_5().items_center().child(
                 view()
                     .w_full()
                     .max_w(px(CONTENT_MAX_WIDTH))
-                    .child(toolbar(controls)),
+                    .child(top_chrome),
             ),
         )
         .child(
@@ -185,19 +466,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .flex_1()
                 .scrollbar(true)
                 .child(
-                    view().px_5().pb_3().items_center().child(
-                        view()
-                            .w_full()
-                            .max_w(px(CONTENT_MAX_WIDTH))
-                            .rounded(px(CARD_RADIUS))
-                            .bg(surface())
-                            .border_1()
-                            .border_color(edge())
-                            .overflow_hidden()
-                            .child(list),
-                    ),
+                    view()
+                        .px_5()
+                        .pb_2()
+                        .items_center()
+                        .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),
                 ),
         )
+        .child(footer)
 }
 /// Saves every line of the chosen source, ignoring the level and search filters.
 fn export(i: Inputs, core: bool) {
@@ -213,7 +489,7 @@ fn export(i: Inputs, core: bool) {
         crate::logs::export(
             events
                 .iter()
-                .map(|(time, level, msg)| (*time, *level, msg.as_str())),
+                .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
         )
     };
     let count = text.lines().count();
@@ -261,8 +537,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                (50, "ERROR", "alpha newest".to_owned()),
-                (30, "WARN", "Alpha middle".to_owned()),
+                (50, "ERROR".to_owned(), "alpha newest".to_owned()),
+                (30, "WARN".to_owned(), "Alpha middle".to_owned()),
             ]
         );
 
