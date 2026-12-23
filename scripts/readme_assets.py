@@ -7,7 +7,7 @@ from statistics import median
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 MAC_DATE = "2026-12-23"
-MAC_VERSION = "0.6.0-beta.3"
+MAC_VERSION = "0.6.0-rc.1"
 # Windows observations from the website snapshot linked in the benchmark notes.
 WINDOWS = (
     ("Clash Lite", 59.9, 25.2, 26.1),
