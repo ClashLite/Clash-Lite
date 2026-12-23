@@ -705,7 +705,7 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
             .number_of_lines(1)
             .text_size(px(TEXT_CAPTION))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(if down { accent() } else { upload_tint() }),
+            .text_color(if running { ink() } else { muted() }),
         )
     };
     let hover = rail_hover();

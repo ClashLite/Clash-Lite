@@ -48,12 +48,12 @@ pub(super) const MOTION_FAST: f32 = 140.;
 pub(super) const MOTION_ENTER: f32 = 180.;
 const PRESSED_SCALE: f32 = 0.98;
 
-// Type scale. Five steps, each a clear jump from the next, so hierarchy reads at a glance.
+// Type scale. Five steps tuned for compact desktop hierarchy.
 /// Tags, hints and secondary lines under a label.
-pub(super) const TEXT_CAPTION: f32 = 12.;
+pub(super) const TEXT_CAPTION: f32 = 11.5;
 /// Controls, metadata and table cells.
-pub(super) const TEXT_SMALL: f32 = 13.;
-pub(super) const TEXT_BODY: f32 = 14.;
+pub(super) const TEXT_SMALL: f32 = 12.5;
+pub(super) const TEXT_BODY: f32 = 13.5;
 /// Section and card headings.
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
@@ -70,56 +70,56 @@ pub(super) fn with_alpha(color: AdaptiveColor, alpha: u8) -> AdaptiveColor {
     color.opacity(f32::from(alpha) / 255.)
 }
 pub(super) fn rail() -> AdaptiveColor {
-    tone(0x16171d, 0xf2f4f8)
+    tone(0x111214, 0xf3f4f6)
 }
 pub(super) fn backdrop() -> AdaptiveColor {
-    tone(0x1c1e26, 0xf7f8fc)
+    tone(0x16171a, 0xf7f8fa)
 }
 pub(super) fn surface() -> AdaptiveColor {
-    tone(0x232631, 0xffffff)
+    tone(0x1d1f23, 0xffffff)
 }
 pub(super) fn surface_alt() -> AdaptiveColor {
-    tone(0x2a2e3b, 0xf4f6fb)
+    tone(0x25272c, 0xf1f2f5)
 }
 pub(super) fn control() -> AdaptiveColor {
-    tone(0x181a21, 0xf8f9fc)
+    tone(0x141518, 0xf6f7f9)
 }
 pub(super) fn edge() -> AdaptiveColor {
-    tone(0x323644, 0xe3e7f0)
+    tone(0x2c2f36, 0xe4e6eb)
 }
 pub(super) fn ink() -> AdaptiveColor {
-    tone(0xf3f5f9, 0x1a1d26)
+    tone(0xf2f3f5, 0x16181d)
 }
 pub(super) fn muted() -> AdaptiveColor {
-    tone(0xb4bacb, 0x4a5060)
+    tone(0x989da8, 0x5c6270)
 }
 pub(super) fn accent() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.22), rgb),
-        None => tone(0x7aa6ff, 0x2f63d0),
+        None => tone(0x53a6ff, 0x146cd6),
     }
 }
 fn primary_fill() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
-        None => tone(0x4b83f2, 0x2f63d0),
+        None => tone(0x1f87f5, 0x1677e6),
     }
 }
 pub(super) fn upload_tint() -> AdaptiveColor {
-    tone(0x57c6ff, 0x06769c)
+    tone(0x66c2e8, 0x0a789c)
 }
 pub(super) fn mint() -> AdaptiveColor {
-    tone(0x3dd9ad, 0x0c8566)
+    tone(0x38c99b, 0x0e8363)
 }
 pub(super) fn warn_color() -> AdaptiveColor {
-    tone(0xffc857, 0xb26b00)
+    tone(0xeab348, 0xb06a00)
 }
 pub(super) fn danger_color() -> AdaptiveColor {
-    tone(0xff7b7b, 0xc9353f)
+    tone(0xf06e6e, 0xc83741)
 }
 /// Hex values for SVG plots, which redraw on appearance changes themselves.
 pub(super) fn edge_hex() -> u32 {
-    if dark() { 0x323644 } else { 0xe3e7f0 }
+    if dark() { 0x2c2f36 } else { 0xe4e6eb }
 }
 pub(super) fn accent_hex() -> u32 {
     match custom_accent() {
@@ -132,41 +132,41 @@ pub(super) fn accent_hex() -> u32 {
         }
         None => {
             if dark() {
-                0x7aa6ff
+                0x53a6ff
             } else {
-                0x2f63d0
+                0x146cd6
             }
         }
     }
 }
 pub(super) fn upload_tint_hex() -> u32 {
-    if dark() { 0x57c6ff } else { 0x06769c }
+    if dark() { 0x66c2e8 } else { 0x0a789c }
 }
 /// Hover fill for anything sitting on a card or control surface.
 pub(super) fn hover_fill() -> AdaptiveColor {
-    tone(0x303443, 0xeef3fd)
+    tone(0x2a2d33, 0xeceef2)
 }
 /// Hover fill for items on the darker sidebar rail.
 pub(super) fn rail_hover() -> AdaptiveColor {
-    tone(0x252834, 0xe9edf5)
+    tone(0x1f2126, 0xe8eaef)
 }
 /// Fill and border of a selected or switched-on item.
 pub(super) fn selected_fill() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(
-            blend_rgb(0x1c1e26, rgb, 0.22),
-            blend_rgb(0xffffff, rgb, 0.12),
+            blend_rgb(0x1d1f23, rgb, 0.16),
+            blend_rgb(0xffffff, rgb, 0.10),
         ),
-        None => tone(0x263552, 0xe8efff),
+        None => tone(0x1d2b3d, 0xeaf3ff),
     }
 }
 pub(super) fn selected_edge() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(
-            blend_rgb(0x1c1e26, rgb, 0.48),
-            blend_rgb(0xffffff, rgb, 0.35),
+            blend_rgb(0x1d1f23, rgb, 0.36),
+            blend_rgb(0xffffff, rgb, 0.30),
         ),
-        None => tone(0x3a5485, 0xc0d2fa),
+        None => tone(0x2d4b73, 0xbad7fc),
     }
 }
 pub(super) fn danger_fill() -> AdaptiveColor {
@@ -240,7 +240,7 @@ pub(super) fn chevron(down: bool) -> impl IntoElement {
 }
 
 pub(super) fn add_button(enabled: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    let hover = tone(0x354e7a, 0xd6e5ff);
+    let hover = tone(0x263a54, 0xd8eaff);
     button()
         .w(px(28.))
         .h(px(28.))
@@ -362,7 +362,7 @@ pub(super) fn tag(label: impl Into<String>, color: AdaptiveColor) -> impl IntoEl
         .px(px(6.))
         .py(px(1.))
         .rounded(px(CHIP_RADIUS))
-        .bg(with_alpha(color, 0x24))
+        .bg(with_alpha(color, 0x18))
         .text_color(color)
         .text_size(px(TEXT_CAPTION))
         .font_weight(FontWeight::MEDIUM)
@@ -389,7 +389,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
         .bg(if active {
             primary_fill()
         } else {
-            tone(0x424758, 0xc9d0de)
+            tone(0x383b42, 0xcad0da)
         })
         .transition_colors()
         .duration(MOTION_FAST)
@@ -564,7 +564,7 @@ pub(super) fn primary_action(
         return b;
     }
     let fill = primary_fill();
-    let hover = tone(0x5c90f5, 0x2453b8);
+    let hover = tone(0x3695f8, 0x1266c7);
     b.cursor_pointer()
         .bg(fill)
         .border_color(fill)
@@ -582,23 +582,39 @@ pub(super) fn power_button(
 ) -> nsh_base::ButtonElement {
     let enabled = running || ready;
     let t = crate::i18n::t();
-    let (label, color) = if running {
-        (t.common.stop, danger_fill())
+    let label = if running {
+        t.common.stop
     } else {
-        (t.common.start, fixed(0x0078d4))
+        t.common.start
+    };
+    let (bg, border, icon_color, hover_bg) = if running {
+        (
+            danger_soft(),
+            with_alpha(danger_color(), 110),
+            danger_color(),
+            tone(0x4a3038, 0xfad7db),
+        )
+    } else {
+        let fill = primary_fill();
+        (fill, fill, fixed(0xffffff), tone(0x3695f8, 0x1266c7))
     };
     button()
         .accessibility_label(if busy { t.home.starting } else { label })
-        .w(px(88.))
-        .h(px(88.))
-        .rounded(px(44.))
+        .w(px(56.))
+        .h(px(56.))
+        .rounded(px(28.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
         .items_center()
         .justify_center()
         .disabled(!enabled)
-        .when(enabled, |b| {
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, move |b| {
             b.cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
         })
         .when(!enabled && !busy, |b| b.opacity(DISABLED_OPACITY))
         .on_press(press)
@@ -608,9 +624,9 @@ pub(super) fn power_button(
             } else {
                 POWER
             }))
-            .text_color(color)
-            .w(px(if busy { 30. } else { 88. }))
-            .h(px(if busy { 30. } else { 88. }))
+            .text_color(icon_color)
+            .w(px(if busy { 22. } else { 24. }))
+            .h(px(if busy { 22. } else { 24. }))
             .when(busy, |v| v.animate_spin()),
         )
 }
@@ -843,7 +859,9 @@ pub(super) fn switch_with_detail(
         } else {
             surface_alt()
         })
-        .when(active, |b| b.border_1().border_color(selected_edge()))
+        .when(active, |b| {
+            b.border_1().border_color(with_alpha(selected_edge(), 160))
+        })
         .rounded(px(SUBCARD_RADIUS))
         .child(
             view()

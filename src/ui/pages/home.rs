@@ -1,5 +1,4 @@
 use super::*;
-const HORIZON: &str = include_str!("../../../assets/horizon.svg");
 pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
     let s = session::status();
     let dashboard = inputs.dashboard.get().unwrap_or(s.prefs.dashboard);
@@ -139,13 +138,6 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         .flex_wrap()
         .gap_3()
         .child(state)
-        .when(inputs.home_top_split.get(), |v| {
-            v.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(HORIZON))
-                    .w(px(110.))
-                    .h(px(80.)),
-            )
-        })
         .child(if empty && s.phase == Phase::Idle {
             task_action(
                 t().common.import_subscription,

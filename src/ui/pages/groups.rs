@@ -108,16 +108,6 @@ fn signal_level(ms: Option<u64>) -> (usize, AdaptiveColor) {
         None => (0, muted()),
     }
 }
-fn latency_bar(ms: Option<u64>) -> Option<(f32, AdaptiveColor)> {
-    match ms {
-        Some(1..=99) => Some((1.0, mint())),
-        Some(100..=299) => Some((0.72, accent())),
-        Some(300..=500) => Some((0.46, warn_color())),
-        Some(501..) => Some((0.26, danger_color())),
-        Some(0) => Some((0.18, with_alpha(danger_color(), 160))),
-        None => None,
-    }
-}
 fn format_delay(ms: Option<u64>) -> String {
     match ms {
         None => "—".into(),
@@ -1278,16 +1268,31 @@ fn node(
     let _ = &mut top;
     let bottom = view()
         .flex_row()
-        .gap_1()
+        .gap(px(6.))
         .items_center()
         .overflow_hidden()
-        .child(tag(kind, muted()))
+        .child(
+            text(kind.to_owned())
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
         .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
         .when(meta.is_some_and(|v| v.udp), |v| {
-            v.child(tag("UDP", muted()))
+            v.child(
+                text("UDP")
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
         })
         .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
-            v.child(tag(t().custom.chain_no_udp, muted()))
+            v.child(
+                text(t().custom.chain_no_udp)
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
         });
     let fav_name = n.to_owned();
     let is_fav = status.favorites.contains(n);
@@ -1343,24 +1348,12 @@ fn node(
                 .number_of_lines(1),
         );
 
-    let bar = latency_bar(ms);
-    let quality_strip = view().h(px(2.)).w_full().when_some(bar, |v, (ratio, c)| {
-        v.child(
-            view()
-                .h(px(2.))
-                .w(relative(ratio))
-                .bg(c)
-                .transition()
-                .duration(MOTION_FAST),
-        )
-    });
-
     let select_top_group = group.clone();
     let select_top_id = id.clone();
     let select_bottom_group = group.clone();
     let select_bottom_id = id.clone();
     let card_hover = if selected {
-        tone(0x2d3f62, 0xdde8ff)
+        tone(0x23354c, 0xdeecff)
     } else {
         hover_fill()
     };
@@ -1448,8 +1441,7 @@ fn node(
                                 .child(test),
                         ),
                 ),
-        )
-        .child(quality_strip);
+        );
 
     let ctx_select_group = group.clone();
     let ctx_select_id = id.clone();
@@ -1566,8 +1558,6 @@ fn group_filter_and_effective_delay_resolve_nested_groups() {
     assert_eq!(signal_level(Some(700)).0, 1);
     assert_eq!(signal_level(Some(0)).0, 0);
     assert_eq!(signal_level(None).0, 0);
-    assert!(latency_bar(None).is_none());
-    assert_eq!(latency_bar(Some(45)).map(|(r, _)| r), Some(1.0));
 
     let (servers, regions) = group_regions(&auto, &nodes);
     assert_eq!(servers, 4);

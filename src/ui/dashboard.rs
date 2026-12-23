@@ -95,15 +95,13 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
             .into_element()
     };
     let axis = |label: String| text(label).text_size(px(TEXT_CAPTION)).text_color(muted());
-    let plot = inset(
-        view().gap_2().child(chart).child(
-            view()
-                .flex_row()
-                .justify_between()
-                .child(axis(d.ago(secs)))
-                .child(axis(d.ago(secs / 2)))
-                .child(axis(d.now.into())),
-        ),
+    let plot = view().gap_2().child(chart).child(
+        view()
+            .flex_row()
+            .justify_between()
+            .child(axis(d.ago(secs)))
+            .child(axis(d.ago(secs / 2)))
+            .child(axis(d.now.into())),
     );
     let live = |label: &'static str, value: Option<u64>, color: AdaptiveColor| {
         figure(
@@ -115,33 +113,31 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
     };
     // Each pair needs room for two values, including the direction icons.
     let pair_min = 240.;
-    let strip = inset(
-        view()
-            .test_id("home-traffic-summary")
-            .flex_row()
-            .flex_wrap()
-            .items_start()
-            .gap(px(12.))
-            // Pairs wrap together, so a narrow card shows two rows of two.
-            .child(
-                view()
-                    .flex_row()
-                    .flex_1()
-                    .items_start()
-                    .min_w(px(pair_min))
-                    .child(live(d.live_up, s.rate.map(|r| r.up), upload_tint()))
-                    .child(live(d.live_down, s.rate.map(|r| r.down), accent())),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_1()
-                    .items_start()
-                    .min_w(px(pair_min))
-                    .child(figure(d.today, totals(s.traffic.today)))
-                    .child(figure(d.month, totals(s.traffic.month))),
-            ),
-    );
+    let strip = view()
+        .test_id("home-traffic-summary")
+        .flex_row()
+        .flex_wrap()
+        .items_start()
+        .gap(px(12.))
+        // Pairs wrap together, so a narrow card shows two rows of two.
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .items_start()
+                .min_w(px(pair_min))
+                .child(live(d.live_up, s.rate.map(|r| r.up), ink()))
+                .child(live(d.live_down, s.rate.map(|r| r.down), ink())),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .items_start()
+                .min_w(px(pair_min))
+                .child(figure(d.today, totals(s.traffic.today)))
+                .child(figure(d.month, totals(s.traffic.month))),
+        );
     view()
         .gap_3()
         .child(section_header(
@@ -167,6 +163,7 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
             ),
         ))
         .child(plot)
+        .child(divider())
         .child(strip)
 }
 
@@ -181,15 +178,6 @@ pub(super) const TWO_COLUMNS: usize = 520;
 
 pub(super) fn is_two_columns(width: usize) -> bool {
     width >= TWO_COLUMNS
-}
-
-/// A lighter panel inside a card that holds one block of data.
-pub(super) fn inset(content: impl IntoElement) -> View {
-    view()
-        .p_3()
-        .rounded(px(SUBCARD_RADIUS))
-        .bg(surface_alt())
-        .child(content)
 }
 
 /// One column of a figure strip: a caption above its value, top-left aligned so
@@ -288,7 +276,7 @@ fn heading_action(id: Page, label: &'static str, open: impl Fn() + 'static) -> i
         .cursor_pointer()
         .on_press(open)
         .hover(|v| v.opacity(PRESSED_OPACITY))
-        .child(view().text_color(accent()).child(glyph(id)))
+        .child(view().text_color(muted()).child(glyph(id)))
         .child(title(label))
         .child(view().flex_1())
         .child(chevron(false))
@@ -429,7 +417,7 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
                     view().flex_1().items_end().child(
                         text(if node.is_empty() { d.auto.into() } else { node })
                             .number_of_lines(1)
-                            .text_color(accent())
+                            .text_color(ink())
                             .text_size(px(TEXT_SMALL)),
                     ),
                 ),
@@ -515,7 +503,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
         .flex_row()
         .items_center()
         .gap_2()
-        .child(icon_badge(Page::Links, accent(), 30.))
+        .child(view().text_color(muted()).child(glyph(Page::Links)))
         .child(title(t().dashboard.ip))
         .when(route == Some(Route::Local), |v| v.child(subtle(it.local)))
         .child(view().flex_1())
@@ -539,12 +527,12 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
         (Some(_), None) => body.child(subtle(it.hint)),
         (_, Some(Err(e))) => body.child(text(e).text_color(danger_color())),
         (_, Some(Ok(info))) => {
-            let (kind, tint) = if info.hosting == Some(true) {
-                (it.hosting, accent())
+            let kind = if info.hosting == Some(true) {
+                it.hosting
             } else if info.mobile {
-                (it.mobile, accent())
+                it.mobile
             } else {
-                (it.unclassified, muted())
+                it.unclassified
             };
             let location = info.location(crate::i18n::current_tag() == "zh-CN");
             body.child(
@@ -579,7 +567,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                         view()
                             .items_end()
                             .gap_1()
-                            .child(ip_badge(kind, tint))
+                            .child(tag(kind, muted()))
                             .child(ip_risk(info.risk)),
                     ),
             )
@@ -602,18 +590,7 @@ fn ip_risk(score: Option<u8>) -> impl IntoElement {
         }
         None => (format!("{} {}", it.risk, it.unknown), muted()),
     };
-    ip_badge(label, color)
-}
-
-fn ip_badge(label: impl Into<String>, color: AdaptiveColor) -> impl IntoElement {
-    text(label.into())
-        .text_size(px(TEXT_CAPTION))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color)
-        .bg(with_alpha(color, 20))
-        .rounded(px(PILL_RADIUS))
-        .px_2()
-        .py_1()
+    tag(label, color)
 }
 
 fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
