@@ -20,6 +20,10 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
 }
 
 pub(crate) fn snapshot() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::remote_snapshot("enhance") {
+        return snapshot;
+    }
     runtime::snapshot()
 }
 

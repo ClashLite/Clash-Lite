@@ -157,11 +157,11 @@ fn seed() {
     let targets: Vec<(String, bool)> = (0..512)
         .map(|i| (format!("synthetic-target-{i}"), i % 2 == 0))
         .collect();
-    let events: VecDeque<(u64, &'static str, String)> = (0..300)
+    let events: VecDeque<(u64, String, String)> = (0..300)
         .map(|i| {
             (
                 1_700_000_000 + i,
-                ["INFO", "WARN", "ERROR", "DEBUG"][i as usize % 4],
+                ["INFO", "WARN", "ERROR", "DEBUG"][i as usize % 4].to_owned(),
                 big(&format!("synthetic-event-{i} "), 256),
             )
         })
@@ -261,7 +261,7 @@ fn legacy_core_logs() -> Vec<Entry> {
         .collect()
 }
 
-fn legacy_events() -> Vec<(u64, &'static str, String)> {
+fn legacy_events() -> Vec<(u64, String, String)> {
     super::state()
         .lock()
         .expect("synthetic state")
@@ -281,7 +281,7 @@ fn legacy_flows() -> Vec<std::sync::Arc<Flow>> {
 }
 
 fn legacy_visible(
-    entries: impl IntoIterator<Item = (u64, &'static str, String)>,
+    entries: impl IntoIterator<Item = (u64, String, String)>,
     level: Option<&str>,
     query: &str,
     limit: usize,
@@ -301,7 +301,7 @@ fn legacy_visible(
 fn legacy_core_screen(level: Option<&str>, query: &str, limit: usize) -> (usize, usize) {
     let entries: Vec<_> = legacy_core_logs()
         .into_iter()
-        .map(|entry| (entry.time, entry.level.badge(), entry.text))
+        .map(|entry| (entry.time, entry.level.badge().to_owned(), entry.text))
         .collect();
     legacy_visible(entries, level, query, limit)
 }
@@ -327,7 +327,7 @@ fn shared_events_screen(level: Option<&str>, query: &str, limit: usize) -> (usiz
     let (total, rows) = crate::ui::visible_log_rows(
         events
             .iter()
-            .map(|(time, level, msg)| (*time, *level, msg.as_str())),
+            .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
         level,
         query,
         limit,

@@ -41,6 +41,10 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
 }
 
 pub(crate) fn snapshot() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = super::remote_snapshot("nodes") {
+        return snapshot;
+    }
     let mut guard = runtime();
     match guard.as_mut() {
         Some(rt) => rt.snapshot_value(),

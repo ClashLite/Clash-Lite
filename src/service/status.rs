@@ -262,7 +262,7 @@ pub enum Message {
     /// Ends the undo window of the last removal from its strip.
     DismissRemoval,
     #[serde(skip)]
-    RenderConfig(async_channel::Sender<Result<String, &'static str>>),
+    RenderConfig(async_channel::Sender<Result<String, String>>),
     QuickRepair,
     Connections(u64),
     CloseConnections(Option<String>),
@@ -309,7 +309,7 @@ pub enum GeoRequest {
 pub struct GeoState {
     pub meta: crate::geo::Meta,
     pub busy: bool,
-    pub result: Option<Result<&'static str, &'static str>>,
+    pub result: Option<Result<String, String>>,
 }
 
 /// UI-independent control handle over the Rust service thread, shared by desktop UI,

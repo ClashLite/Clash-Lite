@@ -42,6 +42,9 @@ gtk4 = "0.11"
 security-framework = "3.7"
 hmac = "0.13"
 nsh-platform-macos = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSControl", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["block2", "NSArray", "NSDate", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSTimer", "std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
