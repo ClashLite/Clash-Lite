@@ -1354,10 +1354,94 @@ fn settings_snapshot_only_marks_changed_sections() {
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 1 << 1);
     let mut next = base.clone();
+    next.prefs.page = Page::Proxy;
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), 1 << 1);
+    let mut next = base.clone();
+    next.prefs.accent = Some(0x00bcdf);
+    let b = SettingsSnapshot::from(&next);
+    assert_eq!(a.dirty(&b), (1 << 0) | (1 << 1));
+    let mut next = base.clone();
     next.prefs.settings_cards = true;
     next.prefs.settings_open = 0;
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 0);
+}
+
+#[test]
+fn settings_startup_visual_preferences_and_responsive_layout() {
+    let _session = preview_session();
+    let saved = session::status().as_ref().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let mut initial = crate::service::Status::default();
+    initial.prefs.silent_start = false;
+    initial.prefs.page = Page::Proxy;
+    initial.prefs.auto_restart = true;
+    session::note_status(initial);
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(840.)))
+        .unwrap();
+    app.wait_for("id:content-title-bar").unwrap();
+    app.press(t().pages.settings).unwrap();
+    app.wait_for(t().settings.startup.title).unwrap();
+    // Theme visual thumbnails are rendered in General.
+    app.wait_for("id:theme-choice-light").unwrap();
+    app.wait_for("id:theme-choice-dark").unwrap();
+    app.wait_for("id:theme-choice-system").unwrap();
+
+    // Expand Startup section and verify visual choices + left-aligned switches.
+    app.press(t().settings.startup.title).unwrap();
+    app.wait_for("id:startup-choice-window").unwrap();
+    app.wait_for("id:startup-choice-tray").unwrap();
+    assert!(app.shows(t().settings.startup.default_open));
+    assert!(app.shows(t().settings.system.auto_restart_hint));
+
+    // Drain navigation messages before checking clicks.
+    while rx.try_recv().is_ok() {}
+
+    // Clicking the already-selected window choice must not emit SilentStart.
+    app.press("id:startup-choice-window").unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "re-selecting current startup mode should not emit a message"
+    );
+
+    // Clicking the tray choice emits exactly one SilentStart(true) and preserves page.
+    app.press("id:startup-choice-tray").unwrap();
+    let msg = rx.try_recv().expect("SilentStart(true) sent");
+    assert!(matches!(msg, Message::Set(Change::SilentStart(true))));
+    assert!(rx.try_recv().is_err(), "single click must send one message");
+
+    // Verify left-aligned auto-restart toggle sends a single AutoRestart(false).
+    app.press(t().settings.system.auto_restart).unwrap();
+    let msg = rx.try_recv().expect("AutoRestart(false) sent");
+    assert!(matches!(msg, Message::Set(Change::AutoRestart(false))));
+    assert!(rx.try_recv().is_err());
+
+    // Check responsive layout across 640 / 860 / 1100 viewports without clipping.
+    let layout_bounds = |app: &nsh_testing::Headless, id: &str| {
+        app.screen()
+            .layout(id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .bounds
+    };
+    for width in [640., 860., 1100.] {
+        app.set_viewport(nsh_core::Size::new(px(width), px(840.)))
+            .unwrap();
+        app.wait_for("id:startup-choice-window").unwrap();
+        let win_b = layout_bounds(&app, "id:startup-choice-window");
+        let tray_b = layout_bounds(&app, "id:startup-choice-tray");
+        assert!(win_b.size.width.0 > 100. && win_b.size.height.0 > 60.);
+        assert!(tray_b.size.width.0 > 100. && tray_b.size.height.0 > 60.);
+    }
+    session::note_status(saved);
 }
 
 #[test]

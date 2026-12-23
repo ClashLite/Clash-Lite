@@ -382,7 +382,7 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
 }
 
 /// 36-segment radial ring SVG for subscription quota progress.
-fn usage_ring_svg(percent: u8, active_rgb: u32, track_rgb: u32) -> String {
+pub(super) fn usage_ring_svg(percent: u8, active_rgb: u32, track_rgb: u32) -> String {
     let total_ticks = 36usize;
     let lit = ((f32::from(percent) / 100. * total_ticks as f32).round() as usize).min(total_ticks);
     let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 88">"##);

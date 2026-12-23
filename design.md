@@ -25,7 +25,7 @@
 | 通用控件、按钮和导航 SVG | [assets/ui/](assets/ui/) | 在 [components.rs](src/ui/components.rs) 定义常量或加入 `glyph_markup` |
 | 固定测试站点和厂商标识 | [assets/marks/](assets/marks/) | 在 [site_icons.rs](src/ui/site_icons.rs) 的 `MARKS` 注册，补充[来源和许可](assets/marks/README.md) |
 | 应用 Logo、安装图标、托盘图标 | [icons/](icons/) | 核对 [icons.rs](src/ui/icons.rs)、[构建入口](build.rs) 和[打包脚本](scripts/installer.py) |
-| 页面专属插画 | [assets/](assets/) | 由所属页面引入，参考首页的 `horizon.svg` |
+| 页面专属插画 | [assets/](assets/) | 由所属页面引入，如设置页的 `assets/settings/` |
 | 通用控件、主题和尺寸 | [src/ui/components.rs](src/ui/components.rs) | 简单控件直接写成函数，复杂控件可拆到 `src/ui/components/<名称>.rs`，由父模块统一导出 |
 | 页面专属组件或弹窗 | `src/ui/pages/<页面>.rs` | 复杂内容拆到 `src/ui/pages/<页面>/<名称>.rs`，在所属页面声明，参考[订阅编辑器](src/ui/pages/library/editor.rs) |
 | 新页面 | [src/ui/pages/](src/ui/pages/) | 在 [pages.rs](src/ui/pages.rs) 声明模块和导出入口，按下方清单接入导航 |

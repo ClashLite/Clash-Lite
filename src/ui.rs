@@ -719,7 +719,6 @@ impl SettingsSnapshot {
         let (old, new) = (&self.prefs, &next.prefs);
         let mut mask = 0u32;
         if old.language != new.language
-            || old.page != new.page
             || old.dark != new.dark
             || old.accent != new.accent
             || old.global_shortcuts != new.global_shortcuts
@@ -727,9 +726,11 @@ impl SettingsSnapshot {
         {
             mask |= 1 << 0;
         }
-        if old.silent_start != new.silent_start
+        if old.page != new.page
+            || old.silent_start != new.silent_start
             || old.startup_proxy != new.startup_proxy
             || old.auto_restart != new.auto_restart
+            || old.accent != new.accent
         {
             mask |= 1 << 1;
         }
@@ -986,17 +987,6 @@ fn refresh(id: Page) {
         session::send(Message::ReadRules);
     }
 }
-fn theme_button(
-    label: &'static str,
-    value: Option<bool>,
-    current: Option<bool>,
-) -> impl IntoElement {
-    segment_button(label, current == value, true, move || {
-        set_color_scheme(appearance(value));
-        session::send(Message::Set(Change::Theme(value)));
-    })
-}
-
 fn reveal(id: &str) {
     let dir = session::data_dir();
     let folder = match id {

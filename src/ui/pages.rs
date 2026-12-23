@@ -1,7 +1,7 @@
 use super::*;
 mod custom;
 mod home;
-mod library;
+pub(in crate::ui) mod library;
 mod links;
 pub(crate) mod logs;
 mod probes;

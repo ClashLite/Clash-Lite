@@ -1040,7 +1040,7 @@ impl From<Option<String>> for SettingHint {
     }
 }
 
-fn setting_tip(help: &'static str) -> nsh_base::TooltipElement {
+pub(super) fn setting_tip(help: &'static str) -> nsh_base::TooltipElement {
     nsh_base::tooltip().child(
         view()
             .max_w(px(300.))

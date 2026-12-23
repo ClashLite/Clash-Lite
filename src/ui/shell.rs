@@ -101,7 +101,12 @@ impl SidebarAnim {
     }
 }
 
-fn header_actions(current: Page, rev: Signal<u64>, inputs: Inputs) -> AnyElement {
+fn header_actions(
+    current: Page,
+    rev: Signal<u64>,
+    section: Signal<Option<features::Tab>>,
+    inputs: Inputs,
+) -> AnyElement {
     match current {
         Page::Proxy => dynamic(move || {
             let _ = rev.get();
@@ -145,13 +150,14 @@ fn header_actions(current: Page, rev: Signal<u64>, inputs: Inputs) -> AnyElement
                 .set(Some(session::status().prefs.dashboard))
         })
         .into_element(),
+        Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
         Page::Logs => pages::logs::header_controls(inputs).into_element(),
         _ => view().into_element(),
     }
 }
 
 fn full_page_header(
-    section: Signal<Option<features::Tab>>,
+    sections: [Signal<Option<features::Tab>>; 2],
     page: Signal<Page>,
     rev: Signal<u64>,
     inputs: Inputs,
@@ -159,6 +165,10 @@ fn full_page_header(
     dynamic(move || {
         let _ = inputs.locale_rev.get();
         let current = page.get();
+        let active_section = match current {
+            Page::Files => sections[0],
+            _ => sections[1],
+        };
         let title = match current {
             Page::Proxy => t().groups.title,
             _ => pages()
@@ -180,8 +190,9 @@ fn full_page_header(
             .child(view().flex_1().min_w(px(0.)))
             .when(
                 matches!(current, Page::Home | Page::Proxy | Page::Logs)
-                    || (current == Page::Settings && section.get().is_none()),
-                |v| v.child(header_actions(current, rev, inputs)),
+                    || (matches!(current, Page::Files | Page::Settings)
+                        && active_section.get().is_none()),
+                |v| v.child(header_actions(current, rev, active_section, inputs)),
             );
         if current == Page::Proxy {
             view().gap_3().child(row).child(divider()).into_element()
@@ -435,7 +446,7 @@ pub(super) fn shell(
                     view()
                         .w_full()
                         .max_w(px(CONTENT_MAX_WIDTH))
-                        .child(full_page_header(sections[1], page, rev, inputs)),
+                        .child(full_page_header(sections, page, rev, inputs)),
                 ),
             )
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));

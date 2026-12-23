@@ -7,7 +7,7 @@ use std::rc::Rc;
 /// from the expanded cards; keeping them as weights avoids remounting cards
 /// when a card grows or shrinks.
 const CARD_WEIGHTS: [f32; SETTINGS_SECTIONS] =
-    [394., 345., 604., 223., 430., 380., 471., 420., 311., 506.];
+    [418., 476., 604., 223., 430., 380., 471., 420., 311., 506.];
 const UPDATE_INDEX: usize = 8;
 const ABOUT_INDEX: usize = 9;
 
@@ -73,11 +73,11 @@ fn settings_content(
             shown: show(&[
                 st.basic.title,
                 st.basic.keywords,
-                st.basic.start_page,
                 st.basic.theme,
                 st.basic.light,
                 st.basic.dark,
                 st.basic.system,
+                st.basic.accent,
                 t().language.title,
                 t().language.follow_system,
                 st.basic.shortcuts,
@@ -92,9 +92,19 @@ fn settings_content(
             shown: show(&[
                 st.startup.title,
                 st.startup.keywords,
+                st.startup.silent,
+                st.startup.window_display,
+                st.startup.show_window,
+                st.startup.tray_only,
+                st.startup.default_open,
+                st.startup.when_window_opens,
+                st.startup.behavior,
+                st.startup.recovery,
+                st.basic.start_page,
                 st.system.login,
                 st.system.startup_proxy,
                 st.system.auto_restart,
+                st.system.auto_restart_hint,
             ]),
             build: state(startup),
         },
@@ -361,13 +371,15 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
         let mut left = Vec::new();
         let mut right = Vec::new();
         let (mut lh, mut rh) = (0f32, 0f32);
-        // Keep General, Startup and Network together. Geo now includes scheduling
-        // controls, so place it with DNS. Only pack by weight for filtered results.
+        // Place General (0), Network (2), Security (3) and Folders (7) in the
+        // left column and Startup (1), DNS (4), Geo (5) and Advanced (6) in the
+        // right column so General and Startup sit side by side at the top while
+        // keeping both columns closely balanced in height.
         let full = items.len() == UPDATE_INDEX;
         for (k, card) in items {
             let weight = CARD_WEIGHTS[k];
             let use_left = if full {
-                matches!(k, 0..=2 | 7)
+                matches!(k, 0 | 2 | 3 | 7)
             } else {
                 lh <= rh
             };
@@ -605,15 +617,185 @@ fn sub_group(heading: &'static str, rows: Vec<AnyElement>) -> View {
         )
         .child(rows_body(rows))
 }
+const STARTUP_WINDOW_PNG: &[u8] = include_bytes!("../../../assets/settings/startup-window@3x.png");
+const STARTUP_TRAY_PNG: &[u8] = include_bytes!("../../../assets/settings/startup-tray@3x.png");
+const THEME_LIGHT_SVG: &str = include_str!("../../../assets/settings/theme-light.svg");
+const THEME_DARK_SVG: &str = include_str!("../../../assets/settings/theme-dark.svg");
+const THEME_SYSTEM_SVG: &str = include_str!("../../../assets/settings/theme-system.svg");
+
+fn startup_scene_image(tray: bool) -> nsh_core::element::ImageSrc {
+    thread_local! {
+        static SCENES: std::cell::OnceCell<[nsh_core::element::ImageSrc; 2]> =
+            const { std::cell::OnceCell::new() };
+    }
+    SCENES.with(|cell| {
+        let pair = cell.get_or_init(|| {
+            let decode = |bytes: &[u8]| {
+                let img = image::load_from_memory(bytes)
+                    .expect("bundled settings startup illustration")
+                    .into_rgba8();
+                let (w, h) = img.dimensions();
+                nsh_core::element::ImageSrc::rgba(w, h, img.into_raw())
+            };
+            [decode(STARTUP_WINDOW_PNG), decode(STARTUP_TRAY_PNG)]
+        });
+        pair[usize::from(tray)].clone()
+    })
+}
+
+fn theme_preview_markup(choice: Option<bool>, accent_rgb: u32) -> String {
+    let raw = match choice {
+        Some(false) => THEME_LIGHT_SVG,
+        Some(true) => THEME_DARK_SVG,
+        None => THEME_SYSTEM_SVG,
+    };
+    raw.replace("#589dff", &format!("#{accent_rgb:06x}"))
+}
+
+fn theme_preview_image(choice: Option<bool>, accent_rgb: u32) -> nsh_core::element::ImageSrc {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<(u8, u32), nsh_core::element::ImageSrc>> =
+            RefCell::default();
+    }
+    let kind = match choice {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    };
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(src) = cache.get(&(kind, accent_rgb)) {
+            return src.clone();
+        }
+        if cache.len() >= 24 {
+            cache.clear();
+        }
+        let markup = theme_preview_markup(choice, accent_rgb);
+        let src = nsh_core::element::ImageSrc::svg_markup(&markup);
+        cache.insert((kind, accent_rgb), src.clone());
+        src
+    })
+}
+
+fn visual_choice_card(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    tip: Option<&'static str>,
+    size: (f32, f32),
+    preview: AnyElement,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let (width, height) = size;
+    button()
+        .test_id(id)
+        .accessibility_label(label)
+        .cursor_pointer()
+        .flex_col()
+        .items_center()
+        .gap(px(10.))
+        .w(px(width + 8.))
+        .rounded(px(12.))
+        .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
+        .active(|b| b.opacity(PRESSED_OPACITY))
+        .on_press(press)
+        .child(
+            view()
+                .p(px(2.))
+                .rounded(px(10.))
+                .border(px(2.))
+                .border_color(if selected {
+                    accent()
+                } else {
+                    with_alpha(accent(), 0)
+                })
+                .child(
+                    view()
+                        .w(px(width))
+                        .h(px(height))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if selected {
+                            with_alpha(edge(), 0)
+                        } else {
+                            edge()
+                        })
+                        .child(preview),
+                ),
+        )
+        .child(
+            text(label)
+                .text_size(px(TEXT_BODY))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if selected { ink() } else { muted() }),
+        )
+}
+
+fn theme_selector(current: Option<bool>) -> impl IntoElement {
+    let st = &t().settings.basic;
+    let accent_rgb = accent_hex();
+    let width_bucket = signal(540u16);
+    view()
+        .w_full()
+        .py(px(10.))
+        .gap(px(10.))
+        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            let w = frame.size.width.0;
+            if w <= 0. {
+                return;
+            }
+            let bucket = ((w / 16.).floor() as u16).max(1) * 16;
+            if bucket != width_bucket.get_untracked() {
+                width_bucket.set(bucket);
+            }
+        })
+        .child(
+            text(st.theme)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(TEXT_BODY)),
+        )
+        .child(dynamic(move || {
+            let avail = f32::from(width_bucket.get()).min(564.);
+            let gap = if avail < 360. { 8. } else { 12. };
+            // 3 equal-width cards, each with 8px ring+padding overhead.
+            let card_w = ((avail - gap * 2.) / 3. - 8.).clamp(72., 172.);
+            let card_h = (card_w * 84. / 180.).round();
+            let options = [
+                ("theme-choice-light", st.light, Some(false)),
+                ("theme-choice-dark", st.dark, Some(true)),
+                ("theme-choice-system", st.system, None),
+            ];
+            let mut row = view().flex_row().flex_wrap().items_start().gap(px(gap));
+            for (id, label, value) in options {
+                let src = theme_preview_image(value, accent_rgb);
+                let preview = svg(src).w(px(card_w)).h(px(card_h)).into_element();
+                row = row.child(visual_choice_card(
+                    id,
+                    label,
+                    current == value,
+                    None,
+                    (card_w, card_h),
+                    preview,
+                    move || {
+                        set_color_scheme(appearance(value));
+                        if session::status().prefs.dark != value {
+                            session::send(Message::Set(Change::Theme(value)));
+                        }
+                    },
+                ));
+            }
+            row
+        }))
+}
+
 fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
     let st = &t().settings;
-    let page = s.prefs.page;
-    let current = move || {
-        pages()
-            .iter()
-            .find(|(id, _)| *id == page)
-            .map_or("", |(_, label)| *label)
-    };
     let mut rows = Vec::new();
     #[cfg(target_os = "macos")]
     rows.push(
@@ -632,39 +814,8 @@ fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
     );
     rows.extend([
         setting_row(t().language.title, None, language_control(s.prefs.language)).into_element(),
-        setting_row(
-            st.basic.theme,
-            None,
-            segmented_bar(vec![
-                theme_button(st.basic.light, Some(false), s.prefs.dark).into_element(),
-                theme_button(st.basic.dark, Some(true), s.prefs.dark).into_element(),
-                theme_button(st.basic.system, None, s.prefs.dark).into_element(),
-            ]),
-        )
-        .into_element(),
+        theme_selector(s.prefs.dark).into_element(),
         setting_row(st.basic.accent, None, accent_control(s.prefs.accent, i)).into_element(),
-        setting_row(
-            st.basic.start_page,
-            None,
-            dropdown(move || current().to_owned())
-                .items(
-                    pages()
-                        .iter()
-                        .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
-                        .collect::<Vec<_>>(),
-                )
-                .value(Some(SharedString::from(current())))
-                .on_change(|value: &Option<SharedString>| {
-                    if let Some((id, _)) = pages()
-                        .iter()
-                        .find(|(_, name)| value.as_deref() == Some(*name))
-                    {
-                        session::send(Message::Set(Change::Open(*id)));
-                    }
-                })
-                .w(px(SETTING_CHOICE_WIDTH)),
-        )
-        .into_element(),
         setting_toggle(
             st.basic.shortcuts,
             hint(if cfg!(target_os = "linux") {
@@ -760,60 +911,305 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
             }),
     )
 }
+fn compact_toggle_track(active: bool) -> impl IntoElement {
+    view()
+        .w(px(34.))
+        .h(px(20.))
+        .p(px(2.))
+        .flex_row()
+        .items_center()
+        .rounded(px(PILL_RADIUS))
+        .bg(if active {
+            primary_fill()
+        } else {
+            tone(0x4a505b, 0xb9c1cd)
+        })
+        .transition_colors()
+        .duration(MOTION_FAST)
+        .child(
+            view()
+                .w(px(16.))
+                .h(px(16.))
+                .rounded(px(PILL_RADIUS))
+                .bg(rgb(0xffffff))
+                .transition_transform()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .translate_x(px(if active { 14. } else { 0. })),
+        )
+}
+
+/// Left-aligned switch row used in Startup preferences so the switch and label
+/// share one click target and emit a single action per activation.
+fn left_toggle(
+    label: &'static str,
+    tip: Option<&'static str>,
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let hover = hover_fill();
+    button()
+        .accessibility_label(label)
+        .flex_row()
+        .items_center()
+        .gap(px(13.))
+        .min_h(px(36.))
+        .py(px(4.))
+        .px(px(6.))
+        .mx(px(-6.))
+        .rounded(px(CONTROL_RADIUS))
+        .disabled(!enabled)
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
+        .on_press(press)
+        .child(compact_toggle_track(active))
+        .child(
+            text(label)
+                .flex_1()
+                .text_size(px(TEXT_BODY))
+                .text_color(ink()),
+        )
+}
+
+fn startup_group(
+    stacked: bool,
+    label: &'static str,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    if stacked {
+        view()
+            .w_full()
+            .gap(px(8.))
+            .child(
+                text(label)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(TEXT_BODY))
+                    .text_color(muted()),
+            )
+            .child(content)
+    } else {
+        view()
+            .w_full()
+            .flex_row()
+            .items_start()
+            .gap(px(10.))
+            .child(
+                view().w(px(107.)).pt(px(4.)).child(
+                    text(label)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_BODY))
+                        .text_color(muted()),
+                ),
+            )
+            .child(view().flex_1().min_w(px(0.)).child(content))
+    }
+}
+
 fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
-    let st = &t().settings.system;
+    let st = &t().settings;
+    let sys = &st.system;
+    let silent = s.prefs.silent_start;
+    let startup_proxy = s.prefs.startup_proxy;
+    let auto_restart = s.prefs.auto_restart;
+    let page = s.prefs.page;
     let login = i.login.get();
-    rows_body(vec![
-        setting_toggle(
-            st.login,
-            hint(st.login_hint),
-            login.unwrap_or(false),
-            login.is_some(),
-            move || i.toggle_login(),
-        )
-        .into_element(),
-        setting_toggle(
-            t().settings.startup.silent,
-            hint(if cfg!(target_os = "linux") {
-                t().settings.startup.silent_hint_linux
+    let width_bucket = signal(624u16);
+    let tray_tip = if cfg!(target_os = "linux") {
+        st.startup.silent_hint_linux
+    } else {
+        st.startup.silent_hint
+    };
+
+    view()
+        .w_full()
+        .max_w(px(624.))
+        .py_3()
+        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            let w = frame.size.width.0;
+            if w <= 0. {
+                return;
+            }
+            let bucket = ((w / 16.).floor() as u16).max(1) * 16;
+            if bucket != width_bucket.get_untracked() {
+                width_bucket.set(bucket);
+            }
+        })
+        .child(dynamic(move || {
+            let avail = f32::from(width_bucket.get()).min(624.);
+            let stacked = avail < 506.;
+            let single_col = avail < 300.;
+            let right_w = if stacked {
+                avail
             } else {
-                t().settings.startup.silent_hint
-            }),
-            s.prefs.silent_start,
-            true,
-            || {
-                session::send(Message::Set(Change::SilentStart(
-                    !session::status().prefs.silent_start,
-                )))
-            },
-        )
-        .into_element(),
-        setting_toggle(
-            st.startup_proxy,
-            hint(st.startup_proxy_hint),
-            s.prefs.startup_proxy,
-            crate::network::supported(),
-            || {
-                session::send(Message::Set(Change::StartupProxy(
-                    !session::status().prefs.startup_proxy,
-                )))
-            },
-        )
-        .into_element(),
-        setting_toggle(
-            st.auto_restart,
-            hint(st.auto_restart_hint),
-            s.prefs.auto_restart,
-            true,
-            || {
-                session::send(Message::Set(Change::AutoRestart(
-                    !session::status().prefs.auto_restart,
-                )))
-            },
-        )
-        .into_element(),
-    ])
-    .into_element()
+                (avail - 107. - 10.).max(200.)
+            };
+            let gap = if stacked { 11. } else { 17. };
+            let card_outer = if single_col {
+                right_w.min(230.)
+            } else {
+                ((right_w - gap) / 2.).clamp(116., 230.)
+            };
+            let img_w = (card_outer - 8.).max(96.);
+            let img_h = (img_w * 106. / 204.).round();
+            let current_page = move || {
+                pages()
+                    .iter()
+                    .find(|(id, _)| *id == page)
+                    .map_or("", |(_, label)| *label)
+            };
+
+            let window_card = visual_choice_card(
+                "startup-choice-window",
+                st.startup.show_window,
+                !silent,
+                None,
+                (img_w, img_h),
+                image(startup_scene_image(false))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    .into_element(),
+                || {
+                    if session::status().prefs.silent_start {
+                        session::send(Message::Set(Change::SilentStart(false)));
+                    }
+                },
+            );
+            let tray_card = visual_choice_card(
+                "startup-choice-tray",
+                st.startup.tray_only,
+                silent,
+                Some(tray_tip),
+                (img_w, img_h),
+                image(startup_scene_image(true))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    .into_element(),
+                || {
+                    if !session::status().prefs.silent_start {
+                        session::send(Message::Set(Change::SilentStart(true)));
+                    }
+                },
+            );
+
+            let gallery = if single_col {
+                view().gap(px(12.)).child(window_card).child(tray_card)
+            } else {
+                view()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(gap))
+                    .child(window_card)
+                    .child(tray_card)
+            };
+
+            let start_page_row = view()
+                .pt(px(if stacked { 14. } else { 18. }))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(14.))
+                .child(
+                    text(if silent {
+                        st.startup.when_window_opens
+                    } else {
+                        st.startup.default_open
+                    })
+                    .text_size(px(TEXT_BODY))
+                    .text_color(muted()),
+                )
+                .child(
+                    dropdown(move || current_page().to_owned())
+                        .items(
+                            pages()
+                                .iter()
+                                .map(|(_, label)| nsh_base::SelectItem::new(*label, *label))
+                                .collect::<Vec<_>>(),
+                        )
+                        .value(Some(SharedString::from(current_page())))
+                        .on_change(|value: &Option<SharedString>| {
+                            if let Some((id, _)) = pages()
+                                .iter()
+                                .find(|(_, name)| value.as_deref() == Some(*name))
+                            {
+                                session::send(Message::Set(Change::Open(*id)));
+                            }
+                        })
+                        .w(px(146.)),
+                );
+
+            let display_section = startup_group(
+                stacked,
+                st.startup.window_display,
+                view().child(gallery).child(start_page_row),
+            );
+
+            let behavior_section = startup_group(
+                stacked,
+                st.startup.behavior,
+                view()
+                    .gap(px(6.))
+                    .child(left_toggle(
+                        sys.login,
+                        Some(sys.login_hint),
+                        login.unwrap_or(false),
+                        login.is_some(),
+                        move || i.toggle_login(),
+                    ))
+                    .child(left_toggle(
+                        sys.startup_proxy,
+                        Some(sys.startup_proxy_hint),
+                        startup_proxy,
+                        crate::network::supported(),
+                        || {
+                            session::send(Message::Set(Change::StartupProxy(
+                                !session::status().prefs.startup_proxy,
+                            )))
+                        },
+                    )),
+            );
+
+            let recovery_section = startup_group(
+                stacked,
+                st.startup.recovery,
+                view()
+                    .gap(px(2.))
+                    .child(left_toggle(
+                        sys.auto_restart,
+                        None,
+                        auto_restart,
+                        true,
+                        || {
+                            session::send(Message::Set(Change::AutoRestart(
+                                !session::status().prefs.auto_restart,
+                            )))
+                        },
+                    ))
+                    .child(
+                        view().pl(px(47.)).child(
+                            text(sys.auto_restart_hint)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted()),
+                        ),
+                    ),
+            );
+
+            view()
+                .w_full()
+                .child(display_section)
+                .child(view().py(px(16.)).child(divider()))
+                .child(behavior_section)
+                .child(view().py(px(16.)).child(divider()))
+                .child(recovery_section)
+        }))
+        .into_element()
 }
 /// What the system proxy switch changes on this platform and desktop.
 fn proxy_hint() -> &'static str {
@@ -1701,6 +2097,46 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 })),
         )
 }
+#[test]
+fn settings_illustrations_load_and_rasterize() {
+    for bytes in [STARTUP_WINDOW_PNG, STARTUP_TRAY_PNG] {
+        let img = image::load_from_memory(bytes).expect("decode startup png");
+        assert_eq!((img.width(), img.height()), (612, 318));
+    }
+    let accent = 0x1689fa;
+    let mut rendered = Vec::new();
+    for choice in [Some(false), Some(true), None] {
+        let markup = theme_preview_markup(choice, accent);
+        assert!(!markup.contains("#589dff"));
+        assert!(markup.contains("#1689fa"));
+        let raster = nsh_core::svg::rasterize(markup.as_bytes(), 180).expect("rasterize theme svg");
+        assert_eq!(raster.width, 180);
+        assert!(raster.height >= 80);
+        let img = image::RgbaImage::from_raw(raster.width, raster.height, raster.pixels)
+            .expect("theme raster dimensions");
+        rendered.push(img);
+    }
+    // Verify light is bright, dark is dark, and system splits light on left / dark on right.
+    let luma = |px: &image::Rgba<u8>| u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]);
+    let light_left = luma(rendered[0].get_pixel(20, 42));
+    let dark_right = luma(rendered[1].get_pixel(160, 42));
+    let sys_left = luma(rendered[2].get_pixel(20, 42));
+    let sys_right = luma(rendered[2].get_pixel(160, 42));
+    assert!(
+        light_left > 500,
+        "light theme should be bright: {light_left}"
+    );
+    assert!(dark_right < 300, "dark theme should be dark: {dark_right}");
+    assert!(
+        sys_left > 500,
+        "system left half should be light: {sys_left}"
+    );
+    assert!(
+        sys_right < 300,
+        "system right half should be dark: {sys_right}"
+    );
+}
+
 #[test]
 fn every_language_flag_is_in_the_bundled_font() {
     let kept: Vec<_> = include_str!("../../../assets/emoji/emoji.txt")
