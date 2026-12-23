@@ -253,8 +253,6 @@ pub fn App() -> impl IntoElement {
     spawn(async move {
         inputs.login.set(Some(desktop::launch_at_login().await));
     });
-    #[cfg(any(windows, target_os = "macos"))]
-    icons::init(inputs.icon_rev);
     #[cfg(target_os = "macos")]
     effect(move || {
         let visible = open.get();
@@ -265,6 +263,12 @@ pub fn App() -> impl IntoElement {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
+        // App-icon scanning serves only the connections page; starting it
+        // there keeps its process snapshot and worker off every other page.
+        #[cfg(any(windows, target_os = "macos"))]
+        if page.get() == Page::Links {
+            icons::init(inputs.icon_rev);
+        }
         if session::is_helper() {
             #[cfg(target_os = "macos")]
             crate::mac_lite::client_visible(visible, page.get());

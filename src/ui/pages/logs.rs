@@ -1,10 +1,10 @@
 use super::*;
 const LOG_PAGE: usize = 200;
-type LogRow = (u64, &'static str, String);
+type LogRow = (u64, String, String);
 
 /// Counts every matching record in source order, but owns messages only for rows on screen.
 pub(crate) fn visible_rows<'a>(
-    entries: impl IntoIterator<Item = (u64, &'static str, &'a str)>,
+    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
     level: Option<&str>,
     query: &str,
     limit: usize,
@@ -21,7 +21,7 @@ pub(crate) fn visible_rows<'a>(
         }
         total += 1;
         if rows.len() < limit {
-            rows.push((time, entry_level, msg.to_owned()));
+            rows.push((time, entry_level.to_owned(), msg.to_owned()));
         }
     }
     (total, rows)
@@ -110,7 +110,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         visible_rows(
             entries
                 .iter()
-                .map(|(time, level, msg)| (*time, *level, msg.as_str())),
+                .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
             level,
             &q,
             limit,
@@ -123,7 +123,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             rows = rows.child(divider());
         }
         found = true;
-        let level_color = match level {
+        let level_color = match level.as_str() {
             "ERROR" => danger_color(),
             "WARN" => warn_color(),
             "DEBUG" => muted(),
@@ -213,7 +213,7 @@ fn export(i: Inputs, core: bool) {
         crate::logs::export(
             events
                 .iter()
-                .map(|(time, level, msg)| (*time, *level, msg.as_str())),
+                .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
         )
     };
     let count = text.lines().count();
@@ -261,8 +261,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                (50, "ERROR", "alpha newest".to_owned()),
-                (30, "WARN", "Alpha middle".to_owned()),
+                (50, "ERROR".to_owned(), "alpha newest".to_owned()),
+                (30, "WARN".to_owned(), "Alpha middle".to_owned()),
             ]
         );
 

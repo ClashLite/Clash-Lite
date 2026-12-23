@@ -26,7 +26,7 @@ struct State {
     rules: Arc<Vec<crate::routing::Rule>>,
     route_targets: Arc<Vec<(String, bool)>>,
     error: Option<String>,
-    events: Arc<std::collections::VecDeque<(u64, &'static str, String)>>,
+    events: Arc<std::collections::VecDeque<(u64, String, String)>>,
     core_logs: Arc<std::collections::VecDeque<crate::logs::Entry>>,
     quiet: u8,
     last: Option<std::time::Instant>,
@@ -263,7 +263,33 @@ pub(crate) fn send(msg: Message) {
 }
 
 pub(crate) fn set_page(page: crate::preferences::Page) {
-    state().lock().expect("session").page = page;
+    use crate::preferences::Page;
+    let mut state = state().lock().expect("session");
+    state.page = page;
+    // Helper-only: page-scoped snapshots mirror agent state and resync on
+    // re-entry (see set_remote_visibility), so holding them on other pages
+    // only keeps their heap alive. The agent process keeps its copies for
+    // the tray and service decisions.
+    if !HELPER.load(Ordering::Acquire) {
+        return;
+    }
+    if page != Page::Links {
+        state.flows = Arc::default();
+        state.flow_error = None;
+        state.last = None;
+    }
+    if !matches!(page, Page::Logs | Page::Test) {
+        state.events = Arc::default();
+        state.core_logs = Arc::default();
+    }
+    if !matches!(page, Page::Rules | Page::Files) {
+        state.rules = Arc::default();
+        state.route_targets = Arc::default();
+    }
+    if page != Page::Proxy {
+        state.providers = None;
+        state.providers_requested = false;
+    }
 }
 
 impl State {
@@ -304,7 +330,7 @@ fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
     }
     if !new.geo.busy
         && new.geo.result != old.geo.result
-        && let Some(Ok(msg) | Err(msg)) = new.geo.result
+        && let Some(Ok(msg) | Err(msg)) = &new.geo.result
     {
         return Some(msg);
     }
@@ -461,7 +487,7 @@ impl State {
     fn log(&mut self, level: &'static str, msg: String) {
         let events = Arc::make_mut(&mut self.events);
         events.truncate(299);
-        events.push_front((crate::subscriptions::now(), level, msg));
+        events.push_front((crate::subscriptions::now(), level.to_owned(), msg));
         bump(&CH_LOGS);
     }
 
@@ -480,7 +506,7 @@ impl State {
         }
     }
 }
-pub(crate) fn events() -> Arc<std::collections::VecDeque<(u64, &'static str, String)>> {
+pub(crate) fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
     Arc::clone(&state().lock().unwrap().events)
 }
 pub(crate) fn clear() {
@@ -867,7 +893,7 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
         error: None,
         events: Arc::new(std::collections::VecDeque::from([(
             1,
-            "INFO",
+            "INFO".to_owned(),
             "kept".into(),
         )])),
         core_logs: Arc::default(),
@@ -1010,6 +1036,7 @@ pub(crate) fn take_run_checks() -> bool {
 /// The agent keeps only the page identity of its attached helper. The helper
 /// owns the actual window and local inputs.
 pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferences::Page>) {
+    use crate::preferences::Page;
     VISIBLE.store(visible, Ordering::Relaxed);
     let mut state = state().lock().expect("session");
     if let Some(page) = page {
@@ -1017,6 +1044,17 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
     if !visible {
         state.release_ui_caches();
+    }
+    drop(state);
+    // The helper drops page-scoped caches when leaving a page; entering
+    // the page again must resync even if nothing changed meanwhile.
+    if visible {
+        match page {
+            Some(Page::Links) => bump(&CH_FLOWS),
+            Some(Page::Logs | Page::Test) => bump(&CH_LOGS),
+            Some(Page::Rules | Page::Files) => bump(&CH_RULES),
+            _ => {}
+        }
     }
 }
 
@@ -1044,19 +1082,6 @@ pub(crate) fn groups() -> Option<Arc<Snapshot>> {
 pub(crate) fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
     let state = state().lock().expect("session");
     (Arc::clone(&state.flows), state.flow_error.clone())
-}
-
-#[cfg(target_os = "macos")]
-fn intern_static(text: String) -> &'static str {
-    static TEXTS: OnceLock<Mutex<std::collections::HashMap<String, &'static str>>> =
-        OnceLock::new();
-    let texts = TEXTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Some(value) = texts.lock().expect("intern").get(&text) {
-        return value;
-    }
-    let value: &'static str = Box::leak(text.clone().into_boxed_str());
-    texts.lock().expect("intern").insert(text, value);
-    value
 }
 
 #[cfg(target_os = "macos")]
@@ -1164,10 +1189,7 @@ fn decode_status(value: serde_json::Value) -> Option<Status> {
     status.geo = crate::service::GeoState {
         meta: geo.meta,
         busy: geo.busy,
-        result: geo.result.map(|result| match result {
-            Ok(text) => Ok(intern_static(text)),
-            Err(text) => Err(intern_static(text)),
-        }),
+        result: geo.result,
     };
     Some(status)
 }
@@ -1285,11 +1307,7 @@ pub(crate) fn rules_channel() -> RulesMsg {
 pub(crate) fn logs_channel() -> LogsMsg {
     let state = state().lock().expect("session");
     LogsMsg {
-        events: state
-            .events
-            .iter()
-            .map(|(time, level, msg)| (*time, (*level).to_owned(), msg.clone()))
-            .collect(),
+        events: (*state.events).clone(),
         core_logs: (*state.core_logs).clone(),
     }
 }
@@ -1383,12 +1401,7 @@ pub(crate) fn apply_remote_rules(msg: RulesMsg) {
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_remote_logs(msg: LogsMsg) {
     let mut state = state().lock().expect("session");
-    state.events = Arc::new(
-        msg.events
-            .into_iter()
-            .map(|(time, level, text)| (time, intern_static(level), text))
-            .collect(),
-    );
+    state.events = Arc::new(msg.events);
     state.core_logs = Arc::new(msg.core_logs);
     drop(state);
     wake_ui();

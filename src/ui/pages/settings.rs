@@ -1268,7 +1268,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 run_task(i.owner, async move {
                     match rx.recv().await {
                         Ok(Ok(yaml)) => i.generated_config.set(Some(yaml)),
-                        Ok(Err(e)) => i.notify(e),
+                        Ok(Err(e)) => i.notify(&e),
                         Err(_) => i.notify(t().settings.advanced.view_config_empty),
                     }
                 });

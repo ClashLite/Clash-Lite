@@ -817,7 +817,11 @@ pub(crate) fn serve(
                     *geo.borrow_mut() = GeoState {
                         meta: crate::geo::Meta::load(&dir),
                         busy: false,
-                        result: Some(result.map(|_| t().geo.updated_ok)),
+                        result: Some(
+                            result
+                                .map(|_| t().geo.updated_ok.to_owned())
+                                .map_err(|e| e.to_owned()),
+                        ),
                     };
                     publish(&view, pending.is_some(), &updater);
                 }
@@ -1755,7 +1759,8 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::RenderConfig(tx) => {
-                    let rendered = crate::core::render_redacted_config(&files, &dir);
+                    let rendered =
+                        crate::core::render_redacted_config(&files, &dir).map_err(|e| e.to_owned());
                     let _ = tx.try_send(rendered);
                     continue;
                 }
@@ -1968,7 +1973,11 @@ pub(crate) fn serve(
                             *geo.borrow_mut() = GeoState {
                                 meta: crate::geo::Meta::load(&dir),
                                 busy: false,
-                                result: Some(result.map(|()| t().geo.reset_ok)),
+                                result: Some(
+                                    result
+                                        .map(|()| t().geo.reset_ok.to_owned())
+                                        .map_err(|e| e.to_owned()),
+                                ),
                             };
                         }
                     }

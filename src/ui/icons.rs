@@ -71,6 +71,9 @@ mod native {
         static TX: std::cell::OnceCell<async_channel::Sender<Key>>=const{std::cell::OnceCell::new()};
     }
     pub(in crate::ui) fn init(rev: Signal<u64>) {
+        if TX.with(|cell| cell.get().is_some()) {
+            return;
+        }
         let (tx, rx) = async_channel::bounded::<Key>(64);
         if TX.with(|cell| cell.set(tx)).is_err() {
             return;

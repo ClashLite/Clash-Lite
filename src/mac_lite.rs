@@ -384,7 +384,7 @@ pub(crate) fn toggle_helper() {
 
 enum Pending {
     Link(async_channel::Sender<Option<String>>),
-    Render(async_channel::Sender<Result<String, &'static str>>),
+    Render(async_channel::Sender<Result<String, String>>),
 }
 
 static CLIENT: OnceLock<Mutex<UnixStream>> = OnceLock::new();
@@ -408,20 +408,6 @@ fn client_write(value: &serde_json::Value) {
 
 fn next_request() -> u64 {
     NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
-}
-
-fn intern_client_text(text: String) -> &'static str {
-    static TEXTS: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let texts = TEXTS.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(value) = texts.lock().unwrap_or_else(|e| e.into_inner()).get(&text) {
-        return value;
-    }
-    let value: &'static str = Box::leak(text.clone().into_boxed_str());
-    texts
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(text, value);
-    value
 }
 
 pub(crate) fn client_message(message: Message) {
@@ -543,7 +529,6 @@ fn handle_server_message(line: &str) {
                 }
                 Pending::Render(sender) => {
                     if let Ok(result) = serde_json::from_value::<Result<String, String>>(value) {
-                        let result = result.map_err(intern_client_text);
                         let _ = sender.try_send(result);
                     }
                 }
