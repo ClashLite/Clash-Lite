@@ -77,7 +77,7 @@ pub(crate) fn initial_checks() -> bool {
     env_checks()
 }
 
-fn write_line(writer: &Writer, value: &serde_json::Value) -> std::io::Result<()> {
+fn write_line<T: serde::Serialize>(writer: &Writer, value: &T) -> std::io::Result<()> {
     let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
     serde_json::to_writer(&mut *stream, value).map_err(std::io::Error::other)?;
     stream.write_all(b"\n")?;
@@ -165,19 +165,7 @@ fn serve_connection(dir: &Path, stream: UnixStream) {
 
     let write_stream = Arc::clone(&writer);
     std::thread::spawn(move || {
-        let mut last = u64::MAX;
-        loop {
-            let revision = crate::session::remote_revision();
-            if revision != last {
-                last = revision;
-                let state = crate::session::remote_snapshot_for_send();
-                let message = serde_json::json!({"op": "state", "state": state});
-                if write_line(&write_stream, &message).is_err() {
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        send_channels(&write_stream);
         remove_connection(id);
     });
 
@@ -192,6 +180,87 @@ fn serve_connection(dir: &Path, stream: UnixStream) {
         handle_client_message(dir, &value, &writer);
     }
     remove_connection(id);
+}
+
+#[derive(serde::Serialize)]
+struct Envelope<'a, T: serde::Serialize> {
+    op: &'a str,
+    rev: u64,
+    data: &'a T,
+}
+
+fn send_channel<T: serde::Serialize>(writer: &Writer, op: &str, rev: u64, data: &T) -> bool {
+    write_line(writer, &Envelope { op, rev, data }).is_ok()
+}
+
+/// Streams changed session channels to one attached window. A fresh
+/// connection starts from `never_sent`, so it receives a full first sync;
+/// after that only channels whose revision moved are sent. Flows and logs
+/// wait until the window actually shows their page — the pending revision
+/// then flushes the latest snapshot on arrival.
+fn send_channels(writer: &Writer) {
+    let mut sent = crate::session::ChannelRevs::never_sent();
+    loop {
+        let revs = crate::session::channel_revisions();
+        let (visible, page) = crate::session::remote_visible_page();
+        if revs.status != sent.status {
+            let data = crate::session::status_channel();
+            if !send_channel(writer, "ch_status", revs.status, &data) {
+                return;
+            }
+            sent.status = revs.status;
+        }
+        if revs.rate != sent.rate {
+            let data = crate::session::rate_channel();
+            if !send_channel(writer, "ch_rate", revs.rate, &data) {
+                return;
+            }
+            sent.rate = revs.rate;
+        }
+        if revs.groups != sent.groups {
+            let data = crate::session::groups_channel();
+            if !send_channel(writer, "ch_groups", revs.groups, &data) {
+                return;
+            }
+            sent.groups = revs.groups;
+        }
+        if revs.providers != sent.providers {
+            let data = crate::session::providers_channel();
+            if !send_channel(writer, "ch_providers", revs.providers, &data) {
+                return;
+            }
+            sent.providers = revs.providers;
+        }
+        if revs.rules != sent.rules {
+            let data = crate::session::rules_channel();
+            if !send_channel(writer, "ch_rules", revs.rules, &data) {
+                return;
+            }
+            sent.rules = revs.rules;
+        }
+        if revs.logs != sent.logs && visible && matches!(page, Page::Logs | Page::Test) {
+            let data = crate::session::logs_channel();
+            if !send_channel(writer, "ch_logs", revs.logs, &data) {
+                return;
+            }
+            sent.logs = revs.logs;
+        }
+        if revs.flows != sent.flows && visible && page == Page::Links {
+            let data = crate::session::flows_channel();
+            if !send_channel(writer, "ch_flows", revs.flows, &data) {
+                return;
+            }
+            sent.flows = revs.flows;
+        }
+        if revs.features != sent.features {
+            let data = crate::session::features_channel();
+            if !send_channel(writer, "ch_features", revs.features, &data) {
+                return;
+            }
+            sent.features = revs.features;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn send_reply(writer: &Writer, id: u64, value: serde_json::Value) {
@@ -389,17 +458,76 @@ pub(crate) fn client_visible(visible: bool, page: Page) {
     client_write(&serde_json::json!({"op": "visible", "visible": visible, "page": page}));
 }
 
-fn handle_server_message(value: serde_json::Value) {
-    match value.get("op").and_then(|v| v.as_str()) {
-        Some("state") => {
-            if let Some(state) = value.get("state") {
-                crate::session::apply_remote_snapshot(state.clone());
-            }
-        }
-        Some("reply") => {
-            let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
-                return;
-            };
+// `rev` is carried for wire debugging and future gap detection; the
+// single writer thread per connection already orders delivery.
+#[derive(serde::Deserialize)]
+#[serde(tag = "op")]
+#[allow(dead_code)]
+enum WireIn {
+    #[serde(rename = "ch_status")]
+    Status {
+        rev: u64,
+        data: crate::session::StatusMsg,
+    },
+    #[serde(rename = "ch_rate")]
+    Rate {
+        rev: u64,
+        data: crate::session::RateMsg,
+    },
+    #[serde(rename = "ch_groups")]
+    Groups {
+        rev: u64,
+        data: crate::session::GroupsMsg,
+    },
+    #[serde(rename = "ch_providers")]
+    Providers {
+        rev: u64,
+        data: crate::session::ProvidersMsg,
+    },
+    #[serde(rename = "ch_rules")]
+    Rules {
+        rev: u64,
+        data: crate::session::RulesMsg,
+    },
+    #[serde(rename = "ch_logs")]
+    Logs {
+        rev: u64,
+        data: crate::session::LogsMsg,
+    },
+    #[serde(rename = "ch_flows")]
+    Flows {
+        rev: u64,
+        data: crate::session::FlowsMsg,
+    },
+    #[serde(rename = "ch_features")]
+    Features {
+        rev: u64,
+        data: crate::session::FeaturesMsg,
+    },
+    #[serde(rename = "reply")]
+    Reply { id: u64, value: serde_json::Value },
+    #[serde(rename = "show")]
+    Show { page: Option<Page>, checks: bool },
+    #[serde(rename = "close")]
+    Close,
+    #[serde(other)]
+    Unknown,
+}
+
+fn handle_server_message(line: &str) {
+    let Ok(message) = serde_json::from_str::<WireIn>(line) else {
+        return;
+    };
+    match message {
+        WireIn::Status { data, .. } => crate::session::apply_remote_status(data),
+        WireIn::Rate { data, .. } => crate::session::apply_remote_rate(data),
+        WireIn::Groups { data, .. } => crate::session::apply_remote_groups(data),
+        WireIn::Providers { data, .. } => crate::session::apply_remote_providers(data),
+        WireIn::Rules { data, .. } => crate::session::apply_remote_rules(data),
+        WireIn::Logs { data, .. } => crate::session::apply_remote_logs(data),
+        WireIn::Flows { data, .. } => crate::session::apply_remote_flows(data),
+        WireIn::Features { data, .. } => crate::session::apply_remote_features(data),
+        WireIn::Reply { id, value } => {
             let Some(pending_request) = pending()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -407,44 +535,32 @@ fn handle_server_message(value: serde_json::Value) {
             else {
                 return;
             };
-            let reply = value
-                .get("value")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
             match pending_request {
                 Pending::Link(sender) => {
-                    if let Ok(result) = serde_json::from_value::<Option<String>>(reply) {
+                    if let Ok(result) = serde_json::from_value::<Option<String>>(value) {
                         let _ = sender.try_send(result);
                     }
                 }
                 Pending::Render(sender) => {
-                    if let Ok(result) = serde_json::from_value::<Result<String, String>>(reply) {
+                    if let Ok(result) = serde_json::from_value::<Result<String, String>>(value) {
                         let result = result.map_err(intern_client_text);
                         let _ = sender.try_send(result);
                     }
                 }
             }
         }
-        Some("show") => {
-            if value
-                .get("checks")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
+        WireIn::Show { page, checks } => {
+            if checks {
                 crate::session::request_checks();
             }
-            if let Some(page) = value
-                .get("page")
-                .and_then(|page| serde_json::from_value::<Option<Page>>(page.clone()).ok())
-                .flatten()
-            {
+            if let Some(page) = page {
                 crate::session::show_page(page);
             } else {
                 crate::session::ask_show();
             }
         }
-        Some("close") => crate::session::request_local_quit(),
-        _ => {}
+        WireIn::Close => crate::session::request_local_quit(),
+        WireIn::Unknown => {}
     }
 }
 
@@ -464,9 +580,7 @@ pub(crate) fn connect(dir: &Path) -> Result<(), String> {
                         if line.trim().is_empty() {
                             continue;
                         }
-                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                            handle_server_message(value);
-                        }
+                        handle_server_message(&line);
                     }
                 });
                 client_write(&serde_json::json!({"op": "hello"}));
