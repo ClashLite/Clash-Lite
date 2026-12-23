@@ -736,6 +736,10 @@ impl IpLookup {
     }
 
     fn refresh(self, owner: Owner, route: Route) {
+        self.refresh_inner(owner, route, true);
+    }
+
+    fn refresh_inner(self, owner: Owner, route: Route, allow_retry: bool) {
         if self.busy.get_untracked() {
             return;
         }
@@ -751,9 +755,23 @@ impl IpLookup {
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err(t().probes.test_interrupted.into()));
-            if generation == self.generation.get_untracked() {
-                self.result.set(Some(result));
-                self.busy.set(false);
+            if generation != self.generation.get_untracked() {
+                return;
+            }
+            let failed = result.is_err();
+            self.result.set(Some(result));
+            self.busy.set(false);
+            // Retry once after a short settle delay if the first probe fails
+            // right after toggling TUN / system proxy or switching nodes.
+            if failed && allow_retry {
+                let (dtx, drx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let _ = dtx.send_blocking(());
+                });
+                if drx.recv().await.is_ok() && generation == self.generation.get_untracked() {
+                    self.refresh_inner(owner, route, false);
+                }
             }
         });
     }
@@ -774,7 +792,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
     let lookup = i.ip;
     let route = Route::current(s);
     let key = route.map(|route| match route {
-        Route::Local => "local".to_owned(),
+        Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
         Route::Proxy(port) => format!(
             "{port}|{:?}|{}|{}|{:?}|{:?}",
             s.network,
