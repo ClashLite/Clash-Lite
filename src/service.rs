@@ -492,6 +492,12 @@ pub(crate) fn serve(
         let mut geo_task: Option<mpsc::Receiver<Result<u64, &'static str>>> = None;
         let mut geo_restart = false;
         let mut geo_retry_at = 0;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut dns_checked_at = std::time::Instant::now();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut dns_pending: Option<Vec<String>> = None;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut dns_restart = false;
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
             status.traffic = traffic.borrow().clone();
@@ -790,8 +796,34 @@ pub(crate) fn serve(
             let granted = approved.is_some();
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let granted = false;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if session.mode.tun()
+                && pending.is_none()
+                && !dns_restart
+                && let Some(c) = core.as_ref()
+                && !c.tun_dns_snapshot.is_empty()
+                && dns_checked_at.elapsed() >= std::time::Duration::from_secs(10)
+            {
+                dns_checked_at = std::time::Instant::now();
+                let latest = crate::core::system_dns_servers();
+                if !latest.is_empty() && latest != c.tun_dns_snapshot {
+                    // Require two consecutive observations to ignore transient DHCP flips.
+                    if dns_pending.as_ref() == Some(&latest) {
+                        dns_pending = None;
+                        dns_restart = true;
+                    } else {
+                        dns_pending = Some(latest);
+                    }
+                } else {
+                    dns_pending = None;
+                }
+            }
             let revived =
                 core.is_none() && pending.is_none() && revive.take_due(std::time::Instant::now());
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let reload_dns = dns_restart && core.is_some() && pending.is_none();
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let reload_dns = false;
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
@@ -799,6 +831,12 @@ pub(crate) fn serve(
                 Message::Run(Action::Startup)
             } else if geo_restart && core.is_some() && pending.is_none() {
                 geo_restart = false;
+                Message::Run(Action::Restart)
+            } else if reload_dns {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                {
+                    dns_restart = false;
+                }
                 Message::Run(Action::Restart)
             } else if let Some(op) = scheduled {
                 automatic = true;
