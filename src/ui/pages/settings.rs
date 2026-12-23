@@ -502,11 +502,10 @@ fn section_summary(k: usize, i: Inputs) -> Option<(String, bool)> {
         6 => Some((s.prefs.probe_target.label().to_owned(), false)),
         8 => match s.update.as_ref() {
             crate::updater::State::Available(pkg) | crate::updater::State::Ready(pkg) => {
-                Some((format!("v{}", pkg.version), true))
+                Some((format!("v{}", pkg.version.trim_start_matches('v')), true))
             }
-            _ => Some((format!("v{}", s.version), false)),
+            _ => Some((format!("v{}", env!("CARGO_PKG_VERSION")), false)),
         },
-        9 => Some((format!("v{}", s.version), false)),
         _ => None,
     }
 }
