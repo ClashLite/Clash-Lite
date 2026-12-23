@@ -151,6 +151,7 @@ pub(crate) fn install(dir: PathBuf, local_once: bool, open_window: bool) {
     *WAKE_RX.lock().expect("wake") = Some(rx);
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn install_helper(
     dir: PathBuf,
     local_once: bool,
@@ -1014,6 +1015,7 @@ pub(crate) fn ask_show() {
     poke();
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn show_page(page: crate::preferences::Page) {
     *SHOW_PAGE.lock().expect("show page") = Some(page);
     SHOW.store(true, Ordering::Relaxed);
@@ -1029,6 +1031,7 @@ pub(crate) fn take_local_quit() -> bool {
     LOCAL_QUIT.swap(false, Ordering::AcqRel)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn request_checks() {
     RUN_CHECKS.store(true, Ordering::Release);
 }
@@ -1039,6 +1042,7 @@ pub(crate) fn take_run_checks() -> bool {
 
 /// The agent keeps only the page identity of its attached helper. The helper
 /// owns the actual window and local inputs.
+#[cfg(target_os = "macos")]
 pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferences::Page>) {
     use crate::preferences::Page;
     VISIBLE.store(visible, Ordering::Relaxed);
