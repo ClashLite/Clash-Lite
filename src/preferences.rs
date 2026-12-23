@@ -179,7 +179,7 @@ impl Default for Preferences {
             geo_days: 0,
             silent_start: false,
             keep_in_dock: false,
-            ipv6: true,
+            ipv6: false,
             sniffer: false,
             settings_cards: false,
             settings_open: DEFAULT_SETTINGS_OPEN,
@@ -367,7 +367,7 @@ fn reset_keeps_recorded_state_and_vault() {
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
     assert_eq!(old.geo_days, 0);
-    assert!(old.ipv6 && !old.silent_start && !old.keep_in_dock);
+    assert!(!old.ipv6 && !old.silent_start && !old.keep_in_dock);
     assert!(!old.settings_cards && old.settings_open == DEFAULT_SETTINGS_OPEN);
 }
 

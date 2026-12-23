@@ -1166,17 +1166,14 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         let (v, _) = prepare("mode: direct", 1, "test", off, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], false);
         assert!(v.get("dns").is_none());
-        let (v, _) = prepare(raw, 1, "test", Preferences::default(), &Default::default()).unwrap();
+        let on = Preferences {
+            ipv6: true,
+            ..Default::default()
+        };
+        let (v, _) = prepare(raw, 1, "test", on, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], true);
         assert!(v["dns"].get("ipv6").is_none());
-        let (v, _) = prepare(
-            "mode: direct",
-            1,
-            "test",
-            Preferences::default(),
-            &Default::default(),
-        )
-        .unwrap();
+        let (v, _) = prepare("mode: direct", 1, "test", on, &Default::default()).unwrap();
         assert!(v.get("ipv6").is_none());
     }
     #[test]
