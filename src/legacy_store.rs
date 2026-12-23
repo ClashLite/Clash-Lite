@@ -168,7 +168,10 @@ mod tests {
         )
         .unwrap();
         // The newest of an older record's files is its current content.
-        let file = std::fs::File::open(root.join("blobs/old/second.yaml")).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(root.join("blobs/old/second.yaml"))
+            .unwrap();
         file.set_times(
             std::fs::FileTimes::new()
                 .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)),
