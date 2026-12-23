@@ -1,19 +1,18 @@
-<h1 align="center">
-  <img src="icons/icon.png" width="48" align="middle" alt="">
-  Clash Lite
-</h1>
+<p align="center"><img src="icons/icon.png" width="84" height="84" alt=""></p>
+
+<h1 align="center">Clash Lite</h1>
 
 <p align="center">适用于 Windows、macOS 和 Linux 的轻量桌面代理客户端</p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>下载稳定版</strong></a>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a>
-  &nbsp; · &nbsp;
-  <a href="docs/GUIDE.md">使用手册</a>
-  &nbsp; · &nbsp;
-  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a>
-  &nbsp; · &nbsp;
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="docs/readme/download-zh.svg" height="29" alt="下载稳定版"></a>
+  <a href="docs/GUIDE.md"><img src="docs/readme/guide-zh.svg" height="29" alt="使用手册"></a>
+  <a href="https://clashlite.github.io/ClashLite-web/"><img src="docs/readme/site-zh.svg" height="29" alt="官网"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a> &nbsp;·&nbsp;
+  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a> &nbsp;·&nbsp;
   <a href="README.en.md">English</a>
 </p>
 
@@ -37,12 +36,7 @@
 <details>
 <summary>安装包、系统要求与升级说明</summary>
 
-| 平台 | 安装包 | 便携版 |
-| --- | --- | --- |
-| Windows 10 / 11 · x64 | EXE | ZIP |
-| Windows 11 · ARM64 | EXE | ZIP |
-| macOS 13+ · Apple 芯片 / Intel | DMG · PKG | ZIP |
-| Linux · x64 / ARM64 | DEB · RPM | AppImage · TAR.GZ · ZIP |
+<img src="docs/readme/packages-zh.svg" width="100%" alt="Windows 提供 EXE 和 ZIP，macOS 提供 DMG、PKG 和 ZIP，Linux 提供 DEB、RPM、AppImage、TAR.GZ 和 ZIP">
 
 - 安装包内含 Concord 内核和地理规则数据，ZIP 请完整解压后运行。可用发布页的 `SHA256SUMS.txt` 校验文件。
 - Linux 需要 GTK 4.14+ 和 glibc 2.38+。
@@ -57,13 +51,7 @@
 <details>
 <summary>各平台功能支持情况</summary>
 
-| 功能 | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| 系统代理 | 支持 | 支持，首次需授权 | GNOME、KDE 支持；其他桌面通过 GNOME 代理设置接管（实验性） |
-| TUN | 支持，需管理员身份 | 支持，首次需授权 | 实验性，首次通过 pkexec 授权 |
-| 局域网连接 | 支持 | 不支持 | 支持 |
-| 全局快捷键 | 支持（实验性） | 支持（实验性） | 依赖桌面的全局快捷键门户（实验性） |
-| 开机自启、托盘 | 支持 | 支持（菜单栏） | 支持 |
+<img src="docs/readme/support-zh.svg" width="100%" alt="Windows、macOS 和 Linux 的系统代理、TUN、局域网、快捷键和托盘支持情况">
 
 </details>
 
@@ -82,6 +70,16 @@
 - **自动更新订阅**　每份订阅可单独设置更新周期。新配置通过校验后才会替换旧配置。
 - **查看流量和出口**　切换 1 分钟或 5 分钟流量曲线，查看今日和本月用量。IP 信息卡通过 IPQuery 查询出口，可在「编辑卡片」中隐藏。
 - **排查连接问题**　测试网站连通性、流媒体和 WebRTC，或复制脱敏诊断报告。
+
+## 内存占用
+
+<img src="docs/readme/macos-zh.svg" width="100%" alt="Clash Lite 在 macOS 上打开窗口与仅保留菜单栏时的物理内存占用">
+
+在 Apple M4 上运行 12 个模拟节点，代理服务空闲。每秒采样一次，取 12 次进程合计的中位数。 [测试方法与原始数据](docs/benchmarks/2026-12-23/README.md)
+
+<img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据，开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
+
+Windows 数据来自[官网历史测试](https://clashlite.github.io/ClashLite-web/#memory)，各客户端的流量和设置不同。Windows 专用工作集与 macOS 物理内存占用不能直接比较。
 
 ## 开发与贡献
 
@@ -108,8 +106,7 @@ python scripts/package.py    # 打包便携 ZIP 到 target/
 
 Concord 是随包分发的独立程序，许可为 GPL-3.0-or-later，不受上述非商业条款约束。国旗图标来自 [Twemoji](https://github.com/twitter/twemoji)（CC-BY 4.0）。再分发请保留 [NOTICE](NOTICE) 及包内的第三方声明。
 
-<details>
-<summary>星标历史</summary>
+## 星标历史
 
 <a href="https://www.star-history.com/#ClashLite/Clash-Lite&Date">
   <picture>
@@ -118,5 +115,3 @@ Concord 是随包分发的独立程序，许可为 GPL-3.0-or-later，不受上�
     <img alt="Clash Lite 星标历史" src="https://api.star-history.com/chart?repos=ClashLite/Clash-Lite&type=Date">
   </picture>
 </a>
-
-</details>

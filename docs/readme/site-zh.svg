@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="84" height="36" viewBox="0 0 84 36">
+<title>官网</title>
+<rect width="84" height="36" rx="10" fill="#e7f1ff"/>
+<path transform="translate(15 9) scale(.75)" d="M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2C6 7 6 17 12 22 18 17 18 7 12 2" fill="none" stroke="#185fbb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="41" y="23.5" font-family="system-ui, sans-serif" font-weight="600" font-size="15" fill="#185fbb">官网</text>
+</svg>

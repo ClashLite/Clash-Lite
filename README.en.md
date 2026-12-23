@@ -1,19 +1,18 @@
-<h1 align="center">
-  <img src="icons/icon.png" width="48" align="middle" alt="">
-  Clash Lite
-</h1>
+<p align="center"><img src="icons/icon.png" width="84" height="84" alt=""></p>
+
+<h1 align="center">Clash Lite</h1>
 
 <p align="center">A lightweight desktop proxy client for Windows, macOS and Linux</p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>Download stable</strong></a>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">Previews</a>
-  &nbsp; · &nbsp;
-  <a href="docs/GUIDE.md">Guide (中文)</a>
-  &nbsp; · &nbsp;
-  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a>
-  &nbsp; · &nbsp;
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="docs/readme/download-en.svg" height="29" alt="Download stable"></a>
+  <a href="docs/GUIDE.md"><img src="docs/readme/guide-en.svg" height="29" alt="Guide (Chinese)"></a>
+  <a href="https://clashlite.github.io/ClashLite-web/"><img src="docs/readme/site-en.svg" height="29" alt="Website"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">Previews</a> &nbsp;·&nbsp;
+  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a> &nbsp;·&nbsp;
   <a href="README.md">简体中文</a>
 </p>
 
@@ -37,12 +36,7 @@ The proxy keeps running when you close the window. Right-click the tray icon to 
 <details>
 <summary>Packages, requirements and upgrades</summary>
 
-| Platform | Installer | Portable |
-| --- | --- | --- |
-| Windows 10 / 11 · x64 | EXE | ZIP |
-| Windows 11 · ARM64 | EXE | ZIP |
-| macOS 13+ · Apple silicon / Intel | DMG · PKG | ZIP |
-| Linux · x64 / ARM64 | DEB · RPM | AppImage · TAR.GZ · ZIP |
+<img src="docs/readme/packages-en.svg" width="100%" alt="Windows EXE and ZIP, macOS DMG, PKG and ZIP, Linux DEB, RPM, AppImage, TAR.GZ and ZIP">
 
 - Packages include the Concord core and geo rule data. Extract a ZIP completely before running it. Check files against `SHA256SUMS.txt` on the release page.
 - Linux needs GTK 4.14+ and glibc 2.38+.
@@ -57,13 +51,7 @@ The proxy keeps running when you close the window. Right-click the tray icon to 
 <details>
 <summary>Platform support</summary>
 
-| Feature | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| System proxy | Yes | Yes, authorized once | GNOME and KDE; other desktops through the GNOME proxy settings (experimental) |
-| TUN | Yes, run as administrator | Yes, authorized once | Experimental, authorized once through pkexec |
-| LAN connections | Yes | No | Yes |
-| Global shortcuts | Yes (experimental) | Yes (experimental) | Through the desktop's global shortcuts portal (experimental) |
-| Launch at login, tray | Yes | Yes (menu bar) | Yes |
+<img src="docs/readme/support-en.svg" width="100%" alt="System proxy, TUN, LAN, shortcuts and tray support by platform">
 
 </details>
 
@@ -82,6 +70,16 @@ Expand a group to filter nodes by region, test latency and hide timeouts. Create
 - **Schedule updates.** Set an interval for each subscription. New profiles replace cached copies only after validation.
 - **Monitor traffic.** Switch between 1-minute and 5-minute views and check daily and monthly totals. The IP card uses IPQuery to look up your exit address. You can hide it in Edit cards.
 - **Troubleshoot connections.** Check websites, streaming services and WebRTC, or copy a redacted diagnostic report.
+
+## Memory usage
+
+<img src="docs/readme/macos-en.svg" width="100%" alt="Clash Lite physical footprint with the window open and in the menu bar">
+
+Measured on an Apple M4 with 12 synthetic nodes and an idle proxy. Each figure is the median of 12 one-second process totals. [Method and raw samples](docs/benchmarks/2026-12-23/README.md)
+
+<img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
+
+The [Windows measurements](https://clashlite.github.io/ClashLite-web/#memory) used different workloads and settings across clients. Windows private working set and macOS physical footprint are not directly comparable.
 
 ## Development
 
@@ -108,8 +106,7 @@ Original code is released under [PolyForm Noncommercial 1.0.0](LICENSE). Persona
 
 Concord is a separate bundled program licensed GPL-3.0-or-later and is not subject to the noncommercial terms above. Flag icons come from [Twemoji](https://github.com/twitter/twemoji) (CC-BY 4.0). Keep [NOTICE](NOTICE) and the bundled third-party notices when redistributing.
 
-<details>
-<summary>Star history</summary>
+## Star history
 
 <a href="https://www.star-history.com/#ClashLite/Clash-Lite&Date">
   <picture>
@@ -118,5 +115,3 @@ Concord is a separate bundled program licensed GPL-3.0-or-later and is not subje
     <img alt="Clash Lite star history" src="https://api.star-history.com/chart?repos=ClashLite/Clash-Lite&type=Date">
   </picture>
 </a>
-
-</details>

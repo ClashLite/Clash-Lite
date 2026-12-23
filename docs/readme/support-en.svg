@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="392" viewBox="0 0 840 392" role="img">
+<title>Platform support</title>
+<style>
+text{font-family:system-ui,"PingFang SC","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+.bg{fill:#f6f8fc}.ink{fill:#192938}.sub{fill:#4c6078}.line{fill:#dce5ef}.accent{fill:#0963cc}.tint{fill:#e1efff}.ok{fill:#007c67}.warn{fill:#975300}.bar{fill:#1779ec}.other{fill:#849bb8}
+@media(prefers-color-scheme:dark){
+.bg{fill:#151d29}.ink{fill:#eff6ff}.sub{fill:#aabed7}.line{fill:#2b394c}.accent{fill:#77baff}.tint{fill:#19365a}.ok{fill:#5de0ba}.warn{fill:#ffcb75}.bar{fill:#55a7ff}.other{fill:#819ab9}}
+</style>
+<rect x="0" y="0" width="840" height="392" rx="16" class="bg"/>
+<text x="24" y="34" class="sub" font-size="18" font-weight="650" text-anchor="start">Feature</text>
+<text x="322" y="34" class="accent" font-size="18" font-weight="650" text-anchor="middle">Windows</text>
+<text x="506" y="34" class="accent" font-size="18" font-weight="650" text-anchor="middle">macOS</text>
+<text x="709" y="34" class="accent" font-size="18" font-weight="650" text-anchor="middle">Linux</text>
+<rect x="24" y="54" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="86" class="ink" font-size="17" font-weight="550" text-anchor="start">System proxy</text>
+<text x="322" y="86" class="ok" font-size="17" font-weight="550" text-anchor="middle">Supported</text>
+<text x="506" y="86" class="ok" font-size="17" font-weight="550" text-anchor="middle">Authorize once</text>
+<text x="709" y="86" class="ok" font-size="17" font-weight="550" text-anchor="middle">GNOME / KDE ¹</text>
+<rect x="24" y="105" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="137" class="ink" font-size="17" font-weight="550" text-anchor="start">TUN</text>
+<text x="322" y="137" class="ok" font-size="17" font-weight="550" text-anchor="middle">Administrator</text>
+<text x="506" y="137" class="ok" font-size="17" font-weight="550" text-anchor="middle">Authorize once</text>
+<text x="709" y="137" class="warn" font-size="17" font-weight="550" text-anchor="middle">pkexec ²</text>
+<rect x="24" y="156" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="188" class="ink" font-size="17" font-weight="550" text-anchor="start">LAN access</text>
+<text x="322" y="188" class="ok" font-size="17" font-weight="550" text-anchor="middle">Supported</text>
+<text x="506" y="188" class="sub" font-size="17" font-weight="550" text-anchor="middle">Unavailable</text>
+<text x="709" y="188" class="ok" font-size="17" font-weight="550" text-anchor="middle">Supported</text>
+<rect x="24" y="207" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="239" class="ink" font-size="17" font-weight="550" text-anchor="start">Global shortcuts</text>
+<text x="322" y="239" class="warn" font-size="17" font-weight="550" text-anchor="middle">Experimental</text>
+<text x="506" y="239" class="warn" font-size="17" font-weight="550" text-anchor="middle">Experimental</text>
+<text x="709" y="239" class="warn" font-size="17" font-weight="550" text-anchor="middle">Desktop portal ²</text>
+<rect x="24" y="258" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="290" class="ink" font-size="17" font-weight="550" text-anchor="start">Autostart and tray</text>
+<text x="322" y="290" class="ok" font-size="17" font-weight="550" text-anchor="middle">Supported</text>
+<text x="506" y="290" class="ok" font-size="17" font-weight="550" text-anchor="middle">Yes (menu bar)</text>
+<text x="709" y="290" class="ok" font-size="17" font-weight="550" text-anchor="middle">Supported</text>
+<rect x="24" y="310" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="342" class="sub" font-size="15" font-weight="500" text-anchor="start">¹ Other Linux desktops can try GNOME proxy settings (experimental).</text>
+<text x="24" y="370" class="sub" font-size="15" font-weight="500" text-anchor="start">² Linux TUN and global shortcuts are experimental. TUN requires initial authorization.</text>
+</svg>

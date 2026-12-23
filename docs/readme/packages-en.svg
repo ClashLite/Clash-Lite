@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="262" viewBox="0 0 840 262" role="img">
+<title>Packages by platform</title>
+<style>
+text{font-family:system-ui,"PingFang SC","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+.bg{fill:#f6f8fc}.ink{fill:#192938}.sub{fill:#4c6078}.line{fill:#dce5ef}.accent{fill:#0963cc}.tint{fill:#e1efff}.ok{fill:#007c67}.warn{fill:#975300}.bar{fill:#1779ec}.other{fill:#849bb8}
+@media(prefers-color-scheme:dark){
+.bg{fill:#151d29}.ink{fill:#eff6ff}.sub{fill:#aabed7}.line{fill:#2b394c}.accent{fill:#77baff}.tint{fill:#19365a}.ok{fill:#5de0ba}.warn{fill:#ffcb75}.bar{fill:#55a7ff}.other{fill:#819ab9}}
+</style>
+<rect x="0" y="0" width="840" height="262" rx="16" class="bg"/>
+<text x="24" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">Platform</text>
+<text x="210" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">Architecture</text>
+<text x="457" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">Installer</text>
+<text x="594" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">Portable</text>
+<rect x="24" y="50" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="82" class="accent" font-size="17" font-weight="650" text-anchor="start">Windows 10 / 11</text>
+<text x="210" y="82" class="ink" font-size="17" font-weight="450" text-anchor="start">x64</text>
+<text x="457" y="82" class="ink" font-size="17" font-weight="450" text-anchor="start">EXE</text>
+<text x="594" y="82" class="ink" font-size="17" font-weight="450" text-anchor="start">ZIP</text>
+<rect x="24" y="101" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="133" class="accent" font-size="17" font-weight="650" text-anchor="start">Windows 11</text>
+<text x="210" y="133" class="ink" font-size="17" font-weight="450" text-anchor="start">ARM64</text>
+<text x="457" y="133" class="ink" font-size="17" font-weight="450" text-anchor="start">EXE</text>
+<text x="594" y="133" class="ink" font-size="17" font-weight="450" text-anchor="start">ZIP</text>
+<rect x="24" y="152" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="184" class="accent" font-size="17" font-weight="650" text-anchor="start">macOS 13+</text>
+<text x="210" y="184" class="ink" font-size="17" font-weight="450" text-anchor="start">Apple silicon / Intel</text>
+<text x="457" y="184" class="ink" font-size="17" font-weight="450" text-anchor="start">DMG · PKG</text>
+<text x="594" y="184" class="ink" font-size="17" font-weight="450" text-anchor="start">ZIP</text>
+<rect x="24" y="203" width="792" height="1" rx="0" class="line"/>
+<text x="24" y="235" class="accent" font-size="17" font-weight="650" text-anchor="start">Linux</text>
+<text x="210" y="235" class="ink" font-size="17" font-weight="450" text-anchor="start">x64 / ARM64</text>
+<text x="457" y="235" class="ink" font-size="17" font-weight="450" text-anchor="start">DEB · RPM</text>
+<text x="594" y="235" class="ink" font-size="17" font-weight="450" text-anchor="start">AppImage · TAR.GZ · ZIP</text>
+</svg>
