@@ -314,28 +314,6 @@ pub(super) fn is_two_columns(width: usize) -> bool {
     width >= TWO_COLUMNS
 }
 
-/// One column of a figure strip: a caption above its value, top-left aligned so
-/// single-line and two-line metrics share a clean baseline.
-pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
-    view()
-        .flex_1()
-        .min_w(px(0.))
-        .items_start()
-        .gap_1()
-        .child(
-            text(label.to_owned())
-                .number_of_lines(1)
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
-        .child(
-            view()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(TEXT_BODY))
-                .child(value),
-        )
-}
-
 /// The last 30 days of traffic recorded on this device.
 fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoElement + use<> {
     let d = &t().dashboard;

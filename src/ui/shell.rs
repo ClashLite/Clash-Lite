@@ -160,6 +160,11 @@ fn full_page_header(
             Page::Files => sections[0],
             _ => sections[1],
         };
+        // The Links page draws its own header (count, pause and more actions)
+        // so the unified title would only duplicate it.
+        if current == Page::Links {
+            return view().into_element();
+        }
         let title = match current {
             Page::Proxy => t().groups.title,
             _ => pages()

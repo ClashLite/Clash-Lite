@@ -773,13 +773,13 @@ fn edit_local_and_navigate() {
         if page == p.links {
             app.wait_for("row-0.test").unwrap();
             // macOS can retain row zero as a measurement row in the test tree.
-            // At this viewport the compact rows are 54 points tall.
+            // At this viewport the compact rows are 64 points tall.
             assert!(!app.shows("row-62.test"));
-            app.scroll("text:row-0.test", px(3200.)).unwrap();
+            app.scroll("text:row-0.test", px(4200.)).unwrap();
             app.wait_for("row-62.test").unwrap();
             app.wait_for_gone("text:row-3.test", std::time::Duration::from_secs(5))
                 .unwrap();
-            app.press(tr.links.down).unwrap();
+            app.press(tr.links.sort_default).unwrap();
             app.wait_for("row-4999.test").unwrap();
             app.press(tr.links.pause).unwrap();
             app.wait_for(tr.links.resume).unwrap();
