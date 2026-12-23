@@ -32,13 +32,13 @@
 <p>
   <a href="docs/benchmarks/2026-12-23/README.md"><picture>
     <source media="(max-width: 600px)" srcset="docs/readme/macos-en-mobile.svg">
-    <img src="docs/readme/macos-en.svg" width="100%" alt="macOS physical footprint, 55.2 MiB open and 20.2 MiB in the menu bar">
+    <img src="docs/readme/macos-en.svg" width="100%" alt="macOS physical footprint (including core), 55.2 MiB open and 20.2 MiB in the menu bar">
   </picture></a>
 </p>
 <p>
   <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
     <source media="(max-width: 600px)" srcset="docs/readme/windows-en-mobile.svg">
-    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
+    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings (including core) with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
   </picture></a>
 </p>
 

@@ -12,7 +12,7 @@ text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fi
 <rect x="1" y="1" width="358" height="40" rx="8" class="head"/>
 <rect x="1" y="32" width="358" height="9" rx="0" class="head"/>
 <rect x="1" y="40" width="358" height="1" rx="0" class="rule"/>
-<text x="14" y="26" font-size="16" font-weight="600" text-anchor="start" class="">Windows</text>
+<text x="14" y="26" font-size="16" font-weight="600" text-anchor="start" class="">Windows (incl. core)</text>
 <text x="346" y="26" font-size="12" font-weight="400" text-anchor="end" class="muted">2026-12-22  ·  MB</text>
 <text x="14" y="64" font-size="12" font-weight="400" text-anchor="start" class="muted">Open</text>
 <text x="129" y="64" font-size="12" font-weight="400" text-anchor="start" class="muted">In tray</text>
