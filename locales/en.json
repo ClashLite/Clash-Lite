@@ -30,7 +30,13 @@
     "export": "Export",
     "export_title": "Export logs",
     "exported": "Exported {n} log lines.",
-    "export_failed": "Couldn't export the logs. Try another location."
+    "export_failed": "Couldn't export the logs. Try another location.",
+    "col_time": "Time ↓",
+    "col_level": "Level",
+    "col_message": "Message",
+    "core_count": "Core logs · {n} records",
+    "session_count": "{session} · {n} records",
+    "copy_hint": "Click any row to copy"
   },
   "platform": {
     "windows_exe": "Choose a valid local Concord EXE.",
@@ -1147,7 +1153,11 @@
     "ago": "{n}s ago",
     "now": "Now",
     "window_1m": "1 min",
-    "window_5m": "5 min"
+    "window_5m": "5 min",
+    "expired_short": "Expired",
+    "expires_in_days": "{days}d left",
+    "view_all": "View all",
+    "test_all": "Test all"
   },
   "groups": {
     "title": "Proxy Groups",

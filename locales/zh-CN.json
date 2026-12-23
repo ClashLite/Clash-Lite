@@ -30,7 +30,13 @@
     "export": "导出",
     "export_title": "导出日志",
     "exported": "已导出 {n} 条日志。",
-    "export_failed": "日志导出失败，请换个位置再试。"
+    "export_failed": "日志导出失败，请换个位置再试。",
+    "col_time": "时间 ↓",
+    "col_level": "级别",
+    "col_message": "事件内容",
+    "core_count": "内核日志 · {n} 条记录",
+    "session_count": "{session} · {n} 条记录",
+    "copy_hint": "点击记录复制"
   },
   "platform": {
     "windows_exe": "请选择有效的本地 Concord EXE。",
@@ -1147,7 +1153,11 @@
     "ago": "{n} 秒前",
     "now": "现在",
     "window_1m": "1 分钟",
-    "window_5m": "5 分钟"
+    "window_5m": "5 分钟",
+    "expired_short": "已到期",
+    "expires_in_days": "{days} 天后到期",
+    "view_all": "查看全部",
+    "test_all": "全部测试"
   },
   "groups": {
     "title": "代理组",

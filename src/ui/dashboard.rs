@@ -488,31 +488,18 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                                 .font_weight(FontWeight::BOLD),
                         )
                         .child(
-                            text(if crate::i18n::current_tag() == "zh-CN" {
-                                "已用"
-                            } else {
-                                "Used"
-                            })
-                            .text_size(px(10.5))
-                            .text_color(muted()),
+                            text(t().files.used_short)
+                                .text_size(px(10.5))
+                                .text_color(muted()),
                         ),
                 );
             let expire_note = u.expire.filter(|&e| e > 0).map(|exp| {
                 let now = crate::subscriptions::now();
-                let zh = crate::i18n::current_tag() == "zh-CN";
                 if exp <= now {
-                    if zh {
-                        "已到期".into()
-                    } else {
-                        "Expired".into()
-                    }
+                    d.expired_short.into()
                 } else {
                     let days = (exp - now).div_ceil(86_400);
-                    if zh {
-                        format!("{days} 天后到期")
-                    } else {
-                        format!("{days}d left")
-                    }
+                    d.expires_in_days(days)
                 }
             });
             let stats = view()
@@ -520,13 +507,9 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                 .min_w(px(0.))
                 .gap(px(3.))
                 .child(
-                    text(if crate::i18n::current_tag() == "zh-CN" {
-                        "剩余流量"
-                    } else {
-                        "Remaining"
-                    })
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
+                    text(t().files.remaining_traffic)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
                 )
                 .child(
                     view()
@@ -672,16 +655,9 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
         .justify_between()
         .gap_2()
         .child(title(d.groups))
-        .child(link_action(
-            if crate::i18n::current_tag() == "zh-CN" {
-                "查看全部"
-            } else {
-                "View all"
-            },
-            true,
-            true,
-            move || navigate(page, Page::Proxy),
-        ));
+        .child(link_action(d.view_all, true, true, move || {
+            navigate(page, Page::Proxy)
+        }));
     let exit_view = exit(running, mode);
     let snapshot = running.then(session::groups).flatten();
     let mut body = view().gap_3().child(header);
@@ -1028,11 +1004,7 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                 .child(title(t().dashboard.sites)),
         )
         .child(link_action(
-            if crate::i18n::current_tag() == "zh-CN" {
-                "全部测试"
-            } else {
-                "Test all"
-            },
+            t().dashboard.test_all,
             ready,
             false,
             move || {

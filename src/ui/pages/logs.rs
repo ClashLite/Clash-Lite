@@ -103,7 +103,6 @@ fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str])
 pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     let f = i.logs;
     let core = i.log_core.get();
-    let zh = crate::i18n::current_tag() == "zh-CN";
     let all = t().common.all;
     let levels: &[&str] = if core {
         &[all, "DEBUG", "INFO", "WARN", "ERROR"]
@@ -302,19 +301,19 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .px_3()
                 .py(px(8.))
                 .child(
-                    text(if zh { "时间 ↓" } else { "Time ↓" })
+                    text(t().logs.col_time)
                         .w(px(76.))
                         .text_size(px(TEXT_CAPTION))
                         .text_color(muted()),
                 )
                 .child(
-                    text(if zh { "级别" } else { "Level" })
+                    text(t().logs.col_level)
                         .w(px(58.))
                         .text_size(px(TEXT_CAPTION))
                         .text_color(muted()),
                 )
                 .child(
-                    text(if zh { "事件内容" } else { "Message" })
+                    text(t().logs.col_message)
                         .flex_1()
                         .text_size(px(TEXT_CAPTION))
                         .text_color(muted()),
@@ -422,15 +421,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         });
 
     let footer_left = if core {
-        if zh {
-            format!("内核日志 · {total} 条记录")
-        } else {
-            format!("Core logs · {total} records")
-        }
-    } else if zh {
-        format!("{} · {total} 条记录", t().logs.session)
+        t().logs.core_count(total)
     } else {
-        format!("{} · {total} records", t().logs.session)
+        t().logs.session_count(t().logs.session, total)
     };
     let footer = view().px_5().items_center().child(
         view()
@@ -449,13 +442,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                             .text_color(muted()),
                     )
                     .child(
-                        text(if zh {
-                            "点击记录复制"
-                        } else {
-                            "Click any row to copy"
-                        })
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(muted()),
+                        text(t().logs.copy_hint)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
                     ),
             ),
     );

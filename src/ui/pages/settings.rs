@@ -371,15 +371,15 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
         let mut left = Vec::new();
         let mut right = Vec::new();
         let (mut lh, mut rh) = (0f32, 0f32);
-        // Place General (0), Network (2), Security (3) and Folders (7) in the
-        // left column and Startup (1), DNS (4), Geo (5) and Advanced (6) in the
+        // Place General (0), Network (2), Geo (5) and Folders (7) in the left
+        // column and Startup (1), Security (3), DNS (4) and Advanced (6) in the
         // right column so General and Startup sit side by side at the top while
-        // keeping both columns closely balanced in height.
+        // keeping both columns balanced across macOS (Dock), Linux, and Windows (UWP).
         let full = items.len() == UPDATE_INDEX;
         for (k, card) in items {
             let weight = CARD_WEIGHTS[k];
             let use_left = if full {
-                matches!(k, 0 | 2 | 3 | 7)
+                matches!(k, 0 | 2 | 5 | 7)
             } else {
                 lh <= rh
             };
