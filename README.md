@@ -35,8 +35,9 @@
 
 关掉窗口后，代理继续运行。右键托盘图标可切换订阅和出站模式，选择「退出」才会停止服务。
 
-<details>
+<details open>
 <summary><strong>安装包与系统要求</strong></summary>
+<br>
 
 <p>
   <picture>
@@ -53,8 +54,9 @@
 
 </details>
 
-<details>
+<details open>
 <summary><strong>各平台功能支持</strong></summary>
+<br>
 
 <p>
   <picture>

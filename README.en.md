@@ -35,8 +35,9 @@
 
 The proxy keeps running when you close the window. Right-click the tray icon to switch profiles or modes. Choose **Quit** to stop the service.
 
-<details>
+<details open>
 <summary><strong>Packages and system requirements</strong></summary>
+<br>
 
 <p>
   <picture>
@@ -53,8 +54,9 @@ All packages include Concord and geo data. Verify downloads against <code>SHA256
 
 </details>
 
-<details>
+<details open>
 <summary><strong>Platform support</strong></summary>
+<br>
 
 <p>
   <picture>
