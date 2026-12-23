@@ -7,7 +7,7 @@ use std::rc::Rc;
 /// from the expanded cards; keeping them as weights avoids remounting cards
 /// when a card grows or shrinks.
 const CARD_WEIGHTS: [f32; SETTINGS_SECTIONS] =
-    [394., 345., 604., 223., 430., 380., 471., 194., 311., 506.];
+    [394., 345., 604., 223., 430., 380., 471., 420., 311., 506.];
 const UPDATE_INDEX: usize = 8;
 const ABOUT_INDEX: usize = 9;
 
@@ -190,6 +190,9 @@ fn settings_content(
                 t().tray.data_folder,
                 t().tray.profiles_folder,
                 t().tray.app_folder,
+                t().files.backup.title,
+                t().files.backup.export,
+                t().files.backup.restore,
             ]),
             build: Rc::new(move |i: Inputs| storage(selected, i).into_element()),
         },
@@ -639,7 +642,12 @@ fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
             ]),
         )
         .into_element(),
-        setting_row(st.basic.accent, None, accent_control(s.prefs.accent, i)).into_element(),
+        view()
+            .gap_2()
+            .py(px(10.))
+            .child(text(st.basic.accent))
+            .child(accent_control(s.prefs.accent, i))
+            .into_element(),
         setting_row(
             st.basic.start_page,
             None,
@@ -720,7 +728,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let preview_rgb =
         crate::preferences::parse_accent_hex(&i.accent_hex.get()).unwrap_or(active_rgb);
     let invalid = i.accent_error.get();
-    view().gap(px(6.)).items_end().child(swatches).child(
+    view().gap(px(6.)).items_start().child(swatches).child(
         view()
             .flex_row()
             .flex_wrap()
@@ -1359,7 +1367,12 @@ fn storage(selected: Signal<Option<Tab>>, i: Inputs) -> impl IntoElement {
         )
         .into_element(),
     );
-    rows_body(rows)
+    let s = session::status();
+    let ready = !s.library.busy && s.phase != Phase::Starting;
+    view()
+        .child(rows_body(rows))
+        .child(divider())
+        .child(super::library::backup_controls(i, ready))
 }
 const ICON_GENERAL: &str =
     "M4 21V14M4 10V3M12 21V12M12 8V3M20 21V16M20 12V3M1 14H7M9 8H15M17 16H23";
@@ -1382,7 +1395,7 @@ fn section_icon(path: &str) -> impl IntoElement {
     .h(px(16.))
 }
 /// Wide enough for the longest page and language names in every locale.
-const SETTING_CHOICE_WIDTH: f32 = 168.;
+const SETTING_CHOICE_WIDTH: f32 = 156.;
 const SOURCE_URL: &str = "https://github.com/ClashLite/Clash-Lite";
 const RELEASES_URL: &str = "https://github.com/ClashLite/Clash-Lite/releases";
 const WEBSITE_URL: &str = "https://clashlite.github.io/ClashLite-web/";

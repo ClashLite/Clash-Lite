@@ -127,7 +127,10 @@ fn execute(action: &AgentAction) {
             session::poke();
         }
         AgentAction::Reveal(id) => super::reveal(id),
-        AgentAction::Quit => session::send(Message::Quit),
+        AgentAction::Quit => {
+            crate::mac_lite::close_helpers();
+            session::send(Message::Quit);
+        }
     }
 }
 
@@ -330,7 +333,13 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
     NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSLocale, NSObject, NSObjectProtocol, NSString};
+
+fn sync_language(status: &Status) {
+    let langs = NSLocale::preferredLanguages();
+    let system: Vec<String> = langs.iter().map(|s| s.to_string()).collect();
+    crate::i18n::apply(status.prefs.language, system.iter().map(String::as_str));
+}
 
 thread_local! {
     static ACTIONS: RefCell<Vec<AgentAction>> = const { RefCell::new(Vec::new()) };
@@ -363,13 +372,16 @@ define_class!(
         fn tick(&self, _sender: Option<&AnyObject>) {
             let mtm = self.mtm();
             if session::quit_requested() {
+                crate::mac_lite::close_helpers();
                 NSApplication::sharedApplication(mtm).terminate(None);
                 return;
             }
             if session::take_show() {
                 crate::mac_lite::show_helper(session::take_show_page(), false);
             }
-            super::tray::sync_speed(&session::status(), false);
+            let status = session::status();
+            sync_language(&status);
+            super::tray::sync_speed(&status, false);
         }
     }
 );
@@ -406,8 +418,17 @@ define_class!(
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _sender: &NSApplication, has_visible: bool) -> bool {
+            if !has_visible {
+                crate::mac_lite::show_helper(None, false);
+            }
+            true
+        }
+
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            crate::mac_lite::close_helpers();
             if !session::quit_requested() {
                 session::send(Message::Quit);
             }
@@ -420,7 +441,9 @@ fn fill_menu(mtm: MainThreadMarker, menu: &NSMenu) {
     menu.removeAllItems();
     let target =
         TARGET.with_borrow_mut(|slot| slot.get_or_insert_with(|| TrayTarget::make(mtm)).clone());
-    let specs = build_spec(&session::status());
+    let status = session::status();
+    sync_language(&status);
+    let specs = build_spec(&status);
     let mut actions: Vec<AgentAction> = Vec::new();
     append_items(mtm, menu, &specs, &target, &mut actions);
     ACTIONS.with_borrow_mut(|slot| *slot = actions);
@@ -523,7 +546,9 @@ pub(crate) fn run() {
         );
     }
 
-    super::tray::sync_speed(&session::status(), true);
+    let status = session::status();
+    sync_language(&status);
+    super::tray::sync_speed(&status, true);
     app.run();
 
     // Keep the delegate and menu delegate alive until the loop ends; the

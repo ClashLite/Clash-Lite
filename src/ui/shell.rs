@@ -391,10 +391,25 @@ pub(super) fn shell(
                 return view().into_element();
             }
             let small = collapsed.get() || is_narrow;
-            top_sidebar_toggle(small, !is_narrow, move || {
-                let next = !collapsed.get_untracked();
-                collapsed.set(next);
-                sidebar_anim.set_small(next || inputs.narrow.get_untracked(), true);
+            top_sidebar_toggle(small, true, move || {
+                let was_small = collapsed.get_untracked() || inputs.narrow.get_untracked();
+                if was_small {
+                    collapsed.set(false);
+                    if inputs.narrow.get_untracked() {
+                        desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                            x: None,
+                            y: None,
+                            width: Some(px(NARROW_WINDOW)),
+                            height: None,
+                            animated: Some(true),
+                        });
+                        inputs.narrow.set(false);
+                    }
+                    sidebar_anim.set_small(false, true);
+                } else {
+                    collapsed.set(true);
+                    sidebar_anim.set_small(true, true);
+                }
             })
             .into_element()
         }));
@@ -657,7 +672,7 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
             .flex_row()
             .items_center()
             .justify_between()
-            .child(text(label).text_size(px(TEXT_CAPTION)).text_color(ink()))
+            .child(text(label).text_size(px(TEXT_CAPTION)).text_color(muted()))
     };
     let mode = |id, label, enabled| {
         let value = if enabled {
@@ -668,6 +683,11 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
         row(id, label).child(
             text(value)
                 .text_size(px(TEXT_CAPTION))
+                .font_weight(if enabled {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(if enabled { mint() } else { muted() }),
         )
     };
@@ -684,27 +704,30 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
             })
             .number_of_lines(1)
             .text_size(px(TEXT_CAPTION))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(if down { accent() } else { upload_tint() }),
         )
     };
+    let hover = rail_hover();
     button()
         .cursor_pointer()
+        .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(PRESSED_OPACITY))
         .accessibility_label(commands::phase_label(&status))
         .on_press(move || navigate(page, Page::Home))
         .flex_row()
         .items_center()
         .min_h(px(36.))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(SUBCARD_RADIUS))
         .when(small, |b| {
             b.justify_center()
                 .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
         })
         .when(!small, |b| {
-            b.px_3().py_2().bg(with_alpha(color, 24)).child(
+            b.px_2().py(px(6.)).child(
                 view()
                     .flex_1()
-                    .gap_1()
+                    .gap(px(5.))
                     .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
@@ -729,7 +752,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     navigate(page, id)
                 })
             };
-            let mut items = view().gap_1();
+            let mut items = view().gap(px(2.));
             for (id, label) in pages() {
                 if id == Page::Settings {
                     continue;
@@ -789,35 +812,34 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 view()
                     .flex_row()
                     .items_center()
-                    .gap_3()
-                    .when(small, |v| v.justify_center())
-                    .when(!small, |v| v.px_3())
-                    .h(px(36.))
+                    .justify_center()
+                    .gap_2()
+                    .h(px(44.))
                     .child(
                         view()
-                            .w(px(18.))
-                            .h(px(18.))
+                            .w(px(28.))
+                            .h(px(28.))
                             .items_center()
                             .justify_center()
                             .text_color(accent())
                             .child(
                                 image(icons::TrayIcon::Default.image())
-                                    .w(px(18.))
-                                    .h(px(18.)),
+                                    .w(px(28.))
+                                    .h(px(28.)),
                             ),
                     )
                     .when(!small, |v| {
                         v.child(
                             text("Clash Lite")
                                 .number_of_lines(1)
-                                .text_size(px(TEXT_TITLE))
+                                .text_size(px(18.))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(ink())
-                                .flex_1(),
+                                .text_color(ink()),
                         )
                     }),
             );
             body.child(scroll().flex_1().child(nav_items(small)))
+                .child(divider())
                 .child(footer_status(small))
                 .child(divider())
                 .child(settings_item(small))

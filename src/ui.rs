@@ -260,13 +260,21 @@ pub fn App() -> impl IntoElement {
     #[cfg(target_os = "macos")]
     effect(move || {
         let visible = open.get();
-        let show_dock = should_show_in_dock(visible, keep_in_dock.get());
+        let show_dock = if session::is_helper() {
+            visible
+        } else {
+            should_show_in_dock(visible, keep_in_dock.get())
+        };
         macos_icon::set_dock_visible(show_dock, visible);
     });
     effect(move || {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
+        #[cfg(target_os = "macos")]
+        if visible {
+            request_animation_frame(|_| {});
+        }
         // App-icon scanning serves only the connections page; starting it
         // there keeps its process snapshot and worker off every other page.
         #[cfg(any(windows, target_os = "macos"))]
@@ -343,6 +351,8 @@ pub fn App() -> impl IntoElement {
                 break;
             }
             if session::is_helper() && session::take_local_quit() {
+                #[cfg(target_os = "macos")]
+                macos_icon::set_dock_visible(false, false);
                 desktop::quit();
                 break;
             }
@@ -567,6 +577,9 @@ pub fn App() -> impl IntoElement {
                 session::send(Message::Update(crate::updater::Action::Dismiss));
             }
             if session::is_helper() {
+                #[cfg(target_os = "macos")]
+                macos_icon::set_dock_visible(false, false);
+                shown.set(false);
                 session::request_local_quit();
             } else {
                 shown.set(false);

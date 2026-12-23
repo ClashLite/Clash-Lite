@@ -362,10 +362,8 @@ pub(in crate::ui) fn system_proxy_status(
     };
     view()
         .p_3()
-        .rounded(px(CONTROL_RADIUS))
-        .bg(if warn { warn_soft() } else { control() })
-        .border_1()
-        .border_color(if warn { warn_edge() } else { edge() })
+        .rounded(px(SUBCARD_RADIUS))
+        .bg(if warn { warn_soft() } else { surface_alt() })
         .flex_row()
         .gap_2()
         .items_start()

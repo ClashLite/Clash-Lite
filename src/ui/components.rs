@@ -182,9 +182,6 @@ pub(super) fn danger_soft() -> AdaptiveColor {
 pub(super) fn warn_soft() -> AdaptiveColor {
     tone(0x342f25, 0xfff7e5)
 }
-pub(super) fn warn_edge() -> AdaptiveColor {
-    tone(0x6a5a2d, 0xf0d79c)
-}
 
 pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     let hover = hover_fill();
@@ -772,11 +769,11 @@ pub(super) fn nav_button(
         .cursor_pointer()
         .flex_row()
         .items_center()
+        .justify_center()
         .gap_3()
-        .when(small, |v| v.justify_center())
         .when(!small, |v| v.px_3())
-        .h(px(36.))
-        .rounded(px(CONTROL_RADIUS))
+        .h(px(38.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(base)
         .transition()
         .duration(MOTION_FAST)
@@ -791,23 +788,16 @@ pub(super) fn nav_button(
                 .child(glyph(id)),
         )
         .when(!small, |v| {
-            v.child(text(label).flex_1().font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }))
-            .when(selected, |v| {
-                v.child(
-                    // Pulled into the gap and padding so the mark costs the label no width.
-                    view()
-                        .ml(px(-9.))
-                        .mr(px(-6.))
-                        .w(px(3.))
-                        .h(px(16.))
-                        .rounded(px(2.))
-                        .bg(accent()),
-                )
-            })
+            v.child(
+                text(label)
+                    .w(px(82.))
+                    .number_of_lines(1)
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    }),
+            )
         })
 }
 
@@ -853,8 +843,7 @@ pub(super) fn switch_with_detail(
         } else {
             surface_alt()
         })
-        .border_1()
-        .border_color(if active { selected_edge() } else { edge() })
+        .when(active, |b| b.border_1().border_color(selected_edge()))
         .rounded(px(SUBCARD_RADIUS))
         .child(
             view()
@@ -953,7 +942,7 @@ pub(super) fn setting_row(
         .gap_3()
         .py(px(10.))
         .when_some(hint.help, |row, help| row.tooltip(setting_tip(help)))
-        .child(setting_label(label, hint.status).min_w(px(200.)))
+        .child(setting_label(label, hint.status).min_w(px(88.)))
         .child(control)
 }
 
@@ -1185,7 +1174,7 @@ pub(super) fn search_field(
             page.set(0);
         })
         .placeholder(hint)
-        .min_w(px(150.))
+        .min_w(px(110.))
         .flex_1()
         .h(px(BTN_H))
         .rounded(px(CONTROL_RADIUS))

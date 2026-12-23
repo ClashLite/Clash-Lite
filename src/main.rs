@@ -221,6 +221,7 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
     session::bind_commands(tx.clone());
     mac_lite::start_agent_server(dir.clone(), tx);
     ui::agent_tray::run();
+    mac_lite::close_helpers();
     if !session::quit_requested() {
         session::send(service::Message::Quit);
         session::wait_quit(std::time::Duration::from_secs(30));

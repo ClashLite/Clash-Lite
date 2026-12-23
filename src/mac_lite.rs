@@ -387,6 +387,15 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
     }
 }
 
+/// Asks every attached helper window process to exit cleanly.
+pub(crate) fn close_helpers() {
+    let message = serde_json::json!({ "op": "close" });
+    let list = connections().lock().unwrap_or_else(|e| e.into_inner());
+    for (_, writer) in list.iter() {
+        let _ = write_line(writer, &message);
+    }
+}
+
 /// Shows an existing window at the requested page. Only when no helper is
 /// attached does the agent launch one.
 pub(crate) fn show_helper(page: Option<Page>, checks: bool) {
@@ -636,6 +645,8 @@ pub(crate) fn connect(dir: &Path) -> Result<(), String> {
                         }
                         handle_server_message(&line);
                     }
+                    // The agent closed its side or exited: do not leave a zombie window.
+                    crate::session::request_local_quit();
                 });
                 client_write(&serde_json::json!({"op": "hello"}));
                 return Ok(());

@@ -105,8 +105,13 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
                 .child(axis(d.now.into())),
         ),
     );
-    let live = |label: &'static str, value: Option<u64>| {
-        figure(label, text(value.map_or("—".into(), rate)).into_element())
+    let live = |label: &'static str, value: Option<u64>, color: AdaptiveColor| {
+        figure(
+            label,
+            text(value.map_or("—".into(), rate))
+                .text_color(if value.is_some() { color } else { muted() })
+                .into_element(),
+        )
     };
     // Each pair needs room for two values, including the direction icons.
     let pair_min = 240.;
@@ -115,20 +120,23 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
             .test_id("home-traffic-summary")
             .flex_row()
             .flex_wrap()
+            .items_start()
             .gap(px(12.))
             // Pairs wrap together, so a narrow card shows two rows of two.
             .child(
                 view()
                     .flex_row()
                     .flex_1()
+                    .items_start()
                     .min_w(px(pair_min))
-                    .child(live(d.live_up, s.rate.map(|r| r.up)))
-                    .child(live(d.live_down, s.rate.map(|r| r.down))),
+                    .child(live(d.live_up, s.rate.map(|r| r.up), upload_tint()))
+                    .child(live(d.live_down, s.rate.map(|r| r.down), accent())),
             )
             .child(
                 view()
                     .flex_row()
                     .flex_1()
+                    .items_start()
                     .min_w(px(pair_min))
                     .child(figure(d.today, totals(s.traffic.today)))
                     .child(figure(d.month, totals(s.traffic.month))),
@@ -153,7 +161,6 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
                             })
                             .collect(),
                     ))
-                    .child(legend(accent(), d.download))
                     .child(legend(upload_tint(), d.upload))
                     .child(legend(accent(), d.download))
                     .into_element(),
@@ -165,7 +172,7 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>) -> View {
 
 const CHART_HEIGHT: f32 = 112.;
 /// An empty chart keeps the waiting label and axis without a large blank plot.
-const CHART_EMPTY_HEIGHT: f32 = 56.;
+const CHART_EMPTY_HEIGHT: f32 = 44.;
 /// Content width at which the summary grid gets two columns.
 // Keep the 2-column switch below the 860px auto-collapse width band
 // (~630px expanded <-> ~753px collapsed) so the four bottom cards don't jump
@@ -185,12 +192,13 @@ pub(super) fn inset(content: impl IntoElement) -> View {
         .child(content)
 }
 
-/// One column of a figure strip: a caption above its value.
+/// One column of a figure strip: a caption above its value, top-left aligned so
+/// single-line and two-line metrics share a clean baseline.
 pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
     view()
         .flex_1()
         .min_w(px(0.))
-        .items_center()
+        .items_start()
         .gap_1()
         .child(
             text(label.to_owned())
@@ -218,7 +226,7 @@ fn totals((down, up): (u64, u64)) -> AnyElement {
     };
     view()
         .gap_1()
-        .items_center()
+        .items_start()
         .child(amount(ARROW_UP, up, upload_tint()))
         .child(amount(ARROW_DOWN, down, accent()))
         .into_element()

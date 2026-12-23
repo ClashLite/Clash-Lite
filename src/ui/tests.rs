@@ -227,7 +227,7 @@ fn edit_local_and_navigate() {
     )
     .unwrap();
     let tr = t();
-    app.wait_for(tr.files.edit_file).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
     let saved = session::status().as_ref().clone();
     session::note_status(crate::service::Status {
         phase: Phase::Idle,
@@ -238,7 +238,7 @@ fn edit_local_and_navigate() {
     app.wait_for(tr.home.hint_empty).unwrap();
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.common.import_subscription).unwrap();
-    app.wait_for(tr.files.local_file).unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
     session::note_status(crate::service::Status {
         phase: Phase::Idle,
         available: true,
@@ -275,20 +275,28 @@ fn edit_local_and_navigate() {
     app.press(tr.pages.home).unwrap();
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.pages.files).unwrap();
-    app.wait_for(tr.files.edit_file).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.studio.copy_custom).unwrap();
     app.press(tr.studio.copy_custom).unwrap();
     app.wait_for("id:custom-create").unwrap();
     app.wait_for(tr.studio.copy_custom).unwrap();
     app.press(tr.studio.back).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
-    app.wait_for(tr.files.edit_file).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
     std::fs::remove_file(&path).unwrap();
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.subscription.io).unwrap();
     std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
@@ -301,7 +309,7 @@ fn edit_local_and_navigate() {
         (p.logs, tr.logs.clear),
         (p.test, tr.probes.sites),
         (p.settings, tr.settings.network.title),
-        (p.files, tr.files.edit_file),
+        (p.files, "id:library-card-menu-1"),
     ] {
         if page == p.home || page == p.settings {
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
@@ -824,6 +832,8 @@ fn edit_local_and_navigate() {
         )
     );
     let ed = &tr.files.editor;
+    app.press("id:library-card-menu-1").unwrap();
+    app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(ed.save).unwrap();
     app.wait_for("text:2").unwrap();
@@ -1152,7 +1162,7 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.press("id:onboarding-page-close").unwrap();
     app.wait_for(t().pages.settings).unwrap();
     app.press(t().pages.files).unwrap();
-    app.wait_for(t().studio.nodes).unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
     let tr = crate::features::enhance::i18n::tr;

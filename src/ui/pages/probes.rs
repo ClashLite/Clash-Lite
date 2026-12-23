@@ -712,20 +712,11 @@ fn http_latency() {
     assert!(Measurement::parse("000 1").is_err());
 }
 
-/// One line naming the platform, the core in use and how the client classifies the
-/// configuration fields it knows about, with an on-demand redacted technical report for
-/// the active configuration.
+/// Compact environment row showing platform, core version, and an optional
+/// toggle to inspect the active configuration's redacted compatibility report.
 fn capability_line(i: Inputs, status: &crate::service::Status) -> impl IntoElement {
     let c = i.checks;
     let d = &t().diagnose;
-    let caps = crate::features::compat::check::capabilities();
-    let count = |key: &str| {
-        caps["by_classification"]
-            .get(key)
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0)
-            .to_string()
-    };
     let active = status
         .library
         .cards
@@ -739,25 +730,31 @@ fn capability_line(i: Inputs, status: &crate::service::Status) -> impl IntoEleme
     view()
         .flex_col()
         .gap_2()
-        .child(info_row(
-            d.capabilities,
-            d.capability_line(
-                crate::features::compat::check::host_platform(),
-                &status.version,
-                count("keep"),
-                count("convert"),
-                count("client_managed"),
-                count("unsupported"),
-            ),
-            false,
-        ))
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .child(view().flex_1().child(subtle(d.capability_hint)))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(d.capabilities)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted()),
+                        )
+                        .child(
+                            text(d.capability_line(
+                                crate::features::compat::check::host_platform(),
+                                &status.version,
+                            ))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(ink()),
+                        ),
+                )
                 .when_some(active.clone(), |v, (id, name)| {
                     v.child(compact(
                         if open {

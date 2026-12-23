@@ -310,6 +310,7 @@ pub fn check_with_kernel(
 
 /// Aggregates `capabilities.json` so a report can say what this client supports. It
 /// describes support, never that a given configuration was tested.
+#[cfg(test)]
 pub fn capabilities() -> Value {
     let table: Value =
         serde_json::from_str(include_str!("capabilities.json")).unwrap_or(Value::Null);

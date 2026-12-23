@@ -60,8 +60,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .child(source)
             .child(f.tabs(levels))
             .child(f.search(t().logs.search))
-            .child(compact(t().logs.export, true, move || export(i, core)))
-            .child(compact(t().logs.clear, true, session::clear)),
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(compact(t().logs.export, true, move || export(i, core)))
+                    .child(compact(t().logs.clear, true, session::clear)),
+            ),
     );
     let level = (tab != 0).then(|| levels[tab]);
     let limit = LOG_PAGE * (f.page.get() + 1);
