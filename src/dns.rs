@@ -24,6 +24,8 @@ pub struct Settings {
     pub fallback: Vec<String>,
     pub policy: Vec<(String, Vec<String>)>,
     pub fake_ip: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fake_ip_filter: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advanced: Option<serde_json::Value>,
 }
@@ -128,6 +130,23 @@ pub fn format_policy(policy: &[(String, Vec<String>)]) -> String {
         .join("; ")
 }
 
+/// Splits Fake-IP filter patterns on commas, semicolons and whitespace.
+pub fn parse_filter(text: &str) -> Result<Vec<String>> {
+    let items: Vec<String> = text
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if items.len() > MAX_POLICIES || !items.iter().all(|s| valid_pattern(s)) {
+        return Err(t().dns.invalid_filter);
+    }
+    Ok(items)
+}
+
+pub fn format_filter(items: &[String]) -> String {
+    items.join(", ")
+}
+
 impl Settings {
     // Ordinary DNS edits must invalidate the corresponding advanced preview
     // while retaining unrelated routing settings.
@@ -150,6 +169,14 @@ impl Settings {
             "redir-host"
         }
         .into();
+        dns["fake_ip_filter"] = serde_json::json!(if self.fake_ip_filter.is_empty() {
+            FAKE_IP_FILTER
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>()
+        } else {
+            self.fake_ip_filter.clone()
+        });
     }
 
     pub(crate) fn from_advanced(settings: serde_json::Value) -> Option<Self> {
@@ -165,12 +192,15 @@ impl Settings {
                 ))
             })
             .collect::<Option<Vec<_>>>()?;
+        let fake_ip_filter: Vec<String> =
+            serde_json::from_value(dns["fake_ip_filter"].clone()).unwrap_or_default();
         let value = Self {
             custom: true,
             nameserver: serde_json::from_value(dns["nameserver"].clone()).ok()?,
             fallback: serde_json::from_value(dns["fallback"].clone()).ok()?,
             policy,
             fake_ip: dns["enhanced_mode"] == "fake-ip",
+            fake_ip_filter,
             advanced: Some(settings),
         };
         value.validate().ok()?;
@@ -205,6 +235,11 @@ impl Settings {
             })
         {
             return Err(t().dns.invalid_policy);
+        }
+        if self.fake_ip_filter.len() > MAX_POLICIES
+            || !self.fake_ip_filter.iter().all(|p| valid_pattern(p))
+        {
+            return Err(t().dns.invalid_filter);
         }
         Ok(())
     }
@@ -250,7 +285,11 @@ impl Settings {
         if self.fake_ip && FAKE_IP_SUPPORTED {
             dns["enhanced-mode"] = "fake-ip".into();
             dns["fake-ip-range"] = "198.18.0.1/16".into();
-            dns["fake-ip-filter"] = Value::Sequence(FAKE_IP_FILTER.map(Into::into).into());
+            dns["fake-ip-filter"] = if self.fake_ip_filter.is_empty() {
+                Value::Sequence(FAKE_IP_FILTER.map(Into::into).into())
+            } else {
+                list(&self.fake_ip_filter)
+            };
         } else if !self.fake_ip
             && self
                 .advanced
@@ -345,6 +384,7 @@ mod tests {
             fallback: vec!["1.0.0.1".into()],
             policy: vec![("+.corp.test".into(), vec!["192.0.2.5".into()])],
             fake_ip: true,
+            fake_ip_filter: Vec::new(),
             advanced: None,
         };
         s.validate().unwrap();

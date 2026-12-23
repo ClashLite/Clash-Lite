@@ -579,6 +579,8 @@ fn convert_loaded(
             link: c.link.clone(),
             interval: c.interval,
             via: crate::subscriptions::FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             routes: Default::default(),
             choices: Default::default(),
             active,

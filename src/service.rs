@@ -463,7 +463,12 @@ pub(crate) fn serve(
         // Cancel switch of the batch refresh running on the catalog thread, if any.
         let mut update_cancel: Option<std::sync::Arc<AtomicBool>> = None;
         // Settings and expected profile count from a restore waiting on `pending`.
-        let mut restoring: Option<(Preferences, crate::dns::Settings, usize)> = None;
+        let mut restoring: Option<(
+            Preferences,
+            crate::dns::Settings,
+            Option<Vec<String>>,
+            usize,
+        )> = None;
         let mut enhance_sources = std::collections::HashSet::new();
         let mut native_apply_pending = false;
         // Answers the onboarding adapter once the migration command it asked for has
@@ -1831,7 +1836,8 @@ pub(crate) fn serve(
                         }
                     };
                     let (prefs, dns) = bundle.settings(files.prefs);
-                    restoring = Some((prefs, dns, bundle.profiles.len()));
+                    let bypass = bundle.bypass();
+                    restoring = Some((prefs, dns, bypass, bundle.profiles.len()));
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     spawn_catalog(&mut pending, move || {
@@ -1855,7 +1861,8 @@ pub(crate) fn serve(
                     view.library.result = None;
                     publish(&view, true, &updater);
                     let (prefs, dns) = bundle.settings(files.prefs);
-                    restoring = Some((prefs, dns, bundle.profiles.len()));
+                    let bypass = bundle.bypass();
+                    restoring = Some((prefs, dns, bypass, bundle.profiles.len()));
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     spawn_catalog(&mut pending, move || {
@@ -1891,7 +1898,7 @@ pub(crate) fn serve(
                         Message::Prepared(Ok(mut profiles)) => {
                             batch = profiles.take_batch();
                             profiles.merge_choices(&files.profiles);
-                            if let Some((prefs, dns, total)) = restoring.take() {
+                            if let Some((prefs, dns, bypass, total)) = restoring.take() {
                                 let added = profiles.cards().len() - files.profiles.cards().len();
                                 if added == 0 && total > 0 {
                                     abort_onboarding_apply(
@@ -1911,6 +1918,9 @@ pub(crate) fn serve(
                                 }
                                 next.prefs = prefs;
                                 next.dns = dns;
+                                if let Some(bypass) = bypass {
+                                    next.bypass = bypass;
+                                }
                                 restored = Some((added, total - added));
                             }
                             next.yaml = profiles.current();

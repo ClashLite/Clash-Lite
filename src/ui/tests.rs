@@ -176,6 +176,8 @@ fn edit_local_and_navigate() {
         routes: Default::default(),
         interval: None,
         via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
     });
     session::note_status(state);
     let config = nsh_engine::EngineConfig {
@@ -1108,6 +1110,8 @@ fn isolated_welcome_opens_native_library_and_settings() {
         routes: Default::default(),
         interval: None,
         via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
     }];
     session::note_status(state);
     let _guard = crate::features::onboarding::engine_tests::lock();

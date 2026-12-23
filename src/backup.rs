@@ -19,6 +19,8 @@ pub struct Bundle {
     prefs: Preferences,
     #[serde(default)]
     dns: crate::dns::Settings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bypass: Vec<String>,
     #[serde(default)]
     pub profiles: Vec<Exported>,
 }
@@ -35,6 +37,7 @@ impl Bundle {
             created: crate::subscriptions::now(),
             prefs,
             dns: files.dns.clone(),
+            bypass: files.bypass.clone(),
             profiles,
         };
         (bundle, skipped)
@@ -52,8 +55,16 @@ impl Bundle {
             created: crate::subscriptions::now(),
             prefs,
             dns,
+            bypass: Vec::new(),
             profiles,
         }
+    }
+    /// Validated system-proxy bypass list from the backup, when present.
+    pub fn bypass(&self) -> Option<Vec<String>> {
+        if self.bypass.is_empty() {
+            return None;
+        }
+        crate::network::parse_bypass(&self.bypass.join(", ")).ok()
     }
     /// Settings from the backup, keeping what only makes sense on this machine.
     pub fn settings(&self, current: Preferences) -> (Preferences, crate::dns::Settings) {
@@ -207,6 +218,12 @@ mod tests {
                 name: "AB".into(),
                 hops: vec!["A".into(), "B".into()],
             }],
+            transform: crate::routing::NodeTransform {
+                include: vec!["A".into()],
+                exclude: vec!["Expired".into()],
+                rename: vec![("A".into(), "Entry".into())],
+            },
+            patch: Some("dns:\n  ipv6: false\n".into()),
             ..Default::default()
         };
         let exported = Exported {
@@ -214,17 +231,25 @@ mod tests {
             link: None,
             interval: None,
             via: crate::subscriptions::FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             routes: routes.clone(),
             choices: Default::default(),
             active: true,
             config: std::fs::read_to_string(&yaml).unwrap(),
         };
-        let bundle = Bundle::from_parts(Preferences::default(), Default::default(), vec![exported]);
+        let mut bundle =
+            Bundle::from_parts(Preferences::default(), Default::default(), vec![exported]);
+        bundle.bypass = vec!["localhost".into(), "10.0.0.0/8".into()];
         let path = dir.path().join("full-backup.json");
         write(&path, &bundle).unwrap();
         let loaded = read(&path).unwrap();
         assert_eq!(loaded.profiles.len(), 1);
         assert!(loaded.profiles[0].routes == routes);
+        assert_eq!(
+            loaded.bypass(),
+            Some(vec!["localhost".into(), "10.0.0.0/8".into()])
+        );
 
         // Legacy backup without `:chains` field still imports cleanly.
         let mut raw_json: serde_json::Value =

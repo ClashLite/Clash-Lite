@@ -246,6 +246,10 @@ pub enum Operation {
         interval: Option<u32>,
         #[serde(default)]
         via: FetchVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u32>,
         #[serde(default)]
         transform: Option<crate::routing::NodeTransform>,
         id: u64,
@@ -395,6 +399,10 @@ struct Profile {
     interval: Option<u32>,
     #[serde(default)]
     via: FetchVia,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout_secs: Option<u32>,
     #[serde(skip)]
     attempted: u64,
     #[serde(default)]
@@ -419,6 +427,10 @@ pub struct Exported {
     pub interval: Option<u32>,
     #[serde(default)]
     pub via: FetchVia,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u32>,
     #[serde(default)]
     pub routes: Routes,
     #[serde(default)]
@@ -435,6 +447,10 @@ pub struct Card {
     pub interval: Option<u32>,
     #[serde(default)]
     pub via: FetchVia,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u32>,
     #[serde(default)]
     pub routes: Routes,
     pub id: u64,
@@ -503,7 +519,13 @@ impl Source {
                 .unwrap_or_else(|| t().subscription.remote.into()),
         }
     }
-    fn load(&self, via: FetchVia, port: Option<u16>) -> Result<Fetched> {
+    fn load(
+        &self,
+        via: FetchVia,
+        port: Option<u16>,
+        user_agent: Option<&str>,
+        timeout_secs: Option<u32>,
+    ) -> Result<Fetched> {
         let fetched = match self {
             Self::Local(p) => Fetched {
                 body: read_snapshot(p)?,
@@ -513,7 +535,7 @@ impl Source {
             Self::Remote(url) if locked(url) => {
                 return Err(t().subscription.locked);
             }
-            Self::Remote(url) => download(url, via, port)?,
+            Self::Remote(url) => download(url, via, port, user_agent, timeout_secs)?,
         };
         if looks_like_html(&fetched.body) {
             return Err(t().subscription.html);
@@ -533,7 +555,7 @@ pub(crate) fn fetch_remote(
     url: &str,
 ) -> std::result::Result<(String, Option<String>, String), &'static str> {
     let source = Source::Remote(url.to_owned()).normalize()?;
-    let fetched = source.load(FetchVia::Auto, None)?;
+    let fetched = source.load(FetchVia::Auto, None, None, None)?;
     let link = match source {
         Source::Remote(link) => link,
         Source::Local(_) => return Err(t().subscription.invalid_link),
@@ -696,7 +718,35 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("curl");
     Ok(cmd)
 }
-fn download(url: &str, via: FetchVia, port: Option<u16>) -> Result<Fetched> {
+pub(crate) fn sanitize_user_agent(ua: Option<String>) -> Result<Option<String>> {
+    let Some(raw) = ua else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return Err(t().subscription.invalid_user_agent);
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+pub(crate) fn sanitize_timeout(secs: Option<u32>) -> Result<Option<u32>> {
+    match secs {
+        None => Ok(None),
+        Some(n) if (5..=120).contains(&n) => Ok(Some(n)),
+        Some(_) => Err(t().subscription.invalid_timeout),
+    }
+}
+
+fn download(
+    url: &str,
+    via: FetchVia,
+    port: Option<u16>,
+    user_agent: Option<&str>,
+    timeout_secs: Option<u32>,
+) -> Result<Fetched> {
     let proxy_arg = match via {
         FetchVia::Auto | FetchVia::Direct => None,
         FetchVia::Proxy => {
@@ -706,6 +756,17 @@ fn download(url: &str, via: FetchVia, port: Option<u16>) -> Result<Fetched> {
             Some(format!("http://127.0.0.1:{port}"))
         }
     };
+    let max_time = timeout_secs.unwrap_or(25).clamp(5, 120).to_string();
+    let connect_timeout = timeout_secs.unwrap_or(25).clamp(5, 8).to_string();
+    let default_ua = concat!(
+        "mihomo (Clash.Meta compatible) Clash-Lite/",
+        env!("CARGO_PKG_VERSION"),
+        " Concord"
+    );
+    let ua = user_agent
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_ua);
     // Headers go to a private file and only two of them are kept. Cookies are discarded.
     let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -735,16 +796,12 @@ fn download(url: &str, via: FetchVia, port: Option<u16>) -> Result<Fetched> {
                 "=http,https"
             },
             "--connect-timeout",
-            "8",
+            &connect_timeout,
             "--max-time",
-            "25",
+            &max_time,
             "--user-agent",
             // Request the extended Clash.Meta format without claiming a third-party version.
-            concat!(
-                "mihomo (Clash.Meta compatible) Clash-Lite/",
-                env!("CARGO_PKG_VERSION"),
-                " Concord"
-            ),
+            ua,
             "--config",
             "-",
         ])
@@ -833,6 +890,8 @@ impl Catalog {
                 choices: Default::default(),
                 interval: None,
                 via: FetchVia::Auto,
+                user_agent: None,
+                timeout_secs: None,
                 attempted: 0,
                 routes: Routes::default(),
                 id: 1,
@@ -1004,6 +1063,8 @@ impl Catalog {
                 draft: p.draft.clone(),
                 interval: p.interval,
                 via: p.via,
+                user_agent: p.user_agent.clone(),
+                timeout_secs: p.timeout_secs,
                 routes: p.routes.clone(),
                 id: p.id,
                 name: p.name.clone(),
@@ -1112,6 +1173,8 @@ impl Catalog {
                 .unwrap_or_default(),
             interval: None,
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             attempted: 0,
             routes,
             id,
@@ -1176,6 +1239,8 @@ impl Catalog {
         let mut draft: Option<(Option<String>, String)> = None;
         let mut managed_edit = false;
         let mut fetch_via = FetchVia::Auto;
+        let mut fetch_ua: Option<String> = None;
+        let mut fetch_timeout: Option<u32> = None;
         // What replaces a card's content, for the history record.
         let mut kind = "update";
         let (id, source, name) = match op {
@@ -1458,6 +1523,8 @@ impl Catalog {
             Update(id) => {
                 let p = &self.items[self.index(id)?];
                 fetch_via = p.via;
+                fetch_ua = p.user_agent.clone();
+                fetch_timeout = p.timeout_secs;
                 (
                     Some(id),
                     p.source.clone().normalize()?,
@@ -1485,9 +1552,13 @@ impl Catalog {
                 source,
                 interval,
                 via,
+                user_agent,
+                timeout_secs,
                 transform,
             } => {
                 let name = user_name(name)?;
+                let user_agent = sanitize_user_agent(user_agent)?;
+                let timeout_secs = sanitize_timeout(timeout_secs)?;
                 let i = self.index(id)?;
                 if let Some(m) = interval {
                     if !(1..=10080).contains(&m) {
@@ -1502,7 +1573,11 @@ impl Catalog {
                 }
                 self.items[i].interval = interval;
                 self.items[i].via = via;
+                self.items[i].user_agent = user_agent.clone();
+                self.items[i].timeout_secs = timeout_secs;
                 fetch_via = via;
+                fetch_ua = user_agent;
+                fetch_timeout = timeout_secs;
                 let transform_changed = transform
                     .as_ref()
                     .is_some_and(|next| *next != self.items[i].routes.transform);
@@ -1532,7 +1607,7 @@ impl Catalog {
         let (original, raw, usage, title) = match &draft {
             Some((before, text)) => (before.as_deref(), text.clone(), None, None),
             None => {
-                let fetched = source.load(fetch_via, port)?;
+                let fetched = source.load(fetch_via, port, fetch_ua.as_deref(), fetch_timeout)?;
                 (None, fetched.body, fetched.usage, fetched.title)
             }
         };
@@ -1607,6 +1682,16 @@ impl Catalog {
                 .iter()
                 .find(|p| Some(p.id) == id)
                 .map_or(fetch_via, |p| p.via),
+            user_agent: self
+                .items
+                .iter()
+                .find(|p| Some(p.id) == id)
+                .map_or(fetch_ua, |p| p.user_agent.clone()),
+            timeout_secs: self
+                .items
+                .iter()
+                .find(|p| Some(p.id) == id)
+                .map_or(fetch_timeout, |p| p.timeout_secs),
             attempted: 0,
             routes,
             id: key,
@@ -1688,6 +1773,8 @@ impl Catalog {
                 link: links.then(|| self.link(p.id)).flatten(),
                 interval: p.interval,
                 via: p.via,
+                user_agent: p.user_agent.clone(),
+                timeout_secs: p.timeout_secs,
                 routes: p.routes.clone(),
                 choices: p.choices.clone(),
                 active: self.active == Some(p.id),
@@ -1770,6 +1857,8 @@ impl Catalog {
                 choices: e.choices,
                 interval: e.interval,
                 via: e.via,
+                user_agent: sanitize_user_agent(e.user_agent).ok().flatten(),
+                timeout_secs: sanitize_timeout(e.timeout_secs).ok().flatten(),
                 attempted: 0,
                 routes: e.routes,
                 id,
@@ -1878,6 +1967,8 @@ mod tests {
             id,
             interval,
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             transform: None,
             name: "test".into(),
             source: None,
@@ -2129,6 +2220,8 @@ mod tests {
             choices: Default::default(),
             interval: Some(30),
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             attempted: 0,
             routes: Routes::default(),
             id,
@@ -2168,6 +2261,8 @@ mod tests {
             link: None,
             interval: None,
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             routes: Routes::default(),
             choices: Default::default(),
             active: false,
@@ -2342,6 +2437,8 @@ mod tests {
             Operation::Edit {
                 interval: None,
                 via: FetchVia::Auto,
+                user_agent: None,
+                timeout_secs: None,
                 transform: None,
                 id: 2,
                 name: "工作".into(),
@@ -2385,6 +2482,8 @@ mod tests {
                 .map(|id| Profile {
                     draft: None,
                     via: FetchVia::Auto,
+                    user_agent: None,
+                    timeout_secs: None,
                     choices: Default::default(),
                     interval: None,
                     attempted: 0,
@@ -2432,6 +2531,8 @@ mod tests {
                     Profile {
                         draft: None,
                         via: FetchVia::Auto,
+                        user_agent: None,
+                        timeout_secs: None,
                         choices: Default::default(),
                         interval: None,
                         attempted: 0,
@@ -2529,6 +2630,8 @@ mod tests {
             link: None,
             interval: None,
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             routes: Routes::default(),
             choices: Default::default(),
             active: false,
@@ -2755,6 +2858,8 @@ mod tests {
             choices: Default::default(),
             interval: Some(30),
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
             attempted: 0,
             routes: Routes::default(),
             id,

@@ -139,6 +139,7 @@ fn settings_content(
                 st.dns.main,
                 st.dns.fallback,
                 st.dns.policy,
+                st.dns.fake_ip_filter,
                 st.dns.flush,
             ]),
             build: Rc::new(|i| {
@@ -1534,6 +1535,8 @@ impl Inputs {
         self.dns_fallback
             .set(crate::dns::format_servers(&dns.fallback));
         self.dns_policy.set(crate::dns::format_policy(&dns.policy));
+        self.dns_filter
+            .set(crate::dns::format_filter(&dns.fake_ip_filter));
         self.dns_error.set(String::new());
     }
     fn edited_dns(self, base: &crate::dns::Settings) -> Result<crate::dns::Settings, &'static str> {
@@ -1543,6 +1546,7 @@ impl Inputs {
             fallback: crate::dns::parse_servers(&self.dns_fallback.get_untracked())?,
             policy: crate::dns::parse_policy(&self.dns_policy.get_untracked())?,
             fake_ip: base.fake_ip,
+            fake_ip_filter: crate::dns::parse_filter(&self.dns_filter.get_untracked())?,
             advanced: base.advanced.clone(),
         };
         next.validate()?;
@@ -1617,6 +1621,11 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
             d.policy,
             i.dns_policy,
             "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
+        ))
+        .child(labeled_field(
+            d.fake_ip_filter,
+            i.dns_filter,
+            "*.lan, +.local, time.*.com",
         ));
     if crate::dns::FAKE_IP_SUPPORTED {
         let fake = saved.fake_ip;
@@ -1642,7 +1651,8 @@ fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
     }
     let edited = i.dns_main.get() != crate::dns::format_servers(&saved.nameserver)
         || i.dns_fallback.get() != crate::dns::format_servers(&saved.fallback)
-        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy);
+        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy)
+        || i.dns_filter.get() != crate::dns::format_filter(&saved.fake_ip_filter);
     let error = i.dns_error.get();
     body.when(!error.is_empty(), |v| v.child(warning(error)))
         .child(

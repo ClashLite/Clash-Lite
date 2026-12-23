@@ -1851,6 +1851,7 @@ fn host_dns_baseline_roundtrips_unchanged_and_patch_edits_single_field() {
             fallback: vec!["1.1.1.1".into()],
             policy: vec![("corp.example".into(), vec!["10.0.0.53".into()])],
             fake_ip: false,
+            fake_ip_filter: Vec::new(),
             advanced: None,
         };
         sync_host_dns(&saved);

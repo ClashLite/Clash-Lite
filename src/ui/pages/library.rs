@@ -21,6 +21,8 @@ pub(in crate::ui) struct Editor {
     auto: Signal<bool>,
     interval: Signal<String>,
     via: Signal<crate::subscriptions::FetchVia>,
+    user_agent: Signal<String>,
+    timeout: Signal<String>,
     include: Signal<String>,
     exclude: Signal<String>,
     rename: Signal<String>,
@@ -76,6 +78,8 @@ impl Editor {
             auto: signal(false),
             interval: signal(String::new()),
             via: signal(crate::subscriptions::FetchVia::Auto),
+            user_agent: signal(String::new()),
+            timeout: signal(String::new()),
             include: signal(String::new()),
             exclude: signal(String::new()),
             rename: signal(String::new()),
@@ -257,6 +261,10 @@ impl Editor {
         self.auto.set(card.interval.is_some());
         self.interval.set(card.interval.unwrap_or(60).to_string());
         self.via.set(card.via);
+        self.user_agent
+            .set(card.user_agent.clone().unwrap_or_default());
+        self.timeout
+            .set(card.timeout_secs.map(|n| n.to_string()).unwrap_or_default());
         self.include
             .set(NodeTransform::format_keywords(&transform.include));
         self.exclude
@@ -377,6 +385,8 @@ fn pick(owner: Owner, replace: Option<(u64, String)>) {
                     source: Some(source),
                     interval: None,
                     via: crate::subscriptions::FetchVia::Auto,
+                    user_agent: None,
+                    timeout_secs: None,
                     transform: None,
                 },
                 None => Operation::Import(source),
@@ -404,6 +414,22 @@ fn pick_qr(i: Inputs) {
             Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
             Ok(Err(e)) => i.notify(e),
             Err(_) => i.notify(t().files.qr_invalid_image),
+        }
+    });
+}
+fn paste_qr(i: Inputs) {
+    run_task(i.owner, async move {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::qr::decode_clipboard());
+        });
+        match rx.recv().await {
+            Ok(Ok(crate::qr::Payload::Remote(url))) => {
+                submit(Operation::Import(Source::Remote(url)))
+            }
+            Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
+            Ok(Err(e)) => i.notify(e),
+            Err(_) => i.notify(t().files.qr_clipboard_empty),
         }
     });
 }
@@ -552,7 +578,8 @@ pub(in crate::ui) fn files(
                             crate::ui::features::enhance::open(None);
                             selected.set(Some(crate::ui::features::Tab::Enhance))
                         }))
-                        .child(action(f.qr_import, ready, move || pick_qr(i))),
+                        .child(action(f.qr_import, ready, move || pick_qr(i)))
+                        .child(action(f.qr_clipboard, ready, move || paste_qr(i))),
                 )
                 .when(!e.notice.get().is_empty(), |v| {
                     v.child(warning(e.notice.get()))
@@ -1000,6 +1027,22 @@ pub(in crate::ui) fn files(
                                     })
                                     .collect(),
                                 )),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(field(e.user_agent, f.user_agent_placeholder)),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(subtle(f.timeout_label))
+                                .child(field(e.timeout, "25"))
+                                .child(subtle(f.timeout_unit)),
                         );
                 } else {
                     body = body.child(action(f.replace_file, ready, move || {
@@ -1139,6 +1182,43 @@ pub(in crate::ui) fn files(
                                         &e.rename.get_untracked(),
                                     ),
                                 };
+                                let user_agent = if remote {
+                                    let raw = e.user_agent.get_untracked();
+                                    match crate::subscriptions::sanitize_user_agent(Some(raw)) {
+                                        Ok(ua) => ua,
+                                        Err(err) => {
+                                            e.notice.set(err.into());
+                                            return;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                let timeout_secs = if remote {
+                                    let raw = e.timeout.get_untracked();
+                                    let trimmed = raw.trim();
+                                    if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        match trimmed
+                                            .parse::<u32>()
+                                            .ok()
+                                            .and_then(|n| {
+                                                crate::subscriptions::sanitize_timeout(Some(n)).ok()
+                                            })
+                                            .flatten()
+                                        {
+                                            Some(n) => Some(n),
+                                            None => {
+                                                e.notice
+                                                    .set(t().subscription.invalid_timeout.into());
+                                                return;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
                                 e.saving.set(true);
                                 submit(Operation::Edit {
                                     id,
@@ -1149,6 +1229,8 @@ pub(in crate::ui) fn files(
                                     } else {
                                         crate::subscriptions::FetchVia::Auto
                                     },
+                                    user_agent,
+                                    timeout_secs,
                                     transform: Some(transform),
                                     source: (!link.is_empty()).then_some(Source::Remote(link)),
                                 });
@@ -1406,6 +1488,8 @@ fn manage_reloads_profile_options_and_escape_dismisses_qr_first() {
             routes: Default::default(),
             interval: None,
             via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
         };
         let other = card.clone();
         card.id = 12;
@@ -1492,6 +1576,8 @@ fn removal_hint_names_the_consequence_and_the_last_card_rule() {
         routes: Default::default(),
         interval: None,
         via: FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
     };
     let mut b = a.clone();
     b.id = 2;

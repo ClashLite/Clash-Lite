@@ -107,6 +107,11 @@ pub(in crate::ui) struct Checks {
     generation: Signal<u64>,
     diagnosis: Signal<Option<Vec<crate::diagnose::Check>>>,
     diagnosing: Signal<bool>,
+    compat_open: Signal<bool>,
+    compat_busy: Signal<bool>,
+    compat_request: Signal<String>,
+    compat_report: Signal<Option<(u64, String, String)>>,
+    compat_error: Signal<String>,
 }
 impl Checks {
     pub(in crate::ui) fn new() -> Self {
@@ -119,6 +124,11 @@ impl Checks {
             generation: signal(0),
             diagnosis: signal(None),
             diagnosing: signal(false),
+            compat_open: signal(false),
+            compat_busy: signal(false),
+            compat_request: signal(String::new()),
+            compat_report: signal(None),
+            compat_error: signal(String::new()),
         }
     }
     pub(in crate::ui) fn reset(self) {
@@ -128,6 +138,60 @@ impl Checks {
         self.all.set(false);
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
+        self.compat_open.set(false);
+        self.compat_busy.set(false);
+        self.compat_request.set(String::new());
+        self.compat_report.set(None);
+        self.compat_error.set(String::new());
+    }
+    fn run_compat(self, id: u64, name: String) {
+        static COMPAT_REQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if self.compat_busy.get_untracked() {
+            return;
+        }
+        let request = format!(
+            "diag-check-{}-{}",
+            std::process::id(),
+            COMPAT_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.compat_request.set(request.clone());
+        self.compat_busy.set(true);
+        self.compat_error.set(String::new());
+        session::send(Message::Feature(
+            crate::features::common::FeatureCommand::new(
+                "config_check",
+                "check",
+                crate::features::common::RequestEnvelope::new(request.clone(), None, 0),
+                serde_json::json!({ "id": id, "acknowledged": [] }),
+            ),
+        ));
+        let started = std::time::Instant::now();
+        self.owner.run(|| {
+            set_timeout(std::time::Duration::from_millis(80), move || {
+                self.poll_compat(request, id, name, started);
+            });
+        });
+    }
+    fn poll_compat(self, request: String, id: u64, name: String, started: std::time::Instant) {
+        if self.compat_request.get_untracked() != request {
+            return;
+        }
+        if let Some(outcome) = crate::features::compat::check::take(&request) {
+            let report = crate::features::compat::check::redacted_report(&outcome);
+            self.compat_report.set(Some((id, name, report)));
+            self.compat_busy.set(false);
+            return;
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(45) {
+            self.compat_busy.set(false);
+            self.compat_error.set(t().files.check_timeout.into());
+            return;
+        }
+        self.owner.run(|| {
+            set_timeout(std::time::Duration::from_millis(80), move || {
+                self.poll_compat(request, id, name, started);
+            });
+        });
     }
     fn media(self, index: usize, host: &'static str, port: u16) {
         let mut values = self.streams.get_untracked();
@@ -606,8 +670,10 @@ fn http_latency() {
 }
 
 /// One line naming the platform, the core in use and how the client classifies the
-/// configuration fields it knows about.
-fn capability_line(status: &crate::service::Status) -> impl IntoElement {
+/// configuration fields it knows about, with an on-demand redacted technical report for
+/// the active configuration.
+fn capability_line(i: Inputs, status: &crate::service::Status) -> impl IntoElement {
+    let c = i.checks;
     let d = &t().diagnose;
     let caps = crate::features::compat::check::capabilities();
     let count = |key: &str| {
@@ -617,8 +683,19 @@ fn capability_line(status: &crate::service::Status) -> impl IntoElement {
             .unwrap_or(0)
             .to_string()
     };
+    let active = status
+        .library
+        .cards
+        .iter()
+        .find(|card| card.active)
+        .map(|card| (card.id, card.name.clone()));
+    let open = c.compat_open.get();
+    let busy = c.compat_busy.get();
+    let report = c.compat_report.get();
+    let error = c.compat_error.get();
     view()
         .flex_col()
+        .gap_2()
         .child(info_row(
             d.capabilities,
             d.capability_line(
@@ -631,7 +708,113 @@ fn capability_line(status: &crate::service::Status) -> impl IntoElement {
             ),
             false,
         ))
-        .child(subtle(d.capability_hint))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(view().flex_1().child(subtle(d.capability_hint)))
+                .when_some(active.clone(), |v, (id, name)| {
+                    v.child(compact(
+                        if open {
+                            d.compat_details_hide
+                        } else {
+                            d.compat_details_show
+                        },
+                        true,
+                        move || {
+                            let next = !c.compat_open.get_untracked();
+                            c.compat_open.set(next);
+                            if next
+                                && !c
+                                    .compat_report
+                                    .get_untracked()
+                                    .is_some_and(|(rid, _, _)| rid == id)
+                            {
+                                c.run_compat(id, name.clone());
+                            }
+                        },
+                    ))
+                }),
+        )
+        .when(open && active.is_some(), |v| {
+            let (id, name) = active.unwrap();
+            let matched = report.filter(|(rid, _, _)| *rid == id);
+            v.child(
+                view()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(surface_alt())
+                    .border_1()
+                    .border_color(edge())
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                text(d.compat_details_title(&name))
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ink()),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap_2()
+                                    .when_some(matched.clone(), |row, (_, _, text_out)| {
+                                        row.child(compact(t().files.check_copy, true, move || {
+                                            let payload = text_out.clone();
+                                            run_task(i.owner, async move {
+                                                let written =
+                                                    nsh_core::element::set_clipboard_text(payload)
+                                                        .await;
+                                                i.notify(
+                                                    if matches!(
+                                                        written,
+                                                        nsh_core::element::ClipboardWrite::Failed
+                                                    ) {
+                                                        t().files.check_copy_failed
+                                                    } else {
+                                                        t().files.check_copied
+                                                    },
+                                                );
+                                            });
+                                        }))
+                                    })
+                                    .child(compact(
+                                        if busy {
+                                            t().files.check_running
+                                        } else {
+                                            d.compat_details_refresh
+                                        },
+                                        !busy,
+                                        move || c.run_compat(id, name.clone()),
+                                    )),
+                            ),
+                    )
+                    .when(busy, |box_v| box_v.child(subtle(t().files.check_running)))
+                    .when(!busy && !error.is_empty(), |box_v| {
+                        box_v.child(warning(error.clone()))
+                    })
+                    .when_some(
+                        (!busy).then_some(matched).flatten(),
+                        |box_v, (_, _, report_text)| {
+                            box_v.child(
+                                scroll().max_h(px(220.)).w_full().child(
+                                    text(report_text)
+                                        .text_size(px(TEXT_CAPTION))
+                                        .text_color(muted()),
+                                ),
+                            )
+                        },
+                    ),
+            )
+        })
 }
 
 fn diagnosis(i: Inputs) -> impl IntoElement {
@@ -693,7 +876,7 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
             v.child(subtle(reason))
         })
         // What this client can run, as one line. The table describes support, not a test.
-        .child(capability_line(&status))
+        .child(capability_line(i, &status))
         .when(i.confirm_repair.get(), |v| {
             v.child(
                 view()

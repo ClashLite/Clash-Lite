@@ -65,6 +65,45 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Payload, &'static str> {
     Err(t().files.qr_not_found)
 }
 
+/// Decodes a QR code from raw RGBA8 pixels (e.g. clipboard image) and classifies it.
+pub fn decode_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<Payload, &'static str> {
+    if width == 0 || height == 0 {
+        return Err(t().files.qr_clipboard_empty);
+    }
+    let expected = width
+        .checked_mul(height)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(t().files.qr_invalid_image)?;
+    if rgba.len() < expected || expected as u64 > MAX_IMAGE_BYTES * 4 {
+        return Err(t().files.qr_invalid_image);
+    }
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| {
+        let i = (y * width + x) * 4;
+        let r = rgba[i] as u32;
+        let g = rgba[i + 1] as u32;
+        let b = rgba[i + 2] as u32;
+        let a = rgba[i + 3] as u32;
+        // Composite transparent pixels over white so dark-on-transparent QR codes stay readable.
+        let luma = (299 * r + 587 * g + 114 * b) / 1000;
+        ((luma * a + 255 * (255 - a)) / 255) as u8
+    });
+    for grid in prepared.detect_grids() {
+        if let Ok((_, content)) = grid.decode() {
+            return classify(&content);
+        }
+    }
+    Err(t().files.qr_not_found)
+}
+
+/// Reads an image from the system clipboard on explicit user action and extracts a payload.
+pub fn decode_clipboard() -> Result<Payload, &'static str> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| t().files.qr_clipboard_empty)?;
+    let image = clipboard
+        .get_image()
+        .map_err(|_| t().files.qr_clipboard_empty)?;
+    decode_rgba(image.width, image.height, image.bytes.as_ref())
+}
+
 /// Reads an image file (bounded to 16 MiB) and extracts a subscription URL or share link.
 pub fn decode_file(path: &Path) -> Result<Payload, &'static str> {
     let mut buf = Vec::new();
@@ -154,5 +193,17 @@ mod tests {
             Err(t().files.qr_invalid_image)
         );
         assert!(encode_svg("").is_err());
+
+        // RGBA clipboard path roundtrip (including alpha compositing).
+        let decoded_img = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(
+            decode_rgba(
+                decoded_img.width() as usize,
+                decoded_img.height() as usize,
+                decoded_img.as_raw(),
+            ),
+            Ok(Payload::Remote(url.to_owned()))
+        );
+        assert_eq!(decode_rgba(0, 0, &[]), Err(t().files.qr_clipboard_empty));
     }
 }
