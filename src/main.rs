@@ -97,7 +97,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         if mac_lite::is_agent_process() {
-            run_agent_process(dir.clone(), local_once, dev);
+            run_agent_process(dir.clone(), local_once);
             return;
         }
         // A hidden launch is the tray-only agent itself. A non-silent second
@@ -105,7 +105,7 @@ fn main() {
         // old process opened its window in that case, so attach a helper now.
         let open_window = visible || (!silent && mac_lite::agent_available(&dir));
         if !open_window {
-            run_agent_process(dir.clone(), local_once, dev);
+            run_agent_process(dir.clone(), local_once);
             return;
         }
         let lock_dir = mac_lite::helper_dir(&dir);
@@ -196,7 +196,7 @@ fn main() {
 /// Runs the macOS process that owns the service, kernel, tray and agent IPC.
 /// It never installs a window; helper processes attach to its socket.
 #[cfg(target_os = "macos")]
-fn run_agent_process(dir: std::path::PathBuf, local_once: bool, dev: bool) {
+fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
     let lock_dir = mac_lite::agent_dir(&dir);
     std::fs::create_dir_all(&lock_dir).expect("agent lock directory");
     if !platform::primary(&lock_dir, true, || {}).expect("agent instance") {
@@ -214,8 +214,7 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool, dev: bool) {
     );
     session::bind_commands(tx.clone());
     mac_lite::start_agent_server(dir.clone(), tx);
-    nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
-    ui::run_agent(dir, dev);
+    ui::agent_tray::run();
     if !session::quit_requested() {
         session::send(service::Message::Quit);
         session::wait_quit(std::time::Duration::from_secs(30));

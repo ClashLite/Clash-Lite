@@ -17,6 +17,8 @@ mod macos_icon;
 mod pages;
 #[cfg(test)]
 pub(crate) use pages::logs::visible_rows as visible_log_rows;
+#[cfg(target_os = "macos")]
+pub(crate) mod agent_tray;
 pub(crate) mod regions;
 mod shell;
 mod site_icons;
@@ -143,9 +145,6 @@ use nsh_core::desktop::TitleBarControls;
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
-#[cfg(target_os = "macos")]
-use nsh_platform_macos as nsh_platform;
-
 /// The app draws the full-width top bar on every platform.
 const TITLE_BAR_HEIGHT: f32 = 40.;
 #[cfg(target_os = "macos")]
@@ -596,61 +595,6 @@ fn main_window_attributes() -> WindowAttributes {
     }
     attrs.title_bar = Some(bar);
     attrs
-}
-
-/// The control process has no window of its own. It owns the tray menu and
-/// forwards every window-opening action to a lightweight helper.
-#[cfg(target_os = "macos")]
-#[component]
-pub fn AgentApp() -> impl IntoElement {
-    set_quit_mode(QuitMode::Explicit);
-    desktop::on_quit_request(|| session::send(Message::Quit));
-    let icon_rev = signal(0u64);
-    icons::init(icon_rev);
-    macos_icon::set_dock_visible(false, false);
-    let wake = session::take_wake();
-    spawn(async move {
-        set_tray(tray::agent_menu());
-        tray::sync_speed(&session::status(), true);
-        loop {
-            if wake.recv().await.is_err() {
-                break;
-            }
-            if session::quit_requested() {
-                desktop::quit();
-                break;
-            }
-            let _ = session::take_home_sample();
-            let _ = session::take_flow_change();
-            let _ = session::take_shell_change();
-            if session::take_show() {
-                crate::mac_lite::show_helper(session::take_show_page(), false);
-            }
-            let status = session::status();
-            set_tray(tray::agent_menu());
-            tray::sync_speed(&status, false);
-        }
-    });
-    view()
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn run_agent(dir: std::path::PathBuf, dev: bool) {
-    let _ = dir;
-    let _ = nsh_platform::run_app(
-        nsh_platform::AppSource::Rust(nsh_platform::Root::of::<AgentApp>()),
-        nsh_platform::AppOptions {
-            login_item: true,
-            title: "Clash Lite".to_owned(),
-            app_id: if dev {
-                "app.clashlite.nsh.dev"
-            } else {
-                "app.clashlite.desktop"
-            }
-            .to_owned(),
-            ..Default::default()
-        },
-    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
