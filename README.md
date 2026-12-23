@@ -27,6 +27,21 @@
 
 <p align="center"><sub>macOS 开发版截图 · 节点、IP 和流量均为演示数据</sub></p>
 
+## 内存占用
+
+<p>
+  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/macos-zh-mobile.svg">
+    <img src="docs/readme/macos-zh.svg" width="100%" alt="macOS 物理内存占用，打开界面 55.2 MiB，仅菜单栏 20.2 MiB">
+  </picture></a>
+</p>
+<p>
+  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/windows-zh-mobile.svg">
+    <img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据，开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
+  </picture></a>
+</p>
+
 ## 快速上手
 
 1. **安装客户端**　从[稳定版发布页](https://github.com/ClashLite/Clash-Lite/releases/latest)选择适合系统和芯片的安装包。便携版请完整解压后运行。
@@ -91,21 +106,6 @@
 - **自动更新订阅**　每份订阅可单独设置更新周期。新配置通过校验后才会替换旧配置。
 - **查看流量和出口**　切换 1 分钟或 5 分钟流量曲线，查看今日和本月用量。IP 信息卡通过 IPQuery 查询出口，可在「编辑卡片」中隐藏。
 - **排查连接问题**　测试网站连通性、流媒体和 WebRTC，或复制脱敏诊断报告。
-
-## 内存占用
-
-<p>
-  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
-    <source media="(max-width: 600px)" srcset="docs/readme/macos-zh-mobile.svg">
-    <img src="docs/readme/macos-zh.svg" width="100%" alt="macOS 物理内存占用，打开界面 55.2 MiB，仅菜单栏 20.2 MiB">
-  </picture></a>
-</p>
-<p>
-  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
-    <source media="(max-width: 600px)" srcset="docs/readme/windows-zh-mobile.svg">
-    <img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据，开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
-  </picture></a>
-</p>
 
 ## 开发与贡献
 
