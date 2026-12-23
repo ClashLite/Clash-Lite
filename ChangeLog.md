@@ -6,6 +6,7 @@
 - **TUN·三端统一 Fake-IP 架构**：Windows、macOS 与 Linux 的 TUN 统一采用 Fake-IP、国内 DoH、`proxy-server-nameserver`、`direct-nameserver` 与 `mixed`/`strict-route`/`sniffer` 配置。适用于 Windows、macOS 和 Linux。
 - **TUN·切网自动重载 DNS**：macOS 与 Linux 在 TUN 运行中检测到物理网卡 DNS 变化（如切换 Wi-Fi、热点或休眠唤醒）时防抖重载内核以更新本地解析器。适用于 macOS 和 Linux。
 - **首页·IP 信息切网自动刷新与重试**：切换系统代理、TUN 或节点时自动刷新 IP 信息，首次探测在网络切换抖动期失败时 2 秒后自动重试一次。适用于 Windows、macOS 和 Linux。
+- **节点·测速零跳动与逐节点实时刷新**：点击分组闪电测速时原地切换为旋转取消键避免工具栏折行跳动，立即清空本组上一轮延迟并以逐节点并发探测实时浮现结果；移除分组折叠态冗余信号竖杠。适用于 Windows、macOS 和 Linux。
 - **测试·连通性按开关切换直连**：测试页与首页网站连通性在系统代理或 TUN 开启时经本地代理测站点、均关闭时直连，判定与 Clash Verge 首页测试卡一致；接管恢复期间不回退直连。适用于 Windows、macOS 和 Linux。
 
 ## v0.6.0-beta.3 - 2026-12-23

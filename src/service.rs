@@ -193,18 +193,34 @@ fn switch_tun_network(
     result
 }
 
+enum DelayUpdate {
+    Node { name: String, delay: u64 },
+    Done(Result<(), String>),
+}
+
+struct DelayTask {
+    epoch: u64,
+    rx: mpsc::Receiver<DelayUpdate>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    snapshot: Option<crate::proxy::Snapshot>,
+}
+
 /// Background work bound to one core instance. Replacing or stopping the core
 /// retires all of it, and late results from an older epoch are dropped.
 #[derive(Default)]
 struct CoreTasks {
     epoch: u64,
     fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)>,
-    delay: Option<(u64, mpsc::Receiver<Result<(), String>>)>,
+    delay: Option<DelayTask>,
     providers: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)>,
     bandwidth: Option<crate::bandwidth::Job>,
 }
 impl CoreTasks {
     fn retire(&mut self) {
+        if let Some(task) = self.delay.take() {
+            task.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         *self = Self {
             epoch: self.epoch.wrapping_add(1),
             ..Self::default()
@@ -377,12 +393,46 @@ fn spawn_enhance_refresh(tx: &mpsc::Sender<Message>, profiles: &crate::subscript
     });
 }
 
-fn take_completed_delay(
-    slot: &mut Option<(u64, mpsc::Receiver<Result<(), String>>)>,
-    current_epoch: u64,
-) -> Option<Result<(), String>> {
-    take_current(slot, current_epoch)
-        .map(|r| r.unwrap_or_else(|| Err(t().service.delay_interrupted.into())))
+enum DelayPoll {
+    Progress(crate::proxy::Snapshot),
+    Done(Result<(), String>),
+}
+
+fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: u64) -> Option<DelayPoll> {
+    let task = slot.as_mut()?;
+    if task.epoch != current_epoch {
+        task.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        *slot = None;
+        return None;
+    }
+    let mut updated = false;
+    loop {
+        match task.rx.try_recv() {
+            Ok(DelayUpdate::Node { name, delay }) => {
+                if let Some(snap) = task.snapshot.as_mut()
+                    && let Some(node) = snap.nodes.get_mut(&name)
+                {
+                    node.delay = Some(delay);
+                    updated = true;
+                }
+            }
+            Ok(DelayUpdate::Done(result)) => {
+                *slot = None;
+                return Some(DelayPoll::Done(result));
+            }
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *slot = None;
+                return Some(DelayPoll::Done(Err(t().service.delay_interrupted.into())));
+            }
+        }
+    }
+    if updated {
+        task.snapshot.clone().map(DelayPoll::Progress)
+    } else {
+        None
+    }
 }
 
 pub fn start(
@@ -690,18 +740,24 @@ pub(crate) fn serve(
             if let Some(Some(reply)) = take_current(&mut tasks.providers, tasks.epoch) {
                 groups(reply);
             }
-            if let Some(result) = take_completed_delay(&mut tasks.delay, tasks.epoch) {
-                view.delay_group = None;
-                view.delay_node = None;
-                // Only the service thread may publish a proxy snapshot. A selector
-                // or mode may have changed while the worker was measuring.
-                if let Some(c) = core.as_mut() {
-                    groups(result.and_then(|()| {
-                        c.controller
-                            .apply(crate::proxy::Request::Refresh, &mut c.mode)
-                    }));
+            match poll_delay_task(&mut tasks.delay, tasks.epoch) {
+                Some(DelayPoll::Progress(snap)) => {
+                    groups(Ok(snap));
                 }
-                publish(&view, pending.is_some(), &updater);
+                Some(DelayPoll::Done(result)) => {
+                    view.delay_group = None;
+                    view.delay_node = None;
+                    // Only the service thread may publish a proxy snapshot. A selector
+                    // or mode may have changed while the worker was measuring.
+                    if let Some(c) = core.as_mut() {
+                        groups(result.and_then(|()| {
+                            c.controller
+                                .apply(crate::proxy::Request::Refresh, &mut c.mode)
+                        }));
+                    }
+                    publish(&view, pending.is_some(), &updater);
+                }
+                None => {}
             }
             let completed = pending.as_ref().and_then(|r| match r.try_recv() {
                 Ok(value) => Some(value),
@@ -1708,11 +1764,11 @@ pub(crate) fn serve(
                         continue;
                     }
                     if matches!(req, Request::CancelDelay) {
-                        if tasks.delay.is_some()
-                            || view.delay_group.is_some()
-                            || view.delay_node.is_some()
-                        {
-                            tasks.delay = None;
+                        if let Some(task) = tasks.delay.take() {
+                            task.cancel
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if view.delay_group.is_some() || view.delay_node.is_some() {
                             tasks.epoch = tasks.epoch.wrapping_add(1);
                             view.delay_group = None;
                             view.delay_node = None;
@@ -1730,7 +1786,37 @@ pub(crate) fn serve(
                             let controller = c.controller.clone();
                             let probe = files.prefs.probe();
                             let (tx, rx) = mpsc::channel();
-                            tasks.delay = Some((tasks.epoch, rx));
+                            let cancel =
+                                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let mut snap =
+                                crate::session::groups().map(|s| (*s).clone()).or_else(|| {
+                                    c.controller
+                                        .apply(crate::proxy::Request::Refresh, &mut c.mode)
+                                        .ok()
+                                });
+                            let mut members = Vec::new();
+                            if let Some(s) = snap.as_mut() {
+                                if single {
+                                    if let Some(node) = s.nodes.get_mut(&group) {
+                                        node.delay = None;
+                                    }
+                                    groups(Ok(s.clone()));
+                                } else if let Some(g) = s.groups.iter().find(|g| g.name == group) {
+                                    for name in &g.members {
+                                        if let Some(node) = s.nodes.get_mut(name) {
+                                            node.delay = None;
+                                            members.push(name.clone());
+                                        }
+                                    }
+                                    groups(Ok(s.clone()));
+                                }
+                            }
+                            tasks.delay = Some(DelayTask {
+                                epoch: tasks.epoch,
+                                rx,
+                                cancel: cancel.clone(),
+                                snapshot: snap,
+                            });
                             if single {
                                 view.delay_node = Some(group.clone());
                             } else {
@@ -1738,11 +1824,52 @@ pub(crate) fn serve(
                             }
                             publish(&view, pending.is_some(), &updater);
                             std::thread::spawn(move || {
-                                let _ = tx.send(if single {
-                                    controller.test_node(&group, probe)
-                                } else {
-                                    controller.test_delay(&group, probe)
-                                });
+                                if single {
+                                    let _ = tx.send(DelayUpdate::Done(
+                                        controller.test_node(&group, probe),
+                                    ));
+                                    return;
+                                }
+                                if members.is_empty() {
+                                    let _ = tx.send(DelayUpdate::Done(
+                                        controller.test_delay(&group, probe),
+                                    ));
+                                    return;
+                                }
+                                let queue = std::sync::Arc::new(std::sync::Mutex::new(
+                                    std::collections::VecDeque::from(members),
+                                ));
+                                let workers =
+                                    queue.lock().map(|q| q.len()).unwrap_or(1).clamp(1, 8);
+                                let mut handles = Vec::with_capacity(workers);
+                                for _ in 0..workers {
+                                    let queue = queue.clone();
+                                    let controller = controller.clone();
+                                    let tx = tx.clone();
+                                    let cancel = cancel.clone();
+                                    handles.push(std::thread::spawn(move || {
+                                        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                            let next =
+                                                queue.lock().ok().and_then(|mut q| q.pop_front());
+                                            let Some(name) = next else { break };
+                                            let delay = controller
+                                                .measure_node_delay(&name, probe)
+                                                .unwrap_or(0);
+                                            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                                break;
+                                            }
+                                            if tx.send(DelayUpdate::Node { name, delay }).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }));
+                                }
+                                for handle in handles {
+                                    let _ = handle.join();
+                                }
+                                if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    let _ = tx.send(DelayUpdate::Done(Ok(())));
+                                }
                             });
                         } else {
                             let reply = c.controller.apply(req.clone(), &mut c.mode);

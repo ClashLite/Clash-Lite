@@ -591,7 +591,17 @@ impl Controller {
         } else {
             crate::i18n::t().proxy.tun_stop
         };
-        let patch = json!({"tun":{"enable":enable,"device":"ClashLite","auto-route":true}});
+        let patch = json!({
+            "tun": {
+                "enable": enable,
+                "device": "ClashLite",
+                "auto-route": true,
+                "auto-detect-interface": true,
+                "strict-route": true,
+                "stack": "mixed",
+                "dns-hijack": ["any:53", "tcp://any:53"]
+            }
+        });
         let sent = self.call("PATCH", "/configs", Some(patch));
         let current = self.call("GET", "/configs", None).map_err(|_| failure)?;
         if sent.is_err()
@@ -642,6 +652,23 @@ impl Controller {
     }
     pub fn test_node(&self, node: &str, probe: Probe) -> Result<(), String> {
         self.measure_node(node, probe.url, probe.ms)
+    }
+    pub fn measure_node_delay(&self, node: &str, probe: Probe) -> Result<u64, String> {
+        let path = format!(
+            "/proxies/{}/delay?url={}&timeout={}",
+            segment(node),
+            segment(probe.url),
+            probe.ms
+        );
+        let value = self.call_with_timeout(
+            "node_delay",
+            "GET",
+            &path,
+            None,
+            Duration::from_millis(probe.ms + 2500),
+            None,
+        )?;
+        Ok(value["delay"].as_u64().unwrap_or(0))
     }
     fn measure_node(&self, node: &str, url: &str, ms: u64) -> Result<(), String> {
         let path = format!(
@@ -1089,8 +1116,17 @@ mod tests {
                     let mut body = vec![0; size];
                     reader.read_exact(&mut body).unwrap();
                     assert!(request.contains("Authorization: Bearer test"));
-                    let expected =
-                        json!({"tun":{"device":"ClashLite","enable":enabled,"auto-route":true}});
+                    let expected = json!({
+                        "tun": {
+                            "device": "ClashLite",
+                            "enable": enabled,
+                            "auto-route": true,
+                            "auto-detect-interface": true,
+                            "strict-route": true,
+                            "stack": "mixed",
+                            "dns-hijack": ["any:53", "tcp://any:53"]
+                        }
+                    });
                     if patch {
                         assert!(request.starts_with("PATCH /configs "));
                         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);

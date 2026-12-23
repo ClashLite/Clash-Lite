@@ -425,17 +425,55 @@ fn unreadable_settings_are_kept_aside() {
 #[test]
 fn stale_delay_results_are_discarded_after_kernel_switch() {
     let (tx, rx) = mpsc::channel();
-    let mut slot = Some((1u64, rx));
-    tx.send(Err("old-kernel-error".into())).unwrap();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut slot = Some(DelayTask {
+        epoch: 1,
+        rx,
+        cancel: cancel.clone(),
+        snapshot: None,
+    });
+    tx.send(DelayUpdate::Done(Err("old-kernel-error".into())))
+        .unwrap();
     // Kernel switched to epoch 2 before the old delay worker completed.
-    assert_eq!(take_completed_delay(&mut slot, 2), None);
+    assert!(poll_delay_task(&mut slot, 2).is_none());
     assert!(slot.is_none());
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
 
-    // Same-epoch result is delivered cleanly.
+    // Same-epoch incremental node progress and completion are delivered cleanly.
     let (tx, rx) = mpsc::channel();
-    let mut slot = Some((2u64, rx));
-    tx.send(Ok(())).unwrap();
-    assert_eq!(take_completed_delay(&mut slot, 2), Some(Ok(())));
+    let mut snap = crate::proxy::Snapshot::default();
+    snap.nodes.insert(
+        "HK-01".into(),
+        crate::proxy::Node {
+            kind: "Trojan".into(),
+            delay: None,
+            udp: true,
+        },
+    );
+    let mut slot = Some(DelayTask {
+        epoch: 2,
+        rx,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        snapshot: Some(snap),
+    });
+    tx.send(DelayUpdate::Node {
+        name: "HK-01".into(),
+        delay: 88,
+    })
+    .unwrap();
+    match poll_delay_task(&mut slot, 2) {
+        Some(DelayPoll::Progress(updated)) => {
+            assert_eq!(updated.nodes["HK-01"].delay, Some(88));
+        }
+        _ => panic!("expected incremental node delay progress"),
+    }
+    assert!(slot.is_some());
+
+    tx.send(DelayUpdate::Done(Ok(()))).unwrap();
+    assert!(matches!(
+        poll_delay_task(&mut slot, 2),
+        Some(DelayPoll::Done(Ok(())))
+    ));
     assert!(slot.is_none());
 }
 

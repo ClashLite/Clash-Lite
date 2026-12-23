@@ -102,16 +102,6 @@ fn group_kind_label(kind: &str) -> String {
         other => other.to_owned(),
     }
 }
-fn signal_level(ms: Option<u64>) -> (usize, AdaptiveColor) {
-    match ms {
-        Some(1..=99) => (4, mint()),
-        Some(100..=249) => (3, accent()),
-        Some(250..=499) => (2, warn_color()),
-        Some(500..) => (1, danger_color()),
-        Some(0) => (0, danger_color()),
-        None => (0, muted()),
-    }
-}
 fn format_delay(ms: Option<u64>) -> String {
     match ms {
         None => "—".into(),
@@ -301,28 +291,6 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
         bar = bar.child(b);
     }
     bar
-}
-
-fn signal_bars(ms: Option<u64>) -> impl IntoElement {
-    let (lit, color) = signal_level(ms);
-    let dim = if ms == Some(0) {
-        with_alpha(danger_color(), 55)
-    } else {
-        with_alpha(muted(), 48)
-    };
-    let mut bars = view().flex_row().items_end().gap(px(2.)).h(px(13.));
-    for (idx, height) in [4.0_f32, 7.0, 10.0, 13.0].into_iter().enumerate() {
-        bars = bars.child(
-            view()
-                .w(px(3.))
-                .h(px(height))
-                .rounded(px(1.5))
-                .bg(if idx < lit { color } else { dim })
-                .transition_colors()
-                .duration(MOTION_FAST),
-        );
-    }
-    bars
 }
 
 fn icon_tooltip(label: &'static str) -> View {
@@ -784,37 +752,26 @@ fn group_card(
     let is_open_global = !global_q.is_empty();
     let is_open = move || is_open_global || i.group_open.get().contains(&is_open_name);
 
-    let delay_view = {
-        let is_open = is_open.clone();
-        view()
-            .items_end()
-            .gap(px(4.))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.))
-                    .when(testing_this, |v| {
-                        v.child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
-                                .w(px(13.))
-                                .h(px(13.))
-                                .text_color(accent())
-                                .animate_spin(),
-                        )
-                    })
-                    .child(
-                        text(format_delay(current_delay))
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(delay_color)
-                            .number_of_lines(1),
-                    ),
+    let delay_view = view()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .when(testing_this, |v| {
+            v.child(
+                svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                    .w(px(13.))
+                    .h(px(13.))
+                    .text_color(accent())
+                    .animate_spin(),
             )
-            .child(dynamic(move || {
-                view().when(!is_open(), |v| v.child(signal_bars(current_delay)))
-            }))
-    };
+        })
+        .child(
+            text(format_delay(current_delay))
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(delay_color)
+                .number_of_lines(1),
+        );
 
     // Collapsed header shows only status (group identity, active node, latency & signal);
     // clicking anywhere on it expands the smart action toolbar and nodes below.
@@ -1023,22 +980,24 @@ fn group_card(
             })
         };
 
-        let cancel_btn = (status.delay_group.is_some() || status.delay_node.is_some()).then(|| {
-            compact(gt.cancel_delay, true, || {
-                session::send(Message::Proxy(Request::CancelDelay))
-            })
-        });
-
+        // Keep the lightning button in place during testing: clicking the spinning
+        // button cancels the active probe without injecting extra toolbar buttons.
         let test_btn = {
             let id = g_name.clone();
-            group_icon_button(
-                if testing_this { LOADER } else { ZAP },
-                gt.test_delay,
-                testing_this,
-                can_test && !status.testing(),
-                testing_this,
-                move || session::send(Message::Proxy(Request::Delay(id.clone()))),
-            )
+            if testing_this {
+                group_icon_button(LOADER, gt.cancel_delay, true, true, true, || {
+                    session::send(Message::Proxy(Request::CancelDelay))
+                })
+            } else {
+                group_icon_button(
+                    ZAP,
+                    gt.test_delay,
+                    false,
+                    can_test && !status.testing(),
+                    false,
+                    move || session::send(Message::Proxy(Request::Delay(id.clone()))),
+                )
+            }
         };
 
         let unpin_btn = (g.fixed && running).then(|| {
@@ -1061,7 +1020,6 @@ fn group_card(
             .child(fav_chip)
             .child(sort_chip)
             .child(hide_chip)
-            .when_some(cancel_btn, |v, b| v.child(b))
             .child(test_btn);
 
         let body = dynamic(move || {
@@ -1313,10 +1271,12 @@ fn node(
 ) -> impl IntoElement {
     let gt = &t().groups;
     let can_test = running && !status.testing();
+    let group_testing = status.delay_group.as_deref() == Some(g.name.as_str());
     let busy = status.delay_node.as_deref() == Some(n);
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let ms = meta.and_then(|v| v.delay);
+    let pending_probe = busy || (group_testing && ms.is_none());
     let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     let group = g.name.clone();
@@ -1406,7 +1366,7 @@ fn node(
                 .active(|s| s.opacity(PRESSED_OPACITY))
         })
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
-        .when(busy, |b| {
+        .when(pending_probe, |b| {
             b.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
                     .w(px(12.))
@@ -1415,13 +1375,15 @@ fn node(
                     .animate_spin(),
             )
         })
-        .child(
-            text(format_delay(ms))
-                .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
-                .number_of_lines(1),
-        );
+        .when(!pending_probe, |b| {
+            b.child(
+                text(format_delay(ms))
+                    .text_size(px(TEXT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .number_of_lines(1),
+            )
+        });
 
     let select_top_group = group.clone();
     let select_top_id = id.clone();
@@ -1627,12 +1589,6 @@ fn group_filter_and_effective_delay_resolve_nested_groups() {
     };
     let all_groups = [root.clone(), auto.clone()];
     assert_eq!(effective_delay(&root, &all_groups, &nodes), Some(45));
-    assert_eq!(signal_level(Some(45)).0, 4);
-    assert_eq!(signal_level(Some(180)).0, 3);
-    assert_eq!(signal_level(Some(320)).0, 2);
-    assert_eq!(signal_level(Some(700)).0, 1);
-    assert_eq!(signal_level(Some(0)).0, 0);
-    assert_eq!(signal_level(None).0, 0);
 
     let (servers, regions) = group_regions(&auto, &nodes);
     assert_eq!(servers, 4);
