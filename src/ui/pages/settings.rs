@@ -6,7 +6,7 @@ use std::rc::Rc;
 /// from the expanded cards; keeping them as weights avoids remounting cards
 /// when a card grows or shrinks.
 const CARD_WEIGHTS: [f32; SETTINGS_SECTIONS] =
-    [315., 345., 605., 210., 430., 285., 470., 195., 311., 506.];
+    [394., 345., 604., 223., 430., 380., 471., 194., 311., 506.];
 const UPDATE_INDEX: usize = 8;
 const ABOUT_INDEX: usize = 9;
 
@@ -327,9 +327,17 @@ fn open_cards(shown: Vec<(usize, Section)>, two_col: bool, i: Inputs) -> AnyElem
         let mut left = Vec::new();
         let mut right = Vec::new();
         let (mut lh, mut rh) = (0f32, 0f32);
+        // Keep General, Startup and Network together. Geo now includes scheduling
+        // controls, so place it with DNS. Only pack by weight for filtered results.
+        let full = items.len() == UPDATE_INDEX;
         for (k, card) in items {
-            let weight = CARD_WEIGHTS.get(k).copied().unwrap_or(240.);
-            if lh <= rh {
+            let weight = CARD_WEIGHTS[k];
+            let use_left = if full {
+                matches!(k, 0..=2 | 7)
+            } else {
+                lh <= rh
+            };
+            if use_left {
                 left.push(card);
                 lh += weight;
             } else {
