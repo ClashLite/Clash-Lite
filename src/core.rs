@@ -595,6 +595,7 @@ pub struct Core {
     pub mode: crate::proxy::ProxyMode,
     pub endpoint: String,
     pub http_port: Option<u16>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) tun_dns_snapshot: Vec<String>,
     #[cfg(target_os = "linux")]
     privileged: bool,
@@ -902,6 +903,7 @@ impl Core {
         {
             active.apply_dns(&mut v)?;
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut tun_dns_snapshot = Vec::new();
         #[cfg(target_os = "macos")]
         let apply_tun_dns = files.tun_grant.is_some();
@@ -909,8 +911,12 @@ impl Core {
         let apply_tun_dns = crate::network::tun_supported();
         if apply_tun_dns {
             prepare_tun_dns(&mut v, || {
-                tun_dns_snapshot = system_dns_servers();
-                tun_dns_snapshot.clone()
+                let servers = system_dns_servers();
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                {
+                    tun_dns_snapshot = servers.clone();
+                }
+                servers
             });
         }
         if let Some(mode) = mode {
@@ -1050,6 +1056,7 @@ impl Core {
                         .filter_map(|k| v[k].as_u64())
                         .find(|p| *p > 0)
                         .map(|p| p as u16),
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     tun_dns_snapshot,
                     #[cfg(target_os = "linux")]
                     privileged,
