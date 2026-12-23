@@ -111,12 +111,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(segmented_bar(
+        .child(sliding_segmented(
+            "rules-tabs",
             [(0, t().rules.title), (1, t().custom.rules_title)]
                 .into_iter()
                 .map(|(k, label)| {
-                    segment_button(label, k == shown, true, move || i.rules_view.set(k))
-                        .into_element()
+                    SegmentSpec::new(label, k == shown, true, move || i.rules_view.set(k))
                 })
                 .collect(),
         ))

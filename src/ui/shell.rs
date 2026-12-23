@@ -116,16 +116,17 @@ fn header_actions(
             .child(dynamic(move || {
                 let _ = inputs.locale_rev.get();
                 let cards = inputs.settings_cards.get();
-                segmented_bar(vec![
-                    segment_button(t().settings.view_cards, cards, true, move || {
-                        inputs.set_settings_cards(true);
-                    })
-                    .into_element(),
-                    segment_button(t().settings.view_fold, !cards, true, move || {
-                        inputs.set_settings_cards(false);
-                    })
-                    .into_element(),
-                ])
+                sliding_segmented(
+                    "settings-view-mode",
+                    vec![
+                        SegmentSpec::new(t().settings.view_cards, cards, true, move || {
+                            inputs.set_settings_cards(true);
+                        }),
+                        SegmentSpec::new(t().settings.view_fold, !cards, true, move || {
+                            inputs.set_settings_cards(false);
+                        }),
+                    ],
+                )
             }))
             .child(
                 view()

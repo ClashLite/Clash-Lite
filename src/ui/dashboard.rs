@@ -30,23 +30,21 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
     option!(d.groups, groups);
     option!(d.sites, sites);
     option!(d.protection, protection);
-    let mut styles = Vec::new();
-    for (style, label) in [
+    let styles = [
         (ProxySwitchStyle::Standard, d.proxy_switch_standard),
         (ProxySwitchStyle::Compact, d.proxy_switch_compact),
         (ProxySwitchStyle::Detailed, d.proxy_switch_detailed),
-    ] {
-        styles.push(
-            segment_button(label, draft.proxy_switch_style == style, true, move || {
-                if let Some(mut layout) = state.get_untracked() {
-                    layout.proxy_switch_style = style;
-                    save(layout);
-                }
-            })
-            .flex_1()
-            .into_element(),
-        );
-    }
+    ]
+    .into_iter()
+    .map(|(style, label)| {
+        SegmentSpec::new(label, draft.proxy_switch_style == style, true, move || {
+            if let Some(mut layout) = state.get_untracked() {
+                layout.proxy_switch_style = style;
+                save(layout);
+            }
+        })
+    })
+    .collect();
     options = options.child(
         view()
             .gap_2()
@@ -56,7 +54,7 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
                     .text_size(px(TEXT_SMALL))
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(segmented_bar(styles)),
+            .child(sliding_segmented("dashboard-switch-style", styles)),
     );
     modal_shell(
         420.,
@@ -275,12 +273,12 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .child(segmented_bar(
+                    .child(sliding_segmented(
+                        "home-traffic-window",
                         [(60usize, d.window_1m), (300usize, d.window_5m)]
                             .into_iter()
                             .map(|(w, label)| {
-                                segment_button(label, secs == w, true, move || window.set(w))
-                                    .into_element()
+                                SegmentSpec::new(label, secs == w, true, move || window.set(w))
                             })
                             .collect(),
                     ))

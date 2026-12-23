@@ -1611,13 +1611,13 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         setting_row(
             gt.probe_target,
             hint(t().settings.advanced.probe_hint),
-            segmented_bar(
+            sliding_segmented(
+                "settings-probe-target",
                 crate::proxy::ProbeTarget::ALL
                     .into_iter()
                     .map(|target| {
-                        segment_button_with_icon(
+                        SegmentSpec::new(
                             target.label(),
-                            Some(icons::probe_mark(i, target, 16.)),
                             prefs.probe_target == target,
                             idle,
                             move || {
@@ -1625,7 +1625,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
                                 session::send(Message::Set(Change::Probe(target, ms)));
                             },
                         )
-                        .into_element()
+                        .icon(Some(icons::probe_mark(i, target, 16.)))
                     })
                     .collect(),
             ),
@@ -2191,14 +2191,14 @@ fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
         .child(setting_row(
             g.schedule,
             hint(g.schedule_hint),
-            segmented_bar(
+            sliding_segmented(
+                "settings-geo-days",
                 [(0, g.off), (1, g.daily), (7, g.weekly), (30, g.monthly)]
                     .into_iter()
                     .map(|(days, label)| {
-                        segment_button(label, s.prefs.geo_days == days, !state.busy, move || {
+                        SegmentSpec::new(label, s.prefs.geo_days == days, !state.busy, move || {
                             session::send(Message::Set(Change::GeoDays(days)))
                         })
-                        .into_element()
                     })
                     .collect(),
             ),

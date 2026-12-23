@@ -640,6 +640,196 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     bar
 }
 
+/// Shared sliding pill geometry tracker keyed by control ID so the indicator
+/// glides and springs from the previous selection even when a dynamic closure
+/// rebuilds the segmented bar.
+pub(super) fn recall_pill_slot(key: &str) -> Option<(f32, f32)> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static SLOTS: RefCell<HashMap<String, (f32, f32)>> = RefCell::new(HashMap::new());
+    }
+    SLOTS.with_borrow(|m| m.get(key).copied())
+}
+
+pub(super) fn store_pill_slot(key: &str, left: f32, width: f32) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static SLOTS: RefCell<HashMap<String, (f32, f32)>> = RefCell::new(HashMap::new());
+    }
+    SLOTS.with_borrow_mut(|m| {
+        m.insert(key.to_owned(), (left, width));
+    });
+}
+
+/// One-line sliding segmented bar: measures each button's own width via
+/// `on_layout` and animates a single shared accent pill underneath with a
+/// restrained spring overshoot. Zero extra timers when settled.
+pub(super) struct SegmentSpec {
+    pub label: String,
+    pub icon: Option<AnyElement>,
+    pub active: bool,
+    pub enabled: bool,
+    pub press: Box<dyn Fn()>,
+}
+
+impl SegmentSpec {
+    pub(super) fn new(
+        label: impl Into<String>,
+        active: bool,
+        enabled: bool,
+        press: impl Fn() + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            active,
+            enabled,
+            press: Box::new(press),
+        }
+    }
+
+    pub(super) fn icon(mut self, icon: Option<AnyElement>) -> Self {
+        self.icon = icon;
+        self
+    }
+}
+
+pub(super) fn sliding_segmented(
+    key: &'static str,
+    items: Vec<SegmentSpec>,
+) -> impl IntoElement {
+    let count = items.len();
+    let active_idx = items.iter().position(|it| it.active);
+    let widths = signal(vec![0.0_f32; count]);
+    let prev = recall_pill_slot(key);
+    let track = MotionTrack::new(MOTION_CONTROL);
+    let from_slot = signal(prev);
+    let target_slot = signal(prev);
+    let pill_started = signal(false);
+
+    let mut row = view().flex_row().items_center().gap(px(2.));
+    for (idx, item) in items.into_iter().enumerate() {
+        let has_icon = item.icon.is_some();
+        let active = item.active;
+        let enabled = item.enabled;
+        let b = button()
+            .disabled(!enabled)
+            .on_press(item.press)
+            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                let w = frame.size.width.0;
+                if w <= 0. {
+                    return;
+                }
+                let mut cur = widths.get_untracked();
+                if idx < cur.len() && (cur[idx] - w).abs() > 0.5 {
+                    cur[idx] = w;
+                    widths.set(cur.clone());
+                }
+                if active && cur.iter().all(|&x| x > 0.) {
+                    let left: f32 = 2. + cur[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
+                    let next = (left, w);
+                    let last = target_slot.get_untracked();
+                    if last.is_none_or(|(lx, lw)| (lx - left).abs() > 0.5 || (lw - w).abs() > 0.5) {
+                        if let Some(old) = recall_pill_slot(key) {
+                            if (old.0 - left).abs() > 0.5 || (old.1 - w).abs() > 0.5 {
+                                from_slot.set(Some(old));
+                                target_slot.set(Some(next));
+                                if !pill_started.get_untracked() {
+                                    pill_started.set(true);
+                                    track.trigger(MOTION_CONTROL);
+                                }
+                            } else {
+                                from_slot.set(Some(next));
+                                target_slot.set(Some(next));
+                            }
+                        } else {
+                            from_slot.set(Some(next));
+                            target_slot.set(Some(next));
+                        }
+                        store_pill_slot(key, left, w);
+                    }
+                }
+            })
+            .px(px(if has_icon { 10. } else { 12. }))
+            .h(px(BTN_H - 6.))
+            .items_center()
+            .justify_center()
+            .rounded(px(CONTROL_RADIUS - 2.))
+            .text_size(px(TEXT_SMALL))
+            .transition_colors()
+            .duration(MOTION_CONTROL)
+            .flex_row()
+            .gap(px(if has_icon { 6. } else { 8. }))
+            .when_some(item.icon, |b, icon| b.child(icon))
+            .child(text(item.label).font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }));
+        let b = if !enabled {
+            b.opacity(DISABLED_OPACITY)
+                .text_color(if active { accent() } else { muted() })
+        } else if active {
+            b.cursor_pointer()
+                .text_color(accent())
+                .active(|s| s.scale(PRESSED_SCALE))
+        } else {
+            let hover = hover_fill();
+            b.cursor_pointer()
+                .text_color(muted())
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+        };
+        row = row.child(b);
+    }
+
+    let pill = view()
+        .absolute()
+        .top(px(2.))
+        .h(px(BTN_H - 6.))
+        .rounded(px(CONTROL_RADIUS - 2.))
+        .bg(selected_fill())
+        .pointer_events(PointerEvents::None)
+        .opacity(move || {
+            if active_idx.is_some() && target_slot.get().is_some() {
+                1.
+            } else {
+                0.
+            }
+        })
+        .left(move || {
+            let Some((tx, _)) = target_slot.get() else {
+                return px(2.);
+            };
+            let (fx, _) = from_slot.get().unwrap_or((tx, 0.));
+            let p = (track.elapsed() / MOTION_CONTROL).clamp(0., 1.);
+            px(fx + (tx - fx) * spring_once(p))
+        })
+        .w(move || {
+            let Some((_, tw)) = target_slot.get() else {
+                return px(0.);
+            };
+            let (_, fw) = from_slot.get().unwrap_or((0., tw));
+            let p = (track.elapsed() / MOTION_CONTROL).clamp(0., 1.);
+            px((fw + (tw - fw) * ease_out_expo(p)).max(0.))
+        });
+
+    view()
+        .flex_row()
+        .max_w_full()
+        .min_w(px(0.))
+        .items_center()
+        .p(px(2.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .child(pill)
+        .child(row)
+}
+
 pub(super) fn segment_button(
     label: &str,
     active: bool,

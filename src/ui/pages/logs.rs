@@ -122,14 +122,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     ) = if core {
         let s = session::status();
         let chosen = s.prefs.core_log;
-        let picker = segmented_bar(
+        let picker = sliding_segmented(
+            "logs-core-level",
             crate::logs::Level::ALL
                 .into_iter()
                 .map(|lvl| {
-                    segment_button(lvl.label(), lvl == chosen, true, move || {
+                    SegmentSpec::new(lvl.label(), lvl == chosen, true, move || {
                         session::send(Message::Set(crate::preferences::Change::CoreLog(lvl)))
                     })
-                    .into_element()
                 })
                 .collect(),
         );

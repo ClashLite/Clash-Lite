@@ -115,12 +115,12 @@ pub(super) fn options_bar<T: Copy + PartialEq + 'static>(
     enabled: bool,
     pick: impl Fn(T) + Copy + 'static,
 ) -> impl IntoElement {
-    segmented_bar(
+    sliding_segmented(
+        "groups-options-bar",
         items
             .into_iter()
             .map(|(label, value)| {
-                segment_button(&label, value == current, enabled, move || pick(value))
-                    .into_element()
+                SegmentSpec::new(label, value == current, enabled, move || pick(value))
             })
             .collect(),
     )
@@ -211,20 +211,35 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
 /// The outbound mode as one shared pill: the selected segment carries the
 /// accent fill and its icon, the rest stay quiet until hovered.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let mut bar = view()
-        .flex_row()
-        .flex_shrink(0.)
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
+    let idx = ProxyMode::ALL
+        .iter()
+        .position(|&m| m == mode)
+        .unwrap_or(0);
+    let target_x = 2. + (idx as f32) * (MODE_BAR_SEGMENT_W + 2.);
+    let prev = recall_pill_slot("home-mode-bar").map(|(x, _)| x).unwrap_or(target_x);
+    let track = MotionTrack::new(MOTION_CONTROL);
+    if (prev - target_x).abs() > 0.5 {
+        track.trigger(MOTION_CONTROL);
+    }
+    store_pill_slot("home-mode-bar", target_x, MODE_BAR_SEGMENT_W);
+
+    let fill = primary_fill();
+    let pill = view()
+        .absolute()
+        .top(px(2.))
+        .w(px(MODE_BAR_SEGMENT_W))
+        .h(px(MODE_BAR_SEGMENT_H))
         .rounded(px(PILL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge())
-        .test_id("home-mode-bar");
+        .bg(if running { fill } else { selected_fill() })
+        .pointer_events(PointerEvents::None)
+        .left(move || {
+            let p = (track.elapsed() / MOTION_CONTROL).clamp(0., 1.);
+            px(prev + (target_x - prev) * spring_once(p))
+        });
+
+    let mut row = view().flex_row().items_center().gap(px(2.));
     for m in ProxyMode::ALL {
         let active = m == mode;
-        let fill = primary_fill();
         let icon: AnyElement = match m {
             ProxyMode::Rule => glyph(Page::Rules).into_element(),
             ProxyMode::Global => glyph(Page::Proxy).into_element(),
@@ -251,6 +266,8 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
             .w(px(MODE_BAR_SEGMENT_W))
             .h(px(MODE_BAR_SEGMENT_H))
             .rounded(px(PILL_RADIUS))
+            .transition_colors()
+            .duration(MOTION_CONTROL)
             .test_id(match m {
                 ProxyMode::Rule => "home-mode-rule",
                 ProxyMode::Global => "home-mode-global",
@@ -263,13 +280,6 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
             } else {
                 muted()
             })
-            .bg(if active && running {
-                fill
-            } else if active {
-                selected_fill()
-            } else {
-                control()
-            })
             .child(icon)
             .child(text(m.label()).font_weight(if active {
                 FontWeight::SEMIBOLD
@@ -280,17 +290,27 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
             b.opacity(DISABLED_OPACITY)
         } else if active {
             b.cursor_pointer()
-                .hover(move |s| s.bg(fill))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
         } else {
             let hover = hover_fill();
             b.cursor_pointer()
                 .hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
         };
-        bar = bar.child(b);
+        row = row.child(b);
     }
-    bar
+    view()
+        .flex_row()
+        .flex_shrink(0.)
+        .items_center()
+        .p(px(2.))
+        .rounded(px(PILL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .test_id("home-mode-bar")
+        .child(pill)
+        .child(row)
 }
 
 fn icon_tooltip(label: &'static str) -> View {

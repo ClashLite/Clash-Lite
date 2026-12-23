@@ -647,16 +647,16 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             )),
     );
     let shown = i.test_view.get();
-    let tabs = view().flex_row().child(segmented_bar(
+    let tabs = view().flex_row().child(sliding_segmented(
+        "probes-tabs",
         [p.tab_sites, p.tab_speed, p.tab_diagnose]
             .into_iter()
             .enumerate()
             .map(|(k, label)| {
-                segment_button(label, k == shown, true, move || {
+                SegmentSpec::new(label, k == shown, true, move || {
                     animate_next(false);
                     i.test_view.set(k)
                 })
-                .into_element()
             })
             .collect(),
     ));
