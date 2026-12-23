@@ -272,9 +272,9 @@ impl Preferences {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxySwitchStyle {
-    /// A: borderless label with the standard toggle track.
+    /// A: single-line label with the standard toggle track.
     Standard,
-    /// B: small rounded icon button; lit with a check while on.
+    /// B: two-line tile with status caption and toggle track.
     #[default]
     Compact,
     /// C: borderless icon, name and status line; the whole block is the target.

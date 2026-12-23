@@ -257,7 +257,11 @@ fn settings_content(
         let s = session::status();
         s.error
             .clone()
-            .or_else(|| s.network_error.clone())
+            .or_else(|| {
+                s.network_error
+                    .clone()
+                    .filter(|msg| !crate::i18n::proxy_conflict(msg))
+            })
             .map(|e| {
                 card(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())).into_element()
             })
@@ -572,12 +576,8 @@ fn fold_cards(shown: Vec<(usize, Section)>, searching: bool, i: Inputs) -> AnyEl
                 )
                 .child(summary)
                 .child(chevron(expanded));
-            let mut section_card = view()
+            let mut section_card = panel_frame()
                 .key(format!("settings-card-{k}"))
-                .rounded(px(CARD_RADIUS))
-                .border_1()
-                .border_color(edge())
-                .bg(surface())
                 .overflow_hidden()
                 .child(header);
             section_card = section_card.test_id(&format!("settings-card-{k}"));

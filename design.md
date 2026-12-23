@@ -6,13 +6,13 @@
 
 | 需求 | 优先使用 | 参考位置 |
 | --- | --- | --- |
-| 卡片、标题、工具栏 | `card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [首页](src/ui/dashboard.rs) |
-| 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
+| 卡片、标题、工具栏 | `panel_frame`、`card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [首页](src/ui/dashboard.rs) |
+| 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`card_action`、`toolbar_action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
 | 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
 | 状态开关 | `switch`、`switch_with_detail`、`switch_tile` | [代理服务](src/ui/pages/home.rs) |
-| 首页代理开关（三种样式） | `proxy_switch`（标准开关 / 小圆角按键 / 图标与状态），样式存于 `Dashboard.proxy_switch_style`，在「编辑卡片」中切换 | [代理服务](src/ui/pages/home.rs) |
-| 选项切换 | `segmented_bar`、`segment_button`、`segment_button_with_icon`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |
+| 首页代理开关（三种样式） | `proxy_switch`（标准开关 / 双行状态卡 / 图标与状态），样式存于 `Dashboard.proxy_switch_style`，在「编辑卡片」中切换 | [代理服务](src/ui/pages/home.rs) |
+| 选项切换（与首页模式胶囊一致） | `segmented_bar`、`segment_button`、`segment_button_with_icon`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |
 | 文本、敏感信息、搜索 | `field`、`masked_field`、`search_field` | [订阅](src/ui/pages/library.rs) |
 | 弹窗与底部操作 | `modal_shell`、`dialog_footer` | [更新弹窗](src/ui/pages/update.rs) |
 | 状态与标签 | `status_dot`、`status_badge`、`tag`、`info_row` | [设置状态](src/ui/pages/settings.rs) |
@@ -32,6 +32,16 @@
 | 窗口布局、导航、全局浮层 | [src/ui/shell.rs](src/ui/shell.rs) | 复用现有窗口、导航和浮层容器 |
 | 界面文案 | [locales/zh-CN.json](locales/zh-CN.json)、[locales/en.json](locales/en.json) | 两种语言同步新增同名键，保持占位符一致，通过 `t()` 读取 |
 | 测试 | 所属模块的测试区或 [src/ui/tests.rs](src/ui/tests.rs) | 纯逻辑就近测试，跨页面和交互用 NSH 离屏测试 |
+
+## 操作反馈
+
+- 一次性提示复用 `Inputs::notify`。由 `shell.rs` 的 `toast` 在窗口顶部居中显示，浮层不占布局空间，也不拦截点击。
+- 代理冲突按状态变化提示一次，保留日志。需要用户重试或恢复的持续故障在对应卡片保留操作入口。
+
+## 首页与导航
+
+- 标题栏图标与折叠按钮固定在收起时的位置，侧栏宽度变化时保持不动。导航项从顶部排列，浅色与深色切换使用 `nav_action`，固定在设置上方。设置页保留跟随系统选项。
+- 首页卡片复用 `panel`，面板、边框、内部色块与分隔线使用 `panel_fill()`、`panel_edge()`、`tile()` 和 `hairline()`。默认强调色为蓝色，切换主题时保留用户的强调色。
 
 ## 新增 SVG
 
@@ -66,12 +76,9 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 
 ### 色彩与表面层级
 
-- **中性灰底色**：窗口、侧栏、卡片、输入控件和边框全部使用低饱和中性灰（`rail()`、`backdrop()`、`surface()`、`surface_alt()`、`control()`、`edge()`），避免偏紫/偏蓝的深蓝灰网页仪表盘底色。
-- **品牌蓝出场预算**：`accent()` 与 `primary_fill()` 锚定 Logo 的 Azure 蓝（暗色略提亮、亮色略压深），仅用于 **4 类高价值位置**：
-  1. 当前选中态（侧栏当前页、当前激活节点/模式）；
-  2. 主操作按钮与开启态开关轨道；
-  3. 品牌标识与关键焦点；
-  4. 流量图主曲线（下载）。
+- 浅色使用纯色浅灰背景、白色不透明卡片和细边框，关闭渐变与卡片阴影。深色保留蓝色渐变与玻璃效果，侧栏和卡片使用 `panel_fill()` 与 `panel_edge()`。弹出层使用实底 `surface()`，避免文字重叠。
+- 品牌蓝用于主操作、可点击的工具、开启状态、重点选中项与流量图。分段控件的选中项采用浅色下的淡蓝底或深色下的提亮底色和加粗文字。
+
   普通列表文本、协议标签、中性属性标签与常驻辅助数值一律退回 `ink()` / `muted()`，不泛用强调色。
 - **语义色克制**：成功/低延迟（`mint()`）、警告（`warn_color()`）和危险（`danger_color()`）优先以文字或小圆点呈现，非高危警示不铺大面积高饱和色块。
 - **表面层级 ≤ 2 层**：窗口背景 → 内容卡片/分组。卡片内部优先使用留白与 `divider()` 分区，避免卡片内再套带边框的子卡片或多重 `inset` 盒子。
@@ -84,7 +91,7 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 
 ## 视觉红线（禁止项）
 
-1. **禁止盒套盒**：不在 `card` 内嵌套带 `border_1` 的子卡片或无意义的灰色容器，优先用留白、字重和 `divider()` 划分信息。
+1. **禁止盒套盒**：除开关、流量指标和独立测试项外，不在 `card` 内嵌套带边框的子卡片，优先用留白、字重和 `divider()` 划分信息。
 2. **禁止多重视觉编码**：延迟、速率、连接状态等同一指标只用一种主编码（如数字 + 语义色），不同时叠加进度条、信号格和彩色底块。
 3. **禁止纯装饰插画**：业务卡片内不放置无信息量的背景插画或与整体几何语言割裂的拟物大按钮（空状态与首次引导页除外）。
 4. **禁止同屏重复强调**：已在主内容区展示的状态与速率，不在侧栏用高饱和色彩重复抢夺焦点。
@@ -99,3 +106,10 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 - **视觉自检（去模板化）**：每次改动界面后在亮/暗主题下核对：整页是否有唯一清晰的视觉焦点；去掉一半边框和彩色标签后信息是否反而更清楚；同一状态是否在同屏重复抢戏；是否有无信息量的装饰图形。
 
 [贡献指南](CONTRIBUTING.md) · [架构说明](docs/ARCHITECTURE.md) · [路线图](docs/ROADMAP.md)
+
+
+### 首页与内页的一致性
+
+- 页面和表格使用 `panel_frame`，带标准内边距的内容使用 `card`。订阅摘要卡统一高 126、最大宽 420，管理面板在所选行下方展开。日志列表使用小圆角，告警色条内缩。次级卡片使用 `tile` 与 `hairline`，激活订阅使用带透明度的强调色分隔线。弹出菜单保持实底。
+- 互斥切换复用 `segmented_bar` 与 `segment_button`。轨道内边距 4，选项高 28，水平内边距 15。窄窗优先换行，避免缩小选项。
+- 页头工具使用 `toolbar_action`，卡片操作使用 `card_action`。首页默认双行开关卡最小高度 63，轨道尺寸 38 × 22，保留用户选择的其他开关样式。

@@ -859,7 +859,7 @@ fn protocol_fields_view(u: Ui, snap: &Value) -> (AnyElement, Vec<ProtocolBinding
             let input_kind = vstr(spec, "input");
             let secret = spec["secret"] == true;
             if input_kind == "select" {
-                let mut choices = view().flex_row().flex_wrap().gap_1();
+                let mut choices = segmented_bar(Vec::new());
                 for option in spec["options"].as_array().into_iter().flatten() {
                     let value = option.as_str().unwrap_or_default().to_owned();
                     let selected = input.get() == value;
@@ -870,7 +870,7 @@ fn protocol_fields_view(u: Ui, snap: &Value) -> (AnyElement, Vec<ProtocolBinding
                 }
                 box_ = box_.child(text(label)).child(choices);
             } else if input_kind == "bool" {
-                let mut choices = view().flex_row().flex_wrap().gap_1();
+                let mut choices = segmented_bar(Vec::new());
                 for (value, label) in [("true", tr("group.yes")), ("false", tr("group.no"))] {
                     let selected = input.get() == value;
                     let v = value.to_owned();
@@ -927,7 +927,7 @@ fn apply_bindings(
 }
 
 fn kind_selector(snap: &Value, u: Ui) -> AnyElement {
-    let mut kinds = view().flex_row().flex_wrap().gap_1();
+    let mut kinds = segmented_bar(Vec::new());
     if let Some(specs) = snap["node_kinds"].as_array() {
         let current = u.local_kind.get();
         for spec in specs {
@@ -2757,7 +2757,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         .border_color(edge())
         .w_full();
     form = form.child(text(tr("local.add_title")).font_weight(FontWeight::SEMIBOLD));
-    let mut kinds = view().flex_row().flex_wrap().gap_1();
+    let mut kinds = segmented_bar(Vec::new());
     if let Some(specs) = snap["node_kinds"].as_array() {
         let current = u.local_kind.get();
         for spec in specs {

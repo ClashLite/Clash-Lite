@@ -6,6 +6,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
     let phase = match s.phase {
+        Phase::Running if s.network.system() || s.network.tun() => t().dashboard.connected,
         Phase::Running => t().home.service,
         Phase::Starting => t().home.starting,
         Phase::Idle if s.library.busy => t().phase.processing,
@@ -29,148 +30,88 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             |p| t().home.mixed_port(p),
         )
     };
-    let hero_color = if s.error.is_some() || s.network_error.is_some() {
+    let persistent_error = s.error.as_deref().or_else(|| {
+        s.network_error
+            .as_deref()
+            .filter(|msg| !crate::i18n::proxy_conflict(msg))
+    });
+    let hero_color = if persistent_error.is_some() {
         danger_color()
     } else if running {
         mint()
     } else {
         muted()
     };
-    let active_node = running.then(session::groups).flatten().and_then(|snap| {
-        dashboard::exit_node(&snap, s.mode).map(|(_, name)| {
-            let node = snap.nodes.get(&name);
-            let kind = node.map(|n| n.kind.as_str());
-            let flag = regions::node_flag(&name, kind);
-            let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
-            let region = regions::node_region(&name, kind);
-            (name, flag, delay, region)
-        })
-    });
-    let map_widget = active_node
-        .as_ref()
-        .and_then(|(_, _, _, code)| code.as_deref())
-        .and_then(region_map::region_map_view);
     let state = view()
         .flex_1()
         .min_w(px(180.))
-        .gap(px(6.))
+        .gap(px(8.))
         .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .child(status_dot(hero_color, 8.).when(busy_dot(&s), |d| d.animate_pulse()))
-                .child(
-                    text(phase)
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ink()),
-                )
-                .when(running && s.started_at != 0, |v| {
-                    let started_at = s.started_at;
-                    v.child(
-                        text(move || {
-                            let _ = inputs.home_tick.get();
-                            let time = crate::subscriptions::now().saturating_sub(started_at);
-                            format!("{:02}:{:02}:{:02}", time / 3600, time / 60 % 60, time % 60)
-                        })
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(muted()),
-                    )
-                }),
-        )
-        .when(active_node.is_none(), |v| v.child(subtle(hint)))
-        .when_some(active_node, |v, (node_name, flag, delay, _)| {
-            let display = regions::without_flag(&node_name).to_owned();
-            let ping_name = node_name.clone();
-            let testing = s.testing();
-            v.child(
-                button()
-                    .self_start()
-                    .rounded(px(CONTROL_RADIUS))
-                    .px(px(2.))
-                    .py(px(1.))
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(PRESSED_OPACITY))
-                    .on_press(move || navigate(page, Page::Proxy))
-                    .when_some(flag, |b, f| b.child(emoji(f, 20.)))
-                    .child(
-                        text(display)
-                            .number_of_lines(1)
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ink()),
-                    )
-                    .child(chevron(true)),
-            )
-            .child(
+            view().flex_row().gap_2().items_center().child(
                 view()
                     .flex_row()
-                    .flex_wrap()
                     .items_center()
-                    .gap_3()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(PILL_RADIUS))
+                    .bg(with_alpha(hero_color, 26))
+                    .child(status_dot(hero_color, 7.).when(busy_dot(&s), |d| d.animate_pulse()))
                     .child(
-                        text(delay.map_or_else(|| "--".into(), |ms| format!("{ms} ms")))
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(delay.map_or_else(muted, pages::latency)),
-                    )
-                    .child(
-                        button()
-                            .disabled(testing)
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(selected_fill())
-                            .text_color(accent())
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.))
-                            .when(!testing, |b| {
-                                b.cursor_pointer()
-                                    .transition()
-                                    .duration(MOTION_FAST)
-                                    .hover(|s| s.opacity(0.88))
-                                    .active(|s| s.opacity(PRESSED_OPACITY))
-                            })
-                            .when(testing, |b| b.opacity(DISABLED_OPACITY))
-                            .on_press(move || {
-                                session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
-                                    ping_name.clone(),
-                                )))
-                            })
-                            .child(
-                                svg(nsh_core::element::ImageSrc::svg_markup(if testing {
-                                    LOADER
-                                } else {
-                                    ZAP
-                                }))
-                                .w(px(13.))
-                                .h(px(13.))
-                                .text_color(accent())
-                                .when(testing, |s| s.animate_spin()),
-                            )
-                            .child(text(if testing {
-                                t().home.testing_delay
-                            } else {
-                                t().home.test_delay
-                            })),
+                        text(phase)
+                            .text_size(px(TEXT_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hero_color),
                     ),
-            )
-        });
+            ),
+        )
+        .child({
+            let started_at = s.started_at;
+            text(move || {
+                let _ = inputs.home_tick.get();
+                if running && started_at != 0 {
+                    let time = crate::subscriptions::now().saturating_sub(started_at);
+                    format!("{:02}:{:02}:{:02}", time / 3600, time / 60 % 60, time % 60)
+                } else {
+                    "00:00:00".to_owned()
+                }
+            })
+            .number_of_lines(1)
+            .text_size(px(35.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(if running { ink() } else { muted() })
+        })
+        .child(
+            text(if running && !dashboard.subscription {
+                format!("{hint} · {}", s.yaml)
+            } else {
+                hint
+            })
+            .text_size(px(12.))
+            .text_color(muted())
+            .number_of_lines(1),
+        );
+    let power_busy = s.phase == Phase::Starting;
+    let power_enabled = if running { !power_busy } else { can_start(&s) };
     let hero_row = view()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_3()
         .child(state)
-        .when_some(map_widget, |v, map| v.child(map))
+        .when(inputs.home_map_fits.get() && running, |v| {
+            v.when_some(
+                session::groups().and_then(|snap| {
+                    let (_, name) = dashboard::exit_node(&snap, s.mode)?;
+                    let region = regions::node_region(
+                        &name,
+                        snap.nodes.get(&name).map(|n| n.kind.as_str()),
+                    )?;
+                    region_map::region_map_view(&region)
+                }),
+                |v, map| v.child(map),
+            )
+        })
         .when(empty && s.phase == Phase::Idle, |v| {
             v.child(task_action(
                 t().common.import_subscription,
@@ -179,8 +120,22 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 true,
                 move || navigate(page, Page::Files),
             ))
+        })
+        .when(!empty, |v| {
+            v.child(power_toggle_action(
+                running,
+                power_busy,
+                power_enabled,
+                move || {
+                    session::send(Message::Run(if running {
+                        Action::Stop
+                    } else {
+                        Action::Start
+                    }))
+                },
+            ))
         });
-    let mut switches = view().flex_row().flex_wrap().items_center().gap_2();
+    let mut switches = view().flex_row().flex_wrap().items_center().gap_3();
     for (key, id, icon, label, active) in [
         (
             "system",
@@ -225,43 +180,31 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         } else {
             None
         };
-        let detail = detail.unwrap_or(if active {
-            t().common.on
-        } else {
-            t().common.off
+        let detail = detail.unwrap_or(match (key, active) {
+            ("system", true) => t().home.system_on,
+            ("system", false) => t().home.system_off,
+            (_, true) => t().home.tun_on,
+            (_, false) => t().home.tun_off,
         });
         let tip = (cfg!(target_os = "macos") && !s.network.system() && !s.network.tun())
             .then_some(t().home.note.mac_hint);
-        switches = switches.child(proxy_switch(
-            dashboard.proxy_switch_style,
-            id,
-            icon,
-            label,
-            detail,
-            note,
-            active,
-            enabled,
-            tip,
-            move || {
-                if let Some(msg) = commands::command(key, &session::status()) {
-                    session::send(msg);
-                }
-            },
-        ));
+        let press = move || {
+            if let Some(msg) = commands::command(key, &session::status()) {
+                session::send(msg);
+            }
+        };
+        let style = dashboard.proxy_switch_style;
+        let toggle = proxy_switch(
+            style, id, icon, label, detail, note, active, enabled, tip, press,
+        );
+        switches = switches.child(toggle);
     }
-    let controls = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(switches)
-        .child(mode_bar_wide(s.mode, running));
     let hero = view()
-        .gap_3()
+        .flex_1()
+        .justify_center()
+        .gap(px(18.))
         .child(hero_row)
-        .child(divider())
-        .child(controls);
+        .child(switches);
     let show_proxy_warn = warning.is_some()
         || s.system_proxy.as_ref().is_some_and(|p| {
             matches!(
@@ -270,29 +213,27 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             ) || (s.network.system() && p.owner == crate::network::ProxyOwner::None)
         });
     let status = view()
+        .flex_1()
         .gap_3()
         .child(hero)
-        .when_some(
-            s.error.clone().or_else(|| s.network_error.clone()),
-            |v, e| {
-                v.child(
-                    view()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(with_alpha(danger_color(), 22))
-                        .gap_2()
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
-                        .when(s.restart_exhausted, |v| {
-                            v.child(view().flex_row().child(action(
-                                t().home.retry_now,
-                                can_start(&s),
-                                || session::send(Message::Run(Action::Start)),
-                            )))
-                        }),
-                )
-            },
-        )
+        .when_some(persistent_error.map(str::to_owned), |v, e| {
+            v.child(
+                view()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(with_alpha(danger_color(), 22))
+                    .gap_2()
+                    .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
+                    .when(s.restart_exhausted, |v| {
+                        v.child(view().flex_row().child(action(
+                            t().home.retry_now,
+                            can_start(&s),
+                            || session::send(Message::Run(Action::Start)),
+                        )))
+                    }),
+            )
+        })
         .when(show_proxy_warn, |v| {
             v.child(system_proxy_status(
                 s.system_proxy.as_ref(),

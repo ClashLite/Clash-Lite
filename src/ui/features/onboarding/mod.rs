@@ -13,8 +13,8 @@ use crate::service::Message;
 use crate::ui::components::{
     BTN_H, CONTROL_RADIUS, TEXT_BODY, TEXT_CAPTION, TEXT_CAPTION as CAPTION, TEXT_PAGE, TEXT_SMALL,
     TEXT_TITLE, accent, action, card, card_tinted, control, danger_color, dialog_footer, edge, ink,
-    mint, muted, segment_button, selected_edge, selected_fill, surface_alt, tag, task_action,
-    warn_color,
+    mint, muted, segment_button, segmented_bar, selected_edge, selected_fill, surface_alt, tag,
+    task_action, warn_color,
 };
 use i18n::{tr, trf};
 use nsh_base::input;
@@ -638,7 +638,7 @@ fn source_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                 .text_color(ink()),
         )
         .child({
-            let mut kinds = view().flex_row().flex_wrap().items_center().gap_2();
+            let mut kinds = segmented_bar(Vec::new());
             for kind in KINDS {
                 let label = tr(&format!("kinds.{}", kind_key(kind)));
                 let pressed = kind;

@@ -254,10 +254,10 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                         .on_change(move |v: &str| c.batch_text.set(v.to_owned()))
                         .px_3()
                         .py_2()
-                        .rounded(px(CONTROL_RADIUS))
+                        .rounded(px(PILL_RADIUS))
                         .border_1()
-                        .border_color(edge())
-                        .bg(control())
+                        .border_color(hairline())
+                        .bg(tile())
                         .text_color(ink())
                         .text_size(px(TEXT_SMALL)),
                 )
@@ -593,7 +593,7 @@ fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
     }
     let mut seen = std::collections::HashSet::new();
     names.retain(|n| *n != current && seen.insert(n.clone()));
-    let mut chips = view().flex_row().flex_wrap().gap_2();
+    let mut chips = segmented_bar(Vec::new());
     for name in names {
         let on = chosen.contains(&name);
         let label = name.clone();

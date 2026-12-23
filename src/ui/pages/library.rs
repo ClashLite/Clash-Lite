@@ -554,27 +554,29 @@ pub(in crate::ui) fn header_controls(
         view()
             .flex_row()
             .flex_wrap()
-            .gap_1()
+            .gap_2()
             .items_center()
-            .child(ghost_action(t().studio.enhance_global, true, move || {
+            .child(toolbar_action(t().studio.enhance_global, true, move || {
                 crate::ui::features::enhance::open(None);
                 selected.set(Some(crate::ui::features::Tab::Enhance))
             }))
             .when(s.library.cards.len() >= 2, |v| {
                 let open = e.merge_open.get();
-                v.child(ghost_action(f.merge_title, ready, move || {
+                v.child(toolbar_action(f.merge_title, ready, move || {
                     e.merge_open.set(!open);
                 }))
             })
             .when(remote_count >= 2 && !batch_running, |v| {
-                v.child(ghost_action(f.update_all, ready, move || {
+                v.child(toolbar_action(f.update_all, ready, move || {
                     submit(Operation::UpdateAll)
                 }))
             })
             .when(batch_running, |v| {
-                v.child(ghost_action(f.batch_cancel, !s.library.cancelling, || {
-                    session::send(Message::CancelUpdates)
-                }))
+                v.child(toolbar_action(
+                    f.batch_cancel,
+                    !s.library.cancelling,
+                    || session::send(Message::CancelUpdates),
+                ))
                 .when(s.library.cancelling, |v| {
                     v.child(subtle(f.batch_cancelling))
                 })
@@ -624,10 +626,10 @@ pub(in crate::ui) fn files(
                 .gap_1()
                 .h(px(BTN_H))
                 .px_3()
-                .rounded(px(CONTROL_RADIUS))
+                .rounded(px(PILL_RADIUS))
                 .border_1()
-                .border_color(edge())
-                .bg(control())
+                .border_color(hairline())
+                .bg(tile())
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .child(text(f.new_menu).text_size(px(TEXT_SMALL)).text_color(ink()))
@@ -874,15 +876,22 @@ pub(in crate::ui) fn files(
     let open_document = e.loading.get() || e.hash.get().is_some();
     let total_cards = s.library.cards.len();
     let now = crate::subscriptions::now();
+    // Keep the grid stable while the selected form spans the row below it.
+    let columns = i.profile_cols.get().max(1);
+    let mut expanded = None;
     let mut grid = view().w_full().gap_3();
+    let mut row = view().w_full().flex_row().gap_3().items_start();
     for (card_idx, p) in s.library.cards.iter().enumerate() {
         let id = p.id;
         let name = p.name.clone();
         let remote = p.remote;
         let minutes = p.interval;
         let has_patch = p.routes.patch.is_some();
-        let card_editing = e.confirm.get() == Some(id)
-            || (e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get());
+        let card_editing = e
+            .confirm
+            .get()
+            .or_else(|| e.id.get().filter(|_| !open_document))
+            == Some(id);
         let source_name = p.name.clone();
         let applied = p
             .draft
@@ -1026,12 +1035,6 @@ pub(in crate::ui) fn files(
         if show_origin {
             source_parts.push(p.origin.clone());
         }
-        if !p.active {
-            source_parts.push(nodes_text.clone());
-            if !quota.has_details() {
-                source_parts.push(age_text.clone());
-            }
-        }
         if has_patch {
             source_parts.push(f.patch_active.to_owned());
         }
@@ -1054,7 +1057,7 @@ pub(in crate::ui) fn files(
                         text(name.clone())
                             .flex_1()
                             .min_w(px(0.))
-                            .text_size(px(if p.active { 17. } else { 15. }))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .number_of_lines(1),
                     ),
@@ -1062,7 +1065,7 @@ pub(in crate::ui) fn files(
             .child(
                 view()
                     .flex_row()
-                    .flex_wrap()
+                    .min_w(px(0.))
                     .items_center()
                     .gap(px(6.))
                     .when(p.active, |v| {
@@ -1076,6 +1079,8 @@ pub(in crate::ui) fn files(
                     })
                     .child(
                         text(source_parts.join("  ·  "))
+                            .flex_1()
+                            .min_w(px(0.))
                             .number_of_lines(1)
                             .text_size(px(TEXT_CAPTION))
                             .text_color(muted()),
@@ -1131,462 +1136,474 @@ pub(in crate::ui) fn files(
             .when(!card_editing, |v| {
                 v.when(!p.active, |v| {
                     v.child(
-                        button()
-                            .test_id(&format!("library-switch-{id}"))
-                            .disabled(!ready)
-                            .when(ready, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |s| s.bg(card_hover))
-                                    .active(|s| s.opacity(PRESSED_OPACITY))
-                            })
-                            .when(!ready, |b| b.opacity(DISABLED_OPACITY))
-                            .h(px(30.))
-                            .px(px(10.))
-                            .rounded(px(CHIP_RADIUS))
-                            .items_center()
-                            .justify_center()
-                            .on_press(move || submit(Operation::Select(id)))
-                            .child(
-                                text(t().common.switch)
-                                    .text_size(px(TEXT_SMALL))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(accent()),
-                            ),
+                        card_action(t().common.switch, ready, false, move || {
+                            submit(Operation::Select(id))
+                        })
+                        .test_id(&format!("library-switch-{id}")),
                     )
                 })
-                .child(if p.active {
-                    button()
-                        .test_id(&format!("library-update-{id}"))
-                        .disabled(!ready)
-                        .when(ready, |b| {
-                            b.cursor_pointer()
-                                .hover(move |s| s.bg(card_hover))
-                                .active(|s| s.opacity(PRESSED_OPACITY))
-                        })
-                        .when(!ready, |b| b.opacity(DISABLED_OPACITY))
-                        .h(px(30.))
-                        .px(px(10.))
-                        .rounded(px(CHIP_RADIUS))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .on_press(move || submit(Operation::Update(id)))
-                        .child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(ICON_REFRESH))
-                                .w(px(14.))
-                                .h(px(14.))
-                                .text_color(accent()),
-                        )
-                        .child(
-                            text(t().common.update)
-                                .text_size(px(TEXT_SMALL))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(accent()),
-                        )
-                        .into_element()
-                } else {
+                .child(
                     card_icon_button(ICON_REFRESH, t().common.update, ready, move || {
                         submit(Operation::Update(id))
                     })
-                    .test_id(&format!("library-update-{id}"))
-                    .into_element()
-                })
+                    .test_id(&format!("library-update-{id}")),
+                )
                 .child(more_trigger)
             });
 
-        let mut body = view()
+        let summary = panel_frame()
+            .test_id(&format!("library-summary-{id}"))
             .w_full()
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(if p.active { selected_edge() } else { edge() })
-            .bg(if p.active { selected_fill() } else { surface() })
-            .when(p.active, |v| {
-                v.px(px(20.))
-                    .pt(px(18.))
-                    .pb(px(if card_editing { 18. } else { 0. }))
+            .h(px(126.))
+            .px(px(15.))
+            .py(px(12.))
+            .justify_between()
+            .rounded(px(16.))
+            .when(p.active || card_editing, |v| {
+                v.bg(with_alpha(accent(), 26))
+                    .border_color(with_alpha(accent(), 82))
             })
-            .when(!p.active, |v| v.px(px(18.)).py(px(14.)))
-            .when(card_editing, |v| v.gap_3())
-            .child(header_row);
-        if e.confirm.get() == Some(id) {
-            let (impact, allowed) = remove_hint(p, &s.library.cards, s.phase == Phase::Running);
-            body = body
-                .child(warning(f.remove_hint))
-                .child(subtle(impact))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(action(t().common.cancel, true, move || e.confirm.set(None)))
-                        .child(
-                            danger_action(f.confirm_remove, ready && allowed, move || {
-                                e.close();
-                                submit(Operation::Remove(id));
-                            })
-                            .test_id("library-remove-confirm"),
-                        ),
-                );
-        } else if e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get() {
-            body = body.child(view().flex_row().child(field(e.name, f.name)));
-            if remote {
-                let visible = e.revealed.get();
-                let icon = |shape: &'static str, copy: bool| {
-                    button()
-                        .w(px(32.))
-                        .h(px(32.))
-                        .rounded(px(CHIP_RADIUS))
-                        .items_center()
-                        .justify_center()
-                        .when(true, interactive)
-                        .on_press(move || e.reveal(id, i, copy))
-                        .child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(shape))
-                                .w(px(18.))
-                                .h(px(18.))
-                                .text_color(accent()),
+            .child(header_row)
+            .child(if quota.has_details() {
+                compact_quota_strip(&quota).into_element()
+            } else {
+                divider()
+                    .when(p.active, |v| v.bg(with_alpha(accent(), 90)))
+                    .into_element()
+            })
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        text(nodes_text)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    )
+                    .child(
+                        text(age_text)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    )
+                    .child(
+                        card_action(
+                            if card_editing {
+                                t().common.close
+                            } else {
+                                f.manage_subscription
+                            },
+                            ready,
+                            !card_editing,
+                            move || {
+                                if card_editing {
+                                    e.close();
+                                } else {
+                                    e.manage(id);
+                                }
+                            },
                         )
-                };
+                        .test_id(&format!("library-manage-{id}")),
+                    ),
+            );
+
+        if card_editing {
+            let mut body = panel_frame()
+                .w_full()
+                .p_5()
+                .gap_3()
+                .child(section_header(
+                    if e.confirm.get() == Some(id) {
+                        f.confirm_remove
+                    } else {
+                        f.manage_subscription
+                    },
+                    Some(p.name.clone()),
+                    None,
+                ))
+                .child(divider());
+            if e.confirm.get() == Some(id) {
+                let (impact, allowed) = remove_hint(p, &s.library.cards, s.phase == Phase::Running);
                 body = body
+                    .child(warning(f.remove_hint))
+                    .child(subtle(impact))
                     .child(
                         view()
                             .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                text(visible.clone().unwrap_or_else(|| f.hidden_link.into()))
-                                    .flex_1()
-                                    .text_size(px(TEXT_CAPTION)),
-                            )
-                            .child(icon(if visible.is_some() { EYE_OFF } else { EYE }, false))
-                            .child(icon(COPY, true))
-                            .child(compact(f.qr_share, ready, move || {
-                                e.qr_svg.set(None);
-                                e.qr_confirm.set(Some(id));
-                            })),
-                    )
-                    .child(view().flex_row().child(masked_field(e.link, f.new_link)))
-                    // A remote card never loses its link: what it has is kept as a
-                    // local copy instead, without the link or the schedule.
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
                             .gap_2()
-                            .child(subtle(f.keep_link_hint))
+                            .child(action(t().common.cancel, true, move || e.confirm.set(None)))
                             .child(
-                                compact(f.save_local_copy, ready && !e.saving.get(), move || {
-                                    e.saving.set(true);
-                                    let base: String = name.chars().take(56).collect();
-                                    submit(Operation::SaveLocalCopy {
-                                        id,
-                                        name: f.local_copy_name(&base),
-                                    });
+                                danger_action(f.confirm_remove, ready && allowed, move || {
+                                    e.close();
+                                    submit(Operation::Remove(id));
                                 })
-                                .test_id("library-save-local-copy"),
+                                .test_id("library-remove-confirm"),
                             ),
-                    )
-                    .child(view().flex_row().child(switch(
-                        f.auto_update,
-                        e.auto.get(),
-                        ready,
-                        move || e.auto.set(!e.auto.get_untracked()),
-                    )))
-                    .when(e.auto.get(), |v| {
-                        v.child(
+                    );
+            } else {
+                let split = columns >= 3;
+                let column = || view().gap_3().min_w(px(0.)).when(split, |v| v.flex_1());
+                let mut options = column();
+                let mut profile = column()
+                    .when(quota.has_details(), |v| {
+                        v.child(quota_details(&quota)).child(divider())
+                    })
+                    .child(title(f.profile_details))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(subtle(f.name))
+                            .child(field(e.name, f.name)),
+                    );
+                if remote {
+                    let visible = e.revealed.get();
+                    let icon = |shape: &'static str, copy: bool| {
+                        button()
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded(px(CHIP_RADIUS))
+                            .items_center()
+                            .justify_center()
+                            .when(true, interactive)
+                            .on_press(move || e.reveal(id, i, copy))
+                            .child(
+                                svg(nsh_core::element::ImageSrc::svg_markup(shape))
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .text_color(accent()),
+                            )
+                    };
+                    profile = profile
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    text(visible.clone().unwrap_or_else(|| f.hidden_link.into()))
+                                        .flex_1()
+                                        .text_size(px(TEXT_CAPTION)),
+                                )
+                                .child(icon(if visible.is_some() { EYE_OFF } else { EYE }, false))
+                                .child(icon(COPY, true))
+                                .child(compact(f.qr_share, ready, move || {
+                                    e.qr_svg.set(None);
+                                    e.qr_confirm.set(Some(id));
+                                })),
+                        )
+                        .child(view().flex_row().child(masked_field(e.link, f.new_link)))
+                        // A remote card never loses its link: what it has is kept as a
+                        // local copy instead, without the link or the schedule.
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(subtle(f.keep_link_hint))
+                                .child(
+                                    compact(
+                                        f.save_local_copy,
+                                        ready && !e.saving.get(),
+                                        move || {
+                                            e.saving.set(true);
+                                            let base: String = name.chars().take(56).collect();
+                                            submit(Operation::SaveLocalCopy {
+                                                id,
+                                                name: f.local_copy_name(&base),
+                                            });
+                                        },
+                                    )
+                                    .test_id("library-save-local-copy"),
+                                ),
+                        );
+                    options = options
+                        .child(title(f.update_settings))
+                        .child(view().flex_row().child(switch(
+                            f.auto_update,
+                            e.auto.get(),
+                            ready,
+                            move || e.auto.set(!e.auto.get_untracked()),
+                        )))
+                        .when(e.auto.get(), |v| {
+                            v.child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(subtle(f.every))
+                                    .child(field(e.interval, "60"))
+                                    .child(subtle(f.minutes_update)),
+                            )
+                        })
+                        .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .child(subtle(f.every))
-                                .child(field(e.interval, "60"))
-                                .child(subtle(f.minutes_update)),
+                                .child(subtle(f.fetch_via))
+                                .child(segmented_bar(
+                                    [
+                                        (crate::subscriptions::FetchVia::Auto, f.fetch_auto),
+                                        (crate::subscriptions::FetchVia::Direct, f.fetch_direct),
+                                        (crate::subscriptions::FetchVia::Proxy, f.fetch_proxy),
+                                    ]
+                                    .into_iter()
+                                    .map(|(mode, label)| {
+                                        segment_button(
+                                            label,
+                                            e.via.get() == mode,
+                                            ready,
+                                            move || e.via.set(mode),
+                                        )
+                                        .into_element()
+                                    })
+                                    .collect(),
+                                )),
                         )
-                    })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(field(e.user_agent, f.user_agent_placeholder)),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(subtle(f.timeout_label))
+                                .child(field(e.timeout, "25"))
+                                .child(subtle(f.timeout_unit)),
+                        );
+                } else {
+                    profile = profile.child(action(f.replace_file, ready, move || {
+                        pick(i.owner, Some((id, name.clone())))
+                    }));
+                }
+                let filters = view()
+                    .gap_3()
+                    .child(title(f.node_filters))
+                    .child(view().flex_row().child(field(e.include, f.filter_include)))
+                    .child(view().flex_row().child(field(e.exclude, f.filter_exclude)))
+                    .child(view().flex_row().child(field(e.rename, f.filter_rename)));
+                if remote {
+                    profile = profile.child(divider()).child(filters);
+                } else {
+                    options = options.child(filters);
+                }
+                let patch_open = e.patch_open.get();
+                options = options
+                    .child(divider())
                     .child(
                         view()
                             .flex_row()
                             .items_center()
+                            .justify_between()
                             .gap_2()
-                            .child(subtle(f.fetch_via))
-                            .child(segmented_bar(
-                                [
-                                    (crate::subscriptions::FetchVia::Auto, f.fetch_auto),
-                                    (crate::subscriptions::FetchVia::Direct, f.fetch_direct),
-                                    (crate::subscriptions::FetchVia::Proxy, f.fetch_proxy),
-                                ]
-                                .into_iter()
-                                .map(|(mode, label)| {
-                                    segment_button(label, e.via.get() == mode, ready, move || {
-                                        e.via.set(mode)
-                                    })
-                                    .into_element()
-                                })
-                                .collect(),
+                            .child(subtle(if has_patch {
+                                f.patch_active
+                            } else {
+                                f.patch_label
+                            }))
+                            .child(compact(
+                                if patch_open {
+                                    f.patch_hide
+                                } else {
+                                    f.patch_edit
+                                },
+                                true,
+                                move || e.patch_open.set(!patch_open),
                             )),
                     )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(field(e.user_agent, f.user_agent_placeholder)),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(subtle(f.timeout_label))
-                            .child(field(e.timeout, "25"))
-                            .child(subtle(f.timeout_unit)),
-                    );
-            } else {
-                body = body.child(action(f.replace_file, ready, move || {
-                    pick(i.owner, Some((id, name.clone())))
-                }));
-            }
-            body = body
-                .child(view().flex_row().child(field(e.include, f.filter_include)))
-                .child(view().flex_row().child(field(e.exclude, f.filter_exclude)))
-                .child(view().flex_row().child(field(e.rename, f.filter_rename)));
-            let patch_open = e.patch_open.get();
-            body = body
-                .child(divider())
-                .child(
+                    // What a patch meets, in the order the service applies it.
+                    .when(patch_open, |v| v.child(subtle(f.patch_order)))
+                    .when(patch_open, |v| {
+                        v.child(
+                            view()
+                                .h(px(140.))
+                                .rounded(px(CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(edge())
+                                .overflow_hidden()
+                                .bg(control())
+                                .child(
+                                    nsh_base::editor()
+                                        .accessibility_label(f.patch_label)
+                                        .language("yaml")
+                                        .tab_size(2u32)
+                                        .line_numbers(true)
+                                        .default_value(e.patch.get_untracked())
+                                        .on_change(move |v: &SharedString| e.patch.set(v.clone()))
+                                        .size_full(),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(compact(f.patch_save, ready && !e.saving.get(), move || {
+                                    let text = e.patch.get_untracked().to_string();
+                                    e.saving.set(true);
+                                    submit(Operation::Patch {
+                                        id,
+                                        patch: (!text.trim().is_empty()).then_some(text),
+                                    });
+                                }))
+                                .when(has_patch, |v| {
+                                    v.child(compact(
+                                        f.patch_clear,
+                                        ready && !e.saving.get(),
+                                        move || {
+                                            e.patch.set(SharedString::from(""));
+                                            e.saving.set(true);
+                                            submit(Operation::Patch { id, patch: None });
+                                        },
+                                    ))
+                                }),
+                        )
+                    });
+                let form = view()
+                    .gap_4()
+                    .when(split, |v| v.flex_row())
+                    .child(profile)
+                    .child(if split {
+                        view().w(px(1.)).bg(hairline())
+                    } else {
+                        divider()
+                    })
+                    .child(options);
+                body = body.child(form).child(divider());
+                body = body.child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(subtle(if has_patch {
-                            f.patch_active
-                        } else {
-                            f.patch_label
-                        }))
-                        .child(compact(
-                            if patch_open {
-                                f.patch_hide
-                            } else {
-                                f.patch_edit
-                            },
-                            true,
-                            move || e.patch_open.set(!patch_open),
-                        )),
-                )
-                // What a patch meets, in the order the service applies it.
-                .when(patch_open, |v| v.child(subtle(f.patch_order)))
-                .when(patch_open, |v| {
-                    v.child(
-                        view()
-                            .h(px(140.))
-                            .rounded(px(CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(edge())
-                            .overflow_hidden()
-                            .bg(control())
-                            .child(
-                                nsh_base::editor()
-                                    .accessibility_label(f.patch_label)
-                                    .language("yaml")
-                                    .tab_size(2u32)
-                                    .line_numbers(true)
-                                    .default_value(e.patch.get_untracked())
-                                    .on_change(move |v: &SharedString| e.patch.set(v.clone()))
-                                    .size_full(),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(compact(f.patch_save, ready && !e.saving.get(), move || {
-                                let text = e.patch.get_untracked().to_string();
-                                e.saving.set(true);
-                                submit(Operation::Patch {
-                                    id,
-                                    patch: (!text.trim().is_empty()).then_some(text),
-                                });
-                            }))
-                            .when(has_patch, |v| {
-                                v.child(compact(
-                                    f.patch_clear,
-                                    ready && !e.saving.get(),
-                                    move || {
-                                        e.patch.set(SharedString::from(""));
-                                        e.saving.set(true);
-                                        submit(Operation::Patch { id, patch: None });
-                                    },
-                                ))
-                            }),
-                    )
-                })
-                .child(divider())
-                .child(
-                    action(t().common.remove, ready, move || e.confirm.set(Some(id)))
-                        .text_color(latency(0)),
-                );
-            body = body.child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(action(t().common.cancel, true, move || e.close()))
-                    .child(compact(f.check_title, true, move || {
-                        let name = e.name.get_untracked();
-                        e.check.open_card(id, &name);
-                    }))
-                    .child(
-                        compact(f.history_title, true, move || {
-                            e.history.open(id, &e.name.get_untracked());
-                        })
-                        .test_id("history-open"),
-                    )
-                    .child(primary_action(
-                        t().common.save,
-                        ready && !e.loading.get() && !e.saving.get(),
-                        move || {
-                            let value = if remote && e.auto.get_untracked() {
-                                e.interval.get_untracked()
-                            } else {
-                                String::new()
-                            };
-                            let Some(minutes) = interval(&value)
-                                .ok()
-                                .filter(|v| !(remote && e.auto.get_untracked() && v.is_none()))
-                            else {
-                                e.notice.set(t().subscription.interval_range.into());
-                                return;
-                            };
-                            let link = e.link.get_untracked().trim().to_string();
-                            // The service fetches and checks a new link before it
-                            // replaces anything; a malformed one is refused here.
-                            if !link.is_empty() && Source::Remote(link.clone()).validate().is_err()
-                            {
-                                e.notice.set(t().subscription.invalid_link.into());
-                                return;
-                            }
-                            let transform = crate::routing::NodeTransform {
-                                include: crate::routing::NodeTransform::parse_keywords(
-                                    &e.include.get_untracked(),
-                                ),
-                                exclude: crate::routing::NodeTransform::parse_keywords(
-                                    &e.exclude.get_untracked(),
-                                ),
-                                rename: crate::routing::NodeTransform::parse_renames(
-                                    &e.rename.get_untracked(),
-                                ),
-                            };
-                            let user_agent = if remote {
-                                let raw = e.user_agent.get_untracked();
-                                match crate::subscriptions::sanitize_user_agent(Some(raw)) {
-                                    Ok(ua) => ua,
-                                    Err(err) => {
-                                        e.notice.set(err.into());
-                                        return;
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            let timeout_secs = if remote {
-                                let raw = e.timeout.get_untracked();
-                                let trimmed = raw.trim();
-                                if trimmed.is_empty() {
-                                    None
-                                } else {
-                                    match trimmed
-                                        .parse::<u32>()
-                                        .ok()
-                                        .and_then(|n| {
-                                            crate::subscriptions::sanitize_timeout(Some(n)).ok()
-                                        })
-                                        .flatten()
-                                    {
-                                        Some(n) => Some(n),
-                                        None => {
-                                            e.notice.set(t().subscription.invalid_timeout.into());
-                                            return;
-                                        }
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            e.saving.set(true);
-                            submit(Operation::Edit {
-                                id,
-                                name: e.name.get_untracked().trim().to_string(),
-                                interval: minutes,
-                                via: if remote {
-                                    e.via.get_untracked()
-                                } else {
-                                    crate::subscriptions::FetchVia::Auto
-                                },
-                                user_agent,
-                                timeout_secs,
-                                transform: Some(transform),
-                                source: (!link.is_empty()).then_some(Source::Remote(link)),
-                            });
-                            e.notice.set(String::new());
-                        },
-                    )),
-            );
-        } else if p.active {
-            body = body
-                .child(active_quota_section(&quota))
-                .child(divider())
-                .child(
-                    view()
-                        .min_h(px(46.))
-                        .py(px(6.))
                         .flex_row()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(16.))
+                        .gap_2()
                         .child(
-                            text(nodes_text)
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(muted()),
+                            action(t().common.remove, ready, move || e.confirm.set(Some(id)))
+                                .text_color(danger_color()),
                         )
-                        .child(text(age_text).text_size(px(TEXT_SMALL)).text_color(muted()))
                         .child(view().flex_1())
+                        .child(compact(f.check_title, true, move || {
+                            let name = e.name.get_untracked();
+                            e.check.open_card(id, &name);
+                        }))
                         .child(
-                            button()
-                                .test_id(&format!("library-manage-{id}"))
-                                .disabled(!ready)
-                                .when(ready, |b| {
-                                    b.cursor_pointer()
-                                        .hover(move |s| s.bg(card_hover))
-                                        .active(|s| s.opacity(PRESSED_OPACITY))
-                                })
-                                .when(!ready, |b| b.opacity(DISABLED_OPACITY))
-                                .h(px(30.))
-                                .px(px(8.))
-                                .mx(px(-8.))
-                                .rounded(px(CHIP_RADIUS))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.))
-                                .on_press(move || e.manage(id))
-                                .child(
-                                    text(f.manage_subscription)
-                                        .text_size(px(TEXT_SMALL))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ink()),
-                                )
-                                .child(symbol(ARROW_RIGHT, 14., muted())),
-                        ),
+                            compact(f.history_title, true, move || {
+                                e.history.open(id, &e.name.get_untracked());
+                            })
+                            .test_id("history-open"),
+                        )
+                        .child(action(t().common.cancel, true, move || e.close()))
+                        .child(primary_action(
+                            t().common.save,
+                            ready && !e.loading.get() && !e.saving.get(),
+                            move || {
+                                let value = if remote && e.auto.get_untracked() {
+                                    e.interval.get_untracked()
+                                } else {
+                                    String::new()
+                                };
+                                let Some(minutes) = interval(&value)
+                                    .ok()
+                                    .filter(|v| !(remote && e.auto.get_untracked() && v.is_none()))
+                                else {
+                                    e.notice.set(t().subscription.interval_range.into());
+                                    return;
+                                };
+                                let link = e.link.get_untracked().trim().to_string();
+                                // The service fetches and checks a new link before it
+                                // replaces anything; a malformed one is refused here.
+                                if !link.is_empty()
+                                    && Source::Remote(link.clone()).validate().is_err()
+                                {
+                                    e.notice.set(t().subscription.invalid_link.into());
+                                    return;
+                                }
+                                let transform = crate::routing::NodeTransform {
+                                    include: crate::routing::NodeTransform::parse_keywords(
+                                        &e.include.get_untracked(),
+                                    ),
+                                    exclude: crate::routing::NodeTransform::parse_keywords(
+                                        &e.exclude.get_untracked(),
+                                    ),
+                                    rename: crate::routing::NodeTransform::parse_renames(
+                                        &e.rename.get_untracked(),
+                                    ),
+                                };
+                                let user_agent = if remote {
+                                    let raw = e.user_agent.get_untracked();
+                                    match crate::subscriptions::sanitize_user_agent(Some(raw)) {
+                                        Ok(ua) => ua,
+                                        Err(err) => {
+                                            e.notice.set(err.into());
+                                            return;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                let timeout_secs = if remote {
+                                    let raw = e.timeout.get_untracked();
+                                    let trimmed = raw.trim();
+                                    if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        match trimmed
+                                            .parse::<u32>()
+                                            .ok()
+                                            .and_then(|n| {
+                                                crate::subscriptions::sanitize_timeout(Some(n)).ok()
+                                            })
+                                            .flatten()
+                                        {
+                                            Some(n) => Some(n),
+                                            None => {
+                                                e.notice
+                                                    .set(t().subscription.invalid_timeout.into());
+                                                return;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                e.saving.set(true);
+                                submit(Operation::Edit {
+                                    id,
+                                    name: e.name.get_untracked().trim().to_string(),
+                                    interval: minutes,
+                                    via: if remote {
+                                        e.via.get_untracked()
+                                    } else {
+                                        crate::subscriptions::FetchVia::Auto
+                                    },
+                                    user_agent,
+                                    timeout_secs,
+                                    transform: Some(transform),
+                                    source: (!link.is_empty()).then_some(Source::Remote(link)),
+                                });
+                                e.notice.set(String::new());
+                            },
+                        )),
                 );
-        } else if quota.has_details() {
-            body = body.child(compact_quota_strip(&quota, &age_text));
+            }
+            expanded = Some(body);
         }
         let card_el = if card_editing {
-            body.into_element()
+            summary.into_element()
         } else {
             nsh_base::context_menu()
-                .trigger(body)
+                .trigger(summary)
                 .popup_style(|s| {
                     s.bg(surface())
                         .border_1()
@@ -1599,7 +1616,16 @@ pub(in crate::ui) fn files(
                 .children(build_card_menu_items())
                 .into_element()
         };
-        grid = grid.child(card_el);
+        row = row.child(view().flex_1().min_w(px(0.)).max_w(px(420.)).child(card_el));
+        if (card_idx + 1).is_multiple_of(columns) || card_idx + 1 == total_cards {
+            for _ in (card_idx % columns + 1)..columns {
+                row = row.child(view().flex_1().max_w(px(420.)));
+            }
+            grid = grid
+                .child(row)
+                .when_some(expanded.take(), |v, panel| v.child(panel));
+            row = view().w_full().flex_row().gap_3().items_start();
+        }
     }
     let qr_modal = if let Some(svg_markup) = e.qr_svg.get() {
         Some(
@@ -1729,7 +1755,7 @@ fn split_metric(formatted: String) -> (String, String) {
     }
 }
 
-fn active_quota_section(q: &QuotaView) -> AnyElement {
+fn quota_details(q: &QuotaView) -> AnyElement {
     let f = &t().files;
     if q.total > 0 {
         let ring_rgb = if q.near_limit { 0xedb774 } else { accent_hex() };
@@ -1793,11 +1819,10 @@ fn active_quota_section(q: &QuotaView) -> AnyElement {
                     .text_color(muted()),
             );
         return view()
-            .py(px(16.))
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(20.))
+            .gap(px(12.))
             .child(ring)
             .child(remaining_block)
             .when_some(q.expiry_date.clone(), |v, date| {
@@ -1805,7 +1830,7 @@ fn active_quota_section(q: &QuotaView) -> AnyElement {
                 v.child(view().flex_1().min_w(px(8.))).child(
                     view()
                         .border_l_1()
-                        .border_color(edge())
+                        .border_color(with_alpha(accent(), 90))
                         .pl(px(20.))
                         .pr(px(10.))
                         .gap(px(4.))
@@ -1870,20 +1895,18 @@ fn active_quota_section(q: &QuotaView) -> AnyElement {
     view().h(px(12.)).into_element()
 }
 
-fn compact_quota_strip(q: &QuotaView, age_text: &str) -> impl IntoElement {
+fn compact_quota_strip(q: &QuotaView) -> impl IntoElement {
     let f = &t().files;
     let fill_ratio = (f32::from(q.percent) / 100.).clamp(0.02, 1.0);
     view()
-        .pt(px(11.))
         .flex_row()
-        .flex_wrap()
         .items_center()
         .gap(px(14.))
         .when(q.total > 0, |v| {
             v.child(
                 view()
                     .flex_1()
-                    .min_w(px(120.))
+                    .min_w(px(20.))
                     .h(px(4.))
                     .rounded(px(PILL_RADIUS))
                     .bg(tone(0x353b45, 0xe2e6ee))
@@ -1926,16 +1949,14 @@ fn compact_quota_strip(q: &QuotaView, age_text: &str) -> impl IntoElement {
                 .text_color(if expired { danger_color() } else { muted() }),
             )
         })
-        .when(q.total == 0, |v| v.child(view().flex_1()))
-        .child(
-            text(age_text.to_owned())
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
 }
 
 pub(in crate::ui) fn profile_columns(width: usize) -> usize {
-    ((width + 12) / 326).max(1)
+    match width {
+        1032.. => 3,
+        684.. => 2,
+        _ => 1,
+    }
 }
 #[test]
 fn manage_reloads_profile_options_and_escape_dismisses_qr_first() {
@@ -1994,7 +2015,7 @@ fn manage_reloads_profile_options_and_escape_dismisses_qr_first() {
 #[test]
 fn profile_grid_tracks_content_width() {
     assert_eq!(
-        [300, 639, 640, 965, 966].map(profile_columns),
+        [300, 683, 684, 1031, 1032].map(profile_columns),
         [1, 1, 2, 2, 3]
     );
 }

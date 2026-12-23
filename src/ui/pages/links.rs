@@ -183,7 +183,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .px_3()
-                .bg(surface_alt())
+                .bg(tile())
                 .h(px(36.))
                 .child(view().w(px(process_width)).child(subtle(l.process)))
                 .child(view().flex_1().child(subtle(l.host)))
@@ -202,14 +202,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .child(header(3, if wide { l.down_speed } else { l.down }))
                 .child(header(4, if wide { l.up_speed } else { l.up }))
                 .child(view().w(px(24.)));
-            let table = view()
-                .flex_1()
-                .border_1()
-                .border_color(edge())
-                .rounded(px(CARD_RADIUS))
-                .bg(surface())
-                .overflow_hidden()
-                .child(head);
+            let table = panel_frame().flex_1().overflow_hidden().child(head);
             let message = dynamic(move || {
                 data.with(|(flows, error, total)| {
                     let mut message = view();

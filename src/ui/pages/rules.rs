@@ -381,9 +381,10 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     out = out
         .p_5()
         .rounded(px(CARD_RADIUS))
-        .bg(surface())
+        .bg(panel_fill())
+        .dark(|v| v.shadow_sm())
         .border_1()
-        .border_color(edge())
+        .border_color(panel_edge())
         .gap_3()
         .child(header)
         .when(

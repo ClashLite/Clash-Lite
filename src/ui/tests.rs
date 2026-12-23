@@ -13,6 +13,31 @@ fn Preview() -> impl IntoElement {
 }
 
 #[component]
+fn ToastPreview() -> impl IntoElement {
+    let i = Inputs::new();
+    i.notify(t().network.existing);
+    preview_shell(i)
+}
+
+#[test]
+fn toast_centers_over_window_and_expires() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ToastPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
+        .unwrap();
+    app.wait_for(t().network.existing).unwrap();
+    let bounds = app.screen().layout("id:app-toast").unwrap().unwrap().bounds;
+    assert!((bounds.origin.x.0 + bounds.size.width.0 / 2. - 550.).abs() < 1.);
+    assert!(bounds.origin.y.0 < 20.);
+    app.wait_for_gone("id:app-toast", std::time::Duration::from_secs(6))
+        .unwrap();
+}
+
+#[component]
 fn LivePreview() -> impl IntoElement {
     let i = Inputs::new();
     let wake = session::take_wake();
@@ -189,7 +214,6 @@ fn edit_local_and_navigate() {
     app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
-    app.wait_for("Clash Lite").unwrap();
     let rows = [
         "sidebar-system",
         "sidebar-tun",
@@ -209,8 +233,26 @@ fn edit_local_and_navigate() {
     }
     app.wait_for(t().links.up_speed).unwrap();
     app.wait_for(t().links.down_speed).unwrap();
+    let brand_positions = |screen: &nsh_testing::Screen| {
+        ["id:brand-logo", "id:sidebar-toggle"]
+            .map(|id| screen.layout(id).unwrap().unwrap().bounds.origin)
+    };
+    let initial_brand = brand_positions(app.screen());
     app.press(t().nav.collapse).unwrap();
     app.wait_for(t().nav.expand).unwrap();
+    app.wait_until(
+        "sidebar collapsed",
+        std::time::Duration::from_secs(2),
+        |screen| {
+            screen
+                .layout("id:content-pane")
+                .ok()
+                .flatten()
+                .is_some_and(|l| l.bounds.origin.x.0 <= SIDEBAR_COLLAPSED_WIDTH + 1.)
+        },
+    )
+    .unwrap();
+    assert_eq!(brand_positions(app.screen()), initial_brand);
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
     // Wait for the 180ms sidebar expand glide to finish so the opaque pane no longer covers Home.
@@ -226,6 +268,7 @@ fn edit_local_and_navigate() {
         },
     )
     .unwrap();
+    assert_eq!(brand_positions(app.screen()), initial_brand);
     let tr = t();
     app.wait_for("id:library-card-menu-1").unwrap();
     let saved = session::status().as_ref().clone();
@@ -339,10 +382,17 @@ fn edit_local_and_navigate() {
         app.press(page).unwrap();
         app.wait_for(expected).unwrap();
         if page == p.home {
+            let heights = |app: &nsh_testing::Headless| {
+                ["id:home-service", "id:home-traffic"]
+                    .map(|id| app.screen().layout(id).unwrap().unwrap().bounds.size.height)
+            };
+            let initial = heights(&app);
             app.press(tr.probes.tab_traffic).unwrap();
             app.wait_for(tr.dashboard.history_title).unwrap();
+            assert_eq!(initial, heights(&app));
             app.press(tr.studio.back).unwrap();
             app.wait_for(tr.dashboard.traffic).unwrap();
+            assert_eq!(initial, heights(&app));
             let bounds = app
                 .screen()
                 .layout("id:home-scroll")
@@ -507,18 +557,26 @@ fn edit_local_and_navigate() {
                 month: amounts.1,
                 days: Vec::new(),
             });
-            let figures = [
-                pages::bytes(amounts.0.0),
-                pages::bytes(amounts.0.1),
-                pages::bytes(amounts.1.0),
-                pages::bytes(amounts.1.1),
-            ];
+            let d = &tr.dashboard;
+            let figures = [amounts.0.0, amounts.0.1]
+                .into_iter()
+                .zip([amounts.1.0, amounts.1.1])
+                .map(|(day, month)| {
+                    format!(
+                        "{} {} · {} {}",
+                        d.today,
+                        pages::bytes(day),
+                        d.month,
+                        pages::bytes(month)
+                    )
+                })
+                .collect::<Vec<_>>();
             for n in 1..=2 {
                 let down = n * 101;
                 sample.samples.push_back((down, 0));
                 sample.rate = Some(crate::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
-                app.wait_for(&dashboard::rate(down)).unwrap();
+                app.wait_for(&format!("text:{down}")).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
             }
@@ -547,62 +605,29 @@ fn edit_local_and_navigate() {
                 for [down, up] in rects.as_chunks::<2>().0 {
                     assert!(down.origin.x.0 + down.size.width.0 <= up.origin.x.0);
                 }
-                assert!(
-                    bounds(app, tr.dashboard.live_down).origin.y.0
-                        < bounds(app, tr.dashboard.live_up).origin.y.0
-                );
+                assert!(bounds(app, d.live_down).origin.x.0 < bounds(app, d.live_up).origin.x.0);
             };
             let assert_stacked = |app: &nsh_testing::Headless| {
-                for (above, below) in [
-                    ("id:home-service", "id:home-ip"),
-                    ("id:home-ip", "id:home-subscription"),
-                    ("id:home-subscription", "id:home-protection"),
-                    ("id:home-traffic", "id:home-groups"),
-                    ("id:home-groups", "id:home-sites"),
-                ] {
-                    let a = bounds(app, above);
-                    let b = bounds(app, below);
-                    assert!(
-                        (b.origin.x.0 - a.origin.x.0).abs() <= 1.,
-                        "{below} is not in the same column as {above}: {a:?} {b:?}"
-                    );
-                    let gap = b.origin.y.0 - (a.origin.y.0 + a.size.height.0);
-                    assert!(
-                        (gap - 16.).abs() <= 1.,
-                        "{above} -> {below} leaves {gap} instead of the column gap"
-                    );
+                let service = bounds(app, "id:home-service");
+                let traffic = bounds(app, "id:home-traffic");
+                assert!(service.size.width.0 > traffic.size.width.0);
+                assert!((service.size.height.0 - traffic.size.height.0).abs() <= 1.);
+                let row = ["id:home-ip", "id:home-groups", "id:home-sites"].map(|k| bounds(app, k));
+                for pair in row.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    assert!((a.origin.y.0 - b.origin.y.0).abs() <= 1.);
+                    assert!((b.origin.x.0 - a.origin.x.0 - a.size.width.0 - 18.).abs() <= 1.);
                 }
-                let mut columns: Vec<(f32, f32)> = Vec::new();
-                for label in [
-                    "id:home-service",
-                    "id:home-traffic",
-                    "id:home-ip",
-                    "id:home-groups",
-                    "id:home-subscription",
-                    "id:home-sites",
-                    "id:home-protection",
-                ] {
-                    let b = bounds(app, label);
-                    let bottom = b.origin.y.0 + b.size.height.0;
-                    if let Some((_, end)) = columns
-                        .iter_mut()
-                        .find(|(x, _)| (*x - b.origin.x.0).abs() <= 1.)
-                    {
-                        *end = end.max(bottom);
-                    } else {
-                        columns.push((b.origin.x.0, bottom));
-                    }
-                }
-                assert_eq!(columns.len(), 2);
-                assert!((columns[0].1 - columns[1].1).abs() <= 200., "{columns:?}");
+                assert!(
+                    (row[0].origin.y.0 - service.origin.y.0 - service.size.height.0 - 18.).abs()
+                        <= 1.
+                );
+                let sub = bounds(app, "id:home-subscription");
+                let protection = bounds(app, "id:home-protection");
+                assert!(sub.origin.y.0 >= row[0].origin.y.0 + row[0].size.height.0);
+                assert_eq!(protection.origin.y, sub.origin.y);
+                assert!(protection.origin.x.0 >= sub.origin.x.0 + sub.size.width.0);
             };
-            let service = bounds(&app, "id:home-service");
-            let traffic = bounds(&app, "id:home-traffic");
-            assert!((service.origin.y.0 - traffic.origin.y.0).abs() <= 1.);
-            assert!(
-                service.size.height.0 < traffic.size.height.0,
-                "service card stretched to the traffic card: {service:?} {traffic:?}"
-            );
             assert_stacked(&app);
             assert_figures_clear(&app);
             // The wider five-card layout used here still fits side by side at the small test window.
@@ -627,7 +652,7 @@ fn edit_local_and_navigate() {
             assert_stacked(&app);
             let service = bounds(&app, "id:home-service");
             let traffic = bounds(&app, "id:home-traffic");
-            assert!(service.size.height.0 < traffic.size.height.0);
+            assert!((service.size.height.0 - traffic.size.height.0).abs() <= 1.);
             app.set_viewport(nsh_core::Size::new(px(903.), px(931.)))
                 .unwrap();
             app.wait_until(
@@ -677,7 +702,7 @@ fn edit_local_and_navigate() {
             sample.samples = samples;
             sample.rate = Some(crate::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
-            app.wait_for(&dashboard::rate(202)).unwrap();
+            app.wait_for("text:202").unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
             assert!(session::take_shell_change());
@@ -688,12 +713,11 @@ fn edit_local_and_navigate() {
             // The default compact switch and the mode pill are on the home card.
             // Judge the style by the controls it actually shows, not by size:
             // the standard switch is a label with a toggle track and no icon,
-            // the compact button adds the icon, and the detailed style adds
-            // the status line (here the inactive detail) under the name.
+            // compact adds the status line, and detailed also shows the icon.
             let system_detail: &'static str = if cfg!(target_os = "macos") {
                 tr.home.takeover_off
             } else {
-                tr.common.off
+                tr.home.system_off
             };
             let switch_has = |screen: &nsh_testing::Screen| -> (bool, bool) {
                 let nodes = screen.layout_nodes();
@@ -732,11 +756,14 @@ fn edit_local_and_navigate() {
                 }
                 (has_icon, has_detail)
             };
-            assert!(app.screen().layout("id:home-mode-bar").unwrap().is_some());
+            for (id, minimum) in [("id:home-mode-bar", 38.), ("id:home-switch-system", 63.)] {
+                let bounds = app.screen().layout(id).unwrap().unwrap().bounds;
+                assert!(bounds.size.height.0 >= minimum, "{id} shrank to {bounds:?}");
+            }
             assert_eq!(
                 switch_has(app.screen()),
-                (true, false),
-                "default style is the compact button: icon, no status line"
+                (false, true),
+                "the default tile shows a status caption and switch"
             );
             app.press(tr.shell.edit_cards).unwrap();
             app.wait_for(tr.dashboard.customize).unwrap();
@@ -762,7 +789,7 @@ fn edit_local_and_navigate() {
             app.wait_until(
                 "default switch style restored",
                 std::time::Duration::from_secs(2),
-                |screen| switch_has(screen) == (true, false),
+                |screen| switch_has(screen) == (false, true),
             )
             .unwrap();
             app.press(tr.common.close).unwrap();
@@ -1474,18 +1501,27 @@ fn settings_theme_switch_keeps_controls_mounted() {
     let general = node_id(&app, t().settings.basic.title);
     let light = app
         .screen()
-        .view_style("id:content-pane")
+        .view_style("id:nav-panel")
         .unwrap()
         .unwrap()
         .background_color;
-    app.press(t().settings.basic.dark).unwrap();
+    app.press("id:theme-choice-dark").unwrap();
     let dark = app
         .screen()
-        .view_style("id:content-pane")
+        .view_style("id:nav-panel")
         .unwrap()
         .unwrap()
         .background_color;
     assert_ne!(light, dark);
+    app.press("id:nav-theme").unwrap();
+    assert_eq!(
+        app.screen()
+            .view_style("id:nav-panel")
+            .unwrap()
+            .unwrap()
+            .background_color,
+        light
+    );
     // Adaptive colors switch natively; the settings tree is not rebuilt.
     assert_eq!(node_id(&app, t().settings.about.title), about);
     assert_eq!(node_id(&app, t().settings.about.license), license);

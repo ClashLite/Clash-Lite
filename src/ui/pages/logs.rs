@@ -26,7 +26,10 @@ pub(in crate::ui) fn header_controls(i: Inputs) -> impl IntoElement {
             .gap(px(6.))
             .h(px(BTN_H))
             .px(px(10.))
-            .rounded(px(CONTROL_RADIUS))
+            .rounded(px(PILL_RADIUS))
+            .bg(panel_fill())
+            .border_1()
+            .border_color(panel_edge())
             .cursor_pointer()
             .text_size(px(TEXT_SMALL))
             .text_color(muted())
@@ -173,40 +176,20 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         (counts, total, rows, None)
     };
 
-    // Primary underline tabs: App events | Core logs
-    let mut source_tabs = view().flex_row().items_center().gap_5();
-    for (label, value) in [(t().logs.app_events, false), (t().logs.core_logs, true)] {
-        let active = core == value;
-        source_tabs = source_tabs.child(
-            button()
-                .cursor_pointer()
-                .pb(px(8.))
-                .border_b(px(2.))
-                .border_color(if active {
-                    accent()
-                } else {
-                    with_alpha(accent(), 0)
-                })
-                .text_size(px(TEXT_BODY))
-                .text_color(if active { ink() } else { muted() })
-                .transition()
-                .duration(MOTION_FAST)
-                .when(!active, |b| b.hover(|s| s.text_color(ink())))
-                .on_press(move || {
+    let source_tabs = segmented_bar(
+        [(t().logs.app_events, false), (t().logs.core_logs, true)]
+            .into_iter()
+            .map(|(label, value)| {
+                segment_button(label, core == value, true, move || {
                     i.log_core.set(value);
                     f.tab.set(0);
                     f.page.set(0);
                 })
-                .child(text(label).font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })),
-        );
-    }
-
-    // Level filters with live counts
-    let mut level_bar = view().flex_row().flex_wrap().items_center().gap_1();
+                .into_element()
+            })
+            .collect(),
+    );
+    let mut filters = Vec::new();
     for (idx, &lvl) in levels.iter().enumerate() {
         let active = tab == idx;
         let count = level_counts.get(idx).copied().unwrap_or(0);
@@ -215,54 +198,31 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             "ERROR" if count > 0 => danger_color(),
             _ => muted(),
         };
-        let hover = hover_fill();
-        level_bar = level_bar.child(
-            button()
-                .cursor_pointer()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .h(px(30.))
-                .px(px(10.))
-                .rounded(px(CONTROL_RADIUS))
-                .when(active, |b| b.bg(surface_alt()))
-                .transition()
-                .duration(MOTION_FAST)
-                .when(!active, move |b| b.hover(move |s| s.bg(hover)))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-                .on_press(move || {
-                    f.tab.set(idx);
-                    f.page.set(0);
-                })
-                .child(
-                    text(lvl)
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { ink() } else { muted() }),
-                )
-                .child(
-                    text(count.to_string())
-                        .text_size(px(TEXT_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(count_color),
-                ),
+        filters.push(
+            segment_button(lvl, active, true, move || {
+                f.tab.set(idx);
+                f.page.set(0);
+            })
+            .child(
+                text(count.to_string())
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(count_color),
+            )
+            .into_element(),
         );
     }
+    let level_bar = segmented_bar(filters);
 
     // Search input with leading search icon
     let search_box = view()
-        .w(px(240.))
-        .min_w(px(150.))
-        .h(px(32.))
+        .w_full()
+        .max_w(px(240.))
+        .h(px(38.))
         .px(px(10.))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
+        .border_color(hairline())
+        .bg(tile())
         .flex_row()
         .items_center()
         .gap_2()
@@ -284,10 +244,16 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap_3()
+        .gap_2()
+        .child(source_tabs)
         .child(level_bar)
-        .child(search_box);
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(132.))
+                .items_end()
+                .child(search_box),
+        );
 
     // Table header
     let table_head = view()
@@ -323,7 +289,6 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
 
     let top_chrome = view()
         .gap_3()
-        .child(view().child(source_tabs).child(divider()))
         .child(filter_row)
         .when_some(core_bar, |v, bar| v.child(bar))
         .child(table_head);
@@ -363,11 +328,22 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .items_center()
             .gap_3()
             .pr_3()
-            .pl(px(if stripe_color.is_some() { 9. } else { 12. }))
+            .pl(px(12.))
             .py(px(8.))
             .cursor_pointer()
             .when_some(row_bg, |b, bg| b.bg(bg))
-            .when_some(stripe_color, |b, c| b.border_l(px(3.)).border_color(c))
+            .when_some(stripe_color, |b, c| {
+                b.child(
+                    view()
+                        .absolute()
+                        .left(px(4.))
+                        .top(px(7.))
+                        .bottom(px(7.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(c),
+                )
+            })
             .transition()
             .duration(MOTION_FAST)
             .hover(move |s| s.bg(hover))
@@ -414,7 +390,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     .px_3()
                     .py_3()
                     .child(subtle(t().common.showing(limit, total)))
-                    .child(ghost_action(t().common.show_more, true, move || {
+                    .child(toolbar_action(t().common.show_more, true, move || {
                         f.page.set(f.page.get_untracked() + 1)
                     })),
             )
@@ -466,11 +442,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .flex_1()
                 .scrollbar(true)
                 .child(
-                    view()
-                        .px_5()
-                        .pb_2()
-                        .items_center()
-                        .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),
+                    view().px_5().pb_2().items_center().child(
+                        panel_frame()
+                            .rounded(px(9.))
+                            .w_full()
+                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .overflow_hidden()
+                            .child(list),
+                    ),
                 ),
         )
         .child(footer)

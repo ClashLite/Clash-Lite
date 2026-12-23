@@ -331,6 +331,12 @@ pub(crate) fn library_results() -> u64 {
 
 // Capture completions before the UI coalesces busy and finished snapshots.
 fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
+    if old.network_error != new.network_error
+        && let Some(message) = new.network_error.as_deref()
+        && crate::i18n::proxy_conflict(message)
+    {
+        return Some(message);
+    }
     if let Some(msg) = new.notice.as_deref() {
         return Some(msg);
     }
@@ -747,6 +753,19 @@ pub(crate) fn note_flows(reply: crate::connections::Response) {
     bump(&CH_FLOWS);
     let _ = wake_sender().try_send(());
 }
+#[test]
+fn proxy_conflicts_notify_once_until_cleared() {
+    let idle = Status::default();
+    let mut conflict = Status::default();
+    let msg = crate::i18n::t().network.existing;
+    conflict.network_error = Some(msg.into());
+    assert_eq!(completion(&idle, &conflict), Some(msg));
+    assert_eq!(completion(&conflict, &conflict), None);
+    assert_eq!(completion(&conflict, &idle), None);
+    conflict.network_error = Some(crate::i18n::t().network.retry.into());
+    assert_eq!(completion(&idle, &conflict), None);
+}
+
 #[test]
 fn completion_only_reports_manual_results_once_per_action() {
     let mut busy = Status::default();

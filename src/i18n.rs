@@ -13,6 +13,20 @@ pub fn t() -> &'static Strings {
     LOCALES[current()].1
 }
 
+/// The service can report a conflict in the language active before a locale switch.
+pub(crate) fn proxy_conflict(message: &str) -> bool {
+    LOCALES.iter().any(|(_, tr)| {
+        [
+            tr.network.existing,
+            tr.network.address_taken,
+            tr.proxy_settings.macos_existing,
+            tr.proxy_settings.gnome_existing,
+            tr.proxy_settings.kde_existing,
+        ]
+        .contains(&message)
+    })
+}
+
 pub(crate) fn current_tag() -> &'static str {
     LOCALES[current()].0
 }

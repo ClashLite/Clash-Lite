@@ -89,6 +89,7 @@ struct Inputs {
     /// so pages never rebuild on every pixel of a resize or sidebar glide.
     home_two_col: Signal<bool>,
     home_top_split: Signal<bool>,
+    home_map_fits: Signal<bool>,
     probe_cols: Signal<usize>,
     profile_cols: Signal<usize>,
     links_tier: Signal<u8>,
@@ -151,12 +152,12 @@ use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttribut
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
 /// The app draws the full-width top bar on every platform.
-const TITLE_BAR_HEIGHT: f32 = 40.;
+const TITLE_BAR_HEIGHT: f32 = 46.;
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_X: f32 = 14.;
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_Y: f32 = 14.;
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 96.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.
 const NARROW_WINDOW: f32 = 860.;
@@ -218,7 +219,7 @@ pub fn App() -> impl IntoElement {
     let inputs = Inputs::new();
     let page = inputs.page;
     let rev = signal(0u64);
-    let collapsed = signal(false);
+    let collapsed = signal(true);
     let language = signal(session::status().prefs.language);
     #[cfg(target_os = "macos")]
     let keep_in_dock = signal(session::status().prefs.keep_in_dock);
@@ -820,8 +821,13 @@ impl Inputs {
         let id = self.toast.get_untracked().0.wrapping_add(1);
         animate_next(false);
         self.toast.set((id, msg.into()));
+        let duration = if crate::i18n::proxy_conflict(msg) {
+            4000
+        } else {
+            2300
+        };
         self.owner.run(|| {
-            set_timeout(std::time::Duration::from_millis(2300), move || {
+            set_timeout(std::time::Duration::from_millis(duration), move || {
                 if self.toast.get_untracked().0 == id {
                     self.toast.set((id, String::new()));
                 }
@@ -893,6 +899,7 @@ impl Inputs {
             columns: signal(4),
             home_two_col: signal(true),
             home_top_split: signal(false),
+            home_map_fits: signal(false),
             probe_cols: signal(3),
             profile_cols: signal(2),
             links_tier: signal(0),
@@ -1017,9 +1024,14 @@ fn traffic_plot(
     let window = window_secs.max(1);
     let visible = window + 1;
     let step = 600. / window as f64;
-    let mut plot = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="3 5" stroke-opacity="0.7" fill="none" d="M0 16.5H600"/><path stroke="#{grid:06x}" stroke-dasharray="3 5" stroke-opacity="0.7" fill="none" d="M0 64.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
+    let mut plot = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none">"#,
     );
+    if samples.len() < 2 {
+        plot.push_str(&format!(
+            r##"<path d="M0 117H600" stroke="#{grid:06x}" stroke-width="1.5"/>"##
+        ));
+    }
     let peak = samples
         .iter()
         .rev()
@@ -1048,9 +1060,8 @@ fn traffic_plot(
             continue;
         };
         let (left, right) = (points[points.len() - 1].0, points[0].0);
-        let newest_y = points[0].1;
         plot.push_str(&format!(
-            r##"<path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="#{color:06x}" fill-opacity="{fill}"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="{right:.1}" cy="{newest_y:.1}" r="5" fill="#{color:06x}" opacity="0.28"/><circle cx="{right:.1}" cy="{newest_y:.1}" r="2.6" fill="#{color:06x}"/>"##
+            r##"<defs><linearGradient id="area-{down}" x2="0%" y2="100%"><stop stop-color="#{color:06x}" stop-opacity="{fill}"/><stop offset="1" stop-color="#{color:06x}" stop-opacity="0"/></linearGradient></defs><path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="url(#area-{down})"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>"##
         ));
     }
     plot.push_str("</svg>");

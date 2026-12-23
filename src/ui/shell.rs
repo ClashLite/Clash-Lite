@@ -1,4 +1,7 @@
 use super::*;
+
+const RAIL_INSET: f32 = 18.;
+const LOGO_SIZE: f32 = 32.;
 #[derive(Clone, Copy)]
 struct SidebarMotion {
     id: u64,
@@ -144,12 +147,44 @@ fn header_actions(
                     .child(field(inputs.settings_query, t().shell.search_settings)),
             )
             .into_element(),
-        Page::Home => compact(t().shell.edit_cards, true, move || {
-            inputs
-                .dashboard
-                .set(Some(session::status().prefs.dashboard))
-        })
-        .into_element(),
+        Page::Home => view()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .flex_wrap()
+            .child(dynamic(move || {
+                let _ = rev.get();
+                let _ = inputs.locale_rev.get();
+                let status = session::status();
+                let running = status.phase == Phase::Running;
+                mode_tabs(status.mode, running).test_id("home-mode-bar")
+            }))
+            .child(
+                button()
+                    .on_press(move || {
+                        inputs
+                            .dashboard
+                            .set(Some(session::status().prefs.dashboard))
+                    })
+                    .px(px(13.))
+                    .h(px(38.))
+                    .rounded(px(PILL_RADIUS))
+                    .bg(panel_fill())
+                    .dark(|v| v.shadow_sm())
+                    .border_1()
+                    .border_color(panel_edge())
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted())
+                    .text_size(px(TEXT_SMALL))
+                    .cursor_pointer()
+                    .transition()
+                    .duration(MOTION_FAST)
+                    .hover(|s| s.bg(hover_fill()).text_color(ink()))
+                    .active(|s| s.opacity(PRESSED_OPACITY))
+                    .child(text(t().shell.edit_cards).font_weight(FontWeight::MEDIUM)),
+            )
+            .into_element(),
         Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
         Page::Logs => pages::logs::header_controls(inputs).into_element(),
         _ => view().into_element(),
@@ -170,6 +205,7 @@ fn full_page_header(
             _ => sections[1],
         };
         let title = match current {
+            Page::Home => "Clash Lite",
             Page::Proxy => t().groups.title,
             _ => pages()
                 .iter()
@@ -182,12 +218,13 @@ fn full_page_header(
             .gap_3()
             .min_h(px(BTN_H))
             .child(
-                text(title)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_PAGE)),
+                view().gap(px(2.)).min_w(px(0.)).flex_1().child(
+                    text(title)
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(22.)),
+                ),
             )
-            .child(view().flex_1().min_w(px(0.)))
             .when(
                 matches!(current, Page::Home | Page::Proxy | Page::Logs)
                     || (matches!(current, Page::Files | Page::Settings)
@@ -329,7 +366,9 @@ pub(super) fn shell(
                     set_bool(inputs.home_two_col, dashboard::is_two_columns(width));
                     // Keep the service and traffic cards side by side a little earlier so
                     // small windows do not stack two wide, sparse cards.
-                    set_bool(inputs.home_top_split, width >= 940);
+                    set_bool(inputs.home_top_split, width >= 840);
+                    // Allow room for the map, timer and power button in the left panel.
+                    set_bool(inputs.home_map_fits, width >= 1100);
                     set_usize(inputs.probe_cols, pages::site_columns(width));
                     set_usize(inputs.profile_cols, pages::profile_columns(width));
                     set_usize(inputs.columns, pages::node_columns(width as f32));
@@ -361,9 +400,6 @@ pub(super) fn shell(
         )
     };
     let make_root = move || {
-        // Continuous full-width lightweight top bar. On macOS the traffic lights
-        // sit at the left with the sidebar toggle right beside them, while the
-        // brand row sits underneath in the sidebar aligned with the nav items.
         let toggle = view().window_drag(false).child(dynamic(move || {
             let _ = inputs.locale_rev.get();
             let is_narrow = inputs.narrow.get();
@@ -393,56 +429,34 @@ pub(super) fn shell(
             })
             .into_element()
         }));
-        #[cfg(target_os = "macos")]
         let top_bar = title_bar()
             .test_id("content-title-bar")
             .h(px(TITLE_BAR_HEIGHT))
             .flex_row()
             .items_center()
-            .bg(rail())
-            .pl(px(86.))
-            .child(toggle)
-            .child(view().flex_1());
-        #[cfg(not(target_os = "macos"))]
-        let top_bar = title_bar()
-            .test_id("content-title-bar")
-            .h(px(TITLE_BAR_HEIGHT))
-            .flex_row()
-            .items_center()
-            .bg(rail())
-            // 22px padding + 22px logo / 2 = 33px, matching the nav icon column axis.
-            .pl(px(22.))
+            // Anchor the brand to the collapsed rail, independent of its animation.
+            .child(view().w(px(if cfg!(target_os = "macos") {
+                86.
+            } else {
+                (SIDEBAR_COLLAPSED_WIDTH + RAIL_INSET - LOGO_SIZE) / 2.
+            })))
             .child(
                 view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .text_color(accent())
-                    .child(image(icons::app_icon()).w(px(22.)).h(px(22.)))
-                    .child(
-                        text("Clash Lite")
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink()),
-                    ),
+                    .test_id("brand-logo")
+                    .child(image(icons::app_icon()).w(px(LOGO_SIZE)).h(px(LOGO_SIZE))),
             )
             .child(view().pl_2().child(toggle))
-            .child(view().flex_1())
-            .child(dynamic(move || {
-                let _ = inputs.locale_rev.get();
-                window_buttons()
-            }));
+            .child(view().flex_1());
+        #[cfg(not(target_os = "macos"))]
+        let top_bar = top_bar.child(dynamic(move || {
+            let _ = inputs.locale_rev.get();
+            window_buttons()
+        }));
         let pane = view()
             .test_id("content-pane")
             .flex_1()
-            .bg(backdrop())
-            .border_t_1()
-            .border_l_1()
-            .border_color(edge())
-            .rounded_tl(px(14.))
             .child(
-                view().items_center().px_5().pt_4().pb_2().child(
+                view().items_center().px_5().pt_1().pb_3().child(
                     view()
                         .w_full()
                         .max_w(px(CONTENT_MAX_WIDTH))
@@ -476,6 +490,19 @@ pub(super) fn shell(
                 .bg(rail())
         }));
         frame
+            .child(dynamic(move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(PointerEvents::None)
+                    .when(dark(), |v| {
+                        v.child(
+                            svg(nsh_core::element::ImageSrc::svg_markup(MESH_DARK))
+                                .w_full()
+                                .h_full(),
+                        )
+                    })
+            }))
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -542,27 +569,59 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
     }))
     .child(dynamic(move || {
         let (_, msg) = inputs.toast.get();
-        view().when(!msg.is_empty(), |v| {
-            v.child(
-                view()
-                    .absolute()
-                    .inset_0()
-                    .h(px(62.))
-                    .pt_4()
-                    .items_center()
-                    .child(
-                        view()
-                            .bg(surface_alt())
-                            .rounded(px(PILL_RADIUS))
-                            .border_1()
-                            .border_color(edge())
-                            .px_4()
-                            .py_2()
-                            .child(text(msg).text_color(ink()).text_size(px(TEXT_SMALL))),
-                    ),
-            )
-        })
+        view()
+            .absolute()
+            .top(px(10.))
+            .left_0()
+            .w_full()
+            .pointer_events(PointerEvents::None)
+            .items_center()
+            .when(!msg.is_empty(), |v| v.child(toast(msg)))
     }))
+}
+
+fn toast(message: String) -> View {
+    let warning = crate::i18n::proxy_conflict(&message);
+    let color = if warning { danger_color() } else { accent() };
+    view()
+        .test_id("app-toast")
+        .max_w(px(492.))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px(px(15.))
+        .py(px(10.))
+        .rounded(px(18.))
+        .shadow_lg()
+        .border_1()
+        .border_color(if warning {
+            with_alpha(color, 90)
+        } else {
+            edge()
+        })
+        .bg(with_alpha(surface(), 248))
+        .child(
+            view()
+                .w(px(18.))
+                .h(px(18.))
+                .rounded(px(9.))
+                .bg(with_alpha(color, 32))
+                .items_center()
+                .justify_center()
+                .child(
+                    text(if warning { "!" } else { "i" })
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(13.))
+                        .text_color(color),
+                ),
+        )
+        .child(
+            text(message)
+                .flex_shrink(1.)
+                .min_w(px(0.))
+                .text_color(ink())
+                .text_size(px(TEXT_SMALL)),
+        )
 }
 
 fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyElement {
@@ -700,23 +759,28 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
                 .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
         })
         .when(!small, |b| {
-            b.px_2().py(px(6.)).child(
-                view()
-                    .flex_1()
-                    .gap(px(5.))
-                    .child(mode(
-                        "sidebar-system",
-                        t().common.system_proxy,
-                        status.network.system(),
-                    ))
-                    .child(mode(
-                        "sidebar-tun",
-                        t().common.tun_mode,
-                        status.network.tun(),
-                    ))
-                    .child(speed("sidebar-upload", t().links.up_speed, false))
-                    .child(speed("sidebar-download", t().links.down_speed, true)),
-            )
+            b.px_3()
+                .py(px(8.))
+                .bg(surface_alt())
+                .border_1()
+                .border_color(edge())
+                .child(
+                    view()
+                        .flex_1()
+                        .gap(px(5.))
+                        .child(mode(
+                            "sidebar-system",
+                            t().common.system_proxy,
+                            status.network.system(),
+                        ))
+                        .child(mode(
+                            "sidebar-tun",
+                            t().common.tun_mode,
+                            status.network.tun(),
+                        ))
+                        .child(speed("sidebar-upload", t().links.up_speed, false))
+                        .child(speed("sidebar-download", t().links.down_speed, true)),
+                )
         })
 }
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
@@ -728,14 +792,12 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     navigate(page, id)
                 })
             };
-            let mut items = view().gap(px(2.));
+            let mut items = view().gap(px(6.));
             for (id, label) in pages() {
                 if id == Page::Settings {
                     continue;
                 }
-                if id == Page::Links {
-                    items = items.child(view().my_2().child(divider()));
-                }
+
                 items = items.child(nav(id, label));
             }
             items
@@ -768,7 +830,6 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         .bottom_0()
         .left_0()
         .overflow_hidden()
-        .bg(rail())
         .child(dynamic(move || {
             let small = anim.shown_small.get();
             let body = view()
@@ -778,43 +839,45 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     SIDEBAR_WIDTH
                 }))
                 .h_full()
-                .px_3()
-                .pt_2()
+                .pl(px(RAIL_INSET))
+                .pb(px(18.))
+                .pt(px(4.));
+            let capsule = view()
+                .test_id("nav-panel")
+                .flex_1()
+                .h_full()
+                .px(px(if small { 4. } else { 10. }))
+                .pt_3()
                 .pb_3()
-                .gap_3()
-                .bg(rail());
-            #[cfg(target_os = "macos")]
-            let body = body.child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .h(px(44.))
-                    .child(
-                        view()
-                            .w(px(28.))
-                            .h(px(28.))
-                            .items_center()
-                            .justify_center()
-                            .text_color(accent())
-                            .child(image(icons::app_icon()).w(px(28.)).h(px(28.))),
-                    )
-                    .when(!small, |v| {
-                        v.child(
-                            text("Clash Lite")
-                                .number_of_lines(1)
-                                .text_size(px(18.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ink()),
-                        )
-                    }),
-            );
-            body.child(scroll().flex_1().child(nav_items(small)))
-                .child(divider())
-                .child(footer_status(small))
-                .child(divider())
-                .child(settings_item(small))
+                .gap(px(if small { 6. } else { 10. }))
+                .rounded(px(22.))
+                .bg(panel_fill())
+                .dark(|v| v.shadow_sm())
+                .border_1()
+                .border_color(panel_edge());
+            body.child(
+                capsule
+                    .child(scroll().flex_1().child(nav_items(small)))
+                    .when(!small, |v| v.child(footer_status(false)))
+                    .when(!small, |v| v.child(divider()))
+                    .child(dynamic(move || {
+                        let _ = inputs.locale_rev.get();
+                        let night = dark();
+                        let basic = &t().settings.basic;
+                        let (label, icon) = if night {
+                            (basic.light, SUN)
+                        } else {
+                            (basic.dark, MOON)
+                        };
+                        nav_action(icon, label, false, small, move || {
+                            let value = Some(!night);
+                            set_color_scheme(appearance(value));
+                            session::send(Message::Set(Change::Theme(value)));
+                        })
+                        .test_id("nav-theme")
+                    }))
+                    .child(settings_item(small)),
+            )
         }))
 }
 

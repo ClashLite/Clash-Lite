@@ -92,91 +92,93 @@ fn split_metric(formatted: String) -> (String, String) {
 }
 
 /// Lightweight borderless accent link used in dashboard card headers.
-fn link_action(
-    label: impl Into<String>,
-    enabled: bool,
-    with_chevron: bool,
-    press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    let label = label.into();
-    button()
-        .disabled(!enabled)
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap(px(2.))
-        .px(px(4.))
-        .py(px(2.))
-        .rounded(px(CHIP_RADIUS))
-        .text_size(px(TEXT_SMALL))
-        .text_color(if enabled { accent() } else { muted() })
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .transition()
-                .duration(MOTION_FAST)
-                .hover(|s| s.opacity(0.8))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-        })
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
-        .child(
-            text(label)
-                .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM),
-        )
-        .when(with_chevron, |b| {
-            b.child(text("›").font_weight(FontWeight::MEDIUM))
-        })
+fn panel(content: impl IntoElement) -> View {
+    panel_frame().px(px(24.)).py(px(22.)).child(content)
 }
 
-/// The chart sits beside the stacked live download/upload readouts, with today
-/// and month totals aligned on a single footer strip below a hairline divider.
-fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyElement) -> View {
+fn caption(label: &str) -> impl IntoElement {
+    text(label.to_owned())
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(muted())
+}
+
+fn traffic(
+    sample: impl Fn() -> session::HomeTraffic + Clone + 'static,
+    window: Signal<usize>,
+    history_open: Signal<bool>,
+) -> View {
     let d = &t().dashboard;
     let secs = window.get();
-    let chart = if s.samples.is_empty() {
-        view()
-            .h(px(CHART_EMPTY_HEIGHT))
-            .items_center()
-            .justify_center()
-            .child(subtle(d.waiting))
-            .into_element()
+    let expanded = history_open.get();
+    let (title, action) = if expanded {
+        (d.history_title, t().studio.back)
     } else {
-        let plot = traffic_plot(&s.samples, secs, edge_hex(), accent_hex(), mint_hex());
-        // Live frames rarely repeat. Use the same SVG drawing without retaining
-        // each plot in the shared image cache.
-        canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
-            .w_full()
-            .h(px(CHART_HEIGHT))
-            .into_element()
+        (d.traffic, t().probes.tab_traffic)
     };
-    let axis = |label: String| text(label).text_size(px(TEXT_CAPTION)).text_color(muted());
-    let plot = view().flex_1().min_w(px(180.)).gap_2().child(chart).child(
-        view()
-            .flex_row()
-            .justify_between()
-            .child(axis(d.ago(secs)))
-            .child(axis(d.ago(secs / 2)))
-            .child(axis(d.now.into())),
-    );
-    let live_metric =
-        |arrow: &'static str, label: &'static str, value: Option<u64>, color: AdaptiveColor| {
+    let chart = if expanded {
+        history(sample.clone()).into_element()
+    } else {
+        let read = sample.clone();
+        dynamic(move || {
+            let s = read();
+            if s.samples.is_empty() {
+                view()
+                    .h(px(CHART_HEIGHT))
+                    .items_center()
+                    .justify_center()
+                    .child(subtle(d.waiting))
+                    .into_element()
+            } else {
+                let plot = traffic_plot(
+                    &s.samples,
+                    secs,
+                    edge_hex(),
+                    accent_hex(),
+                    if dark() { 0x44d1ff } else { 0x0ea5e9 },
+                );
+                // Live frames rarely repeat. Use the same SVG drawing without retaining
+                // each plot in the shared image cache.
+                canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
+                    .w_full()
+                    .h(px(CHART_HEIGHT))
+                    .into_element()
+            }
+        })
+        .into_element()
+    };
+    let strip = dynamic(move || {
+        let s = sample();
+        let speed_box = |label: &'static str,
+                         value: Option<u64>,
+                         today: u64,
+                         month: u64,
+                         color: AdaptiveColor| {
             let (num, unit) = value
                 .map(|v| split_metric(rate(v)))
                 .unwrap_or_else(|| ("—".into(), String::new()));
             view()
-                .gap(px(2.))
+                .flex_1()
+                .min_w(px(174.))
+                .px(px(14.))
+                .py(px(7.))
+                .rounded(px(14.))
+                .bg(tile())
+                .border_1()
+                .border_color(hairline())
+                .gap(px(3.))
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.))
-                        .child(symbol(arrow, 12., color))
+                        .gap(px(5.))
+                        .child(view().w(px(8.)).h(px(3.)).rounded(px(2.)).bg(color))
                         .child(
                             text(label)
                                 .number_of_lines(1)
                                 .text_size(px(TEXT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(color),
+                                .text_color(muted()),
                         ),
                 )
                 .child(
@@ -187,7 +189,7 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                         .child(
                             text(num)
                                 .number_of_lines(1)
-                                .text_size(px(22.))
+                                .text_size(px(19.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if value.is_some() { ink() } else { muted() }),
                         )
@@ -201,109 +203,70 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                             )
                         }),
                 )
-        };
-    let rates = view()
-        .w(px(138.))
-        .flex_shrink(0.)
-        .gap_3()
-        .child(live_metric(
-            ARROW_DOWN,
-            d.live_down,
-            s.rate.map(|r| r.down),
-            accent(),
-        ))
-        .child(live_metric(
-            ARROW_UP,
-            d.live_up,
-            s.rate.map(|r| r.up),
-            mint(),
-        ));
-    let period_inline = |label: &'static str, (down, up): (u64, u64)| {
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                text(label)
-                    .number_of_lines(1)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(symbol(ARROW_DOWN, 12., accent()))
-                    .child(
-                        text(bytes(down))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(symbol(ARROW_UP, 12., mint()))
-                    .child(
-                        text(bytes(up))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-    };
-    let strip = view()
-        .test_id("home-traffic-summary")
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(period_inline(d.today, s.traffic.today))
-        .child(period_inline(d.month, s.traffic.month));
-    view()
-        .gap_3()
-        .child(section_header(
-            d.traffic,
-            None,
-            Some(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(segmented_bar(
-                        [(60usize, d.window_1m), (300usize, d.window_5m)]
-                            .into_iter()
-                            .map(|(w, label)| {
-                                segment_button(label, secs == w, true, move || window.set(w))
-                                    .into_element()
-                            })
-                            .collect(),
+                .child(
+                    text(format!(
+                        "{} {} · {} {}",
+                        d.today,
+                        bytes(today),
+                        d.month,
+                        bytes(month)
                     ))
-                    .child(toggle_history)
-                    .into_element(),
-            ),
-        ))
+                    .text_size(px(11.5))
+                    .text_color(muted()),
+                )
+        };
+        view()
+            .test_id("home-traffic-summary")
+            .flex_row()
+            .flex_wrap()
+            .gap_3()
+            .child(speed_box(
+                d.live_down,
+                s.rate.map(|r| r.down),
+                s.traffic.today.0,
+                s.traffic.month.0,
+                accent(),
+            ))
+            .child(speed_box(
+                d.live_up,
+                s.rate.map(|r| r.up),
+                s.traffic.today.1,
+                s.traffic.month.1,
+                tone(0x44d1ff, 0x0ea5e9),
+            ))
+    });
+    view()
+        .gap(px(9.))
         .child(
             view()
                 .flex_row()
-                .flex_wrap()
                 .items_center()
-                .gap_4()
-                .child(rates)
-                .child(plot),
+                .gap_2()
+                .child(caption(title))
+                .child(view().flex_1())
+                .child(card_action(action, true, !expanded, move || {
+                    history_open.set(!expanded)
+                }))
+                .when(!expanded, |v| {
+                    v.child(card_action(d.period(secs), true, false, move || {
+                        window.set(if secs == 60 { 300 } else { 60 })
+                    }))
+                }),
         )
-        .child(divider())
+        .child(
+            view()
+                .h(px(CHART_HEIGHT))
+                .when(!expanded, |v| {
+                    v.accessible(true)
+                        .label(format!("{} – {}", d.ago(secs), d.now))
+                })
+                .child(chart),
+        )
         .child(strip)
 }
 
-const CHART_HEIGHT: f32 = 112.;
-/// An empty chart keeps the waiting label and axis without a large blank plot.
-const CHART_EMPTY_HEIGHT: f32 = 44.;
+const CHART_HEIGHT: f32 = 92.;
+const HISTORY_BARS_HEIGHT: f32 = CHART_HEIGHT - 44.;
 /// Content width at which the summary grid gets two columns.
 // Keep the 2-column switch below the 860px auto-collapse width band
 // (~630px expanded <-> ~753px collapsed) so the four bottom cards don't jump
@@ -337,9 +300,53 @@ pub(super) fn figure(label: &str, value: AnyElement) -> impl IntoElement {
 }
 
 /// The last 30 days of traffic recorded on this device.
-fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoElement + use<> {
+fn history(sample: impl Fn() -> session::HomeTraffic + Clone + 'static) -> impl IntoElement {
+    // Only the data layer refreshes. Replacing hovered targets every second
+    // dismisses the tooltip even when the pointer has not moved.
+    let summary = computed(move || sample().traffic);
+    let mut slots = view().absolute().left(px(0.)).right(px(0.)).flex_row();
+    for (index, &(day, _, _)) in summary.get_untracked().days.iter().enumerate() {
+        slots = slots.child(
+            view()
+                .flex_1()
+                .h_full()
+                .test_id(&format!("traffic-day-{day}"))
+                .hover(|v| v.bg(with_alpha(accent(), 24)))
+                .tooltip(nsh_base::tooltip().delay(0.).child(dynamic(move || {
+                    summary.get().days.get(index).map(|&(day, down, up)| {
+                        let d = &t().dashboard;
+                        let (year, month, date) = crate::logs::civil(day);
+                        view()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(surface())
+                            .border_1()
+                            .border_color(edge())
+                            .shadow_sm()
+                            .child(
+                                text(format!("{year}-{month:02}-{date:02}"))
+                                    .text_size(px(TEXT_CAPTION))
+                                    .text_color(muted()),
+                            )
+                            .child(
+                                text(bytes(down.saturating_add(up)))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink()),
+                            )
+                            .child(subtle(d.history_total(bytes(down), bytes(up))))
+                    })
+                }))),
+        );
+    }
+    view()
+        .child(dynamic(move || history_data(&summary.get().days)))
+        .child(slots.top(px(20.)).h(px(HISTORY_BARS_HEIGHT)))
+}
+
+fn history_data(days: &[(i64, u64, u64)]) -> impl IntoElement + use<> {
     let d = &t().dashboard;
-    let days = &s.traffic.days;
     let total = days
         .iter()
         .fold((0u64, 0u64), |a, (_, down, up)| (a.0 + down, a.1 + up));
@@ -347,17 +354,22 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
         let (_, m, d) = crate::logs::civil(day);
         format!("{m}/{d}")
     };
-    let plot = history_plot(days, edge_hex(), accent_hex(), mint_hex());
+    let plot = history_plot(
+        days,
+        edge_hex(),
+        accent_hex(),
+        if dark() { 0x44d1ff } else { 0x0ea5e9 },
+    );
     view()
-        .gap_3()
-        .child(section_header(
-            d.history_title,
-            Some(d.history_total(bytes(total.0), bytes(total.1))),
-            Some(toggle_history),
-        ))
+        .gap(px(4.))
         .child(
             view()
-                .h(px(96.))
+                .h(px(16.))
+                .child(subtle(d.history_total(bytes(total.0), bytes(total.1)))),
+        )
+        .child(
+            view()
+                .h(px(HISTORY_BARS_HEIGHT))
                 .items_center()
                 .justify_center()
                 .when(total != (0, 0), |v| {
@@ -366,7 +378,7 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
                     v.child(
                         canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
                             .w_full()
-                            .h(px(96.)),
+                            .h(px(HISTORY_BARS_HEIGHT)),
                     )
                 })
                 .when(total == (0, 0), |v| v.child(subtle(d.history_empty))),
@@ -411,7 +423,7 @@ pub(super) fn usage_ring_svg(percent: u8, active_rgb: u32, track_rgb: u32) -> St
     svg
 }
 
-fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
+fn subscription(page: Signal<Page>, s: &Status, inline: bool) -> View {
     let current = s.library.cards.iter().find(|c| c.active);
     let d = &t().dashboard;
     let name = if s.yaml.is_empty() {
@@ -419,11 +431,16 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     } else {
         s.yaml.clone()
     };
+    let metadata = current.map(|c| {
+        let source = if c.remote { d.remote } else { d.local };
+        let nodes = c.nodes.map_or(String::new(), |n| d.nodes(n));
+        format!("{source}{nodes}  ·  {}", age(c.updated))
+    });
     let header_action = current.and_then(|c| {
         c.remote.then(|| {
             let id = c.id;
             let ready = !s.library.busy && s.phase != Phase::Starting;
-            link_action(t().common.update, ready, false, move || {
+            card_action(t().common.update, ready, false, move || {
                 session::send(Message::Subscription(Operation::Update(id)))
             })
             .into_element()
@@ -453,11 +470,35 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                 ),
         )
         .when_some(header_action, |v, a| v.child(a));
-    let mut body = view().gap_2().child(header);
+    let manage = card_action(t().common.manage, true, true, move || {
+        navigate(page, Page::Files)
+    });
+    let mut body = if inline {
+        view().gap_3().child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_4()
+                .child(caption(d.subscription))
+                .child(header.flex_1().min_w(px(0.)))
+                .when_some(metadata, |v, line| v.child(subtle(line)))
+                .child(manage),
+        )
+    } else {
+        view()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(caption(d.subscription))
+                    .child(manage),
+            )
+            .child(header)
+            .when_some(metadata, |v, line| v.child(subtle(line)))
+    };
     if let Some(c) = current {
-        let source = if c.remote { d.remote } else { d.local };
-        let nodes = c.nodes.map_or(String::new(), |n| d.nodes(n));
-        body = body.child(subtle(format!("{source}{nodes}  ·  {}", age(c.updated))));
         if let Some(u) = c.usage.filter(|u| u.total > 0) {
             let used = u.upload.saturating_add(u.download);
             let remaining = u.total.saturating_sub(used);
@@ -552,7 +593,13 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     } else {
         body = body.child(subtle(d.manage_hint));
     }
-    card(body).test_id("home-subscription").into_element()
+    panel(body)
+        .py(px(if inline { 11. } else { 16. }))
+        .px(px(18.))
+        .when(inline && current.is_some_and(|c| !c.remote), |v| {
+            v.max_w(px(640.))
+        })
+        .test_id("home-subscription")
 }
 
 /// Follows the selection from the first visible group down to the server that carries traffic.
@@ -560,7 +607,10 @@ pub(super) fn exit_node(
     snapshot: &crate::proxy::Snapshot,
     mode: crate::proxy::ProxyMode,
 ) -> Option<(Vec<String>, String)> {
-    let first = snapshot.groups.iter().find(|g| g.shown(mode))?;
+    let first = snapshot
+        .groups
+        .iter()
+        .find(|g| g.shown(mode) && !g.now.is_empty())?;
     let mut path = vec![first.name.clone()];
     let mut now = first.now.clone();
     while let Some(next) = snapshot.groups.iter().find(|g| g.name == now) {
@@ -573,96 +623,57 @@ pub(super) fn exit_node(
     (!now.is_empty()).then_some((path, now))
 }
 
-fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
-    let snapshot = session::groups().filter(|_| running)?;
-    let (path, name) = exit_node(&snapshot, mode)?;
-    let node = snapshot.nodes.get(&name);
-    let flag = regions::node_flag(&name, node.map(|n| n.kind.as_str()));
-    let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
-    Some(
-        view()
-            .gap(px(2.))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        view().w(px(12.)).items_center().justify_center().child(
-                            view()
-                                .w(px(7.))
-                                .h(px(7.))
-                                .rounded(px(PILL_RADIUS))
-                                .border_1()
-                                .border_color(muted()),
-                        ),
-                    )
-                    .child(
-                        text(path.join(" → "))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(muted()),
-                    ),
-            )
-            .child(
-                view()
-                    .w(px(12.))
-                    .h(px(12.))
-                    .items_center()
-                    .child(view().w(px(1.)).h_full().bg(edge())),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        view()
-                            .w(px(12.))
-                            .h(px(12.))
-                            .rounded(px(PILL_RADIUS))
-                            .bg(with_alpha(accent(), 42))
-                            .items_center()
-                            .justify_center()
-                            .child(status_dot(accent(), 6.)),
-                    )
-                    .when_some(flag, |v, f| v.child(emoji(f, TEXT_TITLE)))
-                    .child(
-                        text(regions::without_flag(&name).to_owned())
-                            .flex_1()
-                            .number_of_lines(1)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(TEXT_TITLE)),
-                    )
-                    .when_some(delay, |v, ms| {
-                        v.child(
-                            text(format!("{ms} ms"))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(pages::latency(ms)),
-                        )
-                    }),
-            )
-            .into_element(),
-    )
-}
-
-fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> AnyElement {
+fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> View {
     let d = &t().dashboard;
-    let header = view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(title(d.groups))
-        .child(link_action(d.view_all, true, true, move || {
-            navigate(page, Page::Proxy)
-        }));
-    let exit_view = exit(running, mode);
     let snapshot = running.then(session::groups).flatten();
-    let mut body = view().gap_3().child(header);
-    if let Some(e) = exit_view {
-        body = body.child(e);
+    let mut body = view().gap_2().child(
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(caption(d.groups))
+            .child(card_action(d.switch_node, true, true, move || {
+                navigate(page, Page::Proxy)
+            })),
+    );
+    if let Some(snap) = &snapshot
+        && let Some((_, name)) = exit_node(snap, mode)
+    {
+        let delay = snap
+            .nodes
+            .get(&name)
+            .and_then(|n| n.delay)
+            .filter(|ms| *ms > 0);
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(26.))
+                .child(
+                    text(regions::without_flag(&name).to_owned())
+                        .flex_1()
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(TEXT_SMALL)),
+                )
+                .child(
+                    card_action(
+                        delay.map_or_else(
+                            || t().home.test_delay.to_owned(),
+                            |ms| format!("{ms} ms"),
+                        ),
+                        !session::status().testing(),
+                        false,
+                        move || {
+                            session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
+                                name.clone(),
+                            )))
+                        },
+                    )
+                    .accessibility_label(t().home.test_delay),
+                ),
+        );
     }
     let groups = if running {
         session::group_preview()
@@ -672,7 +683,7 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
     if groups.is_empty() {
         body = body.child(subtle(if running { d.no_groups } else { d.groups_idle }));
     } else {
-        for (name, node) in groups {
+        for (name, node) in groups.into_iter().take(2) {
             let flag = snapshot.as_ref().and_then(|snap| {
                 let kind = snap.nodes.get(&node).map(|n| n.kind.as_str());
                 regions::node_flag(&node, kind)
@@ -682,7 +693,7 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
             } else {
                 regions::without_flag(&node).to_owned()
             };
-            body = body.child(divider()).child(
+            body = body.child(view().h(px(1.)).bg(hairline())).child(
                 view()
                     .flex_row()
                     .items_center()
@@ -711,7 +722,7 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
             );
         }
     }
-    card(body).test_id("home-groups").into_element()
+    panel(body).test_id("home-groups")
 }
 
 #[derive(Clone, Copy)]
@@ -769,7 +780,7 @@ fn mask_ip(ip: &str) -> String {
     }
 }
 
-fn ip(i: Inputs, s: &Status) -> AnyElement {
+fn ip(i: Inputs, s: &Status) -> View {
     let it = &t().exit_ip;
     let lookup = i.ip;
     let route = Route::current(s);
@@ -804,11 +815,10 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
         .flex_row()
         .items_center()
         .gap_2()
-        .child(title(t().dashboard.ip))
-        .when(route == Some(Route::Local), |v| v.child(subtle(it.local)))
+        .child(caption(t().dashboard.exit_address))
         .child(view().flex_1())
         .when_some(route, |v, route| {
-            v.child(link_action(
+            v.child(card_action(
                 if busy {
                     t().common.busy(it.refresh)
                 } else if result.is_some() {
@@ -822,10 +832,12 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
             ))
         });
     let map_backdrop = match &result {
-        Some(Ok(info)) => region_map::region_map_backdrop(&info.country, 152., 84.),
+        Some(Ok(info)) if lookup.masked.get() => {
+            region_map::region_map_backdrop(&info.country, 152., 84.)
+        }
         _ => None,
     };
-    let mut body = view().gap_2().child(header);
+    let mut body = view().gap_3().child(header);
     body = match (route, result) {
         (None, _) => body.child(subtle(it.unavailable)),
         (Some(Route::Local), None) => body.child(subtle(it.local_hint)),
@@ -836,72 +848,74 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                 Some(it.hosting)
             } else if info.mobile {
                 Some(it.mobile)
+            } else if route == Some(Route::Local) {
+                Some(it.local)
             } else {
                 None
             };
             let location = info.location(crate::i18n::current_tag() == "zh-CN");
-            let meta = match kind {
-                Some(k) if !location.is_empty() => format!("{location} · {k}"),
-                Some(k) => k.to_owned(),
-                None => location,
-            };
             let masked = lookup.masked.get();
             let ip_text = if masked {
                 mask_ip(&info.ip.to_string())
             } else {
                 info.ip.to_string()
             };
+            let ip_size = match ip_text.len() {
+                0..=12 => 20.,
+                13..=15 => 17.,
+                _ => 14.,
+            };
+            let address = view()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(3.))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text(ip_text)
+                                .flex_shrink(1.)
+                                .min_w(px(0.))
+                                .text_size(px(ip_size))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink()),
+                        )
+                        .child(eye_toggle_button("home-ip-eye", masked, move || {
+                            lookup.masked.set(!masked)
+                        })),
+                )
+                .when(!location.is_empty(), |v| {
+                    v.child(
+                        text(location)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_BODY))
+                            .text_color(muted()),
+                    )
+                });
             body.child(
                 view()
-                    .gap(px(6.))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text(ip_text)
-                                    .number_of_lines(1)
-                                    .text_size(px(17.))
-                                    .font_weight(FontWeight::BOLD),
-                            )
-                            .child(
-                                button()
-                                    .w(px(22.))
-                                    .h(px(22.))
-                                    .rounded(px(CHIP_RADIUS))
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(hover_fill()))
-                                    .on_press(move || lookup.masked.set(!masked))
-                                    .child(symbol(
-                                        if masked { EYE_OFF } else { EYE },
-                                        14.,
-                                        muted(),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .when_some(regions::country_flag(&info.country), |v, flag| {
-                                v.child(emoji(flag, TEXT_BODY))
-                            })
-                            .child(
-                                text(meta)
-                                    .number_of_lines(1)
-                                    .text_size(px(TEXT_SMALL))
-                                    .text_color(muted()),
-                            ),
-                    )
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .when_some(regions::country_flag(&info.country), |v, flag| {
+                        v.child(emoji(flag, 46.))
+                    })
+                    .child(address),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .when_some(kind, |v, k| v.child(tag(k, accent())))
                     .child(ip_risk(info.risk)),
             )
         }
     };
-    card(
+    panel(
         view()
             .overflow_hidden()
             .when_some(map_backdrop, |v, map| {
@@ -916,7 +930,6 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
             .child(body),
     )
     .test_id("home-ip")
-    .into_element()
 }
 
 fn ip_risk(score: Option<u8>) -> impl IntoElement {
@@ -929,52 +942,51 @@ fn ip_risk(score: Option<u8>) -> impl IntoElement {
                 50..=74 => tone(0xffa16e, 0xb85012),
                 _ => danger_color(),
             };
-            (format!("{n} / 100"), color)
+            (format!("{} {n}/100", it.risk), color)
         }
         None => (it.unknown.to_owned(), muted()),
     };
     view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            text(it.risk)
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
+        .px(px(9.))
+        .py(px(3.))
+        .rounded(px(PILL_RADIUS))
+        .bg(with_alpha(color, 26))
         .child(
             text(val)
+                .number_of_lines(1)
                 .text_size(px(TEXT_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color),
         )
 }
 
-fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
-    let mut row = view().flex_row().gap_2();
-    for index in [3, 2, 0] {
-        let (name, host) = pages::SITES[index];
+fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> View {
+    let mut rows = view();
+    for (pos, index) in [3usize, 2, 0].into_iter().enumerate() {
+        let (name, _) = pages::SITES[index];
         let (label, color) = i.checks.summary(index);
-        row = row.child(
+        if pos > 0 {
+            rows = rows.child(view().h(px(1.)).bg(hairline()));
+        }
+        rows = rows.child(
             button()
-                .flex_1()
-                .min_w(px(0.))
-                .py_3()
-                .px_2()
-                .gap(px(6.))
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .rounded(px(SUBCARD_RADIUS))
+                .gap(px(10.))
+                .py(px(7.))
+                .px(px(4.))
+                .rounded(px(CHIP_RADIUS))
                 .disabled(!ready)
                 .when(ready, interactive)
                 .when(!ready, |b| b.opacity(DISABLED_OPACITY))
                 .on_press(move || i.checks.run(index))
-                .child(icons::mark(i, "", "", host, 26.))
                 .child(
                     text(name)
+                        .flex_1()
                         .number_of_lines(1)
                         .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink()),
                 )
                 .child(
                     text(if ready && label == t().probes.untested {
@@ -984,6 +996,7 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                     })
                     .number_of_lines(1)
                     .text_size(px(TEXT_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color),
                 ),
         );
@@ -1001,62 +1014,15 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                     i.test_view.set(0);
                     navigate(page, Page::Test);
                 })
-                .child(title(t().dashboard.sites)),
+                .child(caption(t().dashboard.sites)),
         )
-        .child(link_action(
-            t().dashboard.test_all,
-            ready,
-            false,
-            move || {
-                for index in [3, 2, 0] {
-                    i.checks.run(index);
-                }
-            },
-        ));
-    let body = view().gap_2().child(header).child(row);
-    card(body).test_id("home-sites").into_element()
-}
-
-/// Approximate card heights used to balance the two home columns. Like the
-/// Settings grid they stay fixed so resizing or live updates never remount cards.
-const SERVICE_WEIGHT: f32 = 195.;
-const TRAFFIC_WEIGHT: f32 = 270.;
-const IP_WEIGHT: f32 = 110.;
-const GROUPS_WEIGHT: f32 = 110.;
-const SUBSCRIPTION_WEIGHT: f32 = 120.;
-const SITES_WEIGHT: f32 = 125.;
-const PROTECTION_WEIGHT: f32 = 140.;
-
-/// Stacks cards into balanced columns by content weight, each column flowing
-/// independently so no row-height blank appears under shorter cards.
-fn card_columns(cards: Vec<(f32, AnyElement)>) -> View {
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    let (mut lh, mut rh) = (0f32, 0f32);
-    for (weight, card) in cards {
-        if lh <= rh {
-            left.push(card);
-            lh += weight;
-        } else {
-            right.push(card);
-            rh += weight;
-        }
-    }
-    let mut lcol = view().flex_1().min_w(px(0.)).gap_4();
-    for card in left {
-        lcol = lcol.child(card);
-    }
-    let mut rcol = view().flex_1().min_w(px(0.)).gap_4();
-    for card in right {
-        rcol = rcol.child(card);
-    }
-    view()
-        .w_full()
-        .flex_row()
-        .gap_4()
-        .items_start()
-        .child(lcol)
-        .child(rcol)
+        .child(card_action(t().dashboard.retest, ready, false, move || {
+            for index in [3, 2, 0] {
+                i.checks.run(index);
+            }
+        }));
+    let body = view().gap_2().child(header).child(rows);
+    panel(body).test_id("home-sites")
 }
 
 pub(super) fn layout(
@@ -1067,48 +1033,36 @@ pub(super) fn layout(
     status: AnyElement,
 ) -> AnyElement {
     let running = s.phase == Phase::Running;
-    let mut top = vec![(
-        SERVICE_WEIGHT,
-        card(status).test_id("home-service").into_element(),
-    )];
+    let service = panel(status).py(px(16.)).test_id("home-service");
+    let mut grid = view().gap(px(18.));
     if prefs.traffic {
-        let chart = card(dynamic(move || {
-            let _ = i.home_tick.get();
-            let _ = dark();
-            let expanded = i.traffic_history.get();
-            let label = if expanded {
-                t().studio.back
-            } else {
-                t().probes.tab_traffic
-            };
-            let toggle = link_action(label, true, !expanded, move || {
-                i.traffic_history.set(!expanded)
-            })
-            .into_element();
-            if expanded {
-                history(&session::home_traffic(), toggle).into_element()
-            } else {
-                traffic(&session::home_traffic(), i.traffic_window, toggle).into_element()
-            }
+        let chart = panel(dynamic(move || {
+            traffic(
+                move || {
+                    let _ = i.home_tick.get();
+                    session::home_traffic()
+                },
+                i.traffic_window,
+                i.traffic_history,
+            )
         }))
+        .py(px(16.))
         .test_id("home-traffic");
-        top.push((TRAFFIC_WEIGHT, chart.into_element()));
-    }
-    let mut items: Vec<(f32, AnyElement)> = Vec::new();
-    if prefs.ip {
-        items.push((IP_WEIGHT, ip(i, s)));
-    }
-    if prefs.groups {
-        items.push((GROUPS_WEIGHT, groups(page, running, s.mode)));
-    }
-    if prefs.subscription {
-        items.push((SUBSCRIPTION_WEIGHT, subscription(page, s)));
-    }
-    if prefs.sites {
-        items.push((
-            SITES_WEIGHT,
-            sites(page, i, running && s.http_port.is_some()),
-        ));
+        grid = if i.home_top_split.get() {
+            grid.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .gap(px(18.))
+                    .items_stretch()
+                    .child(service.flex_1().flex_grow(1.18).min_w(px(0.)))
+                    .child(chart.flex_1().min_w(px(0.))),
+            )
+        } else {
+            grid.child(service).child(chart)
+        };
+    } else {
+        grid = grid.child(service);
     }
     let protection_card = prefs.protection.then(|| {
         let on = |v| if v { t().common.on } else { t().common.off };
@@ -1126,60 +1080,117 @@ pub(super) fn layout(
                         .font_weight(FontWeight::SEMIBOLD),
                 )
         };
-        card(
+        panel(
             view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
                 .gap_3()
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
-                        .child(view().text_color(muted()).child(glyph(Page::Settings)))
-                        .child(title(d.protection)),
+                        .justify_between()
+                        .child(caption(d.protection))
+                        .child(card_action(t().pages.settings, true, true, move || {
+                            navigate(page, Page::Settings)
+                        })),
                 )
-                .child(view().flex_1())
-                .child(kv(sys.secure_dns, on(s.prefs.secure_dns).to_owned()))
-                .child(kv(
-                    d.port,
-                    s.http_port.map_or("—".into(), |n| n.to_string()),
-                ))
-                .child(link_action(t().pages.settings, true, true, move || {
-                    navigate(page, Page::Settings)
-                })),
+                .child(kv(sys.secure_dns, on(s.prefs.secure_dns).to_owned()).justify_between())
+                .child(
+                    kv(d.port, s.http_port.map_or("—".into(), |n| n.to_string())).justify_between(),
+                ),
         )
+        .py(px(16.))
+        .px(px(18.))
         .test_id("home-protection")
-        .into_element()
     });
-    if i.home_top_split.get() && (top.len() + items.len()) > 1 {
-        if let Some(p) = protection_card {
-            items.push((PROTECTION_WEIGHT, p));
+    let mut middle: Vec<View> = Vec::new();
+    if prefs.ip {
+        middle.push(ip(i, s));
+    }
+    if prefs.groups {
+        middle.push(groups(page, running, s.mode));
+    }
+    if prefs.sites {
+        middle.push(sites(page, i, running && s.http_port.is_some()));
+    }
+    if !middle.is_empty() {
+        if i.home_top_split.get() && middle.len() > 1 {
+            let mut row = view().w_full().flex_row().gap(px(18.)).items_stretch();
+            for item in middle {
+                row = row.child(item.flex_1().min_w(px(0.)).min_h(px(175.)));
+            }
+            grid = grid.child(row);
+        } else {
+            for item in middle {
+                grid = grid.child(item);
+            }
         }
-        top.extend(items);
-        return card_columns(top).into_element();
     }
-    let mut grid = view().gap_4();
-    for (_, card) in top {
-        grid = grid.child(card);
-    }
-    if i.home_two_col.get() && items.len() > 1 {
-        grid = grid.child(card_columns(items));
-    } else {
-        for (_, item) in items {
-            grid = grid.child(item);
-        }
-    }
-    if let Some(p) = protection_card {
-        grid = grid.child(p);
-    }
+    let sub = prefs
+        .subscription
+        .then(|| subscription(page, s, i.home_top_split.get() && !prefs.protection));
+    grid = match (sub, protection_card) {
+        (Some(a), Some(b)) if i.home_top_split.get() => grid.child(
+            view()
+                .flex_row()
+                .items_stretch()
+                .gap(px(18.))
+                .child(a.flex_1().min_w(px(0.)))
+                .child(b.flex_1().min_w(px(0.))),
+        ),
+        (a, b) => grid
+            .when_some(a, |v, item| v.child(item))
+            .when_some(b, |v, item| v.child(item)),
+    };
     grid.into_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::exit_node;
+    use super::*;
+
+    #[component]
+    fn HistoryPreview() -> impl IntoElement {
+        let down = signal(100u64);
+        let sample = move || session::HomeTraffic {
+            samples: Default::default(),
+            rate: None,
+            traffic: std::sync::Arc::new(crate::traffic::Summary {
+                days: vec![(1, down.get(), 50), (2, 250, 75)],
+                ..Default::default()
+            }),
+        };
+        view()
+            .pt(px(180.))
+            .on_mouse_enter(move |_: &MouseEvent| {
+                set_timeout(std::time::Duration::from_millis(300), move || down.set(120));
+            })
+            .child(traffic(sample, signal(60), signal(true)))
+    }
+
+    #[test]
+    fn history_hover_tracks_each_day() {
+        let mut config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(600.), px(500.)),
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HistoryPreview>())
+        };
+        config.environment.os = nsh_core::platform::Os::Windows;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let d = &t().dashboard;
+        app.wait_for("id:traffic-day-1").unwrap();
+        app.hover("id:traffic-day-1").unwrap();
+        app.wait_for("150 B").unwrap();
+        app.wait_for(&d.history_total("100 B".to_owned(), "50 B".to_owned()))
+            .unwrap();
+        // A new sample must update the open tip without another pointer event.
+        app.wait_for("170 B").unwrap();
+        app.hover("id:traffic-day-2").unwrap();
+        app.wait_for("325 B").unwrap();
+        app.hover(d.history_title).unwrap();
+        app.wait_for_gone("325 B", std::time::Duration::from_secs(2))
+            .unwrap();
+    }
     use crate::proxy::{Group, ProxyMode, Snapshot};
 
     fn group(name: &str, now: &str) -> Group {

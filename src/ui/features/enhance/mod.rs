@@ -4,7 +4,7 @@ use crate::features::enhance::i18n::tr;
 use crate::service::Message;
 use crate::ui::components::{
     accent, action, card, danger_action, danger_soft, edge, field, mint, muted, primary_action,
-    section_header, segment_button, surface_alt, tag, warn_color,
+    section_header, segment_button, segmented_bar, surface_alt, tag, warn_color,
 };
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -683,11 +683,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     .flex_wrap()
                     .child(dynamic(move || {
                         let local = scope.get() == "profile";
-                        let mut row = view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
+                        let mut row = segmented_bar(Vec::new())
                             .child(segment_button(
                                 tr("enhance.ui.scope.global"),
                                 !local,

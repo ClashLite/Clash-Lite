@@ -4,14 +4,6 @@ use crate::ui::regions::{node_flag, node_region, region_flag, without_flag};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-const MODE_TAB_W: f32 = 58.;
-/// Home mode segments: equal width, tall enough to read as the primary
-/// outbound choice; with the track padding and border the bar is 44 tall.
-const MODE_BAR_SEGMENT_W: f32 = 88.;
-const MODE_BAR_SEGMENT_H: f32 = 38.;
-const MODE_TAB_GAP: f32 = 4.;
-const MODE_INDICATOR_W: f32 = 28.;
-
 pub(in crate::ui) fn node_columns(width: f32) -> usize {
     ((width - 26. + 8.) / 180.).floor().max(1.) as usize
 }
@@ -169,138 +161,23 @@ fn copy_node_name(i: Inputs, name: String) {
         );
     });
 }
-/// Minimalist underline mode switcher for the proxy groups header, with a sliding accent bar.
-pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let active_idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
-    let mut row = view().flex_row().items_center().gap(px(MODE_TAB_GAP));
-    for m in ProxyMode::ALL {
-        let active = m == mode;
-        let b = button()
-            .disabled(!running)
-            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
-            .w(px(MODE_TAB_W))
-            .h(px(BTN_H - 4.))
-            .items_center()
-            .justify_center()
-            .rounded(px(CHIP_RADIUS))
-            .text_size(px(TEXT_SMALL))
-            .transition()
-            .duration(MOTION_FAST)
-            .child(text(m.label()).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
-        let b = if !running {
-            b.opacity(DISABLED_OPACITY)
-                .text_color(if active { accent() } else { muted() })
-        } else if active {
-            b.cursor_pointer().text_color(accent())
-        } else {
-            b.cursor_pointer()
-                .text_color(muted())
-                .hover(|s| s.text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-        };
-        row = row.child(b);
-    }
-    let offset = active_idx as f32 * (MODE_TAB_W + MODE_TAB_GAP);
-    let indicator = view()
-        .h(px(2.5))
-        .w(px(MODE_INDICATOR_W))
-        .ml(px((MODE_TAB_W - MODE_INDICATOR_W) / 2.))
-        .rounded(px(PILL_RADIUS))
-        .bg(accent())
-        .when(!running, |v| v.opacity(DISABLED_OPACITY))
-        .transition_transform()
-        .duration(MOTION_FAST)
-        .ease_out()
-        .translate_x(px(offset));
-    view().gap(px(2.)).child(row).child(indicator)
-}
-/// The outbound mode as one shared pill: the selected segment carries the
-/// accent fill and its icon, the rest stay quiet until hovered.
-pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let mut bar = view()
-        .flex_row()
-        .flex_shrink(0.)
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(PILL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge())
-        .test_id("home-mode-bar");
-    for m in ProxyMode::ALL {
-        let active = m == mode;
-        let fill = primary_fill();
-        let icon: AnyElement = match m {
-            ProxyMode::Rule => glyph(Page::Rules).into_element(),
-            ProxyMode::Global => glyph(Page::Proxy).into_element(),
-            ProxyMode::Direct => symbol(
-                ARROW_RIGHT,
-                15.,
-                if active && running {
-                    rgb(0xffffff).into()
-                } else if active {
-                    accent()
-                } else {
-                    muted()
-                },
-            )
-            .into_element(),
-        };
-        let b = button()
-            .disabled(!running)
-            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .w(px(MODE_BAR_SEGMENT_W))
-            .h(px(MODE_BAR_SEGMENT_H))
-            .rounded(px(PILL_RADIUS))
-            .test_id(match m {
-                ProxyMode::Rule => "home-mode-rule",
-                ProxyMode::Global => "home-mode-global",
-                ProxyMode::Direct => "home-mode-direct",
+pub(in crate::ui) fn mode_tabs(current: ProxyMode, running: bool) -> View {
+    segmented_bar(
+        ProxyMode::ALL
+            .into_iter()
+            .map(|mode| {
+                segment_button(mode.label(), mode == current, running, move || {
+                    session::send(Message::Proxy(Request::Mode(mode)))
+                })
+                .test_id(match mode {
+                    ProxyMode::Rule => "home-mode-rule",
+                    ProxyMode::Global => "home-mode-global",
+                    ProxyMode::Direct => "home-mode-direct",
+                })
+                .into_element()
             })
-            .text_color(if active && running {
-                rgb(0xffffff).into()
-            } else if active {
-                accent()
-            } else {
-                muted()
-            })
-            .bg(if active && running {
-                fill
-            } else if active {
-                selected_fill()
-            } else {
-                control()
-            })
-            .child(icon)
-            .child(text(m.label()).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
-        let b = if !running {
-            b.opacity(DISABLED_OPACITY)
-        } else if active {
-            b.cursor_pointer()
-                .hover(move |s| s.bg(fill))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-        } else {
-            let hover = hover_fill();
-            b.cursor_pointer()
-                .hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-        };
-        bar = bar.child(b);
-    }
-    bar
+            .collect(),
+    )
 }
 
 fn signal_bars(ms: Option<u64>) -> impl IntoElement {
@@ -931,10 +808,10 @@ fn group_card(
             .gap_2()
             .px(px(10.))
             .h(px(30.))
-            .rounded(px(CONTROL_RADIUS))
+            .rounded(px(PILL_RADIUS))
             .border_1()
-            .border_color(edge())
-            .bg(control())
+            .border_color(hairline())
+            .bg(tile())
             .child(symbol(SEARCH, 14., muted()))
             .child(
                 nsh_base::input()
@@ -1102,7 +979,7 @@ fn group_card(
 
             if regions.len() > 1 {
                 let g_all = g.name.clone();
-                let mut places = view().flex_row().items_center().gap_2().child(
+                let mut places = segmented_bar(Vec::new()).child(
                     chip(region.is_none(), move || {
                         set_map_value(i.group_regions, &g_all, String::new())
                     })
@@ -1177,42 +1054,15 @@ fn group_card(
             .into_element()
     });
 
-    view()
+    panel_frame()
         .overflow_hidden()
-        .bg(surface())
-        .border_1()
-        .border_color(edge())
-        .rounded(px(CARD_RADIUS))
         .child(head)
         .child(expanded_panel)
 }
 
 /// A filter chip that is on or off inside an expanded proxy group.
 fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    button()
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .h(px(28.))
-        .px(px(9.))
-        .rounded(px(CONTROL_RADIUS))
-        .when(active, |b| b.bg(selected_fill()))
-        .text_color(if active { accent() } else { muted() })
-        .text_size(px(TEXT_SMALL))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
-        .when(!active, move |b| {
-            b.hover(move |v| v.bg(hover).text_color(ink()))
-        })
-        .active(|v| v.opacity(PRESSED_OPACITY))
+    segment_control(active, true, press)
 }
 
 fn no_subscription(page: Signal<Page>) -> impl IntoElement {
@@ -1437,15 +1287,11 @@ fn node(
         .overflow_hidden()
         .rounded(px(SUBCARD_RADIUS))
         .border_1()
-        .bg(if selected {
-            selected_fill()
-        } else {
-            surface_alt()
-        })
+        .bg(if selected { selected_fill() } else { tile() })
         .border_color(if selected {
             with_alpha(selected_edge(), 140)
         } else {
-            edge()
+            hairline()
         })
         .transition()
         .duration(MOTION_FAST)

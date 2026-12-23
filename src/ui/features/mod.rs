@@ -1,6 +1,6 @@
 use super::Page;
 use crate::i18n::t;
-use crate::ui::components::{TEXT_TITLE, ink, segment_button};
+use crate::ui::components::{TEXT_TITLE, ink, toolbar_action};
 use nsh_core::prelude::*;
 
 pub(super) mod enhance;
@@ -58,7 +58,7 @@ pub(super) fn welcome(inputs: super::Inputs, page: Signal<Page>) -> AnyElement {
                         .text_color(ink()),
                 )
                 .child(
-                    segment_button(t().nav.close, false, true, move || {
+                    toolbar_action(t().nav.close, true, move || {
                         close_onboarding(&close_inputs, page)
                     })
                     .test_id("onboarding-page-close"),
@@ -71,7 +71,7 @@ pub(super) fn welcome(inputs: super::Inputs, page: Signal<Page>) -> AnyElement {
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    segment_button(t().onboarding.view_library, false, true, move || {
+                    toolbar_action(t().onboarding.view_library, true, move || {
                         onboarding::leave();
                         files_inputs.welcome_from.set(Page::Home);
                         page.set(Page::Files);
@@ -79,7 +79,7 @@ pub(super) fn welcome(inputs: super::Inputs, page: Signal<Page>) -> AnyElement {
                     .test_id("onboarding-page-files"),
                 )
                 .child(
-                    segment_button(t().onboarding.finish, false, true, move || {
+                    toolbar_action(t().onboarding.finish, true, move || {
                         close_onboarding(&done_inputs, page)
                     })
                     .test_id("onboarding-page-done"),
@@ -103,7 +103,7 @@ pub(super) fn section(
             .flex_wrap()
             .gap_1()
             .when(current.is_some(), |row| {
-                row.child(segment_button(t().studio.back, false, true, move || {
+                row.child(toolbar_action(t().studio.back, true, move || {
                     selected.set(None)
                 }))
             })

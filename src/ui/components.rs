@@ -4,6 +4,12 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod eye_toggle;
+mod power_button;
+
+pub(super) use eye_toggle::eye_toggle_button;
+pub(super) use power_button::power_toggle_action;
+
 /// Custom accent RGB stored with bit 24 set (`0` means default built-in blue).
 static ACCENT_RGB: AtomicU32 = AtomicU32::new(0);
 
@@ -33,11 +39,11 @@ fn blend_rgb(base: u32, target: u32, weight: f32) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-pub(super) const BTN_H: f32 = 32.;
-pub(super) const CHIP_RADIUS: f32 = 6.;
-pub(super) const CONTROL_RADIUS: f32 = 8.;
-pub(super) const SUBCARD_RADIUS: f32 = 10.;
-pub(super) const CARD_RADIUS: f32 = 12.;
+pub(super) const BTN_H: f32 = 34.;
+pub(super) const CHIP_RADIUS: f32 = 7.;
+pub(super) const CONTROL_RADIUS: f32 = 10.;
+pub(super) const SUBCARD_RADIUS: f32 = 13.;
+pub(super) const CARD_RADIUS: f32 = 22.;
 pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
@@ -69,56 +75,56 @@ pub(super) fn with_alpha(color: AdaptiveColor, alpha: u8) -> AdaptiveColor {
     color.opacity(f32::from(alpha) / 255.)
 }
 pub(super) fn rail() -> AdaptiveColor {
-    tone(0x111214, 0xf3f4f6)
+    backdrop()
 }
 pub(super) fn backdrop() -> AdaptiveColor {
-    tone(0x16171a, 0xf7f8fa)
+    tone(0x0b1119, 0xf5f6f9)
 }
 pub(super) fn surface() -> AdaptiveColor {
-    tone(0x1d1f23, 0xffffff)
+    tone(0x162032, 0xffffff)
 }
 pub(super) fn surface_alt() -> AdaptiveColor {
-    tone(0x25272c, 0xf1f2f5)
+    tone(0x1e2b42, 0xeef3fa)
 }
 pub(super) fn control() -> AdaptiveColor {
-    tone(0x141518, 0xf6f7f9)
+    tone(0x111928, 0xf5f8fd)
 }
 pub(super) fn edge() -> AdaptiveColor {
-    tone(0x2c2f36, 0xe4e6eb)
+    tone(0x26354d, 0xd4e0ef)
 }
 pub(super) fn ink() -> AdaptiveColor {
-    tone(0xf2f3f5, 0x16181d)
+    tone(0xf0f5fc, 0x0f172a)
 }
 pub(super) fn muted() -> AdaptiveColor {
-    tone(0x989da8, 0x5c6270)
+    tone(0xa9b8cb, 0x526072)
 }
 pub(super) fn accent() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.22), rgb),
-        None => tone(0x53a6ff, 0x146cd6),
+        None => tone(0x80b7ff, 0x2563eb),
     }
 }
 pub(super) fn primary_fill() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
-        None => tone(0x1f87f5, 0x1677e6),
+        None => tone(0x498bff, 0x2563eb),
     }
 }
 pub(super) fn upload_tint() -> AdaptiveColor {
-    tone(0x66c2e8, 0x0a789c)
+    tone(0x5cc9f5, 0x0b7fa3)
 }
 pub(super) fn mint() -> AdaptiveColor {
-    tone(0x38c99b, 0x0e8363)
+    tone(0x80b7ff, 0x2563eb)
 }
 pub(super) fn warn_color() -> AdaptiveColor {
     tone(0xeab348, 0xb06a00)
 }
 pub(super) fn danger_color() -> AdaptiveColor {
-    tone(0xf06e6e, 0xc83741)
+    tone(0xf26b72, 0xcf323d)
 }
 /// Hex values for SVG plots, which redraw on appearance changes themselves.
 pub(super) fn edge_hex() -> u32 {
-    if dark() { 0x2c2f36 } else { 0xe4e6eb }
+    if dark() { 0x26354d } else { 0xd4e0ef }
 }
 pub(super) fn accent_hex() -> u32 {
     match custom_accent() {
@@ -131,48 +137,52 @@ pub(super) fn accent_hex() -> u32 {
         }
         None => {
             if dark() {
-                0x53a6ff
+                0x80b7ff
             } else {
-                0x146cd6
+                0x2563eb
             }
         }
     }
 }
-pub(super) fn mint_hex() -> u32 {
-    if dark() { 0x38c99b } else { 0x0e8363 }
-}
 /// Hover fill for anything sitting on a card or control surface.
 pub(super) fn hover_fill() -> AdaptiveColor {
-    tone(0x2a2d33, 0xeceef2)
+    tone(0x263a58, 0xe0ebfd)
 }
 /// Hover fill for items on the darker sidebar rail.
 pub(super) fn rail_hover() -> AdaptiveColor {
-    tone(0x1f2126, 0xe8eaef)
+    hover_fill()
 }
 /// Fill and border of a selected or switched-on item.
 pub(super) fn selected_fill() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(
-            blend_rgb(0x1d1f23, rgb, 0.16),
-            blend_rgb(0xffffff, rgb, 0.10),
+            blend_rgb(0x162032, rgb, 0.20),
+            blend_rgb(0xffffff, rgb, 0.12),
         ),
-        None => tone(0x1d2b3d, 0xeaf3ff),
+        None => tone(0x1c3152, 0xe2edff),
     }
 }
 pub(super) fn selected_edge() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(
-            blend_rgb(0x1d1f23, rgb, 0.36),
-            blend_rgb(0xffffff, rgb, 0.30),
+            blend_rgb(0x162032, rgb, 0.44),
+            blend_rgb(0xffffff, rgb, 0.34),
         ),
-        None => tone(0x2d4b73, 0xbad7fc),
+        None => tone(0x365f98, 0xa3c6fa),
     }
 }
 pub(super) fn danger_fill() -> AdaptiveColor {
-    fixed(0xc73742)
+    tone(0xe04855, 0xd93848)
 }
 fn danger_hover() -> AdaptiveColor {
-    fixed(0xab2432)
+    tone(0xc73643, 0xba2937)
+}
+/// Calm gray fill for the Start / inactive power button.
+pub(super) fn neutral_fill() -> AdaptiveColor {
+    tone(0x3d4b63, 0x64748b)
+}
+fn neutral_hover() -> AdaptiveColor {
+    tone(0x4c5d7a, 0x4f5f75)
 }
 /// Faint red behind destructive icon buttons such as closing a connection.
 pub(super) fn danger_soft() -> AdaptiveColor {
@@ -218,6 +228,11 @@ pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.s
 pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
+pub(super) const MESH_DARK: &str = include_str!("../../assets/ui/mesh-dark.svg");
+pub(super) const SUN: &str = include_str!("../../assets/ui/sun.svg");
+pub(super) const MOON: &str = include_str!("../../assets/ui/moon.svg");
+pub(super) const ORB: &str = include_str!("../../assets/ui/orb.svg");
+pub(super) const POWER: &str = include_str!("../../assets/ui/power.svg");
 pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
 const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
@@ -313,7 +328,7 @@ pub(super) fn emoji(value: impl Into<String>, size: f32) -> impl IntoElement {
 }
 
 pub(super) fn divider() -> View {
-    view().h(px(1.)).w_full().bg(edge())
+    view().h(px(1.)).w_full().bg(with_alpha(ink(), 32))
 }
 
 /// The service is changing state, so its status dot breathes until it settles.
@@ -376,7 +391,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
         .bg(if active {
             primary_fill()
         } else {
-            tone(0x383b42, 0xcad0da)
+            with_alpha(fixed(0x94a3b8), 107)
         })
         .transition_colors()
         .duration(MOTION_FAST)
@@ -393,8 +408,38 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
         )
 }
 
+// Light surfaces are opaque. Dark surfaces let the background mesh show through.
+fn panel_tone(day: u32, night_alpha: u8) -> AdaptiveColor {
+    AdaptiveColor {
+        light: fixed(day).light,
+        dark: with_alpha(fixed(0xffffff), night_alpha).dark,
+    }
+}
+
+pub(super) fn panel_fill() -> AdaptiveColor {
+    panel_tone(0xffffff, 15)
+}
+pub(super) fn panel_edge() -> AdaptiveColor {
+    panel_tone(0xdfe4ec, 31)
+}
+pub(super) fn tile() -> AdaptiveColor {
+    panel_tone(0xf5f7fa, 12)
+}
+pub(super) fn hairline() -> AdaptiveColor {
+    panel_tone(0xe1e6ee, 20)
+}
+
+pub(super) fn panel_frame() -> View {
+    view()
+        .rounded(px(CARD_RADIUS))
+        .bg(panel_fill())
+        .border_1()
+        .border_color(panel_edge())
+        .dark(|v| v.shadow_sm())
+}
+
 pub(super) fn card(content: impl IntoElement) -> View {
-    card_tinted(surface(), edge(), content)
+    panel_frame().p_5().child(content)
 }
 
 /// Page-level controls directly under the page title. No frame of its own, so the
@@ -409,7 +454,7 @@ pub(super) fn card_tinted(
     content: impl IntoElement,
 ) -> View {
     view()
-        .p_4()
+        .p_5()
         .rounded(px(CARD_RADIUS))
         .bg(bg)
         .border_1()
@@ -522,11 +567,11 @@ pub(super) fn action(
         .h(px(BTN_H))
         .items_center()
         .justify_center()
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
-        .text_color(ink())
+        .border_color(with_alpha(accent(), 50))
+        .bg(with_alpha(accent(), 18))
+        .text_color(accent())
         .text_size(px(TEXT_SMALL))
         .transition()
         .duration(MOTION_FAST)
@@ -536,6 +581,8 @@ pub(super) fn action(
     }
     if label == crate::i18n::t().common.stop {
         danger_style(b)
+    } else if label == crate::i18n::t().common.start {
+        neutral_style(b)
     } else {
         interactive(b)
     }
@@ -551,7 +598,7 @@ pub(super) fn primary_action(
         return b;
     }
     let fill = primary_fill();
-    let hover = tone(0x3695f8, 0x1266c7);
+    let hover = tone(0x4592ff, 0x185bc9);
     b.cursor_pointer()
         .bg(fill)
         .border_color(fill)
@@ -573,11 +620,24 @@ pub(super) fn danger_action(
 }
 
 fn danger_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    let fill = danger_fill();
+    let hover = danger_hover();
     b.cursor_pointer()
-        .bg(danger_fill())
-        .border_color(danger_fill())
+        .bg(fill)
+        .border_color(fill)
         .text_color(rgb(0xffffff))
-        .hover(|s| s.bg(danger_hover()).border_color(danger_hover()))
+        .hover(move |s| s.bg(hover).border_color(hover))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+fn neutral_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    let fill = neutral_fill();
+    let hover = neutral_hover();
+    b.cursor_pointer()
+        .bg(fill)
+        .border_color(fill)
+        .text_color(rgb(0xffffff))
+        .hover(move |s| s.bg(hover).border_color(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
@@ -589,35 +649,57 @@ pub(super) fn compact(
     action(label, enabled, press)
 }
 
-/// Borderless secondary toolbar action; shows a subtle fill only on hover.
-pub(super) fn ghost_action(
+pub(super) fn card_action(
+    label: impl Into<String>,
+    enabled: bool,
+    with_chevron: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let label = label.into();
+    button()
+        .disabled(!enabled)
+        .on_press(press)
+        .flex_row()
+        .items_center()
+        .gap(px(3.))
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(PILL_RADIUS))
+        .border_1()
+        .border_color(with_alpha(accent(), 32))
+        .bg(with_alpha(accent(), if dark() { 26 } else { 15 }))
+        .text_size(px(TEXT_CAPTION))
+        .text_color(if enabled { accent() } else { muted() })
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(|s| s.bg(with_alpha(accent(), 44)))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .when(with_chevron, |b| {
+            b.child(symbol(ARROW_RIGHT, 12., accent()))
+        })
+}
+
+pub(super) fn toolbar_action(
     label: &str,
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    let b = button()
-        .disabled(!enabled)
-        .on_press(press)
-        .px(px(10.))
+    card_action(label, enabled, false, press)
         .h(px(BTN_H))
-        .items_center()
-        .justify_center()
-        .rounded(px(CONTROL_RADIUS))
-        .text_color(muted())
+        .px(px(12.))
         .text_size(px(TEXT_SMALL))
-        .transition()
-        .duration(MOTION_FAST)
-        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
-    if !enabled {
-        return b.opacity(DISABLED_OPACITY);
-    }
-    b.cursor_pointer()
-        .hover(move |s| s.bg(hover).text_color(ink()))
-        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
-pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
+pub(super) fn segmented_bar(children: Vec<AnyElement>) -> View {
     let mut bar = view()
         .flex_row()
         .flex_wrap()
@@ -625,11 +707,12 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
         .min_w(px(0.))
         .items_center()
         .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(CONTROL_RADIUS))
-        .bg(control())
+        .p(px(4.))
+        .rounded(px(PILL_RADIUS))
+        .bg(panel_fill())
         .border_1()
-        .border_color(edge());
+        .border_color(panel_edge())
+        .dark(|v| v.shadow_sm());
     for child in children {
         bar = bar.child(child);
     }
@@ -652,40 +735,49 @@ pub(super) fn segment_button_with_icon(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    let has_icon = icon.is_some();
-    let b = button()
+    segment_control(active, enabled, press)
+        .when_some(icon, |b, icon| b.child(icon))
+        .child(
+            text(label.to_owned())
+                .number_of_lines(1)
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                }),
+        )
+}
+
+pub(super) fn segment_control(
+    active: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    button()
         .disabled(!enabled)
         .on_press(press)
-        .px(px(if has_icon { 10. } else { 12. }))
-        .h(px(BTN_H - 6.))
+        .flex_row()
+        .gap(px(5.))
         .items_center()
         .justify_center()
-        .rounded(px(CONTROL_RADIUS - 2.))
-        .text_size(px(TEXT_SMALL))
+        .min_w(px(54.))
+        .px(px(15.))
+        .h(px(28.))
+        .rounded(px(PILL_RADIUS))
+        .text_size(px(12.5))
+        .text_color(if active { ink() } else { muted() })
         .transition()
         .duration(MOTION_FAST)
-        .flex_row()
-        .gap(px(if has_icon { 6. } else { 8. }))
-        .when_some(icon, |b, icon| b.child(icon))
-        .child(text(label.to_owned()).font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        }));
-    if !enabled {
-        return b
-            .opacity(DISABLED_OPACITY)
-            .text_color(if active { accent() } else { muted() });
-    }
-    if active {
-        b.cursor_pointer().bg(selected_fill()).text_color(accent())
-    } else {
-        let hover = hover_fill();
-        b.cursor_pointer()
-            .text_color(muted())
-            .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY))
-    }
+        .when(active, |b| {
+            b.bg(panel_tone(0xe6efff, 26)).dark(|b| b.shadow_sm())
+        })
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when(enabled, |b| b.cursor_pointer())
+        .when(enabled && !active, |b| {
+            b.hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
 }
 
 pub(super) fn top_sidebar_toggle(
@@ -733,24 +825,54 @@ pub(super) fn nav_button(
     small: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let base = if selected { selected_fill() } else { rail() };
+    nav_action(glyph_markup(id), label, selected, small, press)
+        .when(id == Page::Settings, |b| b.test_id("nav-settings"))
+}
+
+pub(super) fn nav_action(
+    icon: &'static str,
+    label: &'static str,
+    selected: bool,
+    small: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let base = if selected {
+        panel_tone(0xe8f0ff, 15)
+    } else {
+        surface().opacity(0.)
+    };
     let hover = rail_hover();
     button()
-        .when(id == Page::Settings, |b| b.test_id("nav-settings"))
         .on_press(press)
         .accessibility_label(label)
         .cursor_pointer()
-        .flex_row()
+        .when(small, |b| {
+            b.w(px(50.))
+                .h(px(50.))
+                .gap(px(3.))
+                .self_center()
+                .rounded(px(15.))
+        })
+        .when(!small, |b| {
+            b.flex_row()
+                .gap_3()
+                .px_3()
+                .h(px(40.))
+                .rounded(px(SUBCARD_RADIUS))
+        })
         .items_center()
         .justify_center()
-        .gap_3()
-        .when(!small, |v| v.px_3())
-        .h(px(38.))
-        .rounded(px(SUBCARD_RADIUS))
+        .border_1()
+        .border_color(if selected {
+            panel_edge()
+        } else {
+            surface().opacity(0.)
+        })
         .bg(base)
+        .when(selected, |b| b.dark(|s| s.shadow_sm()))
         .transition()
         .duration(MOTION_FAST)
-        .text_color(if selected { ink() } else { muted() })
+        .text_color(if selected { accent() } else { muted() })
         .when(!selected, |b| {
             b.hover(move |s| s.bg(hover).text_color(ink()))
                 .active(|s| s.opacity(PRESSED_OPACITY))
@@ -758,13 +880,32 @@ pub(super) fn nav_button(
         .child(
             view()
                 .text_color(if selected { accent() } else { muted() })
-                .child(glyph(id)),
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(icon))
+                        .w(px(18.))
+                        .h(px(18.)),
+                ),
         )
+        .when(small, |v| {
+            v.child(
+                text(label)
+                    .max_w(px(48.))
+                    .number_of_lines(1)
+                    .text_size(px(10.5))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if selected { accent() } else { muted() }),
+            )
+        })
         .when(!small, |v| {
             v.child(
                 text(label)
-                    .w(px(82.))
+                    .w(px(76.))
                     .number_of_lines(1)
+                    .text_color(if selected { ink() } else { muted() })
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -819,19 +960,28 @@ pub(super) fn switch_tile(
         .on_press(press)
         .flex_row()
         .flex_1()
-        .min_w(px(196.))
-        .px(px(12.))
-        .py(px(10.))
+        .min_w(px(190.))
+        .min_h(px(63.))
+        .px(px(15.))
+        .py(px(13.))
         .gap_3()
         .items_center()
-        .bg(if active { selected_fill() } else { surface() })
+        .bg(if active {
+            if dark() {
+                with_alpha(accent(), 33)
+            } else {
+                fixed(0xeaf3ff)
+            }
+        } else {
+            tile()
+        })
         .border_1()
         .border_color(if active {
-            with_alpha(selected_edge(), 180)
+            with_alpha(accent(), 72)
         } else {
-            edge()
+            hairline()
         })
-        .rounded(px(SUBCARD_RADIUS))
+        .rounded(px(15.))
         .when_some(icon, |b, id| {
             b.child(
                 view()
@@ -887,13 +1037,12 @@ pub(super) fn proxy_switch(
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     use crate::preferences::ProxySwitchStyle;
-    let mut b = button()
+    let b = button()
         .test_id(id)
         .accessibility_label(label)
         .disabled(!enabled)
         .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
         .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
-        .on_press(press)
         .transition()
         .duration(MOTION_FAST);
     let icon_color = if active { accent() } else { muted() };
@@ -909,15 +1058,29 @@ pub(super) fn proxy_switch(
             .text_size(px(TEXT_CAPTION))
             .text_color(color)
     };
-    b = match style {
+    match style {
         ProxySwitchStyle::Standard => b
             .flex_row()
+            .flex_1()
+            .min_w(px(160.))
+            .justify_between()
+            .border_1()
+            .border_color(if active {
+                with_alpha(accent(), 64)
+            } else {
+                hairline()
+            })
+            .bg(if active {
+                with_alpha(accent(), 30)
+            } else {
+                tile()
+            })
             .items_center()
             .gap_3()
             .px(px(10.))
             .py(px(6.))
-            .min_h(px(36.))
-            .rounded(px(CONTROL_RADIUS))
+            .min_h(px(54.))
+            .rounded(px(15.))
             .when(enabled, interactive)
             .child(
                 view()
@@ -926,55 +1089,19 @@ pub(super) fn proxy_switch(
                     .when_some(note, |v, note| v.child(caption(note, muted()))),
             )
             .child(toggle_track(active)),
-        ProxySwitchStyle::Compact => b
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .px_3()
-            .h(px(46.))
-            .rounded(px(CONTROL_RADIUS))
-            .border_1()
-            .border_color(if active { selected_edge() } else { edge() })
-            .bg(if active { selected_fill() } else { surface() })
-            .text_color(if active { accent() } else { ink() })
-            .when(enabled, |b| {
-                if active {
-                    b.cursor_pointer()
-                        .hover(|s| s.opacity(0.92))
-                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                } else {
-                    let hover = hover_fill();
-                    b.cursor_pointer()
-                        .hover(move |s| s.bg(hover).text_color(ink()))
-                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                }
-            })
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        view()
-                            .text_color(if active { accent() } else { muted() })
-                            .child(glyph(icon)),
-                    )
-                    .child(named(label))
-                    // The check keeps its own slot beside the label instead
-                    // of overlaying the corner, so it never covers text or
-                    // the note line below, and toggling does not recenter.
-                    .child(
-                        view()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .items_center()
-                            .justify_center()
-                            .when(active, |v| v.child(symbol(CHECK, 11., accent()))),
-                    ),
+        ProxySwitchStyle::Compact => {
+            return switch_tile(
+                None,
+                label,
+                note.unwrap_or(detail),
+                active,
+                enabled,
+                tip,
+                press,
             )
-            .when_some(note, |b, note| {
-                b.child(caption(note, if active { accent() } else { muted() }))
-            }),
+            .test_id(id)
+            .accessibility_label(label);
+        }
         ProxySwitchStyle::Detailed => b
             .flex_row()
             .items_center()
@@ -991,8 +1118,8 @@ pub(super) fn proxy_switch(
                     .child(named(label))
                     .child(caption(detail, icon_color)),
             ),
-    };
-    b
+    }
+    .on_press(press)
 }
 
 fn row_button(enabled: bool) -> nsh_base::ButtonElement {
@@ -1153,10 +1280,10 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
                 .gap_2()
                 .px_3()
                 .h(px(BTN_H))
-                .rounded(px(CONTROL_RADIUS))
+                .rounded(px(PILL_RADIUS))
                 .border_1()
-                .border_color(edge())
-                .bg(control())
+                .border_color(hairline())
+                .bg(tile())
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .child(view().flex_1().overflow_hidden().child(dynamic(move || {
@@ -1200,10 +1327,10 @@ pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoEleme
         .placeholder(hint)
         .flex_1()
         .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
+        .border_color(hairline())
+        .bg(tile())
         .px_3()
 }
 
@@ -1223,10 +1350,10 @@ pub(super) fn field_submit(
         .placeholder(hint)
         .flex_1()
         .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
+        .border_color(hairline())
+        .bg(tile())
         .px_3()
 }
 
@@ -1239,10 +1366,10 @@ pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl In
         .flex_1()
         .min_w(px(180.))
         .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
+        .border_color(hairline())
+        .bg(tile())
         .px_3()
 }
 
@@ -1264,10 +1391,10 @@ pub(super) fn masked_field_submit(
         .flex_1()
         .min_w(px(180.))
         .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
+        .border_color(hairline())
+        .bg(tile())
         .px_3()
 }
 
@@ -1313,10 +1440,10 @@ pub(super) fn search_field(
         .min_w(px(110.))
         .flex_1()
         .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .border_1()
-        .border_color(edge())
-        .bg(control())
+        .border_color(hairline())
+        .bg(tile())
         .px_3()
 }
 
@@ -1398,9 +1525,14 @@ mod tests {
         check_svg("plus", PLUS);
         check_svg("loader", LOADER);
         check_svg("zap", ZAP);
+        check_svg("mesh-dark", MESH_DARK);
+        check_svg("sun", SUN);
+        check_svg("moon", MOON);
+        check_svg("orb", ORB);
         check_svg("sort", SORT);
         check_svg("eye", EYE);
         check_svg("eye-off", EYE_OFF);
+        check_svg("power", POWER);
         check_svg("search", SEARCH);
         check_svg("pin", PIN);
         check_svg("check", CHECK);
