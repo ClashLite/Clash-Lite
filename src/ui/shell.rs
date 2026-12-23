@@ -145,6 +145,7 @@ fn header_actions(current: Page, rev: Signal<u64>, inputs: Inputs) -> AnyElement
                 .set(Some(session::status().prefs.dashboard))
         })
         .into_element(),
+        Page::Logs => pages::logs::header_controls(inputs).into_element(),
         _ => view().into_element(),
     }
 }
@@ -178,7 +179,7 @@ fn full_page_header(
             )
             .child(view().flex_1().min_w(px(0.)))
             .when(
-                matches!(current, Page::Home | Page::Proxy)
+                matches!(current, Page::Home | Page::Proxy | Page::Logs)
                     || (current == Page::Settings && section.get().is_none()),
                 |v| v.child(header_actions(current, rev, inputs)),
             );
@@ -406,11 +407,7 @@ pub(super) fn shell(
                     .items_center()
                     .gap_2()
                     .text_color(accent())
-                    .child(
-                        image(icons::TrayIcon::Default.image())
-                            .w(px(22.))
-                            .h(px(22.)),
-                    )
+                    .child(image(icons::app_icon()).w(px(22.)).h(px(22.)))
                     .child(
                         text("Clash Lite")
                             .number_of_lines(1)
@@ -790,11 +787,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                             .items_center()
                             .justify_center()
                             .text_color(accent())
-                            .child(
-                                image(icons::TrayIcon::Default.image())
-                                    .w(px(28.))
-                                    .h(px(28.)),
-                            ),
+                            .child(image(icons::app_icon()).w(px(28.)).h(px(28.))),
                     )
                     .when(!small, |v| {
                         v.child(

@@ -40,21 +40,6 @@ impl Filter {
     pub(in crate::ui) fn clear(self) {
         self.query.set(String::new());
     }
-    fn tabs(self, labels: &[&str]) -> impl IntoElement {
-        let active = self.tab.get();
-        let items = labels
-            .iter()
-            .enumerate()
-            .map(|(k, label)| {
-                segment_button(label, k == active, true, move || {
-                    self.tab.set(k);
-                    self.page.set(0);
-                })
-                .into_element()
-            })
-            .collect();
-        segmented_bar(items)
-    }
 }
 pub(super) fn title(t: impl Into<String>) -> impl IntoElement {
     text(t.into())
