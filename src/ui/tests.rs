@@ -518,7 +518,6 @@ fn edit_local_and_navigate() {
                 sample.samples.push_back((down, 0));
                 sample.rate = Some(crate::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
-                app.wait_for(&tr.dashboard.samples(n as usize)).unwrap();
                 app.wait_for(&dashboard::rate(down)).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
@@ -546,11 +545,11 @@ fn edit_local_and_navigate() {
                     }
                 }
                 for [down, up] in rects.as_chunks::<2>().0 {
-                    assert!(up.origin.y.0 + up.size.height.0 <= down.origin.y.0);
+                    assert!(down.origin.x.0 + down.size.width.0 <= up.origin.x.0);
                 }
                 assert!(
-                    bounds(app, tr.dashboard.live_up).origin.x.0
-                        < bounds(app, tr.dashboard.live_down).origin.x.0
+                    bounds(app, tr.dashboard.live_down).origin.y.0
+                        < bounds(app, tr.dashboard.live_up).origin.y.0
                 );
             };
             let assert_stacked = |app: &nsh_testing::Headless| {
@@ -664,21 +663,21 @@ fn edit_local_and_navigate() {
             session::note_status(sample.clone());
             app.wait_for(tr.dashboard.waiting).unwrap();
             app.wait_until(
-                "empty chart shrinks",
+                "empty chart stays compact",
                 std::time::Duration::from_secs(2),
                 |screen| {
                     screen
                         .layout("id:home-traffic")
                         .ok()
                         .flatten()
-                        .is_some_and(|t| t.bounds.size.height.0 + 40. < with_data)
+                        .is_some_and(|t| t.bounds.size.height.0 <= with_data + 1.)
                 },
             )
             .unwrap();
             sample.samples = samples;
             sample.rate = Some(crate::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
-            app.wait_for(&tr.dashboard.samples(2)).unwrap();
+            app.wait_for(&dashboard::rate(202)).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
             assert!(session::take_shell_change());
@@ -686,12 +685,86 @@ fn edit_local_and_navigate() {
             session::note_status(sample);
             session::VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
             assert!(!app.shows("重启"));
+            // The default compact switch and the mode pill are on the home card.
+            // Judge the style by the controls it actually shows, not by size:
+            // the standard switch is a label with a toggle track and no icon,
+            // the compact button adds the icon, and the detailed style adds
+            // the status line (here the inactive detail) under the name.
+            let system_detail: &'static str = if cfg!(target_os = "macos") {
+                tr.home.takeover_off
+            } else {
+                tr.common.off
+            };
+            let switch_has = |screen: &nsh_testing::Screen| -> (bool, bool) {
+                let nodes = screen.layout_nodes();
+                let Some(root) = nodes
+                    .iter()
+                    .find(|n| n.test_id.as_deref() == Some("home-switch-system"))
+                else {
+                    return (false, false);
+                };
+                let root_id = root.id;
+                let mut has_icon = false;
+                let mut has_detail = false;
+                for node in &nodes {
+                    let mut current = node;
+                    let mut inside = false;
+                    loop {
+                        if current.id == root_id {
+                            inside = true;
+                            break;
+                        }
+                        let Some(parent) = nodes.iter().find(|p| p.id == current.parent) else {
+                            break;
+                        };
+                        current = parent;
+                    }
+                    if !inside {
+                        continue;
+                    }
+                    // The SVG glyph mounts as a canvas; the standard
+                    // switch's toggle track is plain views without one.
+                    has_icon |= node.kind == nsh_core::ViewKind::Canvas;
+                    has_detail |= node
+                        .text
+                        .as_ref()
+                        .is_some_and(|t| t.text.visible_text().trim() == system_detail);
+                }
+                (has_icon, has_detail)
+            };
+            assert!(app.screen().layout("id:home-mode-bar").unwrap().is_some());
+            assert_eq!(
+                switch_has(app.screen()),
+                (true, false),
+                "default style is the compact button: icon, no status line"
+            );
             app.press(tr.shell.edit_cards).unwrap();
             app.wait_for(tr.dashboard.customize).unwrap();
             app.press(&format!("id:card-options >> {}", tr.dashboard.protection))
                 .unwrap();
             app.wait_for_gone("id:home-protection", std::time::Duration::from_secs(2))
                 .unwrap();
+            app.press(tr.dashboard.proxy_switch_standard).unwrap();
+            app.wait_until(
+                "standard switch style",
+                std::time::Duration::from_secs(2),
+                |screen| switch_has(screen) == (false, false),
+            )
+            .unwrap();
+            app.press(tr.dashboard.proxy_switch_detailed).unwrap();
+            app.wait_until(
+                "detailed switch style",
+                std::time::Duration::from_secs(2),
+                |screen| switch_has(screen) == (true, true),
+            )
+            .unwrap();
+            app.press(tr.dashboard.reset).unwrap();
+            app.wait_until(
+                "default switch style restored",
+                std::time::Duration::from_secs(2),
+                |screen| switch_has(screen) == (true, false),
+            )
+            .unwrap();
             app.press(tr.common.close).unwrap();
             app.wait_for_gone(tr.dashboard.customize, std::time::Duration::from_secs(2))
                 .unwrap();

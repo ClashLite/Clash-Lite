@@ -643,33 +643,27 @@ pub(in crate::ui) fn files(
             view()
                 .flex_row()
                 .flex_wrap()
-                .gap_2()
+                .gap_1()
                 .items_center()
-                .child(title(f.mine))
-                .child(status_badge(
-                    s.library.cards.len().to_string(),
-                    muted(),
-                    false,
-                ))
                 .child(feedback())
                 .child(view().flex_1())
-                .child(compact(t().studio.enhance_global, true, move || {
+                .child(ghost_action(t().studio.enhance_global, true, move || {
                     crate::ui::features::enhance::open(None);
                     selected.set(Some(crate::ui::features::Tab::Enhance))
                 }))
                 .when(s.library.cards.len() >= 2, |v| {
                     let open = e.merge_open.get();
-                    v.child(compact(f.merge_title, ready, move || {
+                    v.child(ghost_action(f.merge_title, ready, move || {
                         e.merge_open.set(!open);
                     }))
                 })
                 .when(has_remote && !batch_running, |v| {
-                    v.child(compact(f.update_all, ready, move || {
+                    v.child(ghost_action(f.update_all, ready, move || {
                         submit(Operation::UpdateAll)
                     }))
                 })
                 .when(batch_running, |v| {
-                    v.child(compact(f.batch_cancel, !s.library.cancelling, || {
+                    v.child(ghost_action(f.batch_cancel, !s.library.cancelling, || {
                         session::send(Message::CancelUpdates)
                     }))
                     .when(s.library.cancelling, |v| {
@@ -851,7 +845,8 @@ pub(in crate::ui) fn files(
                 view()
                     .gap_2()
                     .items_center()
-                    .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
+                    .py_3()
+                    .child(view().text_color(muted()).child(glyph(Page::Files)))
                     .child(title(f.first))
                     .child(subtle(f.first_hint))
                     .child(
@@ -1016,40 +1011,41 @@ pub(in crate::ui) fn files(
                     items
                 }
             };
+            let _ = color;
             let title_block = view()
                 .flex_1()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(icon_badge(
-                    if remote { Page::Links } else { Page::Files },
-                    color,
-                    ICON_BADGE_SIZE,
-                ))
+                .min_w(px(0.))
+                .gap(px(2.))
                 .child(
                     view()
-                        .flex_1()
-                        .gap(px(2.))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w(px(0.))
+                        .when(p.active, |v| v.child(status_dot(accent(), 7.)))
                         .child(
                             text(name.clone())
+                                .flex_1()
+                                .min_w(px(0.))
                                 .text_size(px(TEXT_BODY))
-                                .font_weight(FontWeight::BOLD)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .number_of_lines(1),
-                        )
-                        .child(
-                            text(format!(
-                                "{}  ·  {}",
-                                if remote { f.remote } else { f.local },
-                                p.origin
-                            ))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(muted()),
                         ),
+                )
+                .child(
+                    text(format!(
+                        "{}  ·  {}",
+                        if remote { f.remote } else { f.local },
+                        p.origin
+                    ))
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
                 );
             let title_trigger = if !card_editing && !p.active {
                 button()
                     .flex_1()
+                    .min_w(px(0.))
                     .disabled(!ready)
                     .when(ready, |b| b.cursor_pointer())
                     .on_press(move || submit(Operation::Select(id)))
@@ -1073,9 +1069,6 @@ pub(in crate::ui) fn files(
                         .items_center()
                         .gap_2()
                         .child(title_trigger)
-                        .when(p.active, |v| {
-                            v.child(status_badge(f.current.into(), accent(), true))
-                        })
                         .when(!card_editing, |v| {
                             v.child(
                                 card_icon_button(

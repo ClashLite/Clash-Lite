@@ -39,7 +39,6 @@ pub(super) const CONTROL_RADIUS: f32 = 8.;
 pub(super) const SUBCARD_RADIUS: f32 = 10.;
 pub(super) const CARD_RADIUS: f32 = 12.;
 pub(super) const PILL_RADIUS: f32 = 999.;
-pub(super) const ICON_BADGE_SIZE: f32 = 38.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
@@ -99,7 +98,7 @@ pub(super) fn accent() -> AdaptiveColor {
         None => tone(0x53a6ff, 0x146cd6),
     }
 }
-fn primary_fill() -> AdaptiveColor {
+pub(super) fn primary_fill() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
         None => tone(0x1f87f5, 0x1677e6),
@@ -139,8 +138,8 @@ pub(super) fn accent_hex() -> u32 {
         }
     }
 }
-pub(super) fn upload_tint_hex() -> u32 {
-    if dark() { 0x66c2e8 } else { 0x0a789c }
+pub(super) fn mint_hex() -> u32 {
+    if dark() { 0x38c99b } else { 0x0e8363 }
 }
 /// Hover fill for anything sitting on a card or control surface.
 pub(super) fn hover_fill() -> AdaptiveColor {
@@ -341,12 +340,12 @@ pub(super) fn status_badge(
     view()
         .flex_row()
         .items_center()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(PILL_RADIUS))
-        .bg(with_alpha(color, 28))
-        .when(with_dot, |v| v.child(status_dot(color, 7.)))
+        .gap(px(5.))
+        .px(px(7.))
+        .py(px(2.))
+        .rounded(px(CHIP_RADIUS))
+        .bg(with_alpha(color, 18))
+        .when(with_dot, |v| v.child(status_dot(color, 6.)))
         .child(
             text(label)
                 .text_size(px(TEXT_CAPTION))
@@ -366,18 +365,6 @@ pub(super) fn tag(label: impl Into<String>, color: AdaptiveColor) -> impl IntoEl
         .text_color(color)
         .text_size(px(TEXT_CAPTION))
         .font_weight(FontWeight::MEDIUM)
-}
-
-pub(super) fn icon_badge(id: Page, color: AdaptiveColor, size: f32) -> impl IntoElement {
-    view()
-        .w(px(size))
-        .h(px(size))
-        .rounded(px((size * 0.34).round()))
-        .bg(with_alpha(color, 28))
-        .items_center()
-        .justify_center()
-        .text_color(color)
-        .child(glyph(id))
 }
 
 pub(super) fn toggle_track(active: bool) -> impl IntoElement {
@@ -573,64 +560,6 @@ pub(super) fn primary_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
-const POWER: &str = include_str!("../../assets/ui/power.svg");
-pub(super) fn power_button(
-    running: bool,
-    ready: bool,
-    busy: bool,
-    press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    let enabled = running || ready;
-    let t = crate::i18n::t();
-    let label = if running {
-        t.common.stop
-    } else {
-        t.common.start
-    };
-    let (bg, border, icon_color, hover_bg) = if running {
-        (
-            danger_soft(),
-            with_alpha(danger_color(), 110),
-            danger_color(),
-            tone(0x4a3038, 0xfad7db),
-        )
-    } else {
-        let fill = primary_fill();
-        (fill, fill, fixed(0xffffff), tone(0x3695f8, 0x1266c7))
-    };
-    button()
-        .accessibility_label(if busy { t.home.starting } else { label })
-        .w(px(56.))
-        .h(px(56.))
-        .rounded(px(28.))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .items_center()
-        .justify_center()
-        .disabled(!enabled)
-        .transition()
-        .duration(MOTION_FAST)
-        .when(enabled, move |b| {
-            b.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-        })
-        .when(!enabled && !busy, |b| b.opacity(DISABLED_OPACITY))
-        .on_press(press)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(if busy {
-                LOADER
-            } else {
-                POWER
-            }))
-            .text_color(icon_color)
-            .w(px(if busy { 22. } else { 24. }))
-            .h(px(if busy { 22. } else { 24. }))
-            .when(busy, |v| v.animate_spin()),
-        )
-}
-
 pub(super) fn danger_action(
     label: &str,
     enabled: bool,
@@ -658,6 +587,34 @@ pub(super) fn compact(
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     action(label, enabled, press)
+}
+
+/// Borderless secondary toolbar action; shows a subtle fill only on hover.
+pub(super) fn ghost_action(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .px(px(10.))
+        .h(px(BTN_H))
+        .items_center()
+        .justify_center()
+        .rounded(px(CONTROL_RADIUS))
+        .text_color(muted())
+        .text_size(px(TEXT_SMALL))
+        .transition()
+        .duration(MOTION_FAST)
+        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
+    if !enabled {
+        return b.opacity(DISABLED_OPACITY);
+    }
+    b.cursor_pointer()
+        .hover(move |s| s.bg(hover).text_color(ink()))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
@@ -842,39 +799,200 @@ pub(super) fn switch_with_detail(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    switch_tile(None, label, detail, active, enabled, None, press)
+}
+
+pub(super) fn switch_tile(
+    icon: Option<Page>,
+    label: &'static str,
+    detail: &'static str,
+    active: bool,
+    enabled: bool,
+    tip: Option<&'static str>,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     button()
         .disabled(!enabled)
         .when(enabled, interactive)
         .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
         .on_press(press)
         .flex_row()
         .flex_1()
-        .min_w(px(210.))
-        .px(px(14.))
+        .min_w(px(196.))
+        .px(px(12.))
         .py(px(10.))
         .gap_3()
         .items_center()
-        .bg(if active {
-            selected_fill()
+        .bg(if active { selected_fill() } else { surface() })
+        .border_1()
+        .border_color(if active {
+            with_alpha(selected_edge(), 180)
         } else {
-            surface_alt()
-        })
-        .when(active, |b| {
-            b.border_1().border_color(with_alpha(selected_edge(), 160))
+            edge()
         })
         .rounded(px(SUBCARD_RADIUS))
+        .when_some(icon, |b, id| {
+            b.child(
+                view()
+                    .w(px(32.))
+                    .h(px(32.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .items_center()
+                    .justify_center()
+                    .bg(if active {
+                        with_alpha(accent(), 28)
+                    } else {
+                        surface_alt()
+                    })
+                    .text_color(if active { accent() } else { muted() })
+                    .child(glyph(id)),
+            )
+        })
         .child(
             view()
                 .flex_1()
+                .min_w(px(0.))
                 .gap(px(2.))
-                .child(text(label).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
                 .child(
                     text(detail)
+                        .number_of_lines(1)
                         .text_color(if active { accent() } else { muted() })
                         .text_size(px(TEXT_CAPTION)),
                 ),
         )
         .child(toggle_track(active))
+}
+
+/// One home proxy/TUN switch in the style chosen in the card editor.
+/// `note` carries the exceptional line (authorization wait or a real
+/// takeover warning) for the styles that otherwise show no status text;
+/// the detailed style always shows `detail` instead.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn proxy_switch(
+    style: crate::preferences::ProxySwitchStyle,
+    id: &'static str,
+    icon: Page,
+    label: &'static str,
+    detail: &'static str,
+    note: Option<&'static str>,
+    active: bool,
+    enabled: bool,
+    tip: Option<&'static str>,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    use crate::preferences::ProxySwitchStyle;
+    let mut b = button()
+        .test_id(id)
+        .accessibility_label(label)
+        .disabled(!enabled)
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when_some(tip, |b, help| b.tooltip(setting_tip(help)))
+        .on_press(press)
+        .transition()
+        .duration(MOTION_FAST);
+    let icon_color = if active { accent() } else { muted() };
+    let named = |label: &'static str| {
+        text(label)
+            .number_of_lines(1)
+            .text_size(px(TEXT_BODY))
+            .font_weight(FontWeight::SEMIBOLD)
+    };
+    let caption = |value: &'static str, color: AdaptiveColor| {
+        text(value)
+            .number_of_lines(1)
+            .text_size(px(TEXT_CAPTION))
+            .text_color(color)
+    };
+    b = match style {
+        ProxySwitchStyle::Standard => b
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px(px(10.))
+            .py(px(6.))
+            .min_h(px(36.))
+            .rounded(px(CONTROL_RADIUS))
+            .when(enabled, interactive)
+            .child(
+                view()
+                    .gap(px(1.))
+                    .child(named(label))
+                    .when_some(note, |v, note| v.child(caption(note, muted()))),
+            )
+            .child(toggle_track(active)),
+        ProxySwitchStyle::Compact => b
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .px_3()
+            .h(px(46.))
+            .rounded(px(CONTROL_RADIUS))
+            .border_1()
+            .border_color(if active { selected_edge() } else { edge() })
+            .bg(if active { selected_fill() } else { surface() })
+            .text_color(if active { accent() } else { ink() })
+            .when(enabled, |b| {
+                if active {
+                    b.cursor_pointer()
+                        .hover(|s| s.opacity(0.92))
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                } else {
+                    let hover = hover_fill();
+                    b.cursor_pointer()
+                        .hover(move |s| s.bg(hover).text_color(ink()))
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                }
+            })
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        view()
+                            .text_color(if active { accent() } else { muted() })
+                            .child(glyph(icon)),
+                    )
+                    .child(named(label))
+                    // The check keeps its own slot beside the label instead
+                    // of overlaying the corner, so it never covers text or
+                    // the note line below, and toggling does not recenter.
+                    .child(
+                        view()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .items_center()
+                            .justify_center()
+                            .when(active, |v| v.child(symbol(CHECK, 11., accent()))),
+                    ),
+            )
+            .when_some(note, |b, note| {
+                b.child(caption(note, if active { accent() } else { muted() }))
+            }),
+        ProxySwitchStyle::Detailed => b
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px(px(10.))
+            .py(px(6.))
+            .min_h(px(44.))
+            .rounded(px(CONTROL_RADIUS))
+            .when(enabled, interactive)
+            .child(view().text_color(icon_color).child(glyph(icon)))
+            .child(
+                view()
+                    .gap(px(1.))
+                    .child(named(label))
+                    .child(caption(detail, icon_color)),
+            ),
+    };
+    b
 }
 
 fn row_button(enabled: bool) -> nsh_base::ButtonElement {

@@ -74,11 +74,11 @@ fn empty(page: Signal<Page>, msg: &'static str) -> impl IntoElement {
             .flex_row()
             .gap_3()
             .items_center()
-            .child(icon_badge(
-                if missing { Page::Files } else { Page::Home },
-                accent(),
-                ICON_BADGE_SIZE,
-            ))
+            .child(view().text_color(muted()).child(glyph(if missing {
+                Page::Files
+            } else {
+                Page::Home
+            })))
             .child(view().flex_1().child(subtle(msg)))
             .child(action(
                 if missing {
@@ -99,7 +99,7 @@ fn blank_state(icon: Page, msg: impl Into<String>) -> View {
         .gap_3()
         .py(px(40.))
         .px_4()
-        .child(icon_badge(icon, muted(), ICON_BADGE_SIZE))
+        .child(view().text_color(muted()).child(glyph(icon)))
         .child(
             text(msg.into())
                 .text_center()

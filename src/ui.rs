@@ -19,6 +19,7 @@ mod pages;
 pub(crate) use pages::logs::visible_rows as visible_log_rows;
 #[cfg(target_os = "macos")]
 pub(crate) mod agent_tray;
+mod region_map;
 pub(crate) mod regions;
 mod shell;
 mod site_icons;
@@ -1027,7 +1028,7 @@ fn traffic_plot(
     let visible = window + 1;
     let step = 600. / window as f64;
     let mut plot = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="4 6" fill="none" d="M0 60.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="3 5" stroke-opacity="0.7" fill="none" d="M0 16.5H600"/><path stroke="#{grid:06x}" stroke-dasharray="3 5" stroke-opacity="0.7" fill="none" d="M0 64.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
     );
     let peak = samples
         .iter()
@@ -1038,7 +1039,7 @@ fn traffic_plot(
         .unwrap_or(0)
         .max(1) as f64;
     // Upload first so the download area, usually larger, stays on top.
-    for (down, color, fill) in [(false, upload, 0.10), (true, download, 0.18)] {
+    for (down, color, fill) in [(false, upload, 0.12), (true, download, 0.22)] {
         let mut points: Vec<(f64, f64)> = samples
             .iter()
             .rev()
@@ -1046,19 +1047,20 @@ fn traffic_plot(
             .enumerate()
             .map(|(i, (d, u))| {
                 let value = if down { *d } else { *u };
-                (600. - i as f64 * step, 118. - 104. * value as f64 / peak)
+                (600. - i as f64 * step, 117. - 101. * value as f64 / peak)
             })
             .collect();
         // Until the window fills, the chart rises from the baseline instead of a wall.
         if let Some(&(x, _)) = points.last().filter(|p| p.0 > 0.) {
-            points.push(((x - step).max(0.), 118.));
+            points.push(((x - step).max(0.), 117.));
         }
         let Some(line) = smooth(&points) else {
             continue;
         };
         let (left, right) = (points[points.len() - 1].0, points[0].0);
+        let newest_y = points[0].1;
         plot.push_str(&format!(
-            r##"<path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="#{color:06x}" fill-opacity="{fill}"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"##
+            r##"<path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="#{color:06x}" fill-opacity="{fill}"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="{right:.1}" cy="{newest_y:.1}" r="5" fill="#{color:06x}" opacity="0.28"/><circle cx="{right:.1}" cy="{newest_y:.1}" r="2.6" fill="#{color:06x}"/>"##
         ));
     }
     plot.push_str("</svg>");

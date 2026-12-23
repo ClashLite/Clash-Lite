@@ -194,12 +194,16 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         .gap_3()
         .flex_wrap()
         .child(title(ed.title))
-        .child(status_badge(language.to_uppercase(), accent(), false))
+        .child(
+            text(language.to_uppercase())
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
         .when(!loading, |v| {
-            v.child(compact(ed.fold_all, !saving, move || {
+            v.child(ghost_action(ed.fold_all, !saving, move || {
                 fold(EditorCommand::FoldAll)
             }))
-            .child(compact(ed.unfold_all, !saving, move || {
+            .child(ghost_action(ed.unfold_all, !saving, move || {
                 fold(EditorCommand::UnfoldAll)
             }))
         })

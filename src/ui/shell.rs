@@ -149,38 +149,6 @@ fn header_actions(current: Page, rev: Signal<u64>, inputs: Inputs) -> AnyElement
     }
 }
 
-fn page_subtitle(current: Page, rev: Signal<u64>, locale_rev: Signal<u64>) -> AnyElement {
-    if matches!(
-        current,
-        Page::Home | Page::Proxy | Page::Logs | Page::Settings | Page::Welcome
-    ) {
-        return view().flex_1().flex_row().min_w(px(0.)).into_element();
-    }
-    view()
-        .flex_1()
-        .flex_row()
-        .min_w(px(0.))
-        .child(dynamic(move || {
-            let _ = rev.get();
-            let _ = locale_rev.get();
-            let status = session::status();
-            let label = match current {
-                Page::Files => t().shell.profile_count(status.library.cards.len()),
-                _ if status.yaml.is_empty() => t().dashboard.not_imported.to_owned(),
-                _ => status.yaml.clone(),
-            };
-            text(label)
-                .number_of_lines(1)
-                .px_2()
-                .py(px(2.))
-                .rounded(px(CHIP_RADIUS))
-                .bg(control())
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted())
-        }))
-        .into_element()
-}
-
 fn full_page_header(
     section: Signal<Option<features::Tab>>,
     page: Signal<Page>,
@@ -208,7 +176,7 @@ fn full_page_header(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(TEXT_PAGE)),
             )
-            .child(page_subtitle(current, rev, inputs.locale_rev))
+            .child(view().flex_1().min_w(px(0.)))
             .when(
                 matches!(current, Page::Home | Page::Proxy)
                     || (current == Page::Settings && section.get().is_none()),

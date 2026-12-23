@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 const MODE_TAB_W: f32 = 58.;
+/// Home mode segments: equal width, tall enough to read as the primary
+/// outbound choice; with the track padding and border the bar is 44 tall.
+const MODE_BAR_SEGMENT_W: f32 = 88.;
+const MODE_BAR_SEGMENT_H: f32 = 38.;
 const MODE_TAB_GAP: f32 = 4.;
 const MODE_INDICATOR_W: f32 = 28.;
 
@@ -214,20 +218,89 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
         .translate_x(px(offset));
     view().gap(px(2.)).child(row).child(indicator)
 }
-/// The mode control stretched across its parent, with equal segments.
+/// The outbound mode as one shared pill: the selected segment carries the
+/// accent fill and its icon, the rest stay quiet until hovered.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    segmented_bar(
-        ProxyMode::ALL
-            .into_iter()
-            .map(|m| {
-                segment_button(m.label(), mode == m, running, move || {
-                    session::send(Message::Proxy(Request::Mode(m)))
-                })
-                .flex_1()
-                .into_element()
+    let mut bar = view()
+        .flex_row()
+        .flex_shrink(0.)
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(PILL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .test_id("home-mode-bar");
+    for m in ProxyMode::ALL {
+        let active = m == mode;
+        let fill = primary_fill();
+        let icon: AnyElement = match m {
+            ProxyMode::Rule => glyph(Page::Rules).into_element(),
+            ProxyMode::Global => glyph(Page::Proxy).into_element(),
+            ProxyMode::Direct => symbol(
+                ARROW_RIGHT,
+                15.,
+                if active && running {
+                    rgb(0xffffff).into()
+                } else if active {
+                    accent()
+                } else {
+                    muted()
+                },
+            )
+            .into_element(),
+        };
+        let b = button()
+            .disabled(!running)
+            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .w(px(MODE_BAR_SEGMENT_W))
+            .h(px(MODE_BAR_SEGMENT_H))
+            .rounded(px(PILL_RADIUS))
+            .test_id(match m {
+                ProxyMode::Rule => "home-mode-rule",
+                ProxyMode::Global => "home-mode-global",
+                ProxyMode::Direct => "home-mode-direct",
             })
-            .collect(),
-    )
+            .text_color(if active && running {
+                rgb(0xffffff).into()
+            } else if active {
+                accent()
+            } else {
+                muted()
+            })
+            .bg(if active && running {
+                fill
+            } else if active {
+                selected_fill()
+            } else {
+                control()
+            })
+            .child(icon)
+            .child(text(m.label()).font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }));
+        let b = if !running {
+            b.opacity(DISABLED_OPACITY)
+        } else if active {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(fill))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        } else {
+            let hover = hover_fill();
+            b.cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        };
+        bar = bar.child(b);
+    }
+    bar
 }
 
 fn signal_bars(ms: Option<u64>) -> impl IntoElement {
@@ -658,7 +731,9 @@ fn group_card(
                 false,
             )
             .len();
-            status_badge(count.to_string(), muted(), false)
+            text(count.to_string())
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted())
         })
     };
 
@@ -1121,12 +1196,10 @@ fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
         .items_center()
         .gap(px(5.))
         .h(px(28.))
-        .px(px(10.))
+        .px(px(9.))
         .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(if active { selected_edge() } else { edge() })
-        .bg(if active { selected_fill() } else { control() })
-        .text_color(if active { accent() } else { ink() })
+        .when(active, |b| b.bg(selected_fill()))
+        .text_color(if active { accent() } else { muted() })
         .text_size(px(TEXT_SMALL))
         .font_weight(if active {
             FontWeight::SEMIBOLD
@@ -1136,7 +1209,9 @@ fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
         .cursor_pointer()
         .transition()
         .duration(MOTION_FAST)
-        .when(!active, move |b| b.hover(move |v| v.bg(hover)))
+        .when(!active, move |b| {
+            b.hover(move |v| v.bg(hover).text_color(ink()))
+        })
         .active(|v| v.opacity(PRESSED_OPACITY))
 }
 
@@ -1147,7 +1222,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
             .items_center()
             .gap_3()
             .py(px(48.))
-            .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
+            .child(view().text_color(muted()).child(glyph(Page::Files)))
             .child(
                 text(gt.empty_title)
                     .text_size(px(TEXT_TITLE))
@@ -1209,7 +1284,7 @@ fn providers_card() -> Option<AnyElement> {
                 .items_center()
                 .gap_3()
                 .py_1()
-                .child(status_badge(kind.into(), muted(), false))
+                .child(subtle(kind))
                 .child(text(p.name.clone()).number_of_lines(1).flex_1())
                 .child(subtle(format!("{count}  ·  {updated}")))
                 .when(remote, |v| {

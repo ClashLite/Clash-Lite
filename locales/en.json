@@ -464,8 +464,7 @@
     "login_off": "Launch at login turned off",
     "search_settings": "Search settings",
     "edit_cards": "Edit cards",
-    "save_failed": "Save failed. Check folder permissions.",
-    "profile_count": "{count} subscriptions"
+    "save_failed": "Save failed. Check folder permissions."
   },
   "home": {
     "service": "Proxy service",
@@ -1106,11 +1105,14 @@
     "subscription": "Current subscription",
     "groups": "Proxy groups",
     "protection": "Network protection",
+    "proxy_switch_style": "Proxy and TUN switch style",
+    "proxy_switch_standard": "Standard switch",
+    "proxy_switch_compact": "Compact button",
+    "proxy_switch_detailed": "Icon & status",
     "reset": "Restore defaults",
     "download": "Download",
     "upload": "Upload",
     "waiting": "Waiting for connections",
-    "samples": "Samples: {n}",
     "not_imported": "Not imported yet",
     "remote": "Remote subscription",
     "local": "Local file",
@@ -1126,7 +1128,6 @@
     "history_total": "Down {down}  ·  Up {up}",
     "history_hint": "Stored on this device only, kept for 90 days",
     "history_empty": "No traffic yet. Usage is counted per day while the proxy runs.",
-    "exit_via": "Via {path}",
     "ip": "IP info",
     "live_down": "Live download",
     "live_up": "Live upload",
@@ -1193,7 +1194,6 @@
     "stale": "{error} Showing the last successful snapshot. Node delays may be out of date. Click Refresh to retry."
   },
   "macos_tun": {
-    "no_dns": "No usable system DNS server found. Configure custom DNS or enable encrypted DNS and try again.",
     "ipc": "Unable to establish a secure Concord session. Check the core version.",
     "auth": "TUN authorization was not completed. Try again with an administrator account.",
     "parse": "Unable to parse the Concord response.",

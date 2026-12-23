@@ -281,51 +281,135 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     Ok(v)
 }
 #[cfg(target_os = "macos")]
-fn prepare_tun_dns(v: &mut Value, resolvers: impl FnOnce() -> String) -> Result<()> {
-    // Concord reads resolv.conf on demand. After a hot switch that file can
-    // point back to the utun resolver, so resolve "system" before launch.
-    let servers = std::cell::LazyCell::new(|| {
-        let mut servers = Vec::new();
-        for line in resolvers().lines() {
-            let mut words = line.split_whitespace();
-            if words.next() != Some("nameserver") {
-                continue;
-            }
-            let Some(ip) = words
-                .next()
-                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
-            else {
-                continue;
-            };
-            if ip.is_unspecified() || ip.is_multicast() {
-                continue;
-            }
-            let address = ip.to_string();
-            // Concord v0.1.0+3 assigns these peers to its own DNS listener.
-            if !matches!(address.as_str(), "198.18.0.2" | "fdfe:dcba:9876::2") {
-                let server = Value::String(address);
-                if !servers.contains(&server) {
-                    servers.push(server);
-                }
+const FALLBACK_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
+#[cfg(target_os = "macos")]
+fn usable_dns(ip: std::net::IpAddr) -> bool {
+    // Concord assigns these peers to its own DNS listener; using one as an
+    // upstream would loop back into this process. Link-local addresses need
+    // an interface zone to be dialled, which a plain nameserver entry lacks.
+    let link_local = match ip {
+        std::net::IpAddr::V4(v4) => v4.octets()[..2] == [169, 254],
+        std::net::IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+    };
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !link_local
+        && !matches!(ip.to_string().as_str(), "198.18.0.2" | "fdfe:dcba:9876::2")
+}
+#[cfg(target_os = "macos")]
+fn push_dns(servers: &mut Vec<String>, token: &str) {
+    // Scoped resolvers carry a zone ("fe80::1%en0"); strip it. Global
+    // addresses dial fine afterwards, link-local ones are dropped above.
+    let Some(ip) = token
+        .split('%')
+        .next()
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+    else {
+        return;
+    };
+    if usable_dns(ip) {
+        let address = ip.to_string();
+        if !servers.contains(&address) {
+            servers.push(address);
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+fn parse_resolv_conf(text: &str) -> Vec<String> {
+    let mut servers = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("nameserver")
+            && let Some(token) = words.next()
+        {
+            push_dns(&mut servers, token);
+        }
+    }
+    servers
+}
+#[cfg(target_os = "macos")]
+fn parse_scutil_dns(text: &str) -> Vec<String> {
+    fn flush(servers: &mut Vec<String>, iface: &Option<String>, tokens: &[String]) {
+        if iface.as_deref().is_some_and(|i| i.starts_with("utun")) {
+            return;
+        }
+        for token in tokens {
+            push_dns(servers, token);
+        }
+    }
+    let mut servers = Vec::new();
+    let mut iface: Option<String> = None;
+    let mut tokens: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("resolver #") || line.starts_with("DNS configuration") {
+            flush(&mut servers, &iface, &tokens);
+            iface = None;
+            tokens.clear();
+        } else if let Some(raw) = line.strip_prefix("if_index") {
+            iface = raw.split(['(', ')']).nth(1).map(str::to_owned);
+        } else if line.starts_with("nameserver[")
+            && let Some((_, addr)) = line.split_once(':')
+        {
+            tokens.push(addr.trim().to_owned());
+        }
+    }
+    flush(&mut servers, &iface, &tokens);
+    servers
+}
+#[cfg(target_os = "macos")]
+fn system_dns_servers() -> Vec<String> {
+    // /etc/resolv.conf only lists the primary resolver, which TUN replaces
+    // with its own listener. Scoped resolvers still carry the physical
+    // interface DNS, so read those first and resolv.conf as a supplement.
+    let mut servers = Vec::new();
+    if let Ok(output) = Command::new("/usr/sbin/scutil").arg("--dns").output()
+        && output.status.success()
+    {
+        for server in parse_scutil_dns(&String::from_utf8_lossy(&output.stdout)) {
+            if !servers.contains(&server) {
+                servers.push(server);
             }
         }
+    }
+    let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    for server in parse_resolv_conf(&resolv) {
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    servers
+}
+#[cfg(target_os = "macos")]
+fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
+    // Concord reads resolv.conf on demand. After a hot switch that file can
+    // point back to the utun resolver, so resolve "system" before launch
+    // from the snapshot instead. When nothing usable remains (e.g. only a
+    // zoned link-local resolver), fall back to public DNS rather than
+    // refusing to start; intranet names then need an explicit policy entry.
+    // Lazy: a config without any "system" reference must not read the
+    // system resolver snapshot at all.
+    let servers = std::cell::LazyCell::new(|| {
+        let mut servers = snapshot();
+        if servers.is_empty() {
+            servers = FALLBACK_DNS.iter().map(|s| (*s).to_owned()).collect();
+        }
         servers
+            .into_iter()
+            .map(Value::String)
+            .collect::<Vec<Value>>()
     });
-    let pin = |value: &mut Value| -> Result<()> {
+    let pin = |value: &mut Value| {
         if value.as_str() == Some("system") {
             *value = Value::Sequence(vec!["system".into()]);
         }
         if let Some(list) = value.as_sequence_mut() {
             for index in (0..list.len()).rev() {
                 if list[index] == "system" {
-                    if servers.is_empty() {
-                        return Err(crate::i18n::t().macos_tun.no_dns);
-                    }
                     list.splice(index..=index, servers.iter().cloned());
                 }
             }
         }
-        Ok(())
     };
     if v.get("dns").is_none() {
         v["dns"]["enable"] = true.into();
@@ -334,7 +418,7 @@ fn prepare_tun_dns(v: &mut Value, resolvers: impl FnOnce() -> String) -> Result<
     let dns = &mut v["dns"];
     for key in ["nameserver", "fallback", "default-nameserver"] {
         if let Some(list) = dns.get_mut(key) {
-            pin(list)?;
+            pin(list);
         }
     }
     if let Some(policy) = dns
@@ -342,12 +426,11 @@ fn prepare_tun_dns(v: &mut Value, resolvers: impl FnOnce() -> String) -> Result<
         .and_then(Value::as_mapping_mut)
     {
         for list in policy.values_mut() {
-            pin(list)?;
+            pin(list);
         }
     }
     v["tun"]["enable"] = false.into();
     v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
-    Ok(())
 }
 
 fn prepare(
@@ -758,9 +841,7 @@ impl Core {
         }
         #[cfg(target_os = "macos")]
         if files.tun_grant.is_some() {
-            prepare_tun_dns(&mut v, || {
-                fs::read_to_string("/etc/resolv.conf").unwrap_or_default()
-            })?;
+            prepare_tun_dns(&mut v, system_dns_servers);
         }
         if let Some(mode) = mode {
             v["mode"] = mode.as_str().into();
@@ -965,9 +1046,8 @@ mod tests {
         .unwrap();
         assert!(v.get("dns").is_none());
         prepare_tun_dns(&mut v, || {
-            "nameserver 198.18.0.2\nnameserver 192.0.2.53\nnameserver 2001:db8::53".into()
-        })
-        .unwrap();
+            vec!["192.0.2.53".to_owned(), "2001:db8::53".to_owned()]
+        });
         assert_eq!(v["dns"]["enable"], true);
         assert_eq!(
             v["dns"]["nameserver"],
@@ -980,15 +1060,31 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_tun_rejects_missing_or_recursive_resolvers() {
-        for input in [
-            "",
-            "nameserver invalid",
-            "nameserver 198.18.0.2\nnameserver fdfe:dcba:9876::2",
-        ] {
-            let mut v = Value::Mapping(Default::default());
-            assert!(prepare_tun_dns(&mut v, || input.into()).is_err());
-        }
+    fn macos_tun_falls_back_to_public_dns_without_system_resolver() {
+        let mut v = Value::Mapping(Default::default());
+        prepare_tun_dns(&mut v, Vec::new);
+        assert_eq!(
+            v["dns"]["nameserver"],
+            serde_yaml::to_value(FALLBACK_DNS).unwrap()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_scutil_dns_drops_tun_and_link_local_resolvers() {
+        let text = "\
+DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 (utun7)\n  order : 1\n\nresolver #2\n  nameserver[0] : 198.18.0.2\n  if_index : 26 (utun7)\n  order : 200000\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : fe80::1%en0\n  nameserver[1] : 192.168.3.1\n  nameserver[2] : 2001:db8::53%en0\n  if_index : 7 (en0)\n\nresolver #2\n  nameserver[0] : 198.18.0.2\n  if_index : 26 (utun7)\n";
+        assert_eq!(
+            parse_scutil_dns(text),
+            vec!["192.168.3.1".to_owned(), "2001:db8::53".to_owned()]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_resolv_conf_drops_self_and_link_local_resolvers() {
+        let text = "nameserver 198.18.0.2\nnameserver fdfe:dcba:9876::2\nnameserver invalid\nnameserver 169.254.1.1\nnameserver 0.0.0.0\nnameserver 192.0.2.53\n";
+        assert_eq!(parse_resolv_conf(text), vec!["192.0.2.53".to_owned()]);
     }
 
     #[cfg(target_os = "macos")]
@@ -998,11 +1094,11 @@ mod tests {
             "mode: direct\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.1]}}";
         let (mut v, _) =
             prepare(raw, 1, "test", Preferences::default(), &Default::default()).unwrap();
-        prepare_tun_dns(&mut v, || "nameserver 192.0.2.53".into()).unwrap();
+        prepare_tun_dns(&mut v, || vec!["192.0.2.53".to_owned()]);
         assert_eq!(v["dns"]["nameserver"][0], "192.0.2.53");
         assert_eq!(v["dns"]["nameserver-policy"]["+.corp.test"][0], "192.0.2.1");
         let original = v.clone();
-        prepare_tun_dns(&mut v, || panic!("explicit DNS needs no snapshot")).unwrap();
+        prepare_tun_dns(&mut v, || panic!("explicit DNS needs no snapshot"));
         assert_eq!(v, original);
     }
 
@@ -1016,7 +1112,7 @@ mod tests {
             ..Default::default()
         };
         let (mut v, _) = prepare("mode: direct", 1, "test", Preferences::default(), &dns).unwrap();
-        prepare_tun_dns(&mut v, || "nameserver 192.0.2.53".into()).unwrap();
+        prepare_tun_dns(&mut v, || vec!["192.0.2.53".to_owned()]);
         assert_eq!(v["dns"]["nameserver"][0], "https://dns.example/dns-query");
         assert_eq!(v["dns"]["default-nameserver"][0], "192.0.2.53");
         assert_eq!(v["dns"]["fallback"][0], "192.0.2.53");
@@ -1040,9 +1136,8 @@ mod tests {
         )
         .unwrap();
         prepare_tun_dns(&mut v, || {
-            "nameserver 192.0.2.53\nnameserver 2001:db8::53".into()
-        })
-        .unwrap();
+            vec!["192.0.2.53".to_owned(), "2001:db8::53".to_owned()]
+        });
         validated(&exe, dir.path(), &v).unwrap();
     }
 

@@ -267,6 +267,20 @@ impl Preferences {
     }
 }
 
+/// Home system-proxy/TUN switch presentation, chosen in the card editor.
+/// Files saved before this field existed deserialize to `Compact`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxySwitchStyle {
+    /// A: borderless label with the standard toggle track.
+    Standard,
+    /// B: small rounded icon button; lit with a check while on.
+    #[default]
+    Compact,
+    /// C: borderless icon, name and status line; the whole block is the target.
+    Detailed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dashboard {
@@ -276,6 +290,7 @@ pub struct Dashboard {
     pub protection: bool,
     pub sites: bool,
     pub ip: bool,
+    pub proxy_switch_style: ProxySwitchStyle,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -286,6 +301,7 @@ impl Default for Dashboard {
             protection: true,
             sites: true,
             ip: true,
+            proxy_switch_style: ProxySwitchStyle::Compact,
         }
     }
 }
@@ -295,6 +311,23 @@ impl Default for Dashboard {
 fn dashboard_defaults_and_roundtrip() {
     let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
     assert_eq!(prefs.dashboard, Dashboard::default());
+    // Files predating the style field keep the compact buttons.
+    let legacy: Dashboard = serde_json::from_str(r#"{"traffic":true,"ip":false}"#).unwrap();
+    assert_eq!(legacy.proxy_switch_style, ProxySwitchStyle::Compact);
+    assert!(!legacy.ip);
+    for style in [
+        ProxySwitchStyle::Standard,
+        ProxySwitchStyle::Compact,
+        ProxySwitchStyle::Detailed,
+    ] {
+        let layout = Dashboard {
+            proxy_switch_style: style,
+            ..Default::default()
+        };
+        let loaded: Dashboard =
+            serde_json::from_slice(&serde_json::to_vec(&layout).unwrap()).unwrap();
+        assert_eq!(loaded, layout, "{style:?} must roundtrip");
+    }
     let layout = Dashboard {
         ip: false,
         traffic: false,

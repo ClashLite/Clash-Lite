@@ -842,9 +842,17 @@ pub(in crate::ui) fn chains_card(i: Inputs) -> impl IntoElement {
                     .items_center()
                     .gap_2()
                     .child(text(ch.name.clone()).number_of_lines(1))
-                    .child(status_badge(ct.chain_tag.into(), accent(), false))
+                    .child(
+                        text(ct.chain_tag)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    )
                     .when(no_udp, |v| {
-                        v.child(status_badge(ct.chain_no_udp.into(), muted(), false))
+                        v.child(
+                            text(ct.chain_no_udp)
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(muted()),
+                        )
                     }),
             )
             .child(path_row);
@@ -992,7 +1000,11 @@ fn chain_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
                 .px_2()
                 .rounded(px(CONTROL_RADIUS))
                 .bg(surface_alt())
-                .child(status_badge(format!("#{}", idx + 1), muted(), false))
+                .child(
+                    text(format!("{:02}", idx + 1))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                )
                 .child(text(hop.clone()).flex_1().number_of_lines(1))
                 .child(compact(ct.chain_move_up, can_up, move || {
                     let mut next = c.chain_hops.get_untracked();

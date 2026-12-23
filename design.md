@@ -7,10 +7,11 @@
 | 需求 | 优先使用 | 参考位置 |
 | --- | --- | --- |
 | 卡片、标题、工具栏 | `card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [首页](src/ui/dashboard.rs) |
-| 主操作、次操作、危险操作 | `primary_action`、`action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
-| 启动、测速等耗时操作 | `task_action`，首页电源控制用 `power_button` | [代理服务](src/ui/pages/home.rs) |
+| 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
+| 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
-| 状态开关 | `switch`、`switch_with_detail` | [代理服务](src/ui/pages/home.rs) |
+| 状态开关 | `switch`、`switch_with_detail`、`switch_tile` | [代理服务](src/ui/pages/home.rs) |
+| 首页代理开关（三种样式） | `proxy_switch`（标准开关 / 小圆角按键 / 图标与状态），样式存于 `Dashboard.proxy_switch_style`，在「编辑卡片」中切换 | [代理服务](src/ui/pages/home.rs) |
 | 选项切换 | `segmented_bar`、`segment_button`、`segment_button_with_icon`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |
 | 文本、敏感信息、搜索 | `field`、`masked_field`、`search_field` | [订阅](src/ui/pages/library.rs) |
 | 弹窗与底部操作 | `modal_shell`、`dialog_footer` | [更新弹窗](src/ui/pages/update.rs) |
@@ -38,7 +39,7 @@
 2. 文件名用小写英文和连字符，如 `arrow-right.svg`。通用线框图标采用 `viewBox="0 0 24 24"`、`stroke="currentColor"`、圆角端点与连接，描边粗细与同组图标一致。尺寸和状态色由调用方传入。品牌图保留原比例、配色和授权要求。
 3. SVG 只保留渲染所需内容，去掉编辑器元数据、脚本、外部引用和嵌入位图。第三方素材记录来源、版本和许可，按授权要求补齐许可文件和声明。
 4. 通用图标在 `components.rs` 用 `include_str!` 引入一次。常量用大写下划线命名，按需使用 `pub(super)`。页面调用 `symbol`，避免重复写文件路径或用文本字符模拟图标。
-5. 导航图标通过 `glyph_markup(Page)` 映射，调用 `glyph` 或 `icon_badge`。站点图标只用于固定测试目标，不根据用户访问记录查询图标。托盘按停止、默认、系统代理、TUN 四种状态核对。
+5. 导航图标通过 `glyph_markup(Page)` 映射，调用 `glyph`。站点图标只用于固定测试目标，不根据用户访问记录查询图标。托盘按停止、默认、系统代理、TUN 四种状态核对。
 6. 新增通用 SVG 后在 `components.rs` 的测试区调用 `check_svg`，确认 NSH 可解析且渲染结果可见。检查亮暗主题下的正常、选中与禁用状态。纯图标按钮应有可识别的操作名称。
 
 以下是规则页右箭头的实际用法。
