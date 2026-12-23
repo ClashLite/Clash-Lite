@@ -2,11 +2,11 @@
 //! sorted order); sequence order is significant and reported explicitly.
 
 use super::redact::{REDACTED, is_sensitive_path, redact_value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DiffEntry {
     pub path: String,
     pub kind: String,

@@ -143,7 +143,9 @@
     "back": "Back to review",
     "skip": "Skip onboarding",
     "cancel_hint": "Checks run in one pass. Wait for this step to finish before changing the selection or leaving.",
-    "no_diagnostics": "No additional details."
+    "no_diagnostics": "No additional details.",
+    "kernel_unverified": "Without a usable kernel the profiles are stored unverified and not enabled.",
+    "import_activate": "Import and enable"
   },
   "commit": {
     "title": "Importing your selection",
@@ -231,7 +233,33 @@
       "migration_no_profiles": "No usable profiles were found in this source. Nothing was imported.",
       "migration_no_selection": "Select at least one profile to import.",
       "migration_plan_not_ready": "Some profiles still need a decision or conflict with existing data. Resolve them in Migration first, then choose the source again.",
-      "migration_profile_unavailable": "Some profiles were skipped because they need a decision or conflict with existing data."
+      "migration_profile_unavailable": "Some profiles were skipped because they need a decision or conflict with existing data.",
+      "host_apply_timeout": "The service did not answer in time. Continuing checks the result first and never imports twice.",
+      "host_preview_required": "The preview is no longer valid. Review the selection again.",
+      "host_source_empty": "This source holds no configuration or settings to import.",
+      "host_url_not_subscription": "The link did not return a subscription configuration.",
+      "host_kernel_unavailable": "No usable kernel, so nothing can be enabled. Import without enabling instead.",
+      "host_kernel_rejected": "The kernel rejected this configuration. Uncheck it and try again.",
+      "host_kernel_unverified": "Without a usable kernel the profiles are stored unverified and not enabled.",
+      "host_confirmation_required": "This configuration keeps an option only after confirmation, which the wizard cannot collect.",
+      "host_profile_invalid": "A profile that cannot be migrated",
+      "host_duplicate_name": "Same name as an existing configuration",
+      "host_source_truncated": "More profiles than the wizard offers",
+      "host_tun_ignored": "TUN settings from the source are not migrated",
+      "host_activation_failed": "The profiles were imported but could not be enabled.",
+      "host_nothing_imported": "No profile was accepted. They may repeat existing subscriptions or fail validation.",
+      "host_no_active_config": "The import would have left nothing enabled and was withdrawn. Nothing changed.",
+      "host_import_refused": "The service refused the import. Nothing was written.",
+      "host_core_release_failed": "The running kernel could not be released for the import. Nothing was written.",
+      "host_core_start_failed": "The kernel did not restart after the import. The previous state was restored.",
+      "host_save_failed": "The import could not be saved. The previous state was restored.",
+      "host_busy": "The service is busy. Try again.",
+      "host_timeout": "The service did not answer in time. Try again.",
+      "host_state_write_failed": "The recovery point could not be written. The import did not start.",
+      "host_state_remove_failed": "The recovery point could not be cleared. Try again.",
+      "host_undo_stale": "The configuration changed after the import, so undo was blocked to protect those changes. The recovery point is still listed under Backup & Migration.",
+      "host_undo_unavailable": "The recovery point is gone. There is nothing to undo.",
+      "host_stale_action": "The recovery point was replaced by another action."
     }
   },
   "recovery": {
@@ -284,5 +312,18 @@
     "severity_blocking": "Blocker",
     "unknown_code": "Issue",
     "summary_count": "{count} details"
+  },
+  "choice": {
+    "activate": "Enable “{name}”",
+    "activate_detail": "Make it the enabled configuration once imported.",
+    "prefs": "Apply preferences",
+    "prefs_detail": "Only the settings this client supports are migrated.",
+    "dns": "Apply DNS settings",
+    "dns_detail": "This changes how this client resolves names. Turn it on only if you mean to.",
+    "duplicate_name": "Same name as an existing configuration. It is added next to it; nothing is replaced.",
+    "invalid": "Cannot be migrated: {reason}",
+    "truncated": "The source has more than {count} profiles; only the first {count} are offered.",
+    "tun_ignored": "TUN settings from the source are not migrated. This client's own settings decide.",
+    "no_content": "The profile has no content"
   }
 }

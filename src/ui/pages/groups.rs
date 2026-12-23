@@ -542,9 +542,6 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 }),
         );
     }
-    if !running {
-        out = out.child(empty(page, gt.preview));
-    }
     let mut groups: Vec<_> = snapshot
         .groups
         .iter()

@@ -143,7 +143,9 @@
     "back": "返回检查选择",
     "skip": "跳过引导",
     "cancel_hint": "检查会一次完成。请等待本步结束，再更改选择或离开。",
-    "no_diagnostics": "没有更多详情。"
+    "no_diagnostics": "没有更多详情。",
+    "kernel_unverified": "没有可用的内核，配置将以未验证、未启用的方式导入。",
+    "import_activate": "导入并启用"
   },
   "commit": {
     "title": "正在导入所选项目",
@@ -231,7 +233,33 @@
       "migration_no_profiles": "此来源中未找到可用配置，未导入任何内容。",
       "migration_no_selection": "请至少选择一个要导入的配置。",
       "migration_plan_not_ready": "部分配置仍需决定或与现有数据冲突。请先在「迁移」中处理，再重新选择来源。",
-      "migration_profile_unavailable": "部分配置因需要决定或与现有数据冲突而被跳过。"
+      "migration_profile_unavailable": "部分配置因需要决定或与现有数据冲突而被跳过。",
+      "host_apply_timeout": "服务未在限定时间内回应。再次继续会先核对结果，不会重复导入。",
+      "host_preview_required": "预览已失效，请重新检查选择。",
+      "host_source_empty": "这个来源没有可导入的配置或设置。",
+      "host_url_not_subscription": "链接返回的不是订阅配置。",
+      "host_kernel_unavailable": "没有可用的内核，无法启用配置。可以只导入并保持未启用。",
+      "host_kernel_rejected": "内核拒绝了这份配置。取消选择它后重试。",
+      "host_kernel_unverified": "没有可用的内核，配置将以未验证、未启用的方式导入。",
+      "host_confirmation_required": "这份配置含有需要确认后才保留的选项，向导无法代为确认。",
+      "host_profile_invalid": "无法迁移的配置",
+      "host_duplicate_name": "与现有配置重名",
+      "host_source_truncated": "来源中的配置过多",
+      "host_tun_ignored": "来源中的 TUN 设置不会迁移",
+      "host_activation_failed": "配置已导入，但未能设为启用。",
+      "host_nothing_imported": "没有配置被接受，可能与现有订阅重复或未通过检查。",
+      "host_no_active_config": "导入后没有可启用的配置，已撤回，没有任何改动。",
+      "host_import_refused": "服务拒绝了这次导入，没有任何内容被写入。",
+      "host_core_release_failed": "无法停止正在运行的内核来应用导入，没有任何内容被写入。",
+      "host_core_start_failed": "导入后内核未能重新启动，已恢复到导入前的状态。",
+      "host_save_failed": "导入结果未能保存，已恢复到导入前的状态。",
+      "host_busy": "服务正忙，请稍后重试。",
+      "host_timeout": "服务未在限定时间内回应，请稍后重试。",
+      "host_state_write_failed": "恢复点未能写入磁盘，导入没有开始。",
+      "host_state_remove_failed": "恢复点未能清理，请稍后重试。",
+      "host_undo_stale": "导入之后配置又有变化，为避免覆盖后续修改，撤销已被阻止。恢复点仍可在「备份与迁移」中查看。",
+      "host_undo_unavailable": "恢复点已不存在，无法撤销。",
+      "host_stale_action": "恢复点已被其他操作替换。"
     }
   },
   "recovery": {
@@ -284,5 +312,18 @@
     "severity_blocking": "阻断",
     "unknown_code": "问题",
     "summary_count": "{count} 条详情"
+  },
+  "choice": {
+    "activate": "启用「{name}」",
+    "activate_detail": "导入完成后把它设为启用的配置。",
+    "prefs": "应用偏好设置",
+    "prefs_detail": "只迁移本客户端支持的设置项。",
+    "dns": "应用 DNS 设置",
+    "dns_detail": "会改变本客户端的 DNS 解析方式，确认后再开启。",
+    "duplicate_name": "与现有配置重名，将作为新的配置并存，不覆盖原配置。",
+    "invalid": "无法迁移：{reason}",
+    "truncated": "来源中的配置多于 {count} 份，只列出前 {count} 份。",
+    "tun_ignored": "来源中的 TUN 设置不会迁移，由本客户端的设置决定。",
+    "no_content": "配置内容为空"
   }
 }

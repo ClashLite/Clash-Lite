@@ -133,7 +133,6 @@ fn undo_path(root: &Path) -> PathBuf {
     root.join(UNDO_FILE)
 }
 
-#[cfg_attr(feature = "experimental-workbenches", allow(dead_code))]
 fn load_webdav(root: &Path) -> Option<WebDavConfig> {
     let bytes = std::fs::read(webdav_path(root)).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -214,7 +213,6 @@ fn remove_recovery(path: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg_attr(feature = "experimental-workbenches", allow(dead_code))]
 pub(crate) fn init(dir: &Path) {
     let root = dir.join("migration");
     let webdav = load_webdav(&root);
@@ -358,6 +356,54 @@ pub(crate) fn snapshot() -> Value {
         "notice": s.notice,
         "error": s.error,
     })
+}
+
+/// Loads a source the caller already parsed into the same preview and apply
+/// pipeline as a scanned path. Onboarding uses it for a fetched subscription link;
+/// `label` is display text only and must never be the link itself.
+pub(crate) fn adopt(mut loaded: Loaded, label: &str) {
+    loaded.head.label = label.to_owned();
+    let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = guard.as_mut() {
+        s.source_path = None;
+        s.loaded = Some(loaded);
+        s.plan = None;
+        s.notice = None;
+        s.error = None;
+        s.revision = s.revision.saturating_add(1);
+    }
+    drop(guard);
+    crate::session::poke();
+}
+
+/// The recovery point the last applied plan left, if any.
+pub(crate) fn undo_id() -> Option<u64> {
+    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref()?.undo.as_ref().map(|u| u.id)
+}
+
+/// Whether the store currently holds an applied-but-uncommitted plan.
+pub(crate) fn apply_in_progress() -> bool {
+    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().is_some_and(|s| s.pending.is_some())
+}
+
+/// The usable profiles of the loaded source as `(stable id, name, configuration)`,
+/// for read-only checks before a preview is confirmed.
+pub(crate) fn loaded_profiles() -> Vec<(String, String, String)> {
+    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .and_then(|s| s.loaded.as_ref())
+        .map(|loaded| {
+            loaded
+                .candidates
+                .iter()
+                .filter(|c| c.invalid.is_none() && !c.config.trim().is_empty())
+                .map(|c| (c.stable.clone(), c.name.clone(), c.config.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn filter_prefs(v: &Value) -> Map<String, Value> {
@@ -1156,7 +1202,6 @@ pub(crate) fn undo_command(current: &Files, command: &FeatureCommand) -> Result<
 /// service's `Files`, so the service loop routes `preview_native`, `apply_native`
 /// and `undo_native` here (or to the command helpers above). The UI renders from
 /// `snapshot()`; replies only mirror the snapshot at the time of the request.
-#[cfg_attr(any(test, feature = "experimental-workbenches"), allow(dead_code))]
 pub(crate) fn handle_with_files(command: FeatureCommand, current: &Files) -> FeatureReply {
     let env = command.envelope.clone();
     let ok = |data: Value| {
@@ -1191,7 +1236,6 @@ pub(crate) fn handle_with_files(command: FeatureCommand, current: &Files) -> Fea
     }
 }
 
-#[cfg_attr(any(test, feature = "experimental-workbenches"), allow(dead_code))]
 pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
     let env = command.envelope.clone();
     let ok = |data: Value| {
@@ -1478,10 +1522,8 @@ mod tests {
     use super::source::Candidate;
     use super::*;
 
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::features::migration::test_lock::guard()
     }
 
     fn error_of<T>(result: Result<T, String>) -> String {

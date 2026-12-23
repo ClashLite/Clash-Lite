@@ -6,6 +6,15 @@ pub struct Library {
     #[serde(default)]
     pub automatic: bool,
     pub result: Option<Result<String, String>>,
+    /// The batch refresh running now or just finished.
+    #[serde(default)]
+    pub updates: Option<crate::subscriptions::Batch>,
+    /// The user asked to stop the batch; the download in flight still finishes.
+    #[serde(default)]
+    pub cancelling: bool,
+    /// Name of the card removed last while the service can still put it back.
+    #[serde(default)]
+    pub removed: Option<String>,
 }
 /// Serialized in lowercase, as the earlier string values were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +89,9 @@ pub struct Status {
     pub traffic: std::sync::Arc<crate::traffic::Summary>,
     #[serde(skip)]
     pub geo: GeoState,
+    /// The last quick repair, kept only while it has something to show.
+    #[serde(skip)]
+    pub repair: Option<RepairReport>,
 }
 impl Status {
     /// Equality of everything except the four live traffic fields. The session
@@ -116,6 +128,7 @@ impl Status {
             && self.endpoint == other.endpoint
             && self.http_port == other.http_port
             && self.geo == other.geo
+            && self.repair == other.repair
     }
 
     pub fn testing(&self) -> bool {
@@ -158,6 +171,10 @@ impl Status {
                 .map_or_else(|| name(&files.yaml), |p| p.name.clone()),
             library: Box::new(Library {
                 cards,
+                removed: files
+                    .profiles
+                    .removed_card()
+                    .map(|kept| kept.name().to_owned()),
                 ..Default::default()
             }),
             phase: Phase::Idle,
@@ -174,11 +191,57 @@ pub enum Action {
     Stop,
     Restart,
 }
+
+/// Work the onboarding adapter needs the live `Files` for. The service loop runs it
+/// and answers on the request's channel; the adapter waits for that answer, so the
+/// loop itself must never wait on the feature worker.
+#[derive(Default)]
+pub(crate) enum OnboardingJob {
+    /// The library cards with the kernel and policy facts the adapter checks against.
+    #[default]
+    Cards,
+    /// `preview_native`, `apply_native` or `undo_native` with the live `Files`.
+    Migration(crate::features::common::FeatureCommand),
+    /// Validate one configuration with the kernel the service would run.
+    Kernel { yaml: String },
+    /// Make one card the enabled configuration.
+    Select { id: u64 },
+}
+
+pub(crate) struct OnboardingRequest {
+    pub(crate) job: OnboardingJob,
+    /// Only the serde default value has no channel to answer on.
+    pub(crate) ack: Option<std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,
+}
+
+impl Default for OnboardingRequest {
+    fn default() -> Self {
+        Self {
+            job: OnboardingJob::Cards,
+            ack: None,
+        }
+    }
+}
+
+impl OnboardingRequest {
+    pub(crate) fn new(
+        job: OnboardingJob,
+        ack: std::sync::mpsc::Sender<Result<serde_json::Value, String>>,
+    ) -> Self {
+        Self {
+            job,
+            ack: Some(ack),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Message {
     #[cfg(all(test, unix))]
     #[serde(skip)]
     CrashTestCore,
+    #[serde(skip)]
+    Onboarding(OnboardingRequest),
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
     Network(Mode),
@@ -186,18 +249,30 @@ pub enum Message {
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),
     #[serde(skip)]
+    ReadHistory(
+        u64,
+        async_channel::Sender<Vec<crate::subscriptions::Version>>,
+    ),
+    #[serde(skip)]
+    ReadVersion {
+        id: u64,
+        version: String,
+        tx: async_channel::Sender<Result<String, String>>,
+    },
+    /// Ends the undo window of the last removal from its strip.
+    DismissRemoval,
+    #[serde(skip)]
     RenderConfig(async_channel::Sender<Result<String, &'static str>>),
     QuickRepair,
     Connections(u64),
     CloseConnections(Option<String>),
     Subscription(Operation),
+    /// Stops the running batch refresh after the download in flight.
+    CancelUpdates,
     Feature(crate::features::common::FeatureCommand),
 
     #[serde(skip)]
     Prepared(Result<Catalog, &'static str>),
-    #[serde(skip)]
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    Host(super::HostJob),
     #[serde(skip)]
     EnhanceDrafts(Vec<crate::features::Draft>),
     Proxy(crate::proxy::Request),
@@ -215,6 +290,9 @@ pub enum Message {
     Restore(PathBuf),
     #[serde(skip)]
     RestoreBundle(crate::backup::Bundle),
+    /// Onboarding's no-kernel import: the same restore, stored unverified and unenabled.
+    #[serde(skip)]
+    RestoreBundleUnverified(crate::backup::Bundle),
     Geo(GeoRequest),
     Quit,
 }
@@ -340,5 +418,14 @@ mod tests {
         let mut geo = base.clone();
         geo.geo.busy = true;
         assert!(!base.same_without_live_samples(&geo));
+        let mut removed = base.clone();
+        removed.library.removed = Some("removed last".into());
+        assert!(!base.same_without_live_samples(&removed));
+        changed!(
+            repair = Some(RepairReport {
+                blocked: Some(RepairBlock::NoConfig),
+                steps: Vec::new(),
+            })
+        );
     }
 }

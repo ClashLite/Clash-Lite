@@ -3,6 +3,7 @@
 //! (they are passed through curl's stdin config). Plain HTTP is only accepted for loopback.
 use super::model::{MAX_BUNDLE_BYTES, sha256_hex};
 use super::*;
+use serde_json::Value;
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;

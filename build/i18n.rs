@@ -172,13 +172,6 @@ fn generate_features(dir: &Path, code: &mut String) {
             blob.push_str(zh_s);
             blob.push('\x1f');
         }
-        if matches!(name.as_str(), "COMPAT" | "ONBOARDING" | "PROFILES") {
-            writeln!(
-                code,
-                "    #[cfg(any(test, feature = \"experimental-workbenches\"))]"
-            )
-            .unwrap();
-        }
         writeln!(
             code,
             "    pub(crate) const {name}: FeatureTable = FeatureTable {{\n        blob: {blob:?},\n        offsets: &{offsets:?},\n    }};"

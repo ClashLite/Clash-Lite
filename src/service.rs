@@ -8,13 +8,18 @@ use crate::subscriptions::{Card, Catalog, Operation};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
+mod repair;
 mod revive;
 mod status;
 mod store;
+use repair::RepairOps;
+pub use repair::{RepairBlock, RepairPlan, RepairReport};
 pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
+pub(crate) use status::{OnboardingJob, OnboardingRequest};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -84,6 +89,49 @@ fn spawn_catalog(
     std::thread::spawn(move || {
         let _ = send.send(job());
     });
+}
+
+/// The host-side changes of a repair. Runs on the service thread, which owns the
+/// proxy session, the core and the settings file.
+struct LiveRepair<'a, 's> {
+    session: &'a mut Session<'s>,
+    core: &'a mut Option<Core>,
+    tasks: &'a mut CoreTasks,
+    files: &'a Files,
+    dir: &'a Path,
+    path: &'a Path,
+    view: &'a mut Status,
+}
+
+impl RepairOps for LiveRepair<'_, '_> {
+    fn set_system_proxy(&mut self, on: bool) -> Result<(), String> {
+        self.session
+            .set(self.core.as_ref(), self.session.mode.with_system(on))
+            .map_err(String::from)
+    }
+    fn start_core(&mut self) -> Result<(), String> {
+        self.tasks.retire();
+        *self.core = None;
+        match verify_core(&self.files.exe).and_then(|()| Core::start(self.files, self.dir)) {
+            Ok(next) => {
+                *self.view = Status::running(self.files, &next);
+                *self.core = Some(next);
+                Ok(())
+            }
+            Err(e) => {
+                *self.view = Status::idle(self.files);
+                Err(e.into())
+            }
+        }
+    }
+    fn persist(&mut self) -> Result<(), String> {
+        save_state(self.path, self.files, self.view);
+        if self.view.save_failed {
+            Err(t().service.save_failed.into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -182,201 +230,60 @@ fn take_current<T>(
     completed
 }
 
-/// One catalog publication requested by a feature module while its own lock
-/// (or the onboarding engine) waits for the service to own the transaction.
-/// The service loop executes it, then the `Prepared` arm answers the waiter.
-#[cfg(any(test, feature = "experimental-workbenches"))]
-pub(crate) struct HostJob {
-    pub(crate) kind: HostJobKind,
-    /// After the host persists the change, mirror the active profile into the
-    /// profiles workbench state. `Some(None)` clears it, `Some(Some(id))`
-    /// selects `id`, and `None` means the profiles module already owns it.
-    pub(crate) sync_active: Option<Option<String>>,
-    pub(crate) ack: mpsc::Sender<Result<(), String>>,
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-pub(crate) enum HostJobKind {
-    Publish(crate::features::Draft),
-    ClearActiveProfile,
-    DeactivateProfile(String),
-    DiscardProfileDraft(String),
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    CompatPrepare {
-        token: String,
-        profile_id: Option<String>,
-        digest: String,
-    },
-    /// The final configuration crosses this in-process channel only. It is never
-    /// serialized into the service status, host state, or error strings.
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    CompatCommit {
-        token: String,
-        profile_id: Option<String>,
-        digest: String,
-        yaml: String,
-    },
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    CompatRollback {
-        token: String,
-    },
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CompatHostStage {
-    Prepared,
-    Publishing,
-    Restoring,
-}
-
-/// Service-thread-only transaction record. The preimage can contain credentials, so it
-/// stays in memory, is never reported or persisted, and is dropped after rollback or when
-/// the next prepare replaces a completed transaction.
-#[cfg(any(test, feature = "experimental-workbenches"))]
-struct CompatHostTxn {
-    token: String,
-    profile_id: Option<String>,
-    digest: String,
-    pre_yaml: String,
-    pre_digest: String,
-    pre_path: PathBuf,
-    pre_id: u64,
-    pre_name: String,
-    pre_key: Option<String>,
-    stage: CompatHostStage,
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn compat_draft_key(profile_id: &Option<String>) -> String {
-    match profile_id {
-        Some(id) if !id.is_empty() => format!("compat:{id}"),
-        _ => "compat:current".into(),
-    }
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn compat_rollback_key(txn: &CompatHostTxn) -> String {
-    txn.pre_key
-        .clone()
-        .unwrap_or_else(|| format!("compat:rollback:{}", txn.token))
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn compat_rollback_draft(txn: &CompatHostTxn) -> crate::features::Draft {
-    let key = compat_rollback_key(txn);
-    let name = if txn.pre_key.is_some() {
-        txn.pre_name.clone()
-    } else {
-        "Compatibility rollback backup".into()
-    };
-    crate::features::Draft {
-        key,
-        name,
-        yaml: txn.pre_yaml.clone(),
-        digest: txn.pre_digest.clone(),
-    }
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn compat_preimage_unchanged(files: &Files, txn: &CompatHostTxn) -> bool {
-    if files.yaml != txn.pre_path || files.profiles.current() != txn.pre_path {
-        return false;
-    }
-    let active = files.profiles.cards().into_iter().find(|card| card.active);
-    if !active.is_some_and(|card| {
-        card.id == txn.pre_id
-            && card.name == txn.pre_name
-            && card.draft.as_ref().map(|(key, _)| key) == txn.pre_key.as_ref()
-    }) {
-        return false;
-    }
-    crate::subscriptions::read_snapshot(&files.yaml)
-        .is_ok_and(|yaml| crate::subscriptions::file_hash(&yaml) == txn.pre_digest)
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn compat_rollback_active(files: &Files, txn: &CompatHostTxn) -> bool {
-    let key = compat_rollback_key(txn);
-    files.profiles.cards().into_iter().any(|card| {
-        card.active
-            && card
-                .draft
-                .as_ref()
-                .is_some_and(|(candidate, digest)| candidate == &key && digest == &txn.pre_digest)
-    })
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn compat_commit_active(files: &Files, txn: &CompatHostTxn) -> bool {
-    let key = compat_draft_key(&txn.profile_id);
-    files.profiles.cards().into_iter().any(|card| {
-        card.active
-            && card
-                .draft
-                .as_ref()
-                .is_some_and(|(candidate, digest)| candidate == &key && digest == &txn.digest)
-    })
-}
-
+/// A caller that waits for the catalog job in flight to be saved or refused. The
+/// `Prepared` arms answer it.
 struct ApplyWaiter {
     ack: mpsc::Sender<Result<(), String>>,
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    sync_active: Option<Option<String>>,
-}
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-pub(crate) fn dispatch_host_job(
-    tx: &mpsc::Sender<Message>,
-    kind: HostJobKind,
-    sync_active: Option<Option<String>>,
-) -> Result<(), String> {
-    let (ack, reply) = mpsc::channel();
-    tx.send(Message::Host(HostJob {
-        kind,
-        sync_active,
-        ack,
-    }))
-    .map_err(|_| "host.unavailable".to_owned())?;
-    reply
-        .recv_timeout(Duration::from_secs(20))
-        .map_err(|_| "host.timeout".to_owned())?
 }
 
 fn resolve_apply_waiters(waiters: &mut Vec<ApplyWaiter>, result: Result<(), String>) {
     for waiter in waiters.drain(..) {
-        #[cfg_attr(
-            not(any(test, feature = "experimental-workbenches")),
-            allow(unused_mut)
-        )]
-        let mut result = result.clone();
-        #[cfg(any(test, feature = "experimental-workbenches"))]
-        if result.is_ok()
-            && let Some(target) = waiter.sync_active
-            && let Err(error) = crate::features::profiles::sync_host_active(target.as_deref())
-        {
-            result = Err(error);
-        }
-        let _ = waiter.ack.send(result);
+        let _ = waiter.ack.send(result.clone());
     }
 }
 
-/// Mirror a catalog active profile back into the profiles workbench after a
-/// catalog-only path changed it. Only `profile:*` drafts correspond to
-/// workbench records; compat/enhanced drafts deliberately keep the record
-/// they were derived from active, so only call this for paths that actually
-/// switch the active catalog card.
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn sync_profiles_from_catalog(profiles: &crate::subscriptions::Catalog) {
-    let active = profiles
-        .cards()
-        .into_iter()
-        .find(|card| card.active)
-        .and_then(|card| card.draft)
-        .and_then(|(key, _)| key.strip_prefix("profile:").map(str::to_owned));
-    if crate::features::profiles::sync_host_active(active.as_deref()).is_err() && active.is_some() {
-        let _ = crate::features::profiles::sync_host_active(None);
+type OnboardingAck = mpsc::Sender<Result<serde_json::Value, String>>;
+
+fn answer_onboarding(ack: &Option<OnboardingAck>, result: Result<serde_json::Value, String>) {
+    if let Some(ack) = ack {
+        let _ = ack.send(result);
     }
+}
+
+/// Tells the onboarding adapter that the apply it asked for was refused. Callers have
+/// already dropped the recovery point, so the adapter re-previews instead of resuming.
+fn fail_onboarding(ack: &mut Option<OnboardingAck>, code: &str) {
+    answer_onboarding(ack, Err(code.to_owned()));
+    *ack = None;
+}
+
+/// Drops a prepared plan that the service could not finish (nothing was saved) and
+/// tells onboarding why. A plan nobody answers for is dropped just the same, so it
+/// cannot be mistaken for the next save.
+fn abort_onboarding_apply(prepared: &mut bool, ack: &mut Option<OnboardingAck>, code: &str) {
+    if *prepared {
+        *prepared = false;
+        let _ = crate::features::migration::native::abort_native_apply();
+        fail_onboarding(ack, code);
+    }
+}
+
+/// Tells the onboarding adapter that its apply was saved: the recovery point it can
+/// undo later and how many cards the import added.
+fn settle_onboarding(
+    ack: &mut Option<OnboardingAck>,
+    before: &crate::subscriptions::Catalog,
+    after: &crate::subscriptions::Catalog,
+) {
+    let added = after.cards().len().saturating_sub(before.cards().len()) as u32;
+    answer_onboarding(
+        ack,
+        Ok(serde_json::json!({
+            "undo_id": crate::features::migration::native::undo_id(),
+            "added": added,
+        })),
+    );
+    *ack = None;
 }
 
 /// Re-bind the enhancer to every ordinary (non-enhanced) library snapshot.
@@ -466,75 +373,6 @@ fn spawn_enhance_refresh(tx: &mpsc::Sender<Message>, profiles: &crate::subscript
     });
 }
 
-/// Install the host transactions before the first feature command is
-/// dispatched. Both closures route work to the service loop and block only the
-/// calling feature worker until the catalog/kernel transaction has finished.
-#[cfg(any(test, feature = "experimental-workbenches"))]
-fn install_feature_bridges(tx: &mpsc::Sender<Message>) {
-    crate::features::compat::install_host_bridge(tx.clone());
-    let apply_tx = tx.clone();
-    crate::features::profiles::install_apply_bridge(std::sync::Arc::new(
-        move |id: &str, digest: Option<&str>, _previous: Option<&str>| {
-            let kind = match digest {
-                Some(digest) => HostJobKind::Publish(
-                    crate::features::profiles::take_staged(id, digest)
-                        .ok_or_else(|| "apply.stale".to_string())?,
-                ),
-                None => HostJobKind::ClearActiveProfile,
-            };
-            dispatch_host_job(&apply_tx, kind, None)
-        },
-    ));
-    let onboard_tx = tx.clone();
-    let onboard_activate_tx = onboard_tx.clone();
-    crate::features::onboarding::install_service_activation(
-        std::sync::Arc::new(
-            move |target: &crate::features::onboarding::ActivationTarget| {
-                let draft = target
-                    .digest
-                    .as_deref()
-                    .and_then(|digest| {
-                        crate::features::profiles::staged_draft(
-                            &target.profile_id,
-                            digest,
-                            Some(target.revision),
-                        )
-                    })
-                    .ok_or_else(|| {
-                        crate::features::onboarding::HostError::new("host_profile_stale", false)
-                    })?;
-                let sync = Some(Some(target.profile_id.clone()));
-                dispatch_host_job(&onboard_activate_tx, HostJobKind::Publish(draft), sync).map_err(
-                    |_| crate::features::onboarding::HostError::new("host_activation_failed", true),
-                )
-            },
-        ),
-        std::sync::Arc::new(move |profile_id: &str| {
-            dispatch_host_job(
-                &onboard_tx,
-                HostJobKind::DeactivateProfile(profile_id.to_owned()),
-                Some(None),
-            )
-            .map_err(|_| {
-                crate::features::onboarding::HostError::new("host_activation_failed", true)
-            })
-        }),
-    );
-    let discard_tx = tx.clone();
-    crate::features::onboarding::install_service_draft_cleanup(std::sync::Arc::new(
-        move |profile_id: &str| {
-            dispatch_host_job(
-                &discard_tx,
-                HostJobKind::DiscardProfileDraft(profile_id.to_owned()),
-                None,
-            )
-            .map_err(|_| {
-                crate::features::onboarding::HostError::new("host_draft_cleanup_failed", true)
-            })
-        },
-    ));
-}
-
 fn take_completed_delay(
     slot: &mut Option<(u64, mpsc::Receiver<Result<(), String>>)>,
     current_epoch: u64,
@@ -578,6 +416,9 @@ pub(crate) fn serve(
 ) -> Sender<Message> {
     let (tx, rx) = mpsc::channel();
     let self_tx = tx.clone();
+    // The onboarding adapter waits for answers from this loop; it must never be
+    // answered by a loop that no longer owns the files.
+    crate::features::onboarding::install_service_port(self_tx.clone());
     let logs: std::sync::Arc<dyn Fn(Vec<crate::logs::Entry>) + Send + Sync> =
         std::sync::Arc::new(logs);
     std::thread::spawn(move || {
@@ -585,8 +426,6 @@ pub(crate) fn serve(
         let recovery_error = session.recover_startup().err().map(String::from);
         let path = dir.join("files.json");
         let (mut files, load_error) = load_files(&path);
-        #[cfg(any(test, feature = "experimental-workbenches"))]
-        install_feature_bridges(&self_tx);
         #[cfg(not(test))]
         {
             crate::features::init(&dir);
@@ -600,6 +439,8 @@ pub(crate) fn serve(
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
         files.profiles.migrate(&files.yaml);
+        // A removal that was still undoable when the last run ended has no strip now.
+        files.profiles.discard_removed(&dir);
         session.bypass = files.bypass.clone();
         let mut view = Status::idle(&files);
         if view.error.is_none() {
@@ -619,16 +460,15 @@ pub(crate) fn serve(
         let mut feature_worker: Option<mpsc::Sender<crate::features::common::FeatureCommand>> =
             None;
         let mut apply_waiters: Vec<ApplyWaiter> = Vec::new();
-        #[cfg(any(test, feature = "experimental-workbenches"))]
-        let mut compat_host: Option<CompatHostTxn> = None;
+        // Cancel switch of the batch refresh running on the catalog thread, if any.
+        let mut update_cancel: Option<std::sync::Arc<AtomicBool>> = None;
         // Settings and expected profile count from a restore waiting on `pending`.
         let mut restoring: Option<(Preferences, crate::dns::Settings, usize)> = None;
-        // Set only by catalog-only paths (legacy subscription page and
-        // nodes/enhance publish). Profiles, compat and migration host
-        // transactions own their synchronization and must not be mirrored.
-        let mut pending_catalog_sync = false;
         let mut enhance_sources = std::collections::HashSet::new();
         let mut native_apply_pending = false;
+        // Answers the onboarding adapter once the migration command it asked for has
+        // finished with the live files.
+        let mut onboarding_ack: Option<mpsc::Sender<Result<serde_json::Value, String>>> = None;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
@@ -1087,7 +927,7 @@ pub(crate) fn serve(
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
             #[cfg(test)]
-            if matches!(&msg, Message::Feature(_)) {
+            if matches!(&msg, Message::Feature(_) | Message::Onboarding(_)) {
                 feature_init.call_once(|| {
                     crate::features::init(&dir);
                     crate::features::network::sync_host_dns(&files.dns);
@@ -1108,6 +948,47 @@ pub(crate) fn serve(
                 feature_worker = Some(commands);
             }
             let msg = match msg {
+                Message::Feature(mut command)
+                    if command.module == "config_check" && command.action == "check" =>
+                {
+                    // Only the service knows which snapshot a card id names, the policy
+                    // and where the verified kernel is; the check itself runs on the worker.
+                    let request = command.payload.clone();
+                    let id = request.get("id").and_then(serde_json::Value::as_u64);
+                    let draft = request.get("yaml").and_then(serde_json::Value::as_str);
+                    let card = id.and_then(|id| {
+                        files
+                            .profiles
+                            .snapshot_for_copy(id)
+                            .map(|(_, yaml)| (yaml, files.profiles.routes_for(id)))
+                    });
+                    // A draft is checked with the routing of the card it belongs to.
+                    let target = match (draft, card) {
+                        (Some(draft), Some((_, routes))) => Some((draft.to_owned(), routes)),
+                        (None, Some((yaml, routes))) => Some((yaml, routes)),
+                        (Some(draft), None) if id.is_none() => Some((
+                            draft.to_owned(),
+                            files.profiles.routes().cloned().unwrap_or_default(),
+                        )),
+                        _ => None,
+                    };
+                    let Some((yaml, routes)) = target else {
+                        view.library.result = Some(Err(t().studio.stale.into()));
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    };
+                    let kernel = verify_core(&files.exe).is_ok();
+                    command.action = "run".into();
+                    command.payload = serde_json::json!({
+                        "yaml": yaml,
+                        "policy": crate::features::compat::check::HostPolicy { ipv6: files.prefs.ipv6 },
+                        "acknowledged": request.get("acknowledged").cloned().unwrap_or_else(|| serde_json::json!([])),
+                        "routes": serde_json::to_value(&routes).unwrap_or(serde_json::Value::Null),
+                        "exe": if kernel { files.exe.to_string_lossy() } else { "".into() },
+                        "dir": dir.to_string_lossy(),
+                    });
+                    Message::Feature(command)
+                }
                 Message::Feature(command)
                     if command.module == "network" && command.action == "apply" =>
                 {
@@ -1128,259 +1009,91 @@ pub(crate) fn serve(
                     requested_network = Some(next);
                     Message::Run(Action::Start)
                 }
-                other => other,
-            };
-            match msg {
-                #[cfg(any(test, feature = "experimental-workbenches"))]
-                Message::Host(job) => {
-                    if pending.is_some() {
-                        let _ = job.ack.send(Err("host.busy".into()));
-                        continue;
-                    }
-                    let (catalog, exe, folder) =
-                        (files.profiles.clone(), files.exe.clone(), dir.clone());
-                    match job.kind {
-                        #[cfg(any(test, feature = "experimental-workbenches"))]
-                        HostJobKind::CompatPrepare {
-                            token,
-                            profile_id,
-                            digest,
-                        } => {
-                            if token.is_empty() || token.len() > 256 || digest.trim().is_empty() {
-                                let _ = job
-                                    .ack
-                                    .send(Err("invalid compatibility transaction ticket".into()));
-                                continue;
-                            }
-                            let replace = match compat_host.as_ref() {
-                                None => true,
-                                Some(old) if old.stage == CompatHostStage::Prepared => false,
-                                Some(old) if old.stage == CompatHostStage::Publishing => {
-                                    compat_commit_active(&files, old)
-                                        || compat_rollback_active(&files, old)
-                                }
-                                Some(old) if old.stage == CompatHostStage::Restoring => {
-                                    compat_rollback_active(&files, old)
-                                }
-                                Some(_) => false,
-                            };
-                            if !replace {
-                                let _ = job.ack.send(Err(
-                                    "a compatibility host transaction is still unresolved".into(),
-                                ));
-                                continue;
-                            }
-                            let Some(card) =
-                                files.profiles.cards().into_iter().find(|card| card.active)
-                            else {
-                                let _ = job.ack.send(Err(
-                                    "there is no active configuration to snapshot for rollback; nothing was applied".into()
-                                ));
-                                continue;
-                            };
-                            // `None` means "follow whichever profile is active". A named
-                            // compatibility profile must still name the active catalog card.
-                            if profile_id
-                                .as_deref()
-                                .is_some_and(|id| id.is_empty() || card.id.to_string() != id)
-                            {
-                                let _ = job.ack.send(Err(
-                                    "the selected profile is no longer the active profile; refresh and review again".into()
-                                ));
-                                continue;
-                            }
-                            if files.yaml.as_os_str().is_empty()
-                                || files.profiles.current() != files.yaml
-                            {
-                                let _ = job.ack.send(Err(
-                                    "the active configuration is not settled; refresh and review again".into()
-                                ));
-                                continue;
-                            }
-                            let Ok(pre_yaml) = crate::subscriptions::read_snapshot(&files.yaml)
-                            else {
-                                let _ = job.ack.send(Err(
-                                    "the active configuration could not be snapshotted for rollback; nothing was applied".into()
-                                ));
-                                continue;
-                            };
-                            let pre_digest = crate::subscriptions::file_hash(&pre_yaml);
-                            compat_host = Some(CompatHostTxn {
-                                token,
-                                profile_id,
-                                digest,
-                                pre_yaml,
-                                pre_digest,
-                                pre_path: files.yaml.clone(),
-                                pre_id: card.id,
-                                pre_name: card.name.clone(),
-                                pre_key: card.draft.as_ref().map(|(key, _)| key.clone()),
-                                stage: CompatHostStage::Prepared,
-                            });
-                            let _ = job.ack.send(Ok(()));
+                Message::Onboarding(request) => {
+                    let OnboardingRequest { job, ack } = request;
+                    match job {
+                        OnboardingJob::Cards => {
+                            let cards: Vec<serde_json::Value> = files
+                                .profiles
+                                .cards()
+                                .into_iter()
+                                .map(|card| {
+                                    serde_json::json!({
+                                        "id": card.id,
+                                        "name": card.name,
+                                        "active": card.active,
+                                    })
+                                })
+                                .collect();
+                            // Read by `Library::from_value`; the kernel and the IPv-6
+                            // preference decide what validation may assume.
+                            answer_onboarding(
+                                &ack,
+                                Ok(serde_json::json!({
+                                    "cards": cards,
+                                    "kernel": files.exe.is_file(),
+                                    "ipv6": files.prefs.ipv6,
+                                })),
+                            );
                             continue;
                         }
-                        #[cfg(any(test, feature = "experimental-workbenches"))]
-                        HostJobKind::CompatCommit {
-                            token,
-                            profile_id,
-                            digest,
-                            yaml,
-                        } => {
-                            let checked = match compat_host.as_mut() {
-                                Some(txn)
-                                    if txn.token == token
-                                        && txn.stage == CompatHostStage::Prepared =>
+                        OnboardingJob::Kernel { yaml } => {
+                            // A kernel check may take its whole timeout, so it never
+                            // runs on the loop.
+                            let (exe, check_dir) = (files.exe.clone(), dir.clone());
+                            std::thread::spawn(move || {
+                                let state = if verify_core(&exe).is_err() {
+                                    "unavailable"
+                                } else if crate::core::inspect(
+                                    &exe,
+                                    &check_dir,
+                                    &yaml,
+                                    &Default::default(),
+                                )
+                                .is_ok()
                                 {
-                                    if txn.profile_id != profile_id || txn.digest != digest {
-                                        Err(
-                                            "the compatibility ticket does not match this candidate",
-                                        )
-                                    } else if !compat_preimage_unchanged(&files, txn) {
-                                        Err(
-                                            "the active configuration changed after preparation; nothing was applied",
-                                        )
-                                    } else {
-                                        txn.stage = CompatHostStage::Publishing;
-                                        Ok((compat_draft_key(&profile_id), txn.digest.clone()))
-                                    }
-                                }
-                                _ => Err(
-                                    "the compatibility ticket is missing or stale; nothing was applied",
-                                ),
-                            };
-                            let (key, digest) = match checked {
-                                Ok(ok) => ok,
-                                Err(error) => {
-                                    let _ = job.ack.send(Err(error.into()));
-                                    continue;
-                                }
-                            };
-                            let draft = crate::features::Draft {
-                                key,
-                                name: "Compatibility workbench".into(),
-                                yaml,
-                                digest,
-                            };
-                            spawn_catalog(&mut pending, move || {
-                                catalog.publish_draft(draft, &folder, &exe)
+                                    "verified"
+                                } else {
+                                    "failed"
+                                };
+                                answer_onboarding(&ack, Ok(serde_json::json!({ "state": state })));
                             });
-                            apply_waiters.push(ApplyWaiter {
-                                ack: job.ack,
-                                sync_active: None,
-                            });
-                            view.library.automatic = false;
-                            view.library.result = None;
+                            continue;
                         }
-                        #[cfg(any(test, feature = "experimental-workbenches"))]
-                        HostJobKind::CompatRollback { token } => {
-                            let mut restore = None;
-                            let mut result = Ok(());
-                            match compat_host.as_ref() {
-                                None => {}
-                                Some(txn) if txn.token == token => match txn.stage {
-                                    CompatHostStage::Prepared => {
-                                        compat_host = None;
-                                    }
-                                    CompatHostStage::Publishing => {
-                                        restore = Some(compat_rollback_draft(txn));
-                                        if let Some(active) = compat_host.as_mut() {
-                                            active.stage = CompatHostStage::Restoring;
-                                        }
-                                    }
-                                    CompatHostStage::Restoring => {
-                                        if compat_rollback_active(&files, txn) {
-                                            compat_host = None;
-                                        } else {
-                                            restore = Some(compat_rollback_draft(txn));
-                                        }
-                                    }
-                                },
-                                Some(_) => {
-                                    result = Err(
-                                        "the compatibility rollback ticket does not match the active transaction"
-                                            .into(),
-                                    );
-                                }
+                        OnboardingJob::Select { id } => {
+                            if pending.is_some() {
+                                answer_onboarding(&ack, Err("busy".to_owned()));
+                                continue;
                             }
-                            if let Some(draft) = restore {
-                                spawn_catalog(&mut pending, move || {
-                                    catalog.publish_draft(draft, &folder, &exe)
-                                });
-                                apply_waiters.push(ApplyWaiter {
-                                    ack: job.ack,
-                                    sync_active: None,
-                                });
-                                view.library.automatic = false;
-                                view.library.result = None;
-                            } else {
-                                let _ = job.ack.send(result);
-                            }
+                            // The catalog answers when its save finished; forward that
+                            // answer on the request's channel.
+                            let (tx, rx) = mpsc::channel::<Result<(), String>>();
+                            apply_waiters.push(ApplyWaiter { ack: tx });
+                            std::thread::spawn(move || {
+                                let result = rx
+                                    .recv_timeout(Duration::from_secs(120))
+                                    .unwrap_or_else(|_| Err("timeout".to_owned()))
+                                    .map(|_| serde_json::Value::Null);
+                                answer_onboarding(&ack, result);
+                            });
+                            let _ = self_tx.send(Message::Subscription(
+                                crate::subscriptions::Operation::Select(id),
+                            ));
+                            continue;
                         }
-                        HostJobKind::Publish(draft) => {
-                            spawn_catalog(&mut pending, move || {
-                                catalog.publish_draft(draft, &folder, &exe)
-                            });
-                            apply_waiters.push(ApplyWaiter {
-                                ack: job.ack,
-                                sync_active: job.sync_active,
-                            });
-                            view.library.automatic = false;
-                            view.library.result = None;
-                        }
-                        HostJobKind::ClearActiveProfile => {
-                            spawn_catalog(&mut pending, move || {
-                                Ok::<_, &'static str>(catalog.clear_active_profile_drafts())
-                            });
-                            apply_waiters.push(ApplyWaiter {
-                                ack: job.ack,
-                                sync_active: job.sync_active,
-                            });
-                        }
-                        HostJobKind::DeactivateProfile(id) => {
-                            let key = format!("profile:{id}");
-                            let active = files.profiles.cards().into_iter().any(|card| {
-                                card.active
-                                    && card.draft.is_some_and(|(candidate, _)| candidate == key)
-                            });
-                            if active {
-                                spawn_catalog(&mut pending, move || {
-                                    Ok::<_, &'static str>(catalog.clear_profile_drafts(&id))
-                                });
-                                apply_waiters.push(ApplyWaiter {
-                                    ack: job.ack,
-                                    sync_active: job.sync_active,
-                                });
-                            } else {
-                                let mut result = Ok(());
-                                #[cfg(any(test, feature = "experimental-workbenches"))]
-                                if let Some(target) = job.sync_active
-                                    && let Err(error) = crate::features::profiles::sync_host_active(
-                                        target.as_deref(),
-                                    )
-                                {
-                                    result = Err(error);
-                                }
-                                let _ = job.ack.send(result);
-                            }
-                        }
-                        HostJobKind::DiscardProfileDraft(id) => {
-                            let key = format!("profile:{id}");
-                            let was_active = files.profiles.cards().into_iter().any(|card| {
-                                card.active
-                                    && card.draft.is_some_and(|(candidate, _)| candidate == key)
-                            });
-                            spawn_catalog(&mut pending, move || {
-                                Ok::<_, &'static str>(catalog.discard_profile_draft(&id))
-                            });
-                            apply_waiters.push(ApplyWaiter {
-                                ack: job.ack,
-                                sync_active: was_active.then_some(None),
-                            });
+                        OnboardingJob::Migration(command) => {
+                            onboarding_ack = ack;
+                            Message::Feature(command)
                         }
                     }
-                    continue;
                 }
+                other => other,
+            };
+            // Both restore variants share one arm; this says which one arrived.
+            let restore_unverified = matches!(&msg, Message::RestoreBundleUnverified(_));
+            match msg {
+                // Onboarding requests were answered or turned into migration commands above.
+                Message::Onboarding(_) => {}
                 Message::Feature(command)
                     if command.module == "nodes" && command.action == "load_native" =>
                 {
@@ -1471,9 +1184,7 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Feature(ref command)
-                    if (matches!(command.module.as_str(), "nodes" | "enhance")
-                        || (cfg!(any(test, feature = "experimental-workbenches"))
-                            && command.module == "profiles"))
+                    if matches!(command.module.as_str(), "nodes" | "enhance")
                         && command.action == "activate" =>
                 {
                     if pending.is_some() {
@@ -1482,21 +1193,13 @@ pub(crate) fn serve(
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     let request = command.clone();
-                    pending_catalog_sync = true;
                     spawn_catalog(&mut pending, move || {
                         let draft = if request.module == "nodes" {
                             crate::features::nodes::publication(&request)
                         } else if request.module == "enhance" {
                             crate::features::enhance::runtime::publication(&request)
                         } else {
-                            #[cfg(any(test, feature = "experimental-workbenches"))]
-                            {
-                                crate::features::profiles::publication(&request)
-                            }
-                            #[cfg(not(any(test, feature = "experimental-workbenches")))]
-                            {
-                                None
-                            }
+                            None
                         }
                         .ok_or(t().studio.stale)?;
                         let node_target = if request.module == "nodes" {
@@ -1530,7 +1233,6 @@ pub(crate) fn serve(
                     }
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
-                    pending_catalog_sync = true;
                     spawn_catalog(&mut pending, move || {
                         let mut next = catalog;
                         for draft in drafts {
@@ -1557,11 +1259,24 @@ pub(crate) fn serve(
                             let reply = crate::features::migration::native::handle_with_files(
                                 command, &files,
                             );
+                            if let Some(ack) = onboarding_ack.take() {
+                                let result = if reply.ok {
+                                    Ok(reply.data.clone())
+                                } else {
+                                    Err(reply
+                                        .diagnostics
+                                        .first()
+                                        .map(|d| d.code.clone())
+                                        .unwrap_or_else(|| "preview_failed".into()))
+                                };
+                                let _ = ack.send(result);
+                            }
                             crate::features::common::remember_reply(reply);
                             publish(&view, pending.is_some(), &updater);
                         }
                         "undo_native" => {
                             if pending.is_some() {
+                                fail_onboarding(&mut onboarding_ack, "busy");
                                 continue;
                             }
                             match crate::features::migration::native::undo_command(&files, &command)
@@ -1569,6 +1284,7 @@ pub(crate) fn serve(
                                 Ok(restored) => {
                                     if persist(&path, &restored).is_err() {
                                         view.error = Some(t().service.save_failed.into());
+                                        fail_onboarding(&mut onboarding_ack, "state_write_failed");
                                         publish(&view, false, &updater);
                                     } else {
                                         let active = core.is_some().then_some(session.mode);
@@ -1602,6 +1318,10 @@ pub(crate) fn serve(
                                                 crate::features::migration::native::commit_undo();
                                             view.library.result =
                                                 Some(Ok(t().service.subscription_saved.into()));
+                                            answer_onboarding(
+                                                &onboarding_ack.take(),
+                                                Ok(serde_json::Value::Null),
+                                            );
                                             publish(&view, false, &updater);
                                         }
                                     }
@@ -1615,12 +1335,14 @@ pub(crate) fn serve(
                                         Some(msg.clone()),
                                     );
                                     view.library.result = Some(Err(msg));
+                                    fail_onboarding(&mut onboarding_ack, &code);
                                     publish(&view, false, &updater);
                                 }
                             }
                         }
                         "apply_native" => {
                             if pending.is_some() {
+                                fail_onboarding(&mut onboarding_ack, "busy");
                                 continue;
                             }
                             match crate::features::migration::native::apply_command(
@@ -1628,7 +1350,17 @@ pub(crate) fn serve(
                             ) {
                                 Ok(bundle) => {
                                     native_apply_pending = true;
-                                    let _ = self_tx.send(Message::RestoreBundle(bundle));
+                                    // The onboarding answer waits until the restore was saved.
+                                    let unverified = command
+                                        .payload
+                                        .get("unverified")
+                                        .and_then(serde_json::Value::as_bool)
+                                        == Some(true);
+                                    let _ = self_tx.send(if unverified {
+                                        Message::RestoreBundleUnverified(bundle)
+                                    } else {
+                                        Message::RestoreBundle(bundle)
+                                    });
                                 }
                                 Err(code) => {
                                     let msg = crate::features::migration::locale::tr(&format!(
@@ -1639,6 +1371,7 @@ pub(crate) fn serve(
                                         Some(msg.clone()),
                                     );
                                     view.library.result = Some(Err(msg));
+                                    fail_onboarding(&mut onboarding_ack, &code);
                                     publish(&view, false, &updater);
                                 }
                             }
@@ -1754,6 +1487,28 @@ pub(crate) fn serve(
                     let _ = tx.try_send(files.profiles.link(id));
                     continue;
                 }
+                Message::ReadHistory(id, tx) => {
+                    let _ = tx.try_send(files.profiles.history(&dir, id));
+                    continue;
+                }
+                Message::ReadVersion { id, version, tx } => {
+                    // A kept version is as large as the configuration it came from.
+                    let version_dir = dir.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send_blocking(
+                            Catalog::version_text(&version_dir, id, &version).map_err(String::from),
+                        );
+                    });
+                    continue;
+                }
+                Message::DismissRemoval => {
+                    files.profiles.discard_removed(&dir);
+                    // The saved catalog says the same as the strip: nothing to put back.
+                    let _ = persist(&path, &files);
+                    view.library.removed = None;
+                    publish(&view, false, &updater);
+                    continue;
+                }
                 Message::RenderConfig(tx) => {
                     let rendered = crate::core::render_redacted_config(&files, &dir);
                     let _ = tx.try_send(rendered);
@@ -1761,45 +1516,42 @@ pub(crate) fn serve(
                 }
                 Message::QuickRepair => {
                     revive.cancel();
-                    // 1. Reset DNS overrides to defaults so bad resolvers cannot keep blocking traffic.
-                    files.dns = crate::dns::Settings::default();
-                    files.prefs.secure_dns = false;
-                    // 2. Restore system proxy cleanly before restarting core.
-                    let had_system = session.mode.system();
-                    if had_system || session.pending() {
-                        let _ = session.set(core.as_ref(), session.mode.with_system(false));
+                    let plan = RepairPlan::new(
+                        files.dns != Default::default() || files.prefs.secure_dns,
+                        session.mode.system() || session.pending(),
+                        core.is_some(),
+                        !files.yaml.as_os_str().is_empty(),
+                        files.exe.is_file(),
+                    );
+                    // Nothing is changed when there is nothing to repair.
+                    if plan.blocked.is_none() {
+                        files.dns = Default::default();
+                        files.prefs.secure_dns = false;
                     }
-                    // 3. Restart running core (or start if profile is ready) and re-apply system proxy if it was active.
-                    let mut repair_err: Option<String> = None;
-                    if !files.yaml.as_os_str().is_empty() && files.exe.is_file() {
-                        tasks.retire();
-                        core = None;
-                        match verify_core(&files.exe).and_then(|()| Core::start(&files, &dir)) {
-                            Ok(next) => {
-                                view = Status::running(&files, &next);
-                                core = Some(next);
-                                if had_system
-                                    && let Err(e) =
-                                        session.set(core.as_ref(), session.mode.with_system(true))
-                                {
-                                    repair_err = Some(e.into());
-                                }
-                            }
-                            Err(e) => {
-                                view = Status::idle(&files);
-                                repair_err = Some(e.into());
-                            }
-                        }
-                    } else {
-                        view = Status::idle(&files);
-                    }
+                    let report = {
+                        let mut live = LiveRepair {
+                            session: &mut session,
+                            core: &mut core,
+                            tasks: &mut tasks,
+                            files: &files,
+                            dir: &dir,
+                            path: &path,
+                            view: &mut view,
+                        };
+                        repair::run(&plan, &mut live)
+                    };
                     view.network = session.mode;
                     view.recovery = session.pending();
                     view.system_proxy = session.system_proxy(core.as_ref());
-                    view.error = repair_err;
-                    view.notice = Some(t().service.quick_repair_done.into());
-                    save_state(&path, &files, &mut view);
+                    view.notice = Some(repair::notice(&report));
+                    // Only a failed run keeps a visible record next to the button.
+                    view.repair = (report.failed() || report.blocked.is_some()).then_some(report);
+                    if let Some(error) = view.repair.as_ref().and_then(RepairReport::first_error) {
+                        view.error = Some(error.to_owned());
+                    }
                     publish(&view, pending.is_some(), &updater);
+                    // Left set, every later traffic tick would toast the result again.
+                    view.notice = None;
                     continue;
                 }
                 Message::ReadRules => {
@@ -1975,6 +1727,25 @@ pub(crate) fn serve(
                     publish(&view, pending.is_some(), &updater);
                     continue;
                 }
+                Message::Subscription(Operation::UndoRemove) => {
+                    if pending.is_some() {
+                        continue;
+                    }
+                    let Some(kept) = files.profiles.removed_card() else {
+                        view.library.result = Some(Err(t().subscription.nothing_to_undo.into()));
+                        publish(&view, false, &updater);
+                        continue;
+                    };
+                    // The card only becomes the enabled configuration again when the
+                    // one enabled now is the one the removal fell back to, never one
+                    // the user chose in the meantime.
+                    let reclaim =
+                        kept.was_active() && files.profiles.active_id() == kept.fallback();
+                    let catalog = files.profiles.clone();
+                    view.library.automatic = false;
+                    view.library.result = None;
+                    spawn_catalog(&mut pending, move || catalog.undo_remove(reclaim));
+                }
                 Message::Pick(_) | Message::Subscription(_) => {
                     if pending.is_some() {
                         continue;
@@ -1989,15 +1760,36 @@ pub(crate) fn serve(
                     if let Operation::RefreshSmart(id) = &op {
                         smart_retry = Some((*id, now.saturating_add(3600)));
                     }
+                    let batch = matches!(op, Operation::UpdateAll | Operation::UpdateMany(_));
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     let port = core.as_ref().and_then(|c| c.http_port);
-                    pending_catalog_sync = true;
-                    spawn_catalog(&mut pending, move || {
-                        catalog.apply_via(op, &folder, &exe, port)
-                    });
+                    // Only one catalog job runs at a time, so one flag serves the batch.
+                    update_cancel = None;
+                    if batch {
+                        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+                        update_cancel = Some(std::sync::Arc::clone(&cancel));
+                        spawn_catalog(&mut pending, move || {
+                            catalog.apply_via_cancellable(op, &folder, &exe, port, Some(&cancel))
+                        });
+                    } else {
+                        spawn_catalog(&mut pending, move || {
+                            catalog.apply_via(op, &folder, &exe, port)
+                        });
+                    }
                     view.library.automatic = automatic;
                     view.library.result = None;
+                    view.library.updates = batch.then(crate::subscriptions::Batch::default);
+                    view.library.cancelling = false;
+                }
+                Message::CancelUpdates => {
+                    if let Some(cancel) = &update_cancel
+                        && !cancel.swap(true, Ordering::SeqCst)
+                    {
+                        view.library.cancelling = true;
+                        publish(&view, pending.is_some(), &updater);
+                    }
+                    continue;
                 }
                 Message::Backup { path, links } => {
                     view.library.automatic = false;
@@ -2037,10 +1829,19 @@ pub(crate) fn serve(
                         catalog.restore(bundle.profiles, &folder, &exe)
                     });
                 }
-                Message::RestoreBundle(bundle) => {
-                    if pending.is_some() {
-                        continue;
+                Message::RestoreBundle(_) | Message::RestoreBundleUnverified(_)
+                    if pending.is_some() =>
+                {
+                    // A prepared plan lost the race to another catalog job. Nothing was
+                    // saved, so its recovery point must not survive for a later save.
+                    if native_apply_pending {
+                        native_apply_pending = false;
+                        let _ = crate::features::migration::native::abort_native_apply();
+                        fail_onboarding(&mut onboarding_ack, "busy");
                     }
+                }
+                Message::RestoreBundle(bundle) | Message::RestoreBundleUnverified(bundle) => {
+                    let unverified = restore_unverified;
                     view.library.automatic = false;
                     view.library.result = None;
                     publish(&view, true, &updater);
@@ -2049,18 +1850,24 @@ pub(crate) fn serve(
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     spawn_catalog(&mut pending, move || {
-                        catalog.restore(bundle.profiles, &folder, &exe)
+                        catalog.restore_with(bundle.profiles, &folder, &exe, !unverified)
                     });
                 }
                 Message::Prepared(Err(e)) => {
                     restoring = None;
-                    pending_catalog_sync = false;
                     if native_apply_pending {
                         native_apply_pending = false;
                         let _ = crate::features::migration::native::abort_native_apply();
+                        fail_onboarding(&mut onboarding_ack, "host_import_refused");
                     }
+                    // A refusal changes nothing on disk. An undo whose card cannot be read
+                    // back keeps its strip, the card and its versions: closing the strip is
+                    // the only thing that deletes them, and the user does that on purpose.
                     resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
-                    view.library.result = Some(Err(e.into()))
+                    view.library.result = Some(Err(e.into()));
+                    // The whole batch was refused, so there is nothing to itemize.
+                    view.library.updates = None;
+                    view.library.cancelling = false;
                 }
                 Message::Dns(ref settings) if settings.validate().is_err() => {
                     view.error = settings.validate().err().map(String::from);
@@ -2070,18 +1877,19 @@ pub(crate) fn serve(
                     let subscription = matches!(msg, Message::Prepared(_));
                     let background = view.library.automatic;
                     let mut restored = None;
+                    let mut batch = None;
                     match msg {
                         Message::Prepared(Ok(mut profiles)) => {
+                            batch = profiles.take_batch();
                             profiles.merge_choices(&files.profiles);
                             if let Some((prefs, dns, total)) = restoring.take() {
                                 let added = profiles.cards().len() - files.profiles.cards().len();
                                 if added == 0 && total > 0 {
-                                    if native_apply_pending {
-                                        native_apply_pending = false;
-                                        let _ =
-                                            crate::features::migration::native::abort_native_apply(
-                                            );
-                                    }
+                                    abort_onboarding_apply(
+                                        &mut native_apply_pending,
+                                        &mut onboarding_ack,
+                                        "host_nothing_imported",
+                                    );
                                     profiles.cleanup(&files, &dir);
                                     resolve_apply_waiters(
                                         &mut apply_waiters,
@@ -2099,6 +1907,11 @@ pub(crate) fn serve(
                             next.yaml = profiles.current();
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
+                                abort_onboarding_apply(
+                                    &mut native_apply_pending,
+                                    &mut onboarding_ack,
+                                    "host_no_active_config",
+                                );
                                 resolve_apply_waiters(
                                     &mut apply_waiters,
                                     Err(t().service.remove_last.into()),
@@ -2130,6 +1943,8 @@ pub(crate) fn serve(
                     let old = files.profiles.clone();
                     let candidate = next.profiles.clone();
                     let mut saved = false;
+                    // Why an onboarding apply that reaches the end unsaved was refused.
+                    let mut apply_failure: Option<&'static str> = None;
                     let routing = routing_changed(&files, &next);
                     if let Some(action) = restart_reason(&files, &next, subscription)
                         && core.is_some()
@@ -2141,6 +1956,11 @@ pub(crate) fn serve(
                             } else {
                                 view.error = Some(e.into());
                             }
+                            abort_onboarding_apply(
+                                &mut native_apply_pending,
+                                &mut onboarding_ack,
+                                "host_kernel_unavailable",
+                            );
                             resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
                             publish(&view, pending.is_some(), &updater);
                             continue;
@@ -2154,6 +1974,11 @@ pub(crate) fn serve(
                             view.network_error = Some(e.into());
                             view.network = session.mode;
                             view.recovery = session.pending();
+                            abort_onboarding_apply(
+                                &mut native_apply_pending,
+                                &mut onboarding_ack,
+                                "host_core_release_failed",
+                            );
                             resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
                             publish(&view, pending.is_some(), &updater);
                             continue;
@@ -2180,6 +2005,7 @@ pub(crate) fn serve(
                             }
                             Err(e) => {
                                 view = Status::idle(&files);
+                                apply_failure = Some("host_core_start_failed");
                                 match verify_core(&files.exe).and_then(|_| {
                                     Core::start_with_mode(&files, &dir, Some(previous_mode))
                                 }) {
@@ -2208,15 +2034,11 @@ pub(crate) fn serve(
                         }
                     } else {
                         view.save_failed = true;
-                    }
-                    if pending_catalog_sync {
-                        pending_catalog_sync = false;
-                        #[cfg(any(test, feature = "experimental-workbenches"))]
-                        if saved {
-                            sync_profiles_from_catalog(&files.profiles);
-                        }
+                        apply_failure = Some("host_save_failed");
                     }
                     if saved {
+                        // The catalog that ended an undo is the one on disk now.
+                        files.profiles.purge_removed(&dir);
                         crate::features::network::sync_host_dns(&files.dns);
                         observe_enhance_sources(&files.profiles, &mut enhance_sources);
                         spawn_enhance_refresh(&self_tx, &files.profiles);
@@ -2225,8 +2047,13 @@ pub(crate) fn serve(
                         native_apply_pending = false;
                         if saved {
                             let _ = crate::features::migration::native::commit_native_apply(&files);
+                            settle_onboarding(&mut onboarding_ack, &old, &files.profiles);
                         } else {
                             let _ = crate::features::migration::native::abort_native_apply();
+                            fail_onboarding(
+                                &mut onboarding_ack,
+                                apply_failure.unwrap_or("host_save_failed"),
+                            );
                         }
                     }
                     if saved && core.is_none() && session.mode.system() && !files.prefs.fail_closed
@@ -2237,7 +2064,14 @@ pub(crate) fn serve(
                         view.library.automatic = background;
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);
-                            if let Some((added, skipped)) = restored {
+                            if let Some(batch) = &batch {
+                                // A batch that refreshed nothing is a failure, not a save.
+                                if batch.nothing_done() && !batch.failed.is_empty() {
+                                    Err(batch.summary())
+                                } else {
+                                    Ok(batch.summary())
+                                }
+                            } else if let Some((added, skipped)) = restored {
                                 Ok(match skipped {
                                     0 => t().service.restored(added),
                                     n => t().service.restored_partial(added, n),
@@ -2265,6 +2099,7 @@ pub(crate) fn serve(
                                 .clone()
                                 .unwrap_or_else(|| t().service.subscription_save_failed.into()))
                         });
+                        view.library.updates = batch;
                     }
                     if !apply_waiters.is_empty() {
                         let result = if saved {
@@ -2530,160 +2365,3 @@ pub(crate) fn serve(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod compat_host_tests {
-    use super::*;
-    use std::sync::mpsc::{self, Receiver, Sender};
-
-    const OLD_YAML: &str = "mode: rule\nrules:\n  - MATCH,DIRECT\n";
-    const NEW_YAML: &str = "mode: direct\nrules:\n  - MATCH,DIRECT\n";
-
-    struct Fixture {
-        _dir: tempfile::TempDir,
-        tx: Sender<Message>,
-        statuses: Receiver<Status>,
-        finished: Receiver<()>,
-    }
-
-    impl Fixture {
-        fn start() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let yaml = dir.path().join("mine.yaml");
-            std::fs::write(&yaml, OLD_YAML).unwrap();
-            let mut files = Files {
-                yaml,
-                ..Default::default()
-            };
-            files.prefs.startup_running = false;
-            files.prefs.startup_proxy = false;
-            files.prefs.auto_update_check = false;
-            persist(&dir.path().join("files.json"), &files).unwrap();
-            let (status_tx, statuses) = mpsc::channel();
-            let (done, finished) = mpsc::channel();
-            let tx = serve(
-                dir.path().to_path_buf(),
-                dir.path().join("missing-concord.exe"),
-                move |status| {
-                    let _ = status_tx.send(status);
-                },
-                |_| {},
-                |_| {},
-                |_| {},
-                move || {
-                    let _ = done.send(());
-                },
-            );
-            let fixture = Self {
-                _dir: dir,
-                tx,
-                statuses,
-                finished,
-            };
-            let _initial = fixture
-                .statuses
-                .recv_timeout(Duration::from_secs(5))
-                .expect("service should publish its initial status");
-            fixture
-        }
-
-        fn prepare(&self, token: &str, profile: Option<&str>) -> Result<(), String> {
-            dispatch_host_job(
-                &self.tx,
-                HostJobKind::CompatPrepare {
-                    token: token.into(),
-                    profile_id: profile.map(str::to_owned),
-                    digest: "synthetic-candidate-digest".into(),
-                },
-                None,
-            )
-        }
-
-        fn commit(&self, token: &str, profile: Option<&str>) -> Result<(), String> {
-            dispatch_host_job(
-                &self.tx,
-                HostJobKind::CompatCommit {
-                    token: token.into(),
-                    profile_id: profile.map(str::to_owned),
-                    digest: "synthetic-candidate-digest".into(),
-                    yaml: NEW_YAML.into(),
-                },
-                None,
-            )
-        }
-
-        fn rollback(&self, token: &str) -> Result<(), String> {
-            dispatch_host_job(
-                &self.tx,
-                HostJobKind::CompatRollback {
-                    token: token.into(),
-                },
-                None,
-            )
-        }
-
-        fn yaml(&self) -> String {
-            std::fs::read_to_string(self._dir.path().join("mine.yaml")).unwrap()
-        }
-
-        fn stop(self) {
-            let _ = self.tx.send(Message::Quit);
-            self.finished
-                .recv_timeout(Duration::from_secs(5))
-                .expect("service should stop");
-        }
-    }
-
-    #[test]
-    fn compat_host_prepare_follows_the_active_profile_and_rolls_back_uncommitted_tickets() {
-        let service = Fixture::start();
-        let before = std::fs::read(service._dir.path().join("files.json")).unwrap();
-        assert!(service.prepare("ticket-a", None).is_ok());
-        assert!(
-            service.prepare("ticket-b", None).is_err(),
-            "a second prepare must not replace an open rollback snapshot"
-        );
-        assert!(service.prepare("ticket-c", Some("999999")).is_err());
-        assert!(service.rollback("ticket-a").is_ok());
-        assert!(
-            service.rollback("ticket-a").is_ok(),
-            "rollback of an already dropped prepared ticket is idempotent"
-        );
-        assert!(service.prepare("ticket-d", None).is_ok());
-        assert!(service.commit("ticket-d", Some("wrong")).is_err());
-        assert!(service.rollback("ticket-d").is_ok());
-        assert_eq!(service.yaml(), OLD_YAML);
-        assert_eq!(
-            std::fs::read(service._dir.path().join("files.json")).unwrap(),
-            before,
-            "preparing or cancelling must not rewrite the active catalog"
-        );
-        service.stop();
-    }
-
-    #[test]
-    fn compat_host_commit_reports_failure_and_keeps_the_preimage_when_adoption_is_unavailable() {
-        let service = Fixture::start();
-        let files_before = std::fs::read(service._dir.path().join("files.json")).unwrap();
-        assert!(service.prepare("ticket-commit", None).is_ok());
-        assert!(
-            service.commit("ticket-commit", None).is_err(),
-            "catalog publication cannot be adopted without a verified Concord binary"
-        );
-        assert_eq!(service.yaml(), OLD_YAML);
-        assert_eq!(
-            std::fs::read(service._dir.path().join("files.json")).unwrap(),
-            files_before
-        );
-        assert!(
-            service.rollback("ticket-commit").is_err(),
-            "if restoring the preimage cannot be verified, rollback must not claim success"
-        );
-        assert!(
-            service.prepare("ticket-next", None).is_err(),
-            "an unresolved rollback must block a new transaction until reconciled"
-        );
-        assert_eq!(service.yaml(), OLD_YAML);
-        service.stop();
-    }
-}

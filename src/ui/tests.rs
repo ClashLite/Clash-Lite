@@ -42,7 +42,8 @@ fn preview_shell(mut i: Inputs) -> impl IntoElement {
         })
     };
     let visible = signal(true);
-    let page = signal(Page::Files);
+    i.page = signal(Page::Files);
+    let page = i.page;
     let rev = signal(0);
     let collapsed = signal(false);
     shell(visible, page, rev, collapsed, i)
@@ -1048,9 +1049,10 @@ fn macos_dock_policy_hides_on_close_by_default_and_respects_toggle() {
 #[cfg(target_os = "macos")]
 #[component]
 fn SettingsPreview() -> impl IntoElement {
-    let i = Inputs::new();
+    let mut i = Inputs::new();
     let visible = signal(true);
-    let page = signal(Page::Settings);
+    i.page = signal(Page::Settings);
+    let page = i.page;
     let rev = signal(0);
     let collapsed = signal(false);
     shell(visible, page, rev, collapsed, i)
@@ -1081,13 +1083,10 @@ fn welcome_is_transient_and_not_a_navigation_destination() {
 
 #[component]
 fn WelcomePreview() -> impl IntoElement {
-    shell(
-        signal(true),
-        signal(Page::Welcome),
-        signal(0),
-        signal(false),
-        Inputs::new(),
-    )
+    let mut inputs = Inputs::new();
+    inputs.page = signal(Page::Welcome);
+    inputs.welcome_from = signal(Page::Home);
+    shell(signal(true), inputs.page, signal(0), signal(false), inputs)
 }
 
 #[test]
@@ -1121,14 +1120,17 @@ fn isolated_welcome_opens_native_library_and_settings() {
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WelcomePreview>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
+    // The guide is a page of its own: the sidebar is hidden until it closes.
     app.wait_for("id:onboarding-begin").unwrap();
+    app.wait_for("id:onboarding-page-close").unwrap();
     app.wait_for_gone(t().pages.settings, std::time::Duration::from_secs(1))
         .unwrap();
+    app.press("id:onboarding-page-close").unwrap();
+    app.wait_for(t().pages.settings).unwrap();
     app.press(t().pages.files).unwrap();
-    app.wait_for(t().studio.profiles).unwrap();
     app.wait_for(t().studio.nodes).unwrap();
-    app.wait_for(t().studio.enhance).unwrap();
-    app.press(t().studio.enhance).unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    app.press(t().studio.enhance_global).unwrap();
     let tr = crate::features::enhance::i18n::tr;
     app.wait_for(tr("enhance.ui.new_script")).unwrap();
     assert!(!app.shows("id:enhance-editor"));
@@ -1136,7 +1138,7 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.wait_for("id:enhance-editor").unwrap();
     app.wait_for("JavaScript").unwrap();
     app.press(t().studio.back).unwrap();
-    app.wait_for(t().studio.enhance).unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
     session::note_status(original.as_ref().clone());
     app.press(t().pages.settings).unwrap();
     if !app.shows(t().studio.network) {
@@ -1156,18 +1158,36 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.press(t().studio.migration).unwrap();
     app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
-    app.press(t().studio.onboarding).unwrap();
-    app.wait_for("id:onboarding-modal").unwrap();
-    app.wait_for("id:modal-backdrop").unwrap();
-    app.wait_for("id:onboarding-begin").unwrap();
-    app.press("id:onboarding-modal-close").unwrap();
-    app.wait_for_gone("id:onboarding-modal", std::time::Duration::from_secs(2))
+    // Reopened from settings, the guide returns to settings when it closes.
+    app.wait_for(t().onboarding.reopen).unwrap();
+    app.press(t().onboarding.reopen).unwrap();
+    app.wait_for("id:onboarding-page-done").unwrap();
+    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
         .unwrap();
-    app.press(t().studio.onboarding).unwrap();
-    app.wait_for("id:onboarding-begin").unwrap();
-    app.press("id:onboarding-modal-home").unwrap();
-    app.wait_for_gone("id:onboarding-modal", std::time::Duration::from_secs(2))
-        .unwrap();
+    app.press("id:onboarding-page-done").unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.wait_for(t().pages.settings).unwrap();
+}
+
+#[test]
+fn empty_library_offers_the_guide_next_to_a_direct_import() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let _guard = crate::features::onboarding::engine_tests::lock();
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("id:library-onboarding-begin").unwrap();
+    app.press("id:library-onboarding-begin").unwrap();
+    app.wait_for("id:onboarding-page-done").unwrap();
+    app.wait_for_gone(
+        "id:library-onboarding-begin",
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    app.press("id:onboarding-page-files").unwrap();
+    app.wait_for("id:library-onboarding-begin").unwrap();
 }
 
 #[test]
@@ -1281,10 +1301,11 @@ fn settings_theme_switch_keeps_controls_mounted() {
 #[component]
 fn SettingsRevPreview() -> impl IntoElement {
     let visible = signal(true);
-    let page = signal(Page::Settings);
     let rev = signal(0u64);
     let collapsed = signal(false);
-    let inputs = Inputs::new();
+    let mut inputs = Inputs::new();
+    inputs.page = signal(Page::Settings);
+    let page = inputs.page;
     view()
         .flex_1()
         .child(shell(visible, page, rev, collapsed, inputs))

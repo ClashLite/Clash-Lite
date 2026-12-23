@@ -253,7 +253,15 @@ mod watch_tests {
                 &mut disposition,
             )
         };
-        assert_eq!(status, 0);
+        // A refusal here points at the environment rather than at this code: the key is
+        // unique, under the user's own hive and needs no elevation. The message names
+        // the reason, so a restricted token, a sandbox or a policy is recognised as such.
+        assert_eq!(
+            status,
+            0,
+            "RegCreateKeyExW(HKEY_CURRENT_USER\\{path}): {}",
+            std::io::Error::from_raw_os_error(status as i32)
+        );
         let key = RegistryKey(key);
         assert_eq!(disposition, REG_CREATED_NEW_KEY);
         (TemporaryKey(name), key)

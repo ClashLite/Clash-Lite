@@ -288,7 +288,7 @@ pub(super) fn shell(
             && inputs.proxy_search_open.get()
             && !inputs.custom.modal_open()
             && inputs.node_detail.get().is_none()
-            && !inputs.onboarding_open.get()
+            && page.get() != Page::Welcome
         {
             on_key_with(
                 "escape",
@@ -299,6 +299,23 @@ pub(super) fn shell(
                 move |_| {
                     inputs.proxy.clear();
                     inputs.proxy_search_open.set(false);
+                },
+            );
+        }
+    });
+    // Esc on the onboarding page is a close: it counts as skipping and returns to the
+    // page the user came from.
+    let escape_inputs = inputs;
+    effect(move || {
+        if page.get() == Page::Welcome {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    features::close_onboarding(&escape_inputs, page);
                 },
             );
         }
@@ -510,10 +527,10 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
-        .child(with_overlays(make_root(), page, inputs, rev))
+        .child(with_overlays(make_root(), page, inputs))
 }
 
-fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, rev: Signal<u64>) -> View {
+fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -531,15 +548,6 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, rev: Signal<u64
             .when(status.update_prompt || status.update_confirm, |v| {
                 v.child(pages::update_dialog())
             })
-    }))
-    .child(dynamic(move || {
-        let open = inputs.onboarding_open.get();
-        if !open {
-            return view().into_element();
-        }
-        let _ = rev.get();
-        let _ = inputs.locale_rev.get();
-        features::onboarding_modal(inputs.onboarding_open, page)
     }))
     .child(dynamic(move || {
         let (_, msg) = inputs.toast.get();
@@ -825,25 +833,17 @@ fn page_body(
     match page.get() {
         Page::Home => unreachable!(),
         Page::Proxy => proxies(inputs, page).into_element(),
-        Page::Files => features::section(
-            Page::Files,
-            page,
-            sections[0],
-            inputs.onboarding_open,
-            move || files(inputs, sections[0]).into_element(),
-        ),
+        Page::Files => features::section(Page::Files, page, sections[0], move || {
+            files(inputs, sections[0]).into_element()
+        }),
         Page::Links => links(inputs, page).into_element(),
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => logs(inputs).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Welcome => features::welcome(page),
-        Page::Settings => features::section(
-            Page::Settings,
-            page,
-            sections[1],
-            inputs.onboarding_open,
-            move || settings(inputs, rev, sections[1]).into_element(),
-        ),
+        Page::Welcome => features::welcome(inputs, page),
+        Page::Settings => features::section(Page::Settings, page, sections[1], move || {
+            settings(inputs, rev, sections[1]).into_element()
+        }),
     }
 }
 

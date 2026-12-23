@@ -12,6 +12,7 @@ mod features;
 mod geo;
 mod i18n;
 mod ipinfo;
+mod legacy_store;
 mod logs;
 #[cfg(test)]
 #[global_allocator]

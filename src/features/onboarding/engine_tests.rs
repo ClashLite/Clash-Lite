@@ -50,6 +50,7 @@ struct MockState {
 
 fn choice(id: &str, category: Category, default_selected: bool) -> Choice {
     Choice {
+        exclusive_group: String::new(),
         id: id.into(),
         label: format!("Label {id}"),
         detail: format!("Detail {id}"),

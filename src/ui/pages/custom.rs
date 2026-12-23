@@ -283,7 +283,12 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                                 c.batch_open.set(false);
                                 l.save();
                             }
-                            Err(_) => c.error.set(ct.batch_empty.into()),
+                            Err(crate::routing::BatchRulesError::Line(line)) => {
+                                c.error.set(ct.batch_invalid_line(line));
+                            }
+                            Err(crate::routing::BatchRulesError::Empty) => {
+                                c.error.set(ct.batch_empty.into());
+                            }
                         }
                     })
                     .into_element(),

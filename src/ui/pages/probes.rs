@@ -605,12 +605,44 @@ fn http_latency() {
     assert!(Measurement::parse("000 1").is_err());
 }
 
+/// One line naming the platform, the core in use and how the client classifies the
+/// configuration fields it knows about.
+fn capability_line(status: &crate::service::Status) -> impl IntoElement {
+    let d = &t().diagnose;
+    let caps = crate::features::compat::check::capabilities();
+    let count = |key: &str| {
+        caps["by_classification"]
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .to_string()
+    };
+    view()
+        .flex_col()
+        .child(info_row(
+            d.capabilities,
+            d.capability_line(
+                crate::features::compat::check::host_platform(),
+                &status.version,
+                count("keep"),
+                count("convert"),
+                count("client_managed"),
+                count("unsupported"),
+            ),
+            false,
+        ))
+        .child(subtle(d.capability_hint))
+}
+
 fn diagnosis(i: Inputs) -> impl IntoElement {
     use crate::diagnose::Level;
+    use crate::service::RepairBlock;
     let c = i.checks;
     let d = &t().diagnose;
     let busy = c.diagnosing.get();
     let result = c.diagnosis.get();
+    let status = session::status();
+    let plan = commands::repair_plan(&status);
     let mut body = view()
         .gap_3()
         .child(section_header(
@@ -639,7 +671,11 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
                             });
                         }))
                     })
-                    .child(action(d.repair, !busy, move || i.confirm_repair.set(true)))
+                    .child(action(
+                        d.repair,
+                        !busy && plan.blocked.is_none(),
+                        move || i.confirm_repair.set(true),
+                    ))
                     .child(primary_action(
                         if busy { d.running } else { d.run },
                         !busy,
@@ -648,6 +684,16 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
                     .into_element(),
             ),
         ))
+        // Nothing to repair is stated beside the button instead of failing after the fact.
+        .when_some(plan.blocked, |v, block| {
+            let reason = match block {
+                RepairBlock::NoConfig => d.repair_blocked_config,
+                RepairBlock::NoKernel => d.repair_blocked_kernel,
+            };
+            v.child(subtle(reason))
+        })
+        // What this client can run, as one line. The table describes support, not a test.
+        .child(capability_line(&status))
         .when(i.confirm_repair.get(), |v| {
             v.child(
                 view()
@@ -657,10 +703,26 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
                     .bg(surface_alt())
                     .border_1()
                     .border_color(edge())
+                    .child(text(d.repair_confirm).text_color(ink()))
                     .child(
-                        text(d.repair_confirm)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(warn_color()),
+                        view()
+                            .flex_col()
+                            .gap_1()
+                            .child(subtle(if plan.dns {
+                                d.repair_line_dns
+                            } else {
+                                d.repair_line_dns_default
+                            }))
+                            .child(subtle(if plan.proxy {
+                                d.repair_line_proxy
+                            } else {
+                                d.repair_line_proxy_off
+                            }))
+                            .child(subtle(if plan.restart {
+                                d.repair_line_restart
+                            } else {
+                                d.repair_line_start
+                            })),
                     )
                     .child(
                         view()
@@ -676,7 +738,43 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
                             })),
                     ),
             )
-        });
+        })
+        // Only a run that stopped halfway keeps a visible record.
+        .when_some(
+            status.repair.as_ref().filter(|report| report.failed()),
+            |v, report| {
+                v.child(
+                    view()
+                        .gap_2()
+                        .child(
+                            text(d.repair_result_failed)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(warn_color()),
+                        )
+                        .children(report.steps.iter().map(|step| {
+                            let failed = step.result.is_err();
+                            let (label, color) = if failed {
+                                (d.fail, danger_color())
+                            } else {
+                                (d.pass, mint())
+                            };
+                            view()
+                                .flex_row()
+                                .items_start()
+                                .gap_3()
+                                .child(status_badge(label.into(), color, true))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .child(text(step.step.label()))
+                                        .when_some(step.result.as_ref().err(), |v, e| {
+                                            v.child(subtle(e.clone()))
+                                        }),
+                                )
+                        })),
+                )
+            },
+        );
     for check in result.unwrap_or_default() {
         let (label, color) = match check.level {
             Level::Pass => (d.pass, mint()),

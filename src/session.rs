@@ -19,6 +19,9 @@ struct State {
     // holds a clone, or copy once per update rather than once per read.
     status: Arc<Status>,
     toast: Option<String>,
+    // Counts the manual library operations the service finished, seen before the UI
+    // coalesces their snapshots. A caller compares it with what it saw when submitting.
+    library_results: u64,
     groups: Option<Arc<Snapshot>>,
     providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     providers_requested: bool,
@@ -48,6 +51,7 @@ fn state() -> &'static Mutex<State> {
             pending: Vec::new(),
             status: Arc::default(),
             toast: None,
+            library_results: 0,
             groups: None,
             providers: None,
             providers_requested: false,
@@ -191,6 +195,11 @@ pub(crate) fn take_toast() -> Option<String> {
     state().lock().expect("session").toast.take()
 }
 
+/// How many manual library operations have finished so far.
+pub(crate) fn library_results() -> u64 {
+    state().lock().expect("session").library_results
+}
+
 // Capture completions before the UI coalesces busy and finished snapshots.
 fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
     if let Some(msg) = new.notice.as_deref() {
@@ -214,6 +223,15 @@ fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
         && !report.message.is_empty()
         && (old.bandwidth.running || old.bandwidth.message != report.message))
         .then_some(report.message.as_str())
+}
+
+/// Whether a published status finishes a library operation. Unlike `completion` this
+/// also counts automatic results and results nobody is shown, so a caller can tell
+/// its own operation's answer from an older one.
+fn finished_library_operation(old: &Status, new: &Status) -> bool {
+    !new.library.busy
+        && new.library.result.is_some()
+        && (old.library.busy || old.library.result != new.library.result)
 }
 
 pub(crate) fn note_status(mut status: Status) {
@@ -255,6 +273,9 @@ pub(crate) fn note_status(mut status: Status) {
     if notify {
         state.toast = toast;
     }
+    if finished_library_operation(&state.status, &status) {
+        state.library_results = state.library_results.wrapping_add(1);
+    }
     if let Some(n) = status.notice.take() {
         state.log("INFO", n);
     }
@@ -273,6 +294,21 @@ pub(crate) fn note_status(mut status: Status) {
         && !status.bandwidth.message.is_empty()
     {
         state.log("INFO", status.bandwidth.message.clone());
+    }
+    // Each failed repair step is logged on its own so the record outlives the toast.
+    if status.repair != state.status.repair
+        && let Some(report) = &status.repair
+    {
+        for step in report.steps.iter().filter(|s| s.result.is_err()) {
+            state.log(
+                "ERROR",
+                format!(
+                    "{}: {}",
+                    step.step.label(),
+                    step.result.as_ref().err().map_or("", String::as_str)
+                ),
+            );
+        }
     }
     if VISIBLE.load(Ordering::Relaxed)
         && let Some(tx) = &state.tx
@@ -573,6 +609,50 @@ fn completion_only_reports_manual_results_once_per_action() {
 }
 
 #[test]
+fn every_finished_library_operation_counts_once_including_repeats() {
+    let idle = Status::default();
+    let mut busy = Status::default();
+    busy.library.busy = true;
+    let mut done = Status::default();
+    done.library.result = Some(Err("same".into()));
+    assert!(!finished_library_operation(&idle, &idle));
+    assert!(!finished_library_operation(&idle, &busy));
+    assert!(finished_library_operation(&busy, &done));
+    // The same answer to a repeated request is a new completion.
+    assert!(!finished_library_operation(&done, &done));
+    assert!(finished_library_operation(&busy, &done));
+    // A background result counts too; the caller decides what it waits for.
+    done.library.automatic = true;
+    assert!(finished_library_operation(&busy, &done));
+}
+
+#[test]
+fn repair_result_is_the_only_completion_of_its_publish() {
+    let text = crate::i18n::t()
+        .service
+        .repair_failed(crate::i18n::t().diagnose.repair_step_core);
+    let failed = Status {
+        notice: Some(text.clone()),
+        error: Some("kernel rejected the configuration".into()),
+        repair: Some(crate::service::RepairReport {
+            blocked: None,
+            steps: Vec::new(),
+        }),
+        ..Status::default()
+    };
+    // A failed run names the failed step; the error beside it never becomes a second toast.
+    assert_eq!(completion(&Status::default(), &failed), Some(text.as_str()));
+    assert_ne!(
+        Some(text.as_str()),
+        Some(crate::i18n::t().service.quick_repair_done)
+    );
+    // The service clears the notice after publishing, so later ticks stay silent.
+    let mut silent = failed.clone();
+    silent.notice = None;
+    assert_eq!(completion(&failed, &silent), None);
+}
+
+#[test]
 fn completion_keeps_speed_progress_inline() {
     let mut progress = Status::default();
     progress.bandwidth.running = true;
@@ -593,6 +673,7 @@ fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
         pending: Vec::new(),
         status: Arc::default(),
         toast: None,
+        library_results: 0,
         groups: None,
         providers: None,
         providers_requested: false,
@@ -649,6 +730,7 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
         pending: Vec::new(),
         status: Arc::default(),
         toast: None,
+        library_results: 0,
         groups: None,
         providers: None,
         providers_requested: false,
@@ -715,6 +797,7 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
 fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     let mut s = State {
         toast: None,
+        library_results: 0,
         page: Default::default(),
         tx: None,
         pending: Vec::new(),

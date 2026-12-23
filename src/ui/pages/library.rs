@@ -1,8 +1,12 @@
 use super::*;
 mod backup;
+mod check;
 mod editor;
-use backup::backup;
-use editor::document;
+mod history;
+use backup::{backup, legacy};
+use check::Check;
+use editor::{compare_lines, document};
+use history::History;
 use nsh_base::editor::{
     Editor as CodeEditor, EditorApi, EditorCommand, EditorFoldRange, EditorPosition,
     EditorSelection,
@@ -40,11 +44,31 @@ pub(in crate::ui) struct Editor {
     merge_open: Signal<bool>,
     merge_name: Signal<String>,
     merge_ids: Signal<Vec<u64>>,
+    check: Check,
+    history: History,
+    /// The import text sent to the service and how many operations had finished
+    /// then. The field is only cleared by the answer to that text.
+    importing: Signal<Option<(String, u64)>>,
+    /// The question whether unsaved changes are dropped is showing.
+    discard: Signal<bool>,
+    /// The last save was refused because the source changed since it was opened.
+    conflict: Signal<bool>,
+    /// Where the open document was read from, to compare with what is there now.
+    path: Signal<Option<std::path::PathBuf>>,
+    /// `Err` when the source and the document cannot be compared.
+    compare: Signal<Option<std::result::Result<Vec<String>, ()>>>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
         Self {
             owner: Owner::current(),
+            check: Check::new(),
+            history: History::new(),
+            importing: signal(None),
+            discard: signal(false),
+            conflict: signal(false),
+            path: signal(None),
+            compare: signal(None),
             generation: signal(0),
             crlf: signal(false),
             id: signal(None),
@@ -77,7 +101,26 @@ impl Editor {
             merge_ids: signal(Vec::new()),
         }
     }
-    pub(in crate::ui) fn complete(self, status: &crate::service::Status) {
+    /// `finished` is how many library operations the service has answered so far
+    /// (`session::library_results`), taken with the status.
+    pub(in crate::ui) fn complete(
+        self,
+        url: Signal<String>,
+        status: &crate::service::Status,
+        finished: u64,
+    ) {
+        if let Some((sent, results)) = self.importing.get_untracked()
+            && finished != results
+        {
+            self.importing.set(None);
+            // Only the text that was sent goes; anything typed since is the next import.
+            // A failed import keeps its text for correcting.
+            if status.library.result.as_ref().is_some_and(Result::is_ok)
+                && url.get_untracked().trim() == sent
+            {
+                url.set(String::new());
+            }
+        }
         if self.saving.get_untracked()
             && !status.library.busy
             && let Some(result) = &status.library.result
@@ -85,8 +128,56 @@ impl Editor {
             self.saving.set(false);
             if result.is_ok() {
                 self.close();
+            } else if result
+                .as_ref()
+                .is_err_and(|e| *e == t().subscription.file_changed)
+                && self.hash.get_untracked().is_some()
+            {
+                // The document stays open; it can be compared with the source or
+                // kept as another card.
+                self.conflict.set(true);
             }
         }
+    }
+    /// Whether the open document differs from what it was read from.
+    fn dirty(self) -> bool {
+        let Some(original) = self.hash.get_untracked() else {
+            return false;
+        };
+        let mut text = self.body.get_untracked().to_string();
+        if self.crlf.get_untracked() {
+            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        crate::subscriptions::file_hash(&text) != original
+    }
+    /// Shows or hides where the open document differs from the source on disk. The
+    /// diff leaves secrets out itself, so the list can be read and copied safely.
+    fn compare(self) {
+        if self.compare.get_untracked().is_some() {
+            self.compare.set(None);
+            return;
+        }
+        let Some(path) = self.path.get_untracked() else {
+            return;
+        };
+        let mut draft = self.body.get_untracked().to_string();
+        if self.crlf.get_untracked() {
+            draft = draft.replace("\r\n", "\n");
+        }
+        let generation = self.generation.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(compare_lines(&path, &draft));
+        });
+        run_task(self.owner, async move {
+            let Ok(lines) = rx.recv().await else {
+                return;
+            };
+            // Closed or another document was opened meanwhile.
+            if self.generation.get_untracked() == generation {
+                self.compare.set(Some(lines));
+            }
+        });
     }
     pub(in crate::ui) fn conceal(self) {
         self.request
@@ -94,6 +185,9 @@ impl Editor {
         self.revealed.set(None);
         self.qr_confirm.set(None);
         self.qr_svg.set(None);
+        // A check or a history shows the configuration's fields; neither survives hiding.
+        self.check.close();
+        self.history.close();
     }
     /// Drops an opened profile buffer when the window closes, preserving unsaved edits and manage forms.
     pub(in crate::ui) fn release_if_clean(self) {
@@ -103,22 +197,10 @@ impl Editor {
         }
         // Only the full document editor holds a large YAML buffer; keep an open
         // subscription Manage form intact when the window is hidden and reopened.
-        if !self.loading.get_untracked() && self.hash.get_untracked().is_none() {
+        if (!self.loading.get_untracked() && self.hash.get_untracked().is_none()) || self.dirty() {
             return;
         }
-        let clean = match self.hash.get_untracked() {
-            None => true,
-            Some(original) => {
-                let mut text = self.body.get_untracked().to_string();
-                if self.crlf.get_untracked() {
-                    text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                }
-                crate::subscriptions::file_hash(&text) == original
-            }
-        };
-        if clean {
-            self.close();
-        }
+        self.close();
     }
     fn reveal(self, id: u64, i: Inputs, copy: bool) {
         if !copy && self.revealed.get_untracked().is_some() {
@@ -201,6 +283,10 @@ impl Editor {
         self.loading.set(false);
         self.patch.set(SharedString::from(""));
         self.patch_open.set(false);
+        self.discard.set(false);
+        self.conflict.set(false);
+        self.path.set(None);
+        self.compare.set(None);
     }
     pub(in crate::ui) fn is_dismissible(self) -> bool {
         !self.saving.get()
@@ -208,10 +294,14 @@ impl Editor {
                 || self.qr_svg.get().is_some()
                 || self.confirm.get().is_some()
                 || self.merge_open.get()
+                || self.history.is_open()
                 || (self.id.get().is_some() && self.hash.get().is_none() && !self.loading.get()))
     }
     pub(in crate::ui) fn dismiss(self) {
         if self.saving.get_untracked() {
+            return;
+        }
+        if self.history.dismiss() {
             return;
         }
         if self.qr_confirm.get_untracked().is_some() || self.qr_svg.get_untracked().is_some() {
@@ -230,6 +320,7 @@ impl Editor {
     }
     fn load(self, id: u64, path: std::path::PathBuf) {
         self.close();
+        self.path.set(Some(path.clone()));
         self.id.set(Some(id));
         self.json.set(
             path.extension()
@@ -358,6 +449,34 @@ fn interval(s: &str) -> Result<Option<u32>, &'static str> {
         .map(Some)
         .ok_or(t().subscription.interval_range)
 }
+/// What removing this card means for the enabled configuration, and whether the
+/// service accepts the removal right now.
+fn remove_hint(
+    card: &crate::subscriptions::Card,
+    cards: &[crate::subscriptions::Card],
+    running: bool,
+) -> (String, bool) {
+    let f = &t().files;
+    if cards.len() <= 1 {
+        return (
+            if running {
+                f.remove_last_running.into()
+            } else {
+                f.remove_last_stopped.into()
+            },
+            !running,
+        );
+    }
+    if !card.active {
+        return (f.remove_keeps_active.into(), true);
+    }
+    // The service falls back to the first card left.
+    let next = cards
+        .iter()
+        .find(|c| c.id != card.id)
+        .map_or_else(String::new, |c| c.name.clone());
+    (f.remove_replaces_active(&next), true)
+}
 pub(super) fn feedback() -> impl IntoElement {
     view().when(session::status().library.busy, |v| {
         v.child(subtle(crate::i18n::t().files.applying))
@@ -382,7 +501,8 @@ pub(in crate::ui) fn files(
             return;
         }
         e.notice.set(String::new());
-        url.set(String::new());
+        e.importing
+            .set(Some((value.clone(), session::library_results())));
         let http = ["http://", "https://"].iter().any(|s| {
             value
                 .get(..s.len())
@@ -395,6 +515,8 @@ pub(in crate::ui) fn files(
         });
     };
     let has_remote = s.library.cards.iter().any(|c| c.remote);
+    // A batch refresh can be stopped between downloads; nothing else in the list can.
+    let batch_running = s.library.busy && s.library.updates.is_some();
     let out = view()
         .gap_4()
         .child(toolbar(
@@ -447,10 +569,18 @@ pub(in crate::ui) fn files(
                     muted(),
                     false,
                 ))
-                .when(has_remote, |v| {
+                .when(has_remote && !batch_running, |v| {
                     v.child(compact(f.update_all, ready, move || {
                         submit(Operation::UpdateAll)
                     }))
+                })
+                .when(batch_running, |v| {
+                    v.child(compact(f.batch_cancel, !s.library.cancelling, || {
+                        session::send(Message::CancelUpdates)
+                    }))
+                    .when(s.library.cancelling, |v| {
+                        v.child(subtle(f.batch_cancelling))
+                    })
                 })
                 .when(s.library.cards.len() >= 2, |v| {
                     let open = e.merge_open.get();
@@ -460,6 +590,66 @@ pub(in crate::ui) fn files(
                 })
                 .child(view().flex_1())
                 .child(feedback()),
+        )
+        // The card removed last can be put back until the next change replaces content.
+        .when_some(s.library.removed.clone(), |v, name| {
+            v.child(card(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .test_id("library-removed")
+                    .child(text(f.removed_line(&name)))
+                    .child(subtle(f.removed_hint))
+                    .child(view().flex_1())
+                    .child(
+                        action(f.undo_remove, ready, move || submit(Operation::UndoRemove))
+                            .test_id("library-undo-remove"),
+                    )
+                    .child(
+                        action(t().common.close, true, move || {
+                            session::send(Message::DismissRemoval)
+                        })
+                        .test_id("library-removed-dismiss"),
+                    ),
+            ))
+        })
+        // Every item of the last batch stays listed here until the next operation.
+        .when_some(
+            s.library.updates.as_ref().filter(|_| !s.library.busy),
+            |v, batch| {
+                let name = |id: &u64| {
+                    s.library
+                        .cards
+                        .iter()
+                        .find(|c| c.id == *id)
+                        .map_or(String::new(), |c| c.name.clone())
+                };
+                let failed: Vec<(u64, String, String)> = batch
+                    .failed
+                    .iter()
+                    .map(|(id, reason)| (*id, name(id), reason.clone()))
+                    .collect();
+                let retry: Vec<u64> = failed.iter().map(|(id, _, _)| *id).collect();
+                v.when(!failed.is_empty() || !batch.cancelled.is_empty(), |v| {
+                    v.child(card(
+                        view()
+                            .flex_col()
+                            .gap_2()
+                            .child(subtle(batch.summary()))
+                            .when(!failed.is_empty(), |v| {
+                                v.child(subtle(f.batch_failed_title))
+                                    .children(failed.into_iter().map(|(_, name, reason)| {
+                                        view().flex_col().child(text(name)).child(warning(reason))
+                                    }))
+                                    .child(compact(f.batch_retry_failed, true, move || {
+                                        submit(Operation::UpdateMany(retry.clone()))
+                                    }))
+                            }),
+                    ))
+                })
+            },
         )
         .when(e.merge_open.get() && s.library.cards.len() >= 2, |v| {
             let selected = e.merge_ids.get();
@@ -542,7 +732,34 @@ pub(in crate::ui) fn files(
                     ),
             ))
         });
+    // An import that stopped halfway is offered here first: nothing else may start
+    // before it is continued, undone or dropped.
+    let out = out.when(crate::features::onboarding::unfinished(), |v| {
+        let resume = i;
+        v.child(card(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .test_id("library-onboarding-unfinished")
+                .child(
+                    view()
+                        .flex_1()
+                        .child(text(t().onboarding.unfinished_title))
+                        .child(subtle(t().onboarding.unfinished_hint)),
+                )
+                .child(
+                    primary_action(t().onboarding.resume, true, move || {
+                        crate::ui::features::open_onboarding(&resume, resume.page, false)
+                    })
+                    .test_id("library-onboarding-resume"),
+                ),
+        ))
+    });
     if s.library.cards.is_empty() {
+        // A first configuration arrives directly or through the guide; both stay.
+        let guide = i;
         return out
             .child(card(
                 view()
@@ -550,9 +767,18 @@ pub(in crate::ui) fn files(
                     .items_center()
                     .child(icon_badge(Page::Files, accent(), ICON_BADGE_SIZE))
                     .child(title(f.first))
-                    .child(subtle(f.first_hint)),
+                    .child(subtle(f.first_hint))
+                    .child(
+                        view().pt_1().child(
+                            action(t().onboarding.begin, true, move || {
+                                crate::ui::features::open_onboarding(&guide, guide.page, true)
+                            })
+                            .test_id("library-onboarding-begin"),
+                        ),
+                    ),
             ))
-            .child(view().pt_4().child(backup(i, ready)));
+            .child(view().pt_4().child(backup(i, ready)))
+            .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)));
     }
     let columns = i.profile_cols.get();
     let open_document = e.loading.get() || e.hash.get().is_some();
@@ -652,16 +878,23 @@ pub(in crate::ui) fn files(
                         }),
                 );
             if e.confirm.get() == Some(id) {
-                body = body.child(warning(f.remove_hint)).child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(action(t().common.cancel, true, move || e.confirm.set(None)))
-                        .child(danger_action(f.confirm_remove, ready, move || {
-                            e.close();
-                            submit(Operation::Remove(id));
-                        })),
-                );
+                let (impact, allowed) = remove_hint(p, &s.library.cards, s.phase == Phase::Running);
+                body = body
+                    .child(warning(f.remove_hint))
+                    .child(subtle(impact))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .child(action(t().common.cancel, true, move || e.confirm.set(None)))
+                            .child(
+                                danger_action(f.confirm_remove, ready && allowed, move || {
+                                    e.close();
+                                    submit(Operation::Remove(id));
+                                })
+                                .test_id("library-remove-confirm"),
+                            ),
+                    );
             } else if e.id.get() == Some(id) && e.hash.get().is_none() && !e.loading.get() {
                 body = body.child(view().flex_row().child(field(e.name, f.name)));
                 if remote {
@@ -701,6 +934,31 @@ pub(in crate::ui) fn files(
                                 })),
                         )
                         .child(view().flex_row().child(masked_field(e.link, f.new_link)))
+                        // A remote card never loses its link: what it has is kept as a
+                        // local copy instead, without the link or the schedule.
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(subtle(f.keep_link_hint))
+                                .child(
+                                    compact(
+                                        f.save_local_copy,
+                                        ready && !e.saving.get(),
+                                        move || {
+                                            e.saving.set(true);
+                                            let base: String = name.chars().take(56).collect();
+                                            submit(Operation::SaveLocalCopy {
+                                                id,
+                                                name: f.local_copy_name(&base),
+                                            });
+                                        },
+                                    )
+                                    .test_id("library-save-local-copy"),
+                                ),
+                        )
                         .child(view().flex_row().child(switch(
                             f.auto_update,
                             e.auto.get(),
@@ -776,6 +1034,8 @@ pub(in crate::ui) fn files(
                                 move || e.patch_open.set(!patch_open),
                             )),
                     )
+                    // What a patch meets, in the order the service applies it.
+                    .when(patch_open, |v| v.child(subtle(f.patch_order)))
                     .when(patch_open, |v| {
                         v.child(
                             view()
@@ -830,8 +1090,19 @@ pub(in crate::ui) fn files(
                 body = body.child(
                     view()
                         .flex_row()
+                        .flex_wrap()
                         .gap_2()
                         .child(action(t().common.cancel, true, move || e.close()))
+                        .child(compact(f.check_title, true, move || {
+                            let name = e.name.get_untracked();
+                            e.check.open_card(id, &name);
+                        }))
+                        .child(
+                            compact(f.history_title, true, move || {
+                                e.history.open(id, &e.name.get_untracked());
+                            })
+                            .test_id("history-open"),
+                        )
                         .child(primary_action(
                             t().common.save,
                             ready && !e.loading.get() && !e.saving.get(),
@@ -849,6 +1120,14 @@ pub(in crate::ui) fn files(
                                     return;
                                 };
                                 let link = e.link.get_untracked().trim().to_string();
+                                // The service fetches and checks a new link before it
+                                // replaces anything; a malformed one is refused here.
+                                if !link.is_empty()
+                                    && Source::Remote(link.clone()).validate().is_err()
+                                {
+                                    e.notice.set(t().subscription.invalid_link.into());
+                                    return;
+                                }
                                 let transform = crate::routing::NodeTransform {
                                     include: crate::routing::NodeTransform::parse_keywords(
                                         &e.include.get_untracked(),
@@ -982,6 +1261,8 @@ pub(in crate::ui) fn files(
                 body.into_element()
             } else {
                 let ctx_local = p.local.clone();
+                let ctx_name = p.name.clone();
+                let hist_name = ctx_name.clone();
                 nsh_base::context_menu()
                     .trigger(body)
                     .popup_style(|s| {
@@ -1012,6 +1293,12 @@ pub(in crate::ui) fn files(
                         }))
                     })
                     .child(menu_item(t().common.manage, ready, move || e.manage(id)))
+                    .child(menu_item(f.check_title, true, move || {
+                        e.check.open_card(id, &ctx_name.clone())
+                    }))
+                    .child(menu_item(f.history_title, true, move || {
+                        e.history.open(id, &hist_name)
+                    }))
                     .child(menu_separator())
                     .child(menu_item(t().common.remove, ready, move || {
                         e.confirm.set(Some(id))
@@ -1089,10 +1376,13 @@ pub(in crate::ui) fn files(
     };
     out.child(grid)
         .when_some(qr_modal, |v, m| v.child(m))
+        .when_some(e.check.modal(i, selected), |v, m| v.child(m))
+        .when_some(e.history.modal(ready), |v, m| v.child(m))
         .when(open_document, |v| v.child(document(e, ready)))
         .when(!side_backup, |v| {
             v.child(view().pt_4().child(backup(i, ready)))
         })
+        .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)))
 }
 pub(in crate::ui) fn profile_columns(width: usize) -> usize {
     ((width + 12) / 326).max(1)
@@ -1182,4 +1472,90 @@ fn interval_bounds() {
     assert_eq!(interval("60"), Ok(Some(60)));
     assert!(interval("0").is_err());
     assert!(interval("10081").is_err());
+}
+
+#[test]
+fn removal_hint_names_the_consequence_and_the_last_card_rule() {
+    use crate::subscriptions::{Card, FetchVia};
+    let f = &t().files;
+    let mut a = Card {
+        id: 1,
+        name: "alpha".into(),
+        draft: None,
+        origin: "example.invalid".into(),
+        local: None,
+        active: true,
+        updated: 0,
+        remote: true,
+        nodes: None,
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: FetchVia::Auto,
+    };
+    let mut b = a.clone();
+    b.id = 2;
+    b.name = "beta".into();
+    b.active = false;
+    let cards = vec![a.clone(), b.clone()];
+    assert_eq!(
+        remove_hint(&a, &cards, true),
+        (f.remove_replaces_active("beta"), true)
+    );
+    assert_eq!(
+        remove_hint(&b, &cards, true),
+        (f.remove_keeps_active.into(), true)
+    );
+    // An enabled card that is not the first one is still replaced by the first left.
+    assert_eq!(
+        remove_hint(&a, &[b.clone(), a.clone()], false).0,
+        f.remove_replaces_active("beta")
+    );
+    a.active = false;
+    assert_eq!(
+        remove_hint(&a, &[a.clone()], false),
+        (f.remove_last_stopped.into(), true)
+    );
+    assert_eq!(
+        remove_hint(&a, &[a.clone()], true),
+        (f.remove_last_running.into(), false)
+    );
+}
+
+#[test]
+fn an_import_clears_only_its_own_text_and_only_after_its_own_answer() {
+    #[component]
+    fn ImportPreview() -> impl IntoElement {
+        let e = Editor::new();
+        let url = signal("https://example.invalid/a".to_owned());
+        let mut status = crate::service::Status::default();
+        // An answer that was already there when the text was sent changes nothing.
+        e.importing
+            .set(Some(("https://example.invalid/a".into(), 3)));
+        status.library.result = Some(Ok("saved".into()));
+        e.complete(url, &status, 3);
+        assert!(e.importing.get_untracked().is_some());
+        assert_eq!(url.get_untracked(), "https://example.invalid/a");
+        // A failed import keeps its text for correcting.
+        status.library.result = Some(Err("invalid".into()));
+        e.complete(url, &status, 4);
+        assert!(e.importing.get_untracked().is_none());
+        assert_eq!(url.get_untracked(), "https://example.invalid/a");
+        // The answer to text that was replaced meanwhile leaves the newer text alone.
+        e.importing
+            .set(Some(("https://example.invalid/a".into(), 4)));
+        url.set("https://example.invalid/b".into());
+        status.library.result = Some(Ok("saved".into()));
+        e.complete(url, &status, 5);
+        assert_eq!(url.get_untracked(), "https://example.invalid/b");
+        // The answer to the text still in the field clears it.
+        e.importing
+            .set(Some(("https://example.invalid/b".into(), 5)));
+        e.complete(url, &status, 6);
+        assert_eq!(url.get_untracked(), "");
+        text("imported")
+    }
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ImportPreview>());
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("imported").unwrap();
 }

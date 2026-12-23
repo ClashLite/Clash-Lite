@@ -1,11 +1,4 @@
-//! Migration panel router: production uses `native` (backed directly by `backup::Bundle` + `Files`);
-//! `legacy` is retained only for `experimental-workbenches` and legacy workbench tests.
-#[cfg(any(test, not(feature = "experimental-workbenches")))]
-mod native;
-#[cfg(not(any(test, feature = "experimental-workbenches")))]
+//! Migration panel over the native transaction (`backup::Bundle`, live `Files` and the
+//! subscription catalog). The UI renders from the backend snapshot and sends intents.
 pub(crate) use native::panel;
-
-#[cfg(any(test, feature = "experimental-workbenches"))]
-mod legacy;
-#[cfg(any(test, feature = "experimental-workbenches"))]
-pub(crate) use legacy::panel;
+mod native;

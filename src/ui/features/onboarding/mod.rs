@@ -113,6 +113,39 @@ fn dispatch(action: &'static str, payload: Value) {
     }
 }
 
+/// Starts a new import when the previous one is finished or was skipped. An unfinished
+/// transaction keeps its recovery view.
+pub(in crate::ui) fn begin() {
+    if let Some(snapshot) = snapshot_now()
+        && !snapshot.busy
+        && matches!(
+            snapshot.stage,
+            Stage::Skipped | Stage::Empty | Stage::Welcome | Stage::Result
+        )
+    {
+        dispatch("begin", json!({}));
+    }
+}
+
+/// Leaving the page before anything was imported counts as skipping, so the first-run
+/// prompt does not come back on every start. A running import or its result is kept.
+pub(in crate::ui) fn leave() {
+    if let Some(snapshot) = snapshot_now()
+        && !snapshot.busy
+        && matches!(
+            snapshot.stage,
+            Stage::Welcome
+                | Stage::Source
+                | Stage::Select
+                | Stage::Review
+                | Stage::Validate
+                | Stage::Error
+        )
+    {
+        dispatch("skip", json!({}));
+    }
+}
+
 fn spawn_dialog(fut: impl std::future::Future<Output = ()> + 'static) {
     Owner::detached().run(move || {
         spawn(fut);
@@ -237,7 +270,24 @@ fn bounded(value: &str, max: usize) -> String {
 fn known_error(code: &str) -> Option<String> {
     let key = format!("errors.codes.{code}");
     let value = tr(&key);
-    (value != key).then_some(value)
+    if value != key {
+        return Some(value);
+    }
+    // The native migration transaction answers with its own codes; the adapter prefixes
+    // them and its reasons already have a translation.
+    code.strip_prefix("host_").and_then(|native| {
+        let value = crate::features::migration::native::diag_text(native);
+        let unknown = crate::features::migration::locale::tr("diag.unknown_error");
+        (value != unknown).then_some(value)
+    })
+}
+
+/// Whether the import will also change which configuration is enabled.
+fn enables_configuration(snapshot: &Snapshot) -> bool {
+    snapshot
+        .choices
+        .iter()
+        .any(|c| c.selected && c.id.starts_with("activate:"))
 }
 
 fn diag_title(code: &str) -> String {
@@ -1349,7 +1399,11 @@ fn validate_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
                 json!({}),
             ),
             simple_button(
-                &tr("validate.import"),
+                &tr(if enables_configuration(snapshot) {
+                    "validate.import_activate"
+                } else {
+                    "validate.import"
+                }),
                 "onboarding-commit",
                 !snapshot.busy,
                 true,

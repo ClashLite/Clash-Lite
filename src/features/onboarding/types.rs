@@ -111,6 +111,9 @@ pub(crate) struct Choice {
     /// dropped (with a warning) at the boundary.
     #[serde(default)]
     pub(crate) takeover: bool,
+    /// Choices that share a group replace each other: checking one unchecks the others.
+    #[serde(default)]
+    pub(crate) exclusive_group: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -224,14 +227,6 @@ pub(crate) struct CommitReport {
     pub(crate) profile_revision: u64,
 }
 
-/// Everything an adapter needs to activate exactly the profile it just imported.
-#[derive(Clone, Debug)]
-pub(crate) struct ActivationTarget {
-    pub(crate) profile_id: String,
-    pub(crate) digest: Option<String>,
-    pub(crate) revision: u64,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UndoReport {
     // The snapshot keeps a boolean undone flag; the host's count remains part of
@@ -244,8 +239,9 @@ pub(crate) struct UndoReport {
     pub(crate) restore_failed: bool,
 }
 
-/// The in-process seam through which 07 talks to 06 migration, 02 import and the
-/// loopback validation service. Implementations own all parsing, writing and OS work.
+/// The in-process seam through which onboarding talks to the native migration
+/// transaction, the library and the kernel. Implementations own all reading of the
+/// source and every call into the service.
 pub(crate) trait OnboardingHost: Send {
     fn preview(&mut self, request: &SourceRequest) -> Result<SourceCandidate, HostError>;
     fn validate(

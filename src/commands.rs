@@ -1,8 +1,20 @@
 //! Tray and page actions. Names stay stable so the menu and the window send the same messages.
 use crate::i18n::t;
 use crate::network;
-use crate::service::{Action, Message, Phase, Status};
+use crate::service::{Action, Message, Phase, RepairPlan, Status};
 use crate::subscriptions;
+
+/// The repair the confirmation describes. Reads only published status, so it is the
+/// plan the service executes for the same state.
+pub(crate) fn repair_plan(s: &Status) -> RepairPlan {
+    RepairPlan::new(
+        s.dns != crate::dns::Settings::default() || s.prefs.secure_dns,
+        s.network.system() || s.recovery,
+        s.phase == Phase::Running,
+        !s.yaml.is_empty(),
+        s.available,
+    )
+}
 
 pub(crate) fn can_start(s: &Status) -> bool {
     s.phase == Phase::Idle && s.available && !s.yaml.is_empty() && !s.library.busy

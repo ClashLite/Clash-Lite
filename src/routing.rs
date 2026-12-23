@@ -889,10 +889,21 @@ pub fn export_custom_rules(rules: &[Custom]) -> String {
         .join("\n")
 }
 
+/// Why a batch of custom rules is refused as a whole, so that a half-understood batch never
+/// lands behind the rules the user already has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchRulesError {
+    /// The 1-based line of the pasted text, comments and blank lines included, that is no rule.
+    Line(usize),
+    /// No line holds a rule.
+    Empty,
+}
+
 /// Parses newline-separated `TYPE,VALUE,TARGET[,no-resolve]` custom rules, ignoring blank lines and `#` comments.
-pub fn parse_custom_rules_batch(input: &str) -> Result<Vec<Custom>> {
+/// A line that is not a rule refuses the batch and names that line.
+pub fn parse_custom_rules_batch(input: &str) -> std::result::Result<Vec<Custom>, BatchRulesError> {
     let mut out = Vec::new();
-    for raw in input.lines() {
+    for (number, raw) in input.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -900,12 +911,13 @@ pub fn parse_custom_rules_batch(input: &str) -> Result<Vec<Custom>> {
         let parts: Vec<&str> = line.split(',').map(str::trim).collect();
         let valid_len =
             parts.len() == 3 || (parts.len() == 4 && parts[3].eq_ignore_ascii_case("no-resolve"));
-        if !valid_len {
-            return Err(t().routing.invalid_custom);
-        }
         let kind = parts[0].to_ascii_uppercase();
-        if !KINDS.contains(&kind.as_str()) || !valid_field(parts[1]) || !valid_field(parts[2]) {
-            return Err(t().routing.invalid_custom);
+        if !valid_len
+            || !KINDS.contains(&kind.as_str())
+            || !valid_field(parts[1])
+            || !valid_field(parts[2])
+        {
+            return Err(BatchRulesError::Line(number + 1));
         }
         out.push(Custom {
             kind,
@@ -914,7 +926,7 @@ pub fn parse_custom_rules_batch(input: &str) -> Result<Vec<Custom>> {
         });
     }
     if out.is_empty() {
-        return Err(t().routing.invalid_custom);
+        return Err(BatchRulesError::Empty);
     }
     Ok(out)
 }
@@ -1706,8 +1718,30 @@ rules:
             export_custom_rules(&parsed),
             "DOMAIN-SUFFIX,Example.com,DIRECT\nIP-CIDR,10.0.0.0/8,DIRECT"
         );
-        assert!(parse_custom_rules_batch("   \n# only comment").is_err());
-        assert!(parse_custom_rules_batch("BOGUS,a.com,DIRECT").is_err());
+        assert_eq!(
+            parse_custom_rules_batch("   \n# only comment"),
+            Err(BatchRulesError::Empty)
+        );
+        assert_eq!(
+            parse_custom_rules_batch("BOGUS,a.com,DIRECT"),
+            Err(BatchRulesError::Line(1))
+        );
+        // The line named is the one in the pasted text, with its comments and blank lines.
+        for (text, line) in [
+            ("# c\n\nDOMAIN,x.com,DIRECT\nBOGUS,a.com,DIRECT\n", 4),
+            (
+                "\nDOMAIN,a.com,DIRECT\nIP-CIDR,10.0.0.0/8,DIRECT,extra\n",
+                3,
+            ),
+            ("\n\nDOMAIN-SUFFIX,,DIRECT\n", 3),
+            ("DOMAIN,x.com,\n", 1),
+        ] {
+            assert_eq!(
+                parse_custom_rules_batch(text),
+                Err(BatchRulesError::Line(line)),
+                "{text:?}"
+            );
+        }
 
         let mut routes = Routes {
             custom: parsed,
@@ -1862,6 +1896,72 @@ rules: ["MATCH,DIRECT"]
         assert_eq!(config["secret"], "original");
         assert_eq!(config["dns"]["enable"], true);
         assert_eq!(config["dns"]["ipv6"], true);
+    }
+
+    /// The order and the merge rules the manage form states: the card's content, then
+    /// what the app routes add, then the YAML patch. A mapping is merged key by key at
+    /// any depth; a list, a scalar or a null replaces what was there. The patch being
+    /// last, a patch with `rules` replaces the app's rules as well.
+    #[test]
+    fn yaml_patch_comes_last_and_replaces_lists_and_scalars_wholesale() {
+        let profile = || {
+            serde_yaml::from_str::<Value>(
+                "mode: rule\ndns: {enable: true, nameserver: [1.1.1.1]}\nrules: ['MATCH,DIRECT']\n\
+                 feature: {a: 1, b: {c: 2}}\n",
+            )
+            .unwrap()
+        };
+        let mut v = profile();
+        let routes = Routes {
+            patch: Some(
+                "mode: global\ndns:\n  nameserver: [9.9.9.9]\n  ipv6: null\nfeature:\n  b: {d: 4}\n"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        overlay(&mut v, &routes).unwrap();
+        assert_eq!(v["mode"].as_str(), Some("global"));
+        assert_eq!(v["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(
+            v["dns"]["nameserver"].as_sequence().unwrap()[0].as_str(),
+            Some("9.9.9.9")
+        );
+        assert!(v["dns"]["ipv6"].is_null());
+        assert_eq!(v["feature"]["a"].as_i64(), Some(1));
+        assert_eq!(v["feature"]["b"]["c"].as_i64(), Some(2));
+        assert_eq!(v["feature"]["b"]["d"].as_i64(), Some(4));
+
+        // The app's rule is there, until a patch brings its own list.
+        let mut v = profile();
+        overlay(
+            &mut v,
+            &Routes {
+                apps: [("chrome.exe".into(), "DIRECT".into())].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rules: Vec<&str> = v["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(rules, ["PROCESS-NAME,chrome.exe,DIRECT", "MATCH,DIRECT"]);
+        let mut v = profile();
+        overlay(
+            &mut v,
+            &Routes {
+                apps: [("chrome.exe".into(), "DIRECT".into())].into(),
+                patch: Some("rules: ['MATCH,REJECT']".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            v["rules"].as_sequence().unwrap()[0].as_str(),
+            Some("MATCH,REJECT")
+        );
     }
 
     #[test]

@@ -972,4 +972,75 @@ mod tests {
         symlink(&target, pkg.join("nested.yaml")).unwrap();
         assert_eq!(load(&pkg).err().as_deref(), Some("source_symlink"));
     }
+
+    fn fixture(rel: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/migration")
+            .join(rel)
+    }
+
+    #[test]
+    fn adapters_cover_verge_rev_flclash_and_generic_yaml() {
+        let verge = load(&fixture("verge-rev")).unwrap();
+        assert_eq!(verge.candidates.len(), 2, "two Verge Rev profiles");
+        // Verge Rev stores the update interval in seconds; the app counts minutes.
+        let remote = verge
+            .candidates
+            .iter()
+            .find(|c| c.name == "Verge Remote")
+            .expect("the linked Verge profile");
+        assert_eq!(remote.interval, Some(4));
+        assert!(remote.link.is_some());
+        // The enhancement script is listed, never imported as a profile.
+        assert!(!verge.enhancements.is_empty());
+        assert!(verge.candidates.iter().all(|c| c.name != "helper"));
+
+        let flclash = load(&fixture("flclash")).unwrap();
+        assert_eq!(flclash.candidates.len(), 2, "two FlClash profiles");
+        let first = flclash
+            .candidates
+            .iter()
+            .find(|c| c.name == "Fl One")
+            .expect("the first FlClash profile");
+        assert_eq!(first.interval, Some(15), "FlClash minutes stay minutes");
+
+        let generic = load(&fixture("generic/sample.yaml")).unwrap();
+        assert_eq!(generic.candidates.len(), 1);
+        assert!(generic.candidates[0].link.is_none());
+    }
+
+    #[test]
+    fn archive_guards_and_bundle_errors_are_reported() {
+        for (file, code) in [
+            ("archives/traversal.zip", "archive_traversal"),
+            ("archives/duplicate-entry.zip", "archive_duplicate"),
+            ("archives/bad-depth.zip", "archive_depth"),
+            ("archives/truncated.zip", "archive_corrupt"),
+        ] {
+            assert_eq!(load(&fixture(file)).unwrap_err(), code, "{file}");
+        }
+        assert_eq!(
+            load(&fixture("archives/bundle-in-zip.zip"))
+                .unwrap()
+                .candidates
+                .len(),
+            1,
+            "a backup inside an archive is still a backup"
+        );
+        assert_eq!(
+            load(&fixture("future-bundle.json")).unwrap_err(),
+            "bundle_newer_version"
+        );
+        assert_eq!(
+            load(&fixture("corrupt-bundle.json")).unwrap_err(),
+            "bundle_invalid"
+        );
+        // A backup without profiles is a valid, empty source: the panel says so.
+        assert!(
+            load(&fixture("empty-bundle-v1.json"))
+                .unwrap()
+                .candidates
+                .is_empty()
+        );
+    }
 }

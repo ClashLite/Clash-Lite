@@ -42,7 +42,7 @@ fn notify_observer() {
 #[cfg(test)]
 fn host_cell() -> &'static Mutex<Box<dyn OnboardingHost>> {
     static CELL: OnceLock<Mutex<Box<dyn OnboardingHost>>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(Box::new(super::host::ProductionHost::new())))
+    CELL.get_or_init(|| Mutex::new(Box::new(super::host::NativeHost::new())))
 }
 
 #[cfg(test)]
@@ -51,9 +51,9 @@ pub(crate) fn install_host(host: Box<dyn OnboardingHost>) {
 }
 
 #[cfg(not(test))]
-fn host_cell() -> &'static Mutex<super::host::ProductionHost> {
-    static CELL: OnceLock<Mutex<super::host::ProductionHost>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(super::host::ProductionHost::new()))
+fn host_cell() -> &'static Mutex<super::host::NativeHost> {
+    static CELL: OnceLock<Mutex<super::host::NativeHost>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(super::host::NativeHost::new()))
 }
 
 fn call_host<T>(
@@ -1139,26 +1139,24 @@ fn action_set_selection(rt: &mut Runtime, env: &RequestEnvelope, payload: &Value
         if choice.requires.iter().any(|r| !set.contains(r)) {
             return reply_error(env, &E::new("requires_parent", false));
         }
+        // Choices of one group answer a single question, such as which profile to
+        // enable: checking one unchecks the others and what depended on them.
+        if !choice.exclusive_group.is_empty() {
+            let others: Vec<String> = candidate
+                .choices
+                .iter()
+                .filter(|c| c.exclusive_group == choice.exclusive_group && c.id != choice.id)
+                .map(|c| c.id.clone())
+                .collect();
+            for other in others {
+                set.remove(&other);
+            }
+            prune_dependants(&candidate, &mut set);
+        }
         set.insert(id);
     } else {
         set.remove(&id);
-        loop {
-            let mut removed = false;
-            let snapshot: Vec<String> = set.iter().cloned().collect();
-            for chosen in snapshot {
-                let needs_parent = candidate
-                    .choices
-                    .iter()
-                    .any(|c| c.id == chosen && c.requires.iter().any(|r| !set.contains(r)));
-                if needs_parent {
-                    set.remove(&chosen);
-                    removed = true;
-                }
-            }
-            if !removed {
-                break;
-            }
-        }
+        prune_dependants(&candidate, &mut set);
     }
     let mut next = rt.state.clone();
     next.selection = set.iter().cloned().collect();
@@ -1173,6 +1171,27 @@ fn action_set_selection(rt: &mut Runtime, env: &RequestEnvelope, payload: &Value
     rt.validation = None;
     rt.error = None;
     reply_ok(env, rt, None)
+}
+
+/// Drops every selected choice whose required parent is no longer selected.
+fn prune_dependants(candidate: &SourceCandidate, set: &mut BTreeSet<String>) {
+    loop {
+        let mut removed = false;
+        let snapshot: Vec<String> = set.iter().cloned().collect();
+        for chosen in snapshot {
+            let needs_parent = candidate
+                .choices
+                .iter()
+                .any(|c| c.id == chosen && c.requires.iter().any(|r| !set.contains(r)));
+            if needs_parent {
+                set.remove(&chosen);
+                removed = true;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
 }
 
 fn action_review(rt: &mut Runtime, env: &RequestEnvelope) -> FeatureReply {

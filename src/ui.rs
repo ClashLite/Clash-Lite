@@ -91,7 +91,10 @@ struct Inputs {
     rules_wide: Signal<bool>,
     narrow: Signal<bool>,
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
-    onboarding_open: Signal<bool>,
+    /// The page shown now; pages that need to navigate share this signal.
+    page: Signal<Page>,
+    /// Where the onboarding page returns to when it closes.
+    welcome_from: Signal<Page>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
     /// Incremented only when the sidebar service-status card's inputs change.
@@ -203,10 +206,10 @@ pub fn App() -> impl IntoElement {
         desktop::on_reopen(show_panel);
         desktop::on_quit_request(|| session::send(Message::Quit));
     }
-    let page = signal(session::status().prefs.page);
+    let inputs = Inputs::new();
+    let page = inputs.page;
     let rev = signal(0u64);
     let collapsed = signal(false);
-    let inputs = Inputs::new();
     let language = signal(session::status().prefs.language);
     #[cfg(target_os = "macos")]
     let keep_in_dock = signal(session::status().prefs.keep_in_dock);
@@ -312,6 +315,7 @@ pub fn App() -> impl IntoElement {
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
+        let mut reminded = false;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -368,8 +372,16 @@ pub fn App() -> impl IntoElement {
                 page_task.set(status.prefs.page);
             }
             // The service initializes onboarding before its first status publish. Only open
-            // the onboarding modal popup when no subscriptions exist yet AND another proxy
+            // the onboarding page when no subscriptions exist yet AND another proxy
             // client's config files are detected on this machine.
+            // Once the window is first seen with an import that stopped halfway, say
+            // where it continues. The page itself stays where the user left it.
+            if started && !reminded && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                reminded = true;
+                if crate::features::onboarding::unfinished() {
+                    inputs.notify(t().onboarding.unfinished_toast);
+                }
+            }
             if started
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 && crate::features::window_presented()
@@ -377,7 +389,8 @@ pub fn App() -> impl IntoElement {
                 && crate::features::other_clients_detected()
             {
                 // The request is consumed once; closing or reopening later is user-owned.
-                inputs.onboarding_open.set(true);
+                inputs.welcome_from.set(Page::Home);
+                page_task.set(Page::Welcome);
             }
             // A restored backup changes these outside the controls that normally edit them.
             if started && last_port != Some(status.prefs.mixed_port) {
@@ -467,7 +480,9 @@ pub fn App() -> impl IntoElement {
                 }
             }
             previous = Some((status.prefs, status.save_failed));
-            inputs.files.complete(&status);
+            inputs
+                .files
+                .complete(inputs.url, &status, session::library_results());
             let key = (status.yaml.clone(), status.http_port);
             if key != last_check {
                 inputs.route_open.set(false);
@@ -824,7 +839,8 @@ impl Inputs {
             rules_wide: signal(false),
             narrow: signal(false),
             dashboard: signal(None),
-            onboarding_open: signal(false),
+            page: signal(session::status().prefs.page),
+            welcome_from: signal(Page::Home),
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),

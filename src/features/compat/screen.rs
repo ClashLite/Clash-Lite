@@ -3,7 +3,7 @@
 
 use super::redact::{Scrubber, is_sensitive_path};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const LAN_RANGES: [&str; 8] = [
@@ -247,6 +247,7 @@ impl Default for Options {
 }
 
 impl Options {
+    #[cfg(test)]
     pub fn parse(v: Option<&Value>) -> Result<Self, (String, String)> {
         let Some(v) = v else {
             return Ok(Self::default());
@@ -328,9 +329,6 @@ impl Options {
             reserved_ports,
             acknowledged,
         })
-    }
-    pub fn sanitized_public(&self) -> Value {
-        json!({ "api_port": self.api_port, "allow_lan": self.allow_lan, "ipv6": self.ipv6, "tun_allowed": self.tun_allowed, "reserved_ports": self.reserved_ports, "acknowledged": self.acknowledged, "has_custom_secret": !self.control_secret.is_empty() })
     }
     pub fn is_acknowledged(&self, path: &str) -> bool {
         self.acknowledged.iter().any(|p| p == path)

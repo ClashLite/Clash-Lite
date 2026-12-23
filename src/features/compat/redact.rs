@@ -237,14 +237,3 @@ impl Scrubber {
         }
     }
 }
-
-/// Remove any accidentally carried private values from text destined for disk.
-pub fn last_resort_scrub(text: &str, secret: Option<&str>) -> String {
-    let mut out = text.to_string();
-    if let Some(s) = secret
-        && !s.is_empty()
-    {
-        out = out.replace(s, REDACTED);
-    }
-    out
-}

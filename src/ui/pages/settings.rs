@@ -179,13 +179,17 @@ fn settings_content(
             shown: show(&[
                 st.folders.title,
                 t().studio.migration,
+                t().onboarding.reopen,
+                t().onboarding.reopen_hint,
+                t().onboarding.resume,
+                t().onboarding.unfinished_hint,
                 "WebDAV",
                 t().studio.migration_keywords,
                 t().tray.data_folder,
                 t().tray.profiles_folder,
                 t().tray.app_folder,
             ]),
-            build: Rc::new(move |_| storage(selected).into_element()),
+            build: Rc::new(move |i: Inputs| storage(selected, i).into_element()),
         },
         Section {
             label: t().update.title,
@@ -1311,7 +1315,7 @@ fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
         .when_some(viewer, |v, p| v.child(p))
         .into_element()
 }
-fn storage(selected: Signal<Option<Tab>>) -> impl IntoElement {
+fn storage(selected: Signal<Option<Tab>>, i: Inputs) -> impl IntoElement {
     let mut rows: Vec<_> = [
         (t().tray.data_folder, "data"),
         (t().tray.profiles_folder, "profiles"),
@@ -1325,6 +1329,24 @@ fn storage(selected: Signal<Option<Tab>>) -> impl IntoElement {
         setting_nav(t().studio.migration, move || {
             selected.set(Some(Tab::Migration))
         })
+        .into_element(),
+    );
+    // The guide is a page of its own and can be reopened any time; it does not replace
+    // the migration panel next to it. An import that is not finished continues where it
+    // stopped instead of starting over.
+    let resume = crate::features::onboarding::unfinished();
+    rows.insert(
+        1,
+        setting_nav(
+            if resume {
+                t().onboarding.resume
+            } else {
+                t().onboarding.reopen
+            },
+            move || {
+                crate::ui::features::open_onboarding(&i, i.page, !resume);
+            },
+        )
         .into_element(),
     );
     rows_body(rows)

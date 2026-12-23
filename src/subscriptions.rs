@@ -7,6 +7,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -201,8 +202,37 @@ pub enum Operation {
     },
     Update(u64),
     UpdateAll,
+    /// Refreshes exactly these profiles; used to retry the failures of an `UpdateAll`.
+    UpdateMany(Vec<u64>),
     Select(u64),
     Remove(u64),
+    /// Puts back the card removed last, at its old position and without taking over
+    /// a configuration the user enabled in the meantime.
+    UndoRemove,
+    /// Makes a kept earlier version of a card its current content, as a new version.
+    RestoreVersion {
+        id: u64,
+        version: String,
+    },
+    /// Copies a kept earlier version into a new local card; the source card is untouched.
+    SaveVersionAs {
+        id: u64,
+        version: String,
+        name: String,
+    },
+    /// Copies a card's current content into a new local card without its link or
+    /// schedule: the way to keep what a remote card has without its URL.
+    SaveLocalCopy {
+        id: u64,
+        name: String,
+    },
+    /// Keeps the text of an open document as a new local card, for a source that
+    /// changed since it was opened or a change that must not replace the card.
+    SaveDraftAs {
+        id: u64,
+        text: String,
+        name: String,
+    },
     Reorder {
         id: u64,
         to: usize,
@@ -223,10 +253,137 @@ pub enum Operation {
         source: Option<Source>,
     },
 }
+/// A card the service can put back after a removal. It is part of the catalog so the
+/// files survive a restart inside the undo window and are discarded on the next load.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RemovedCard {
+    index: usize,
+    profile: Profile,
+    was_active: bool,
+    /// The configuration the removal fell back to, when the card was the enabled one.
+    fallback: Option<u64>,
+}
+
+impl RemovedCard {
+    /// Whether the card was the enabled configuration when it was removed.
+    pub(crate) fn was_active(&self) -> bool {
+        self.was_active
+    }
+
+    pub(crate) fn fallback(&self) -> Option<u64> {
+        self.fallback
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.profile.name
+    }
+
+    /// The removal can no longer be undone, so the card's own files go with it: the
+    /// managed cache copy and the kept versions. A file the user imported in place is
+    /// never touched.
+    pub(crate) fn discard(&self, dir: &Path) {
+        let managed = self.profile.path.parent() == Some(dir.join("profiles").as_path())
+            && self
+                .profile
+                .path
+                .file_name()
+                .is_some_and(|x| x.to_string_lossy().starts_with("profile-"));
+        if managed {
+            let _ = fs::remove_file(&self.profile.path);
+        }
+        let _ = fs::remove_dir_all(history_dir(dir, self.profile.id));
+    }
+}
+
+/// How many earlier versions of one card's configuration are kept.
+pub const HISTORY_KEPT: usize = 10;
+
+/// An earlier version of a card's configuration, kept next to the card's cache with
+/// the same protection as the cache itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    /// Content hash; names the stored file.
+    pub id: String,
+    /// When this content was adopted. `0` for content that predates the record.
+    pub at: u64,
+    /// When it was replaced and therefore recorded.
+    pub saved: u64,
+    /// `update`, `edit` or `restore`, by what replaced it.
+    pub kind: String,
+    pub nodes: Option<usize>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct HistoryIndex(Vec<Version>);
+
+fn history_dir(dir: &Path, id: u64) -> PathBuf {
+    dir.join("history").join(id.to_string())
+}
+
+/// Writes JSON through a temporary file so an interrupted write leaves the old index.
+fn atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or_else(io)?).map_err(|_| io())?;
+    tmp.write_all(&serde_json::to_vec(value).map_err(|_| io())?)
+        .map_err(|_| io())?;
+    tmp.as_file().sync_all().map_err(|_| io())?;
+    tmp.persist(path).map_err(|_| io())?;
+    Ok(())
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Catalog {
     items: Vec<Profile>,
     active: Option<u64>,
+    /// The card removed last while its removal can still be undone. Boxed so every
+    /// catalog stays small; one card is most of what the catalog itself weighs.
+    #[serde(default)]
+    removed: Option<Box<RemovedCard>>,
+    /// Cards whose undo ended with a change that is not saved yet. Their files go
+    /// once it is (`purge_removed`), so a refused change leaves the card undoable.
+    #[serde(default)]
+    superseded: Vec<RemovedCard>,
+    /// What the last `UpdateAll` / `UpdateMany` did to each profile. It rides with
+    /// the catalog the batch produced so the service can report every item.
+    #[serde(skip)]
+    batch: Option<Batch>,
+}
+
+/// Per-profile outcome of one batch refresh.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    /// Content changed and a new snapshot was kept.
+    pub updated: Vec<u64>,
+    /// The source returned the same bytes, so nothing was replaced.
+    pub unchanged: Vec<u64>,
+    pub failed: Vec<(u64, String)>,
+    /// Never started because the run was cancelled, or not remote so nothing to fetch.
+    pub cancelled: Vec<u64>,
+}
+
+impl Batch {
+    /// Localized count summary joined in a fixed order; empty parts are left out.
+    pub fn summary(&self) -> String {
+        let s = &t().subscription;
+        let count = |n: usize| n.to_string();
+        let parts: Vec<String> = [
+            (!self.updated.is_empty()).then(|| s.batch_updated(count(self.updated.len()))),
+            (!self.unchanged.is_empty()).then(|| s.batch_unchanged(count(self.unchanged.len()))),
+            (!self.failed.is_empty()).then(|| s.batch_failed(count(self.failed.len()))),
+            (!self.cancelled.is_empty()).then(|| s.batch_cancelled(count(self.cancelled.len()))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if parts.is_empty() {
+            return s.batch_nothing.into();
+        }
+        parts.join(s.batch_separator)
+    }
+    /// True when no profile ended up refreshed or confirmed current.
+    pub fn nothing_done(&self) -> bool {
+        self.updated.is_empty() && self.unchanged.is_empty()
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Profile {
@@ -296,6 +453,11 @@ fn locked(url: &str) -> bool {
     url.starts_with("dpapi:") || url.starts_with("vault:")
 }
 impl Source {
+    /// A link as the catalog stores it, or why it cannot be one.
+    pub(crate) fn validate(self) -> Result<Self> {
+        self.normalize()
+    }
+
     fn normalize(self) -> Result<Self> {
         match self {
             Self::Local(p) => {
@@ -361,6 +523,22 @@ impl Source {
             None => fetched,
         })
     }
+}
+
+/// Read-only fetch of a subscription link that has not been imported yet, for the
+/// onboarding preview. The link is validated the same way an import validates it.
+/// Returns the converted body, the title from the response headers and the normalized
+/// link to store when the user goes ahead.
+pub(crate) fn fetch_remote(
+    url: &str,
+) -> std::result::Result<(String, Option<String>, String), &'static str> {
+    let source = Source::Remote(url.to_owned()).normalize()?;
+    let fetched = source.load(FetchVia::Auto, None)?;
+    let link = match source {
+        Source::Remote(link) => link,
+        Source::Local(_) => return Err(t().subscription.invalid_link),
+    };
+    Ok((fetched.body, fetched.title, link))
 }
 fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
     use serde_yaml::{Mapping, Value};
@@ -463,6 +641,15 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
 }
 
 /// Writes a profile the app owns, such as a restored backup or converted share links.
+/// A name the user chose for a card: trimmed, 1 to 64 characters, none a control one.
+fn user_name(name: String) -> Result<String> {
+    let name = name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(t().subscription.name_length);
+    }
+    Ok(name)
+}
+
 fn keep(folder: &Path, prefix: &str, text: &str) -> Result<PathBuf> {
     fs::create_dir_all(folder).map_err(|_| io())?;
     let mut tmp = tempfile::Builder::new()
@@ -670,6 +857,146 @@ impl Catalog {
             _ => None,
         }
     }
+
+    /// The earlier versions of one card, newest first.
+    pub fn history(&self, dir: &Path, id: u64) -> Vec<Version> {
+        let Some(index) = self.load_history(dir, id) else {
+            return Vec::new();
+        };
+        index
+            .0
+            .into_iter()
+            .filter(|v| {
+                history_dir(dir, id)
+                    .join(format!("{}.yaml", v.id))
+                    .is_file()
+            })
+            .collect()
+    }
+
+    fn load_history(&self, dir: &Path, id: u64) -> Option<HistoryIndex> {
+        serde_json::from_slice(&fs::read(history_dir(dir, id).join("index.json")).ok()?).ok()
+    }
+
+    /// The text of one kept version.
+    pub fn version_text(dir: &Path, id: u64, version: &str) -> Result<String> {
+        if version.len() != 64 || !version.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(t().subscription.missing);
+        }
+        let text = read_snapshot(&history_dir(dir, id).join(format!("{version}.yaml")))?;
+        if file_hash(&text) != version {
+            return Err(t().subscription.missing);
+        }
+        Ok(text)
+    }
+
+    /// Records the content a card is about to lose as its newest earlier version.
+    /// Best effort: a history that cannot be written never blocks the change itself.
+    fn archive(&self, dir: &Path, id: u64, replacing: &str, kind: &str) {
+        let Some(old) = self.items.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let Ok(text) = read_snapshot(&old.path) else {
+            return;
+        };
+        let hash = file_hash(&text);
+        if hash == replacing {
+            return;
+        }
+        let folder = history_dir(dir, id);
+        if fs::create_dir_all(&folder).is_err() {
+            return;
+        }
+        let file = folder.join(format!("{hash}.yaml"));
+        if !file.exists() {
+            // The same protection as the cache: a private file, written once.
+            let Ok(mut tmp) = tempfile::Builder::new()
+                .prefix(".version-")
+                .suffix(".tmp")
+                .tempfile_in(&folder)
+            else {
+                return;
+            };
+            if tmp.write_all(text.as_bytes()).is_err()
+                || tmp.as_file().sync_all().is_err()
+                || tmp.persist(&file).is_err()
+            {
+                return;
+            }
+        }
+        let mut index = self.load_history(dir, id).unwrap_or_default();
+        // The same content recorded again is the same version, only newer.
+        let (at, mut nodes) = (old.updated, old.nodes);
+        if let Some(position) = index.0.iter().position(|v| v.id == hash) {
+            let previous = index.0.remove(position);
+            nodes = nodes.or(previous.nodes);
+        }
+        index.0.insert(
+            0,
+            Version {
+                id: hash,
+                at,
+                saved: now(),
+                kind: kind.to_owned(),
+                nodes,
+            },
+        );
+        for dropped in index.0.drain(HISTORY_KEPT.min(index.0.len())..) {
+            let _ = fs::remove_file(folder.join(format!("{}.yaml", dropped.id)));
+        }
+        let _ = atomic_json(&folder.join("index.json"), &index);
+    }
+
+    /// The card a removal is still able to put back.
+    pub(crate) fn removed_card(&self) -> Option<&RemovedCard> {
+        self.removed.as_deref()
+    }
+
+    /// Ends the undo window. The kept card is deleted by `purge_removed` once the
+    /// change that ended it is saved; a refused change never replaces the catalog,
+    /// so the window stays open and the card stays undoable.
+    fn close_removal(&mut self) {
+        if let Some(kept) = self.removed.take() {
+            self.superseded.push(*kept);
+        }
+    }
+
+    /// Deletes the files of the cards whose undo ended.
+    pub(crate) fn purge_removed(&mut self, dir: &Path) {
+        for kept in self.superseded.drain(..) {
+            kept.discard(dir);
+        }
+    }
+
+    /// Ends the undo window recorded by an earlier run, which has no strip to show it.
+    pub(crate) fn discard_removed(&mut self, dir: &Path) {
+        self.close_removal();
+        self.purge_removed(dir);
+    }
+
+    /// Puts a removed card back where it was. The enabled configuration is only
+    /// reclaimed when `reclaim` says the user has not chosen another one since.
+    pub(crate) fn undo_remove(mut self, reclaim: bool) -> Result<Self> {
+        let removed = self
+            .removed
+            .take()
+            .ok_or(t().subscription.nothing_to_undo)?;
+        let profile = &removed.profile;
+        if self.items.iter().any(|p| p.id == profile.id) {
+            return Ok(self);
+        }
+        // The cache outlives the removal only while it can be undone.
+        read_snapshot(&profile.path)?;
+        let index = removed.index.min(self.items.len());
+        self.items.insert(index, profile.clone());
+        if reclaim {
+            self.active = Some(self.items[index].id);
+        }
+        Ok(self)
+    }
+    pub(crate) fn active_id(&self) -> Option<u64> {
+        self.active
+    }
     pub fn cards(&self) -> Vec<Card> {
         self.items
             .iter()
@@ -720,6 +1047,15 @@ impl Catalog {
             .iter()
             .find(|p| Some(p.id) == self.active)
             .map(|p| &p.routes)
+    }
+
+    /// Routing overrides of one profile by id, active or not.
+    pub fn routes_for(&self, id: u64) -> Routes {
+        self.items
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.routes.clone())
+            .unwrap_or_default()
     }
 
     // A published draft is an immutable local snapshot. Never overwrite an
@@ -792,71 +1128,9 @@ impl Catalog {
             self.items.push(profile);
         }
         self.active = Some(id);
+        // Content was added or replaced, so an earlier removal is final.
+        self.close_removal();
         Ok(self)
-    }
-
-    /// Drop the local profile drafts when the profiles workbench deactivates
-    /// one, or deletes the active one without a replacement. Other library
-    /// items (subscriptions and the nodes/enhance drafts) are left untouched,
-    /// and deactivating a profile that is not active is a no-op.
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    pub(crate) fn clear_profile_drafts(self, id: &str) -> Self {
-        let key = format!("profile:{id}");
-        let active_is_target = self.items.iter().any(|p| {
-            Some(p.id) == self.active
-                && p.draft
-                    .as_ref()
-                    .is_some_and(|(candidate, _)| candidate == &key)
-        });
-        if !active_is_target {
-            return self;
-        }
-        self.clear_active_profile_drafts()
-    }
-
-    /// Remove only the `profile:{id}` draft card. The onboarding undo journal
-    /// owns this exact card; other profile drafts and non-profile workbench
-    /// entries must survive, and active clears only when this card held it.
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    pub(crate) fn discard_profile_draft(mut self, id: &str) -> Self {
-        let key = format!("profile:{id}");
-        let active_is_target = self.items.iter().any(|p| {
-            Some(p.id) == self.active
-                && p.draft
-                    .as_ref()
-                    .is_some_and(|(candidate, _)| candidate == &key)
-        });
-        self.items.retain(|p| {
-            !p.draft
-                .as_ref()
-                .is_some_and(|(candidate, _)| candidate == &key)
-        });
-        if active_is_target {
-            self.active = None;
-        }
-        self
-    }
-
-    /// Clear the active local profile draft regardless of its id. Used when
-    /// the profiles workbench deactivates the active profile.
-    #[cfg(any(test, feature = "experimental-workbenches"))]
-    pub(crate) fn clear_active_profile_drafts(mut self) -> Self {
-        let active_is_profile = self.items.iter().any(|p| {
-            Some(p.id) == self.active
-                && p.draft
-                    .as_ref()
-                    .is_some_and(|(key, _)| key.starts_with("profile:"))
-        });
-        if !active_is_profile {
-            return self;
-        }
-        self.items.retain(|p| {
-            !p.draft
-                .as_ref()
-                .is_some_and(|(k, _)| k.starts_with("profile:"))
-        });
-        self.active = None;
-        self
     }
 
     pub fn current(&self) -> PathBuf {
@@ -878,16 +1152,32 @@ impl Catalog {
     }
 
     pub fn apply_via(
-        mut self,
+        self,
         op: Operation,
         dir: &Path,
         exe: &Path,
         port: Option<u16>,
     ) -> Result<Self> {
+        self.apply_via_cancellable(op, dir, exe, port, None)
+    }
+
+    /// `cancel` only stops a batch refresh before its next download; the download
+    /// already in flight is bounded by its own timeout and is kept when it succeeds.
+    pub fn apply_via_cancellable(
+        mut self,
+        op: Operation,
+        dir: &Path,
+        exe: &Path,
+        port: Option<u16>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self> {
         use Operation::*;
-        let mut draft = None;
+        // `(expected hash of the file being replaced, new text)`; no hash for a restore.
+        let mut draft: Option<(Option<String>, String)> = None;
         let mut managed_edit = false;
         let mut fetch_via = FetchVia::Auto;
+        // What replaces a card's content, for the history record.
+        let mut kind = "update";
         let (id, source, name) = match op {
             SaveLocal { id, original, text } => {
                 let p = &self.items[self.index(id)?];
@@ -909,7 +1199,8 @@ impl Catalog {
                 // and destroy the rollback copy before the new core starts.
                 managed_edit =
                     path == &p.path && p.path.parent() == Some(dir.join("profiles").as_path());
-                draft = Some((original, text));
+                kind = "edit";
+                draft = Some((Some(original), text));
                 (
                     Some(id),
                     p.source.clone().normalize()?,
@@ -1031,10 +1322,19 @@ impl Catalog {
             }
             Remove(id) => {
                 let i = self.index(id)?;
-                self.items.remove(i);
-                if Some(id) == self.active {
-                    self.active = self.items.first().map(|p| p.id)
+                let was_active = self.active == Some(id);
+                let profile = self.items.remove(i);
+                if was_active {
+                    self.active = self.items.first().map(|p| p.id);
                 }
+                // Only the latest removal can be undone.
+                self.close_removal();
+                self.removed = Some(Box::new(RemovedCard {
+                    index: i,
+                    profile,
+                    was_active,
+                    fallback: was_active.then_some(self.active).flatten(),
+                }));
                 return Ok(self);
             }
             Reorder { id, to } => {
@@ -1098,7 +1398,54 @@ impl Catalog {
                 self.active = Some(id);
                 return Ok(self);
             }
+            // Undo goes through `undo_remove`, which alone knows the kept card.
+            UndoRemove => return Err(t().subscription.nothing_to_undo),
             Import(s) => (None, s.normalize()?, None),
+            RestoreVersion { id, version } => {
+                let i = self.index(id)?;
+                let text = Self::version_text(dir, id, &version)?;
+                // The stored content is checked like a save; a broken version never
+                // replaces the current one.
+                kind = "restore";
+                draft = Some((None, text));
+                (
+                    Some(id),
+                    self.items[i].source.clone().normalize()?,
+                    Some(self.items[i].name.clone()),
+                )
+            }
+            SaveVersionAs { id, version, name } => {
+                let name = user_name(name)?;
+                let text = Self::version_text(dir, id, &version)?;
+                let path = keep(&dir.join("profiles"), "version-", &text)?;
+                draft = Some((None, text));
+                (None, Source::Local(path).normalize()?, Some(name))
+            }
+            SaveLocalCopy { id, name } => {
+                let name = user_name(name)?;
+                let text = read_snapshot(&self.items[self.index(id)?].path)?;
+                let path = keep(&dir.join("profiles"), "version-", &text)?;
+                draft = Some((None, text));
+                (None, Source::Local(path).normalize()?, Some(name))
+            }
+            SaveDraftAs { id, text, name } => {
+                let name = user_name(name)?;
+                // Checked like a save of the card it came from.
+                let p = &self.items[self.index(id)?];
+                if text.len() as u64 > MAX {
+                    return Err(t().subscription.too_large);
+                }
+                if p.path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    && serde_json::from_str::<serde_json::Value>(&text).is_err()
+                {
+                    return Err(t().subscription.invalid_json);
+                }
+                let path = keep(&dir.join("profiles"), "version-", &text)?;
+                draft = Some((None, text));
+                (None, Source::Local(path).normalize()?, Some(name))
+            }
             Paste(text) => {
                 let yaml = links::convert(&text).ok_or(t().subscription.invalid_link)?;
                 let path = keep(&dir.join("pasted"), "links-", &yaml)?;
@@ -1117,32 +1464,20 @@ impl Catalog {
                     Some(p.name.clone()),
                 )
             }
-            UpdateAll => {
-                let ids: Vec<u64> = self
-                    .items
-                    .iter()
-                    .filter(|p| matches!(p.source, Source::Remote(_)))
-                    .map(|p| p.id)
-                    .collect();
+            UpdateAll | UpdateMany(_) => {
+                let ids: Vec<u64> = match op {
+                    UpdateMany(ids) => ids,
+                    _ => self
+                        .items
+                        .iter()
+                        .filter(|p| matches!(p.source, Source::Remote(_)))
+                        .map(|p| p.id)
+                        .collect(),
+                };
                 if ids.is_empty() {
                     return Err(t().subscription.remote_only);
                 }
-                let mut current = self;
-                let mut ok_count = 0usize;
-                let mut last_err = None;
-                for id in ids {
-                    match current.clone().apply_via(Update(id), dir, exe, port) {
-                        Ok(next) => {
-                            current = next;
-                            ok_count += 1;
-                        }
-                        Err(e) => last_err = Some(e),
-                    }
-                }
-                if ok_count == 0 {
-                    return Err(last_err.unwrap_or_else(fetch));
-                }
-                return Ok(current);
+                return self.update_batch(&ids, dir, exe, port, cancel);
             }
             Edit {
                 id,
@@ -1152,13 +1487,7 @@ impl Catalog {
                 via,
                 transform,
             } => {
-                let name = name.trim().to_owned();
-                if name.is_empty()
-                    || name.chars().count() > 64
-                    || name.chars().any(char::is_control)
-                {
-                    return Err(t().subscription.name_length);
-                }
+                let name = user_name(name)?;
                 let i = self.index(id)?;
                 if let Some(m) = interval {
                     if !(1..=10080).contains(&m) {
@@ -1200,8 +1529,8 @@ impl Catalog {
         {
             return Err(t().subscription.duplicate);
         }
-        let (original, raw, usage, title) = match draft {
-            Some((before, text)) => (Some(before), text, None, None),
+        let (original, raw, usage, title) = match &draft {
+            Some((before, text)) => (before.as_deref(), text.clone(), None, None),
             None => {
                 let fetched = source.load(fetch_via, port)?;
                 (None, fetched.body, fetched.usage, fetched.title)
@@ -1218,6 +1547,7 @@ impl Catalog {
         };
         routes.retain_matching(&raw);
         let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+        // A user's file is only written when it is still what the editor opened.
         if let (Some(before), Source::Local(path)) = (original, &source) {
             let mut tmp =
                 tempfile::NamedTempFile::new_in(path.parent().ok_or(io())?).map_err(|_| io())?;
@@ -1246,6 +1576,8 @@ impl Catalog {
                 }
                 return Ok(self);
             }
+            // The content about to be replaced becomes the card's newest earlier version.
+            self.archive(dir, id, &file_hash(&raw), kind);
         }
         let cache = dir.join("profiles");
         fs::create_dir_all(&cache).map_err(|_| io())?;
@@ -1292,7 +1624,55 @@ impl Catalog {
             self.items.push(p);
             self.active.get_or_insert(key);
         }
+        // Content was added or replaced, so an earlier removal is final.
+        self.close_removal();
         Ok(self)
+    }
+    /// Hands the outcome of the batch this catalog came from to its caller, once.
+    pub(crate) fn take_batch(&mut self) -> Option<Batch> {
+        self.batch.take()
+    }
+    /// Refreshes each profile in turn and keeps every success. A cancelled run
+    /// stops before the next download; the one already in flight finishes and counts.
+    fn update_batch(
+        self,
+        ids: &[u64],
+        dir: &Path,
+        exe: &Path,
+        port: Option<u16>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self> {
+        let mut current = self;
+        let mut batch = Batch::default();
+        for id in ids {
+            // Local profiles have nothing to download, so they are reported, not fetched.
+            let remote = current
+                .items
+                .get(current.index(*id)?)
+                .is_some_and(|p| matches!(p.source, Source::Remote(_)));
+            if !remote || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                batch.cancelled.push(*id);
+                continue;
+            }
+            // A changed snapshot is always written to a new cache file.
+            let before = current.items[current.index(*id)?].path.clone();
+            match current
+                .clone()
+                .apply_via(Operation::Update(*id), dir, exe, port)
+            {
+                Ok(next) => {
+                    if next.items[next.index(*id)?].path == before {
+                        batch.unchanged.push(*id);
+                    } else {
+                        batch.updated.push(*id);
+                    }
+                    current = next;
+                }
+                Err(e) => batch.failed.push((*id, e.to_string())),
+            }
+        }
+        current.batch = Some(batch);
+        Ok(current)
     }
     /// Profiles whose snapshot cannot be read are left out and counted.
     pub fn export(&self, links: bool) -> (Vec<Exported>, usize) {
@@ -1319,9 +1699,23 @@ impl Catalog {
     /// Adds backed-up profiles next to the existing ones. Every file written here
     /// is created by the app inside `dir`; nothing in the backup names a path.
     /// Profiles that fail validation or repeat an existing link are skipped.
-    pub fn restore(mut self, saved: Vec<Exported>, dir: &Path, exe: &Path) -> Result<Self> {
+    pub fn restore(self, saved: Vec<Exported>, dir: &Path, exe: &Path) -> Result<Self> {
+        self.restore_with(saved, dir, exe, true)
+    }
+    /// `verify = false` stores profiles without consulting the kernel. Only onboarding
+    /// uses it when no usable kernel exists: every profile is then stored unenabled with
+    /// an unknown node count, and enabling or updating one later validates it again.
+    pub(crate) fn restore_with(
+        mut self,
+        saved: Vec<Exported>,
+        dir: &Path,
+        exe: &Path,
+        verify: bool,
+    ) -> Result<Self> {
         fs::create_dir_all(dir).map_err(|_| io())?;
-        crate::service::verify_core(exe)?;
+        if verify {
+            crate::service::verify_core(exe)?;
+        }
         let mut accepted = Vec::new();
         for mut e in saved {
             e.name = e.name.trim().to_owned();
@@ -1345,8 +1739,13 @@ impl Catalog {
                 continue;
             }
             e.routes.retain_matching(&e.config);
-            let Ok(nodes) = crate::core::inspect(exe, dir, &e.config, &e.routes) else {
-                continue;
+            let nodes = if verify {
+                let Ok(nodes) = crate::core::inspect(exe, dir, &e.config, &e.routes) else {
+                    continue;
+                };
+                Some(nodes)
+            } else {
+                None
             };
             e.interval = e
                 .interval
@@ -1378,24 +1777,32 @@ impl Catalog {
                 source,
                 path,
                 updated: now(),
-                nodes: Some(nodes),
+                nodes,
                 usage: None,
             });
         }
-        if self.active.is_none() {
+        // An unverified profile must not become the enabled configuration by default.
+        if verify && self.active.is_none() {
             self.active = first;
         }
+        self.close_removal();
         Ok(self)
     }
     // Only discard superseded managed snapshots, never the user's original file.
     pub fn cleanup(&self, kept: &Files, dir: &Path) {
+        let kept_paths = kept
+            .profiles
+            .items
+            .iter()
+            .map(|p| &p.path)
+            .chain(kept.profiles.removed.iter().map(|r| &r.profile.path));
         for p in &self.items {
             if p.updated != 0
                 && p.path.parent() == Some(dir.join("profiles").as_path())
                 && p.path
                     .file_name()
                     .is_some_and(|x| x.to_string_lossy().starts_with("profile-"))
-                && !kept.profiles.items.iter().any(|k| k.path == p.path)
+                && !kept_paths.clone().any(|k| k == &p.path)
             {
                 let _ = fs::remove_file(&p.path);
             }
@@ -1747,6 +2154,9 @@ mod tests {
                 ),
             ],
             active: Some(2),
+            superseded: Vec::new(),
+            removed: None,
+            batch: None,
         };
         let (plain, skipped) = original.export(false);
         assert_eq!((plain.len(), skipped), (2, 1));
@@ -1943,9 +2353,26 @@ mod tests {
         op(Operation::Update(1), true);
         let s = op(Operation::Remove(2), true);
         assert_eq!(s.mode.as_str(), "direct");
+        // The last card stays while the service runs.
         op(Operation::Remove(1), false);
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
+        // The card removed before it is kept, with its cache, until it can no longer be
+        // undone; coming back it is the enabled configuration again.
+        assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 2);
+        let s = op(Operation::UndoRemove, true);
+        assert_eq!(s.library.cards.len(), 2);
+        assert_eq!(s.yaml, "工作");
+        let s = op(Operation::Remove(2), true);
+        assert_eq!(s.mode.as_str(), "direct");
+        assert_eq!(s.library.removed.as_deref(), Some("工作"));
+        // The next change to a card's content ends the undo and takes the file.
+        let s = op(save(yaml.replace("direct", "rule")), true);
+        assert!(s.library.removed.is_none());
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            yaml.replace("direct", "rule")
+        );
         svc.send(Message::Quit).unwrap();
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
     }
@@ -1972,6 +2399,9 @@ mod tests {
                 })
                 .collect(),
             active: Some(2),
+            superseded: Vec::new(),
+            removed: None,
+            batch: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let exe = PathBuf::from("/nonexistent");
@@ -1989,6 +2419,319 @@ mod tests {
         assert_eq!(ids, vec![1, 2, 3]);
     }
 
+    /// Cards whose cache copies live where the app writes them, as after an import.
+    fn managed_catalog(ids: &[u64], dir: &Path, active: Option<u64>) -> Catalog {
+        let cache = dir.join("profiles");
+        fs::create_dir_all(&cache).unwrap();
+        Catalog {
+            items: ids
+                .iter()
+                .map(|id| {
+                    let path = cache.join(format!("profile-{id}.yaml"));
+                    fs::write(&path, format!("rules: ['MATCH,DIRECT'] # {id}\n")).unwrap();
+                    Profile {
+                        draft: None,
+                        via: FetchVia::Auto,
+                        choices: Default::default(),
+                        interval: None,
+                        attempted: 0,
+                        routes: Routes::default(),
+                        id: *id,
+                        name: format!("p{id}"),
+                        source: Source::Local(path.clone()),
+                        path,
+                        updated: 1,
+                        nodes: Some(1),
+                        usage: None,
+                    }
+                })
+                .collect(),
+            active,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_removal_is_undoable_until_other_content_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exe = PathBuf::from("/nonexistent");
+        let cache = |id: u64| root.join("profiles").join(format!("profile-{id}.yaml"));
+        let apply = |catalog: Catalog, op| catalog.apply(op, root, &exe).unwrap();
+        let catalog = managed_catalog(&[1, 2], root, Some(1));
+        let catalog = apply(catalog, Operation::Remove(1));
+        // The enabled configuration fell back to the first card left; the cache stays.
+        assert_eq!(catalog.active, Some(2));
+        assert_eq!(catalog.cards().len(), 1);
+        let kept = catalog.removed_card().unwrap();
+        assert!(kept.was_active());
+        assert_eq!(kept.fallback(), Some(2));
+        assert_eq!(kept.name(), "p1");
+        assert!(cache(1).is_file());
+        // The kept card is part of the saved catalog, so the undo outlives a restart.
+        let catalog =
+            serde_json::from_slice::<Catalog>(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        assert_eq!(catalog.removed_card().map(|k| k.name()), Some("p1"));
+        // Cleanup of the catalog that removed the card must keep the kept copy.
+        let files = Files {
+            profiles: catalog.clone(),
+            ..Default::default()
+        };
+        managed_catalog(&[1, 2], root, Some(1)).cleanup(&files, root);
+        assert!(cache(1).is_file());
+        let catalog = catalog.undo_remove(true).unwrap();
+        let ids: Vec<u64> = catalog.items.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(catalog.active, Some(1));
+        assert!(catalog.removed_card().is_none());
+        // With another card enabled in the meantime the card returns unused.
+        let mut catalog = managed_catalog(&[1, 2, 3], root, Some(1));
+        catalog = apply(catalog, Operation::Remove(1));
+        assert_eq!(catalog.removed_card().unwrap().fallback(), Some(2));
+        catalog.active = Some(3);
+        let reclaim = catalog.active_id() == catalog.removed_card().unwrap().fallback();
+        let catalog = catalog.undo_remove(reclaim).unwrap();
+        assert_eq!(catalog.active, Some(3));
+        assert!(catalog.items.iter().any(|p| p.id == 1));
+        assert!(catalog.undo_remove(true).err().is_some());
+    }
+
+    #[test]
+    fn only_content_ends_an_undo_window_and_the_files_go_once_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exe = PathBuf::from("/nonexistent");
+        let cache = |id: u64| root.join("profiles").join(format!("profile-{id}.yaml"));
+        let catalog = managed_catalog(&[1, 2], root, Some(2));
+        let catalog = catalog.apply(Operation::Remove(1), root, &exe).unwrap();
+        // A card that was not enabled comes back unused.
+        assert!(!catalog.removed_card().unwrap().was_active());
+        // Changes that touch no content leave the window open.
+        let catalog = catalog
+            .apply(Operation::Reorder { id: 2, to: 0 }, root, &exe)
+            .unwrap();
+        assert!(catalog.removed_card().is_some());
+        assert!(cache(1).is_file());
+        // A second replacement of the kept card keeps the first one's files until the
+        // change is saved; a refused change must leave it undoable.
+        fs::create_dir_all(root.join("history/1")).unwrap();
+        fs::write(root.join("history/1/index.json"), "{}").unwrap();
+        let mut catalog = catalog.apply(Operation::Remove(2), root, &exe).unwrap();
+        assert_eq!(catalog.removed_card().map(|k| k.name()), Some("p2"));
+        assert!(cache(1).is_file());
+        catalog.purge_removed(root);
+        assert!(!cache(1).exists());
+        assert!(!root.join("history/1").exists());
+        assert!(cache(2).is_file());
+        // Content added by a restore ends the window the same way.
+        let restored = || Exported {
+            name: "restored".into(),
+            link: None,
+            interval: None,
+            via: FetchVia::Auto,
+            routes: Routes::default(),
+            choices: Default::default(),
+            active: false,
+            config: "rules: ['MATCH,DIRECT']".into(),
+        };
+        let mut catalog = catalog
+            .restore_with(vec![restored()], root, &exe, false)
+            .unwrap();
+        assert!(catalog.removed_card().is_none());
+        assert!(cache(2).is_file());
+        catalog.purge_removed(root);
+        assert!(!cache(2).exists());
+        assert_eq!(catalog.cards().len(), 1);
+        // The list of the last run's window is what startup clears.
+        let catalog = managed_catalog(&[3], root, Some(3));
+        let catalog = catalog.apply(Operation::Remove(3), root, &exe).unwrap();
+        let mut catalog =
+            serde_json::from_slice::<Catalog>(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        assert!(cache(3).is_file());
+        catalog.discard_removed(root);
+        assert!(catalog.removed_card().is_none());
+        assert!(!cache(3).exists());
+    }
+
+    #[test]
+    fn a_user_file_removed_with_its_card_is_never_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exe = PathBuf::from("/nonexistent");
+        let mine = root.join("mine.yaml");
+        fs::write(&mine, "rules: ['MATCH,DIRECT']\n").unwrap();
+        let mut catalog = managed_catalog(&[1], root, Some(1));
+        catalog.items[0].path = mine.clone();
+        let catalog = catalog.apply(Operation::Remove(1), root, &exe).unwrap();
+        let mut catalog = catalog;
+        catalog.discard_removed(root);
+        assert!(catalog.removed_card().is_none());
+        assert!(mine.is_file());
+    }
+
+    #[test]
+    fn replaced_versions_are_kept_beside_the_card_and_read_back_by_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join("profiles/profile-1.yaml");
+        let catalog = managed_catalog(&[1], root, Some(1));
+        let first = read_snapshot(&cache).unwrap();
+        // The content a change is about to replace is recorded once it differs.
+        catalog.archive(root, 1, &file_hash(&first), "edit");
+        assert!(catalog.history(root, 1).is_empty());
+        assert!(catalog.history(root, 9).is_empty());
+        // The record is written before the replacement, so it holds the earlier content.
+        catalog.archive(root, 1, &"0".repeat(64), "update");
+        fs::write(&cache, "mode: rule\nrules: ['MATCH,PROXY']\n").unwrap();
+        let history = catalog.history(root, 1);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].kind, "update");
+        assert_eq!(history[0].nodes, Some(1));
+        assert!(history[0].saved > 0);
+        assert_eq!(
+            Catalog::version_text(root, 1, &history[0].id).unwrap(),
+            first
+        );
+        // Unknown and tampered versions are refused rather than restored.
+        assert!(Catalog::version_text(root, 1, &"0".repeat(64)).is_err());
+        assert!(Catalog::version_text(root, 1, "not-a-hash").is_err());
+        // Only the newest versions stay; the files of the older ones go with them.
+        // The newest is what the last step was about to replace.
+        for i in 0..(HISTORY_KEPT + 3) {
+            catalog.archive(root, 1, "x", "edit");
+            fs::write(&cache, format!("rules: ['MATCH,DIRECT'] # {i}\n")).unwrap();
+        }
+        let history = catalog.history(root, 1);
+        assert_eq!(history.len(), HISTORY_KEPT);
+        assert!(history.iter().all(|v| v.kind == "edit"));
+        assert_eq!(
+            fs::read_dir(root.join("history/1")).unwrap().count(),
+            HISTORY_KEPT + 1
+        );
+        assert_eq!(
+            Catalog::version_text(root, 1, &history[0].id).unwrap(),
+            format!("rules: ['MATCH,DIRECT'] # {}\n", HISTORY_KEPT + 1)
+        );
+        assert_eq!(
+            Catalog::version_text(root, 1, &history[HISTORY_KEPT - 1].id).unwrap(),
+            "rules: ['MATCH,DIRECT'] # 2\n"
+        );
+    }
+
+    /// Restoring and copying versions, with the kernel that validates each one.
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_history_restore_and_local_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        crate::service::verify_core(&exe).unwrap();
+        let first = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+        let second = "mode: rule\nrules: ['MATCH,REJECT']\n";
+        let file = root.join("mine.yaml");
+        fs::write(&file, first).unwrap();
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Local(file.clone())), root, &exe)
+            .unwrap();
+        let id = catalog.items[0].id;
+        assert!(catalog.history(root, id).is_empty());
+        // The content an update replaces is kept as a version.
+        fs::write(&file, second).unwrap();
+        let catalog = catalog.apply(Operation::Update(id), root, &exe).unwrap();
+        let history = catalog.history(root, id);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].kind, "update");
+        let version = history[0].id.clone();
+        // Restoring makes the version the card's content and records what it replaced.
+        let catalog = catalog
+            .apply(
+                Operation::RestoreVersion {
+                    id,
+                    version: version.clone(),
+                },
+                root,
+                &exe,
+            )
+            .unwrap();
+        assert_eq!(read_snapshot(&catalog.items[0].path).unwrap(), first);
+        let history = catalog.history(root, id);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].kind, "restore");
+        assert_eq!(
+            Catalog::version_text(root, id, &history[0].id).unwrap(),
+            second
+        );
+        assert_eq!(Catalog::version_text(root, id, &version).unwrap(), first);
+        // A kept version becomes a card of its own, not the enabled one.
+        let catalog = catalog
+            .apply(
+                Operation::SaveVersionAs {
+                    id,
+                    version: history[0].id.clone(),
+                    name: "copy".into(),
+                },
+                root,
+                &exe,
+            )
+            .unwrap();
+        let copy = catalog.items.iter().find(|p| p.name == "copy").unwrap();
+        assert_eq!(read_snapshot(&copy.path).unwrap(), second);
+        assert!(!copy.interval.is_some() && catalog.active == Some(id));
+        // The same for the current content and for text that is not saved anywhere.
+        let catalog = catalog
+            .apply(
+                Operation::SaveLocalCopy {
+                    id,
+                    name: "local".into(),
+                },
+                root,
+                &exe,
+            )
+            .unwrap();
+        let local = catalog.items.iter().find(|p| p.name == "local").unwrap();
+        assert!(matches!(local.source, Source::Local(_)) && local.interval.is_none());
+        assert_eq!(read_snapshot(&local.path).unwrap(), first);
+        let catalog = catalog
+            .apply(
+                Operation::SaveDraftAs {
+                    id,
+                    text: "mode: global\n".into(),
+                    name: "draft".into(),
+                },
+                root,
+                &exe,
+            )
+            .unwrap();
+        assert!(catalog.items.iter().any(|p| p.name == "draft"));
+        assert_eq!(catalog.cards().len(), 4);
+        assert_eq!(catalog.active, Some(id));
+        // A version that cannot be read never replaces the current content.
+        for name in ["not-a-hash".to_owned(), "0".repeat(64)] {
+            assert!(
+                catalog
+                    .clone()
+                    .apply(Operation::RestoreVersion { id, version: name }, root, &exe)
+                    .is_err()
+            );
+        }
+        assert_eq!(read_snapshot(&catalog.items[0].path).unwrap(), first);
+        // A copy with no usable name is refused before anything is written.
+        assert!(
+            catalog
+                .clone()
+                .apply(
+                    Operation::SaveLocalCopy {
+                        id,
+                        name: "  ".into()
+                    },
+                    root,
+                    &exe
+                )
+                .is_err()
+        );
+        assert_eq!(catalog.cards().len(), 4);
+    }
+
     #[test]
     fn merge_profiles_deduplicates_proxy_names() {
         let a = "proxies:\n  - {name: HK-1, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: a}\n  - {name: JP-1, type: ss, server: 1.1.1.2, port: 443, cipher: aes-128-gcm, password: a}\n";
@@ -2004,5 +2747,167 @@ mod tests {
         assert_eq!(names, vec!["HK-1", "JP-1", "HK-1 [Beta]"]);
         assert_eq!(doc["proxy-groups"].as_sequence().unwrap().len(), 2);
         assert_eq!(doc["rules"].as_sequence().unwrap().len(), 1);
+    }
+
+    fn batch_profile(id: u64, source: Source, cached: &Path) -> Profile {
+        Profile {
+            draft: None,
+            choices: Default::default(),
+            interval: Some(30),
+            via: FetchVia::Auto,
+            attempted: 0,
+            routes: Routes::default(),
+            id,
+            name: format!("p{id}"),
+            source,
+            path: cached.to_path_buf(),
+            updated: 1,
+            nodes: Some(1),
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn batch_summary_lists_each_outcome_and_leaves_out_empty_parts() {
+        let s = &t().subscription;
+        let full = Batch {
+            updated: vec![1, 2],
+            unchanged: vec![3],
+            failed: vec![(4, "x".into())],
+            cancelled: vec![5],
+        };
+        let parts = [
+            s.batch_updated("2"),
+            s.batch_unchanged("1"),
+            s.batch_failed("1"),
+            s.batch_cancelled("1"),
+        ];
+        assert_eq!(full.summary(), parts.join(s.batch_separator));
+        assert!(!full.nothing_done());
+        // Only failures: nothing claims a save.
+        let failed = Batch {
+            failed: vec![(4, "x".into())],
+            ..Default::default()
+        };
+        assert!(failed.nothing_done());
+        assert_eq!(failed.summary(), s.batch_failed("1"));
+        assert_eq!(Batch::default().summary(), s.batch_nothing);
+    }
+
+    #[test]
+    fn batch_stopped_before_start_downloads_nothing_and_keeps_every_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        let cached = dir.path().join("cached.yaml");
+        fs::write(&cached, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
+        let catalog = Catalog {
+            items: vec![
+                batch_profile(
+                    1,
+                    Source::Remote("https://example.invalid/a.yaml".to_owned()),
+                    &cached,
+                ),
+                batch_profile(2, Source::Local(cached.clone()), &cached),
+            ],
+            active: Some(1),
+            superseded: Vec::new(),
+            removed: None,
+            batch: None,
+        };
+        let stop = AtomicBool::new(true);
+        // Update all covers remote profiles only.
+        let mut next = catalog
+            .clone()
+            .apply_via_cancellable(Operation::UpdateAll, dir.path(), &exe, None, Some(&stop))
+            .unwrap();
+        assert_eq!(next.take_batch().unwrap().cancelled, vec![1]);
+        // An explicit list also reports the local profile it has nothing to fetch.
+        let mut next = catalog
+            .apply_via_cancellable(
+                Operation::UpdateMany(vec![1, 2]),
+                dir.path(),
+                &exe,
+                None,
+                Some(&stop),
+            )
+            .unwrap();
+        let batch = next.take_batch().unwrap();
+        assert_eq!(batch.cancelled, vec![1, 2]);
+        assert!(batch.updated.is_empty() && batch.failed.is_empty());
+        assert_eq!(next.items.len(), 2);
+        assert_eq!(next.active, Some(1));
+        // Nothing was fetched, so the data directory still holds only the fixture.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn batch_keeps_a_failed_profile_and_its_reason_without_losing_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        let cached = dir.path().join("cached.yaml");
+        fs::write(&cached, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
+        let catalog = Catalog {
+            items: vec![
+                // Loopback port 1 refuses the connection at once; no network is used.
+                batch_profile(
+                    7,
+                    Source::Remote("http://127.0.0.1:1/sub".to_owned()),
+                    &cached,
+                ),
+                batch_profile(
+                    8,
+                    Source::Remote("https://example.invalid/b.yaml".to_owned()),
+                    &cached,
+                ),
+            ],
+            active: Some(7),
+            superseded: Vec::new(),
+            removed: None,
+            batch: None,
+        };
+        let stop = AtomicBool::new(false);
+        let mut next = catalog
+            .clone()
+            .apply_via_cancellable(
+                Operation::UpdateMany(vec![7]),
+                dir.path(),
+                &exe,
+                None,
+                Some(&stop),
+            )
+            .unwrap();
+        let batch = next.take_batch().unwrap();
+        assert_eq!(batch.failed.len(), 1);
+        assert_eq!(batch.failed[0].0, 7);
+        assert!(!batch.failed[0].1.is_empty());
+        assert!(batch.nothing_done());
+        let ids: Vec<u64> = next.items.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![7, 8]);
+        assert_eq!(next.active, Some(7));
+    }
+
+    #[test]
+    fn update_many_without_remote_profiles_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        let cached = dir.path().join("cached.yaml");
+        fs::write(&cached, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
+        let local_only = Catalog {
+            items: vec![batch_profile(3, Source::Local(cached.clone()), &cached)],
+            active: Some(3),
+            superseded: Vec::new(),
+            removed: None,
+            batch: None,
+        };
+        assert!(
+            local_only
+                .apply(Operation::UpdateAll, dir.path(), &exe)
+                .is_err()
+        );
+        assert!(
+            Catalog::default()
+                .apply(Operation::UpdateMany(vec![42]), dir.path(), &exe)
+                .is_err()
+        );
     }
 }

@@ -118,6 +118,28 @@ fn free() -> Result<TcpListener> {
     TcpListener::bind((LOCAL, 0)).map_err(|_| no_port())
 }
 pub const DEFAULT_PORT: u16 = 7890;
+/// Top-level keys of a profile the app runs. Everything else (DNS, TUN, listeners,
+/// controller, logging...) is owned by the app's own settings, so a profile value for it
+/// never takes effect. The configuration check screens only these keys.
+pub(crate) const PROFILE_KEYS: &[&str] = &[
+    "mode",
+    "port",
+    "socks-port",
+    "mixed-port",
+    "ipv6",
+    "proxies",
+    "proxy-providers",
+    "rule-providers",
+    "proxy-groups",
+    "rules",
+    "sub-rules",
+    "hosts",
+    "authentication",
+    "unified-delay",
+    "tcp-concurrent",
+    "find-process-mode",
+    "global-client-fingerprint",
+];
 
 #[derive(Debug)]
 struct Reservation {
@@ -216,30 +238,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         .filter(|policy| policy.as_mapping().is_some_and(|m| !m.is_empty()))
         .cloned();
     let map = v.as_mapping_mut().ok_or(invalid())?;
-    map.retain(|key, _| {
-        matches!(
-            key.as_str(),
-            Some(
-                "mode"
-                    | "port"
-                    | "socks-port"
-                    | "mixed-port"
-                    | "ipv6"
-                    | "proxies"
-                    | "proxy-providers"
-                    | "rule-providers"
-                    | "proxy-groups"
-                    | "rules"
-                    | "sub-rules"
-                    | "hosts"
-                    | "authentication"
-                    | "unified-delay"
-                    | "tcp-concurrent"
-                    | "find-process-mode"
-                    | "global-client-fingerprint"
-            )
-        )
-    });
+    map.retain(|key, _| key.as_str().is_some_and(|k| PROFILE_KEYS.contains(&k)));
     if ![
         "mode",
         "port",
