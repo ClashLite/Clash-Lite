@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **网络·默认关闭 IPv6 防泄漏**：将默认偏好中的 IPv6 开关改为关闭，避免双栈网络下在 IPv4 TUN 模式中通过 IPv6 直连暴露真实地区；仍可在「设置 → 代理与网络」按需开启。适用于 Windows、macOS 和 Linux。
+- **TUN·三端统一 Fake-IP 架构**：Windows、macOS 与 Linux 的 TUN 统一采用 Fake-IP、国内 DoH、`proxy-server-nameserver`、`direct-nameserver` 与 `mixed`/`strict-route`/`sniffer` 配置。适用于 Windows、macOS 和 Linux。
 
 ## v0.6.0-beta.3 - 2026-12-23
 

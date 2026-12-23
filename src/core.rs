@@ -280,9 +280,8 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     v["log-level"] = "silent".into();
     Ok(v)
 }
-#[cfg(target_os = "macos")]
 const FALLBACK_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn usable_dns(ip: std::net::IpAddr) -> bool {
     // Concord assigns these peers to its own DNS listener; using one as an
     // upstream would loop back into this process. Link-local addresses need
@@ -296,7 +295,7 @@ fn usable_dns(ip: std::net::IpAddr) -> bool {
         && !link_local
         && !matches!(ip.to_string().as_str(), "198.18.0.2" | "fdfe:dcba:9876::2")
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn push_dns(servers: &mut Vec<String>, token: &str) {
     // Scoped resolvers carry a zone ("fe80::1%en0"); strip it. Global
     // addresses dial fine afterwards, link-local ones are dropped above.
@@ -314,7 +313,7 @@ fn push_dns(servers: &mut Vec<String>, token: &str) {
         }
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn parse_resolv_conf(text: &str) -> Vec<String> {
     let mut servers = Vec::new();
     for line in text.lines() {
@@ -358,7 +357,7 @@ fn parse_scutil_dns(text: &str) -> Vec<String> {
     servers
 }
 #[cfg(target_os = "macos")]
-fn system_dns_servers() -> Vec<String> {
+pub(crate) fn system_dns_servers() -> Vec<String> {
     // /etc/resolv.conf only lists the primary resolver, which TUN replaces
     // with its own listener. Scoped resolvers still carry the physical
     // interface DNS, so read those first and resolv.conf as a supplement.
@@ -380,7 +379,35 @@ fn system_dns_servers() -> Vec<String> {
     }
     servers
 }
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+pub(crate) fn system_dns_servers() -> Vec<String> {
+    let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    parse_resolv_conf(&resolv)
+}
+#[cfg(windows)]
+pub(crate) fn system_dns_servers() -> Vec<String> {
+    Vec::new()
+}
+const TUN_DOMESTIC_DOH: [&str; 2] = [
+    "https://doh.pub/dns-query",
+    "https://dns.alidns.com/dns-query",
+];
+
+fn default_sniffer() -> Result<Value> {
+    serde_yaml::to_value(serde_json::json!({
+        "enable": true,
+        "parse-pure-ip": true,
+        "override-destination": true,
+        "sniff": {
+            "HTTP": {"ports": [80]},
+            "TLS": {"ports": [443]},
+            "QUIC": {"ports": [443]}
+        },
+        "skip-domain": ["Mijia Cloud", "+.push.apple.com"]
+    }))
+    .map_err(|_| crate::i18n::t().routing.sniffer_failed)
+}
+
 fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     // Concord reads resolv.conf on demand. After a hot switch that file can
     // point back to the utun resolver, so resolve "system" before launch
@@ -399,6 +426,19 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
             .map(Value::String)
             .collect::<Vec<Value>>()
     });
+    // Plain-IP bootstrap / proxy-node resolvers: physical NIC DNS first,
+    // followed by domestic public IPs so DoH hostnames and proxy server
+    // domains never deadlock when TUN takes over.
+    let bootstrap = || {
+        let mut list: Vec<Value> = servers.iter().cloned().collect();
+        for fallback in FALLBACK_DNS {
+            let val = Value::String(fallback.to_owned());
+            if !list.contains(&val) {
+                list.push(val);
+            }
+        }
+        list
+    };
     let pin = |value: &mut Value| {
         if value.as_str() == Some("system") {
             *value = Value::Sequence(vec!["system".into()]);
@@ -411,12 +451,22 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
             }
         }
     };
-    if v.get("dns").is_none() {
+    let had_explicit_dns = v.get("dns").is_some();
+    if !had_explicit_dns {
         v["dns"]["enable"] = true.into();
-        v["dns"]["nameserver"] = Value::Sequence(vec!["system".into()]);
+        // Use domestic encrypted DoH (reachable without proxy) alongside Fake-IP:
+        // proxied domains are resolved remotely by the exit node, while DIRECT
+        // and fake-ip-filter domains resolve cleanly without domestic ISP hijack.
+        v["dns"]["nameserver"] = Value::Sequence(TUN_DOMESTIC_DOH.map(Into::into).into());
     }
     let dns = &mut v["dns"];
-    for key in ["nameserver", "fallback", "default-nameserver"] {
+    for key in [
+        "nameserver",
+        "fallback",
+        "default-nameserver",
+        "proxy-server-nameserver",
+        "direct-nameserver",
+    ] {
         if let Some(list) = dns.get_mut(key) {
             pin(list);
         }
@@ -429,8 +479,40 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
             pin(list);
         }
     }
+    if dns.get("default-nameserver").is_none() {
+        dns["default-nameserver"] = Value::Sequence(bootstrap());
+    }
+    if dns.get("proxy-server-nameserver").is_none() {
+        dns["proxy-server-nameserver"] = Value::Sequence(bootstrap());
+    }
+    if dns.get("direct-nameserver").is_none() {
+        dns["direct-nameserver"] = Value::Sequence(bootstrap());
+    }
+    if dns.get("enhanced-mode").is_none() {
+        dns["enhanced-mode"] = "fake-ip".into();
+        if dns.get("fake-ip-range").is_none() {
+            dns["fake-ip-range"] = "198.18.0.1/16".into();
+        }
+        if dns.get("fake-ip-filter").is_none() {
+            dns["fake-ip-filter"] =
+                Value::Sequence(crate::dns::FAKE_IP_FILTER.map(Into::into).into());
+        }
+    }
+    if v.get("sniffer").is_none()
+        && let Ok(sniffer) = default_sniffer()
+    {
+        v["sniffer"] = sniffer;
+    }
     v["tun"]["enable"] = false.into();
-    v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+    if v["tun"].get("stack").is_none() {
+        v["tun"]["stack"] = "mixed".into();
+    }
+    v["tun"]["auto-route"] = true.into();
+    v["tun"]["auto-detect-interface"] = true.into();
+    if v["tun"].get("strict-route").is_none() {
+        v["tun"]["strict-route"] = true.into();
+    }
+    v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into(), "tcp://any:53".into()]);
 }
 
 fn prepare(
@@ -461,17 +543,7 @@ fn prepare(
         }
     }
     if prefs.sniffer {
-        v["sniffer"] = serde_yaml::to_value(serde_json::json!({
-            "enable": true,
-            "parse-pure-ip": true,
-            "override-destination": false,
-            "sniff": {
-                "HTTP": {"ports": [80]},
-                "TLS": {"ports": [443]},
-                "QUIC": {"ports": [443]}
-            }
-        }))
-        .map_err(|_| crate::i18n::t().routing.sniffer_failed)?;
+        v["sniffer"] = default_sniffer()?;
     }
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
@@ -728,17 +800,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
         }
     }
     if files.prefs.sniffer {
-        v["sniffer"] = serde_yaml::to_value(serde_json::json!({
-            "enable": true,
-            "parse-pure-ip": true,
-            "override-destination": false,
-            "sniff": {
-                "HTTP": {"ports": [80]},
-                "TLS": {"ports": [443]},
-                "QUIC": {"ports": [443]}
-            }
-        }))
-        .map_err(|_| crate::i18n::t().routing.sniffer_failed)?;
+        v["sniffer"] = default_sniffer()?;
     }
     if let Some(port) = files.prefs.mixed_port {
         v["mixed-port"] = port.get().into();
@@ -840,7 +902,10 @@ impl Core {
             active.apply_dns(&mut v)?;
         }
         #[cfg(target_os = "macos")]
-        if files.tun_grant.is_some() {
+        let apply_tun_dns = files.tun_grant.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let apply_tun_dns = crate::network::tun_supported();
+        if apply_tun_dns {
             prepare_tun_dns(&mut v, system_dns_servers);
         }
         if let Some(mode) = mode {
@@ -1051,11 +1116,36 @@ mod tests {
         assert_eq!(v["dns"]["enable"], true);
         assert_eq!(
             v["dns"]["nameserver"],
-            serde_yaml::to_value(["192.0.2.53", "2001:db8::53"]).unwrap()
+            serde_yaml::to_value(TUN_DOMESTIC_DOH).unwrap()
         );
+        assert_eq!(
+            v["dns"]["default-nameserver"],
+            serde_yaml::to_value(["192.0.2.53", "2001:db8::53", "223.5.5.5", "119.29.29.29"])
+                .unwrap()
+        );
+        assert_eq!(
+            v["dns"]["proxy-server-nameserver"],
+            serde_yaml::to_value(["192.0.2.53", "2001:db8::53", "223.5.5.5", "119.29.29.29"])
+                .unwrap()
+        );
+        assert_eq!(
+            v["dns"]["direct-nameserver"],
+            serde_yaml::to_value(["192.0.2.53", "2001:db8::53", "223.5.5.5", "119.29.29.29"])
+                .unwrap()
+        );
+        assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+        assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
+        assert!(v["dns"].get("fallback").is_none());
+        assert_eq!(v["sniffer"]["enable"], true);
+        assert_eq!(v["sniffer"]["override-destination"], true);
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
-        assert_eq!(v["tun"]["dns-hijack"][0], "any:53");
+        assert_eq!(v["tun"]["stack"], "mixed");
+        assert_eq!(v["tun"]["strict-route"], true);
+        assert_eq!(
+            v["tun"]["dns-hijack"],
+            serde_yaml::to_value(["any:53", "tcp://any:53"]).unwrap()
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1064,7 +1154,11 @@ mod tests {
         let mut v = Value::Mapping(Default::default());
         prepare_tun_dns(&mut v, Vec::new);
         assert_eq!(
-            v["dns"]["nameserver"],
+            v["dns"]["direct-nameserver"],
+            serde_yaml::to_value(FALLBACK_DNS).unwrap()
+        );
+        assert_eq!(
+            v["dns"]["proxy-server-nameserver"],
             serde_yaml::to_value(FALLBACK_DNS).unwrap()
         );
     }

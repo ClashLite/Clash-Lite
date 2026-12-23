@@ -7,13 +7,26 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 const MAX_SERVERS: usize = 8;
 const MAX_POLICIES: usize = 64;
-const FAKE_IP_FILTER: [&str; 6] = [
+pub(crate) const FAKE_IP_FILTER: [&str; 19] = [
     "*.lan",
+    "*.local",
     "+.local",
     "+.home.arpa",
     "+.msftconnecttest.com",
     "+.msftncsi.com",
+    "captive.apple.com",
+    "connectivitycheck.gstatic.com",
+    "+.push.apple.com",
     "time.*.com",
+    "time.*.gov",
+    "time.*.edu.cn",
+    "time.apple.com",
+    "ntp.*.com",
+    "+.pool.ntp.org",
+    "localhost.ptlogin2.qq.com",
+    "+.weixin.qq.com",
+    "stun.*.*",
+    "stun.*.*.*",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,9 +43,8 @@ pub struct Settings {
     pub advanced: Option<serde_json::Value>,
 }
 
-/// Fake-IP is only offered where it has been verified together with TUN. A value
-/// restored from another platform's backup must not take effect without a switch.
-pub(crate) const FAKE_IP_SUPPORTED: bool = cfg!(windows);
+/// Fake-IP is supported alongside TUN across Windows, macOS, and Linux.
+pub(crate) const FAKE_IP_SUPPORTED: bool = true;
 
 impl Settings {
     /// The part of the settings that reaches the core configuration.
