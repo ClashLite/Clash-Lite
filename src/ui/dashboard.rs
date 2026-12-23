@@ -1123,10 +1123,7 @@ pub(super) fn layout(
         items.push((SUBSCRIPTION_WEIGHT, subscription(page, s)));
     }
     if prefs.sites {
-        items.push((
-            SITES_WEIGHT,
-            sites(page, i, running && s.http_port.is_some()),
-        ));
+        items.push((SITES_WEIGHT, sites(page, i, i.checks.can_run())));
     }
     let protection_card = prefs.protection.then(|| {
         let on = |v| if v { t().common.on } else { t().common.off };

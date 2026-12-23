@@ -46,7 +46,7 @@ fn run_diagnosis(input: crate::diagnose::Input) -> Vec<crate::diagnose::Check> {
         &input,
         crate::diagnose::listening,
         crate::diagnose::resolve,
-        |url, port| probe(url, port).map(|m| (m.code, m.ms)),
+        |url, port| probe(url, crate::ipinfo::Route::Proxy(port)).map(|m| (m.code, m.ms)),
     )
 }
 
@@ -80,12 +80,20 @@ fn live_windows_diagnostic() {
     assert!(checks.iter().all(|c| c.level == Level::Pass), "{text}");
 }
 
-fn probe(url: &str, port: u16) -> Result<Measurement, String> {
-    request(url, port, None).map(|(m, _)| m)
+/// curl proxy arguments for a route: `Local` bypasses every proxy (including
+/// environment variables), `Proxy` forces the local mixed port.
+fn proxy_args(route: crate::ipinfo::Route) -> (&'static str, String) {
+    match route {
+        crate::ipinfo::Route::Local => ("*", String::new()),
+        crate::ipinfo::Route::Proxy(port) => ("", format!("http://127.0.0.1:{port}")),
+    }
+}
+fn probe(url: &str, route: crate::ipinfo::Route) -> Result<Measurement, String> {
+    request(url, route, None).map(|(m, _)| m)
 }
 fn request(
     url: &str,
-    port: u16,
+    route: crate::ipinfo::Route,
     media: Option<&str>,
 ) -> Result<(Measurement, Option<String>), String> {
     let mut curl = crate::subscriptions::curl()?;
@@ -93,14 +101,15 @@ fn request(
     if media.is_some() {
         curl.args(["--location", "--max-redirs", "3", "--proto-redir", "=https"]);
     }
+    let (bypass, proxy) = proxy_args(route);
     let output = curl
         .args([
             "--silent",
             "--head",
             "--noproxy",
-            "",
+            bypass,
             "--proxy",
-            &format!("http://127.0.0.1:{port}"),
+            &proxy,
             "--connect-timeout",
             "5",
             "--max-time",
@@ -248,7 +257,11 @@ impl Checks {
         let generation = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(request(&format!("https://{host}/"), port, Some(host)));
+            let _ = tx.send_blocking(request(
+                &format!("https://{host}/"),
+                crate::ipinfo::Route::Proxy(port),
+                Some(host),
+            ));
         });
         run_task(self.owner, async move {
             let result = rx
@@ -310,8 +323,17 @@ impl Checks {
             Some(Ok(m)) => (format!("{} ms", m.ms), latency(m.ms)),
         })
     }
+    /// Route for the eight site tiles, mirroring the home IP card: direct
+    /// when both system proxy and TUN are off, local proxy otherwise.
+    /// `None` while takeover is pending so tiles never fall back to direct.
+    fn route(self) -> Option<crate::ipinfo::Route> {
+        crate::ipinfo::Route::current(&session::status())
+    }
+    pub(in crate::ui) fn can_run(self) -> bool {
+        self.route().is_some()
+    }
     pub(in crate::ui) fn run_all(self) {
-        if self.busy.get_untracked().contains(&true) || session::status().http_port.is_none() {
+        if self.busy.get_untracked().contains(&true) || self.route().is_none() {
             return;
         }
         self.all.set(true);
@@ -320,7 +342,7 @@ impl Checks {
         }
     }
     pub(in crate::ui) fn run(self, index: usize) {
-        let Some(port) = session::status().http_port else {
+        let Some(route) = self.route() else {
             return;
         };
         let mut busy = self.busy.get_untracked();
@@ -332,7 +354,7 @@ impl Checks {
         let generation = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(probe(&format!("https://{}/", SITES[index].1), port));
+            let _ = tx.send_blocking(probe(&format!("https://{}/", SITES[index].1), route));
         });
         run_task(self.owner, async move {
             let response = rx
@@ -375,7 +397,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let checks = i.checks;
     let busy = checks.busy.get();
     let results = checks.result.get();
-    let ready = s.http_port.is_some() && s.phase == Phase::Running;
+    let ready = checks.can_run();
     let p = &t().probes;
     let columns = i.probe_cols.get();
     let mut tiles = Vec::new();
@@ -704,6 +726,17 @@ fn open_diagnostics() -> bool {
         "xdg-open"
     };
     std::process::Command::new(opener).arg(path).spawn().is_ok()
+}
+#[test]
+fn route_args_match_verge_switch_semantics() {
+    assert_eq!(
+        proxy_args(crate::ipinfo::Route::Local),
+        ("*", String::new())
+    );
+    assert_eq!(
+        proxy_args(crate::ipinfo::Route::Proxy(7890)),
+        ("", "http://127.0.0.1:7890".to_string())
+    );
 }
 #[test]
 fn http_latency() {
