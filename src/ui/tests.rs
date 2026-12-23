@@ -162,6 +162,7 @@ fn edit_local_and_navigate() {
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
     state.library.cards.push(crate::subscriptions::Card {
+        missing_targets: vec![],
         id: 1,
         name: "demo".into(),
         origin: "demo.yaml".into(),
@@ -233,6 +234,19 @@ fn edit_local_and_navigate() {
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.common.import_subscription).unwrap();
     app.wait_for(tr.files.local_file).unwrap();
+    session::note_status(crate::service::Status {
+        phase: Phase::Idle,
+        available: true,
+        yaml: "demo.yaml".into(),
+        restart_exhausted: true,
+        error: Some(tr.service.restart_exhausted.into()),
+        ..Default::default()
+    });
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.service.restart_exhausted).unwrap();
+    app.press(tr.home.retry_now).unwrap();
+    session::clear(); // The simulated crash adds an event to the shared log.
+    app.press(tr.pages.files).unwrap();
     session::note_status(crate::service::Status {
         network: crate::network::Mode::System,
         http_port: Some(7891),
@@ -746,6 +760,11 @@ fn edit_local_and_navigate() {
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
     let commands: Vec<_> = rx.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|m| matches!(m, Message::Run(crate::service::Action::Start)))
+    );
     assert!(commands.iter().any(|m| matches!(
         m, Message::Set(Change::Dashboard(layout)) if !layout.protection
     )));
@@ -1092,6 +1111,9 @@ fn settings_snapshot_only_marks_changed_sections() {
     next.prefs.fail_closed = !next.prefs.fail_closed;
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 1 << 3);
+    let mut next = base.clone();
+    next.prefs.geo_days = 7;
+    assert_eq!(a.dirty(&SettingsSnapshot::from(&next)), 1 << 5);
     let mut next = base.clone();
     next.prefs.silent_start = !next.prefs.silent_start;
     let b = SettingsSnapshot::from(&next);

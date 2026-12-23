@@ -71,6 +71,30 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         return out.child(empty(page, t().rules.empty));
     };
     let id = profile.id;
+    let missing = profile.missing_targets.clone();
+    if !missing.is_empty() {
+        let mut names = missing
+            .iter()
+            .take(5)
+            .map(|name| {
+                let mut chars = name.chars();
+                let mut label: String = chars.by_ref().take(32).collect();
+                if chars.next().is_some() {
+                    label.push('…');
+                }
+                label
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if missing.len() > 5 {
+            names.push_str(" …");
+        }
+        out = out.child(warning(format!(
+            "{} {}",
+            t().subscription.missing_targets,
+            names
+        )));
+    }
     let ready = !s.library.busy;
     let shown = i.rules_view.get();
     let tabs = view().flex_row().child(segmented_bar(
@@ -451,7 +475,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .when(!website, |v| v.child(icons::mark(i, exe, path, "", 18.)))
                     .child(name_text(name))
                     .child(arrow())
-                    .child(tag(dest.clone(), accent()));
+                    .child(tag(
+                        dest.clone(),
+                        if missing.contains(dest) {
+                            danger_color()
+                        } else {
+                            accent()
+                        },
+                    ));
             } else if let Some(rule) = rule {
                 let parts: Vec<&str> = rule.line.split(',').map(str::trim).collect();
                 let kind = parts.first().copied().unwrap_or_default();
@@ -476,7 +507,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     })
                     .when(!value.is_empty(), |v| v.child(name_text(value)))
                     .child(arrow())
-                    .child(tag(dest, accent()))
+                    .child(tag(
+                        dest.clone(),
+                        if changed.is_some() && missing.contains(&dest) {
+                            danger_color()
+                        } else {
+                            accent()
+                        },
+                    ))
                     .when(changed.is_some(), |v| v.child(tag(r.custom, warn_color())));
             }
             let mut row = view()

@@ -648,9 +648,9 @@ fn bypass_list_is_validated_and_kept_across_restarts() {
 fn reject_missing_and_replaced_core() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("concord");
-    assert!(verify_core(&path).is_err());
+    assert_eq!(verify_core(&path), Err(t().service.core_missing));
     std::fs::write(&path, b"unexpected executable").unwrap();
-    assert!(verify_core(&path).is_err());
+    assert_eq!(verify_core(&path), Err(t().service.core_mismatch));
 }
 
 #[test]
@@ -809,9 +809,24 @@ fn packaged_core_matches_pin() {
 }
 
 #[test]
-#[cfg(unix)]
 #[ignore = "requires packaged Concord; kills only the core started in its own temporary folder"]
 fn live_crashed_core_restarts() {
+    check_core_crash(true, false);
+}
+
+#[test]
+#[ignore = "requires packaged Concord; exercises the full 1, 5, 15 second backoff"]
+fn live_restart_limit_and_manual_retry() {
+    check_core_crash(true, true);
+}
+
+#[test]
+#[ignore = "requires packaged Concord; kills only the temporary test core"]
+fn live_crashed_core_respects_disabled_restart() {
+    check_core_crash(false, false);
+}
+
+fn check_core_crash(auto_restart: bool, exhaust: bool) {
     use std::net::{TcpListener, TcpStream};
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -820,6 +835,7 @@ fn live_crashed_core_restarts() {
         yaml: dir.path().join("sample.yaml"),
         prefs: Preferences {
             startup_proxy: false,
+            auto_restart,
             auto_update_check: false,
             mixed_port: std::num::NonZeroU16::new(port),
             fallback: false,
@@ -852,6 +868,19 @@ fn live_crashed_core_restarts() {
     }
     // Embedded macOS sessions don't expose the working directory in argv.
     svc.send(Message::CrashTestCore).unwrap();
+    if !auto_restart {
+        while recv().phase != Phase::Idle {}
+        // Watch past the first retry deadline without relying on a new status event.
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        while let Ok(s) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+        {
+            assert_eq!(s.phase, Phase::Idle);
+        }
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        svc.send(Message::Quit).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        return;
+    }
     let until = std::time::Instant::now() + Duration::from_secs(30);
     let (mut noticed, mut restarted) = (false, false);
     while std::time::Instant::now() < until {
@@ -864,6 +893,26 @@ fn live_crashed_core_restarts() {
         }
     }
     assert!(noticed && restarted);
+    if exhaust {
+        for attempt in 2..=4 {
+            svc.send(Message::CrashTestCore).unwrap();
+            let mut idle = recv();
+            while idle.phase != Phase::Idle {
+                idle = recv();
+            }
+            assert_eq!(idle.restart_exhausted, attempt == 4);
+            if idle.restart_exhausted {
+                assert_eq!(idle.error.as_deref(), Some(t().service.restart_exhausted));
+                svc.send(Message::Run(Action::Start)).unwrap();
+            }
+            let mut running = recv();
+            while running.phase != Phase::Running {
+                running = recv();
+            }
+            assert!(!running.restart_exhausted);
+            assert_eq!(running.http_port, Some(port));
+        }
+    }
     assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
     svc.send(Message::Quit).unwrap();
     wait.recv_timeout(Duration::from_secs(5)).unwrap();

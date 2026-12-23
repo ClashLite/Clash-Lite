@@ -4,7 +4,7 @@ use crate::network::{Mode, Session};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::platform::TunGrant as Grant;
 use crate::preferences::{Change, Preferences};
-use crate::subscriptions::{Card, Catalog, Operation};
+use crate::subscriptions::{Card, Operation};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -21,8 +21,12 @@ const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
 #[cfg(not(target_os = "macos"))]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = None;
 pub(crate) fn verify_core(path: &Path) -> Result<(), &'static str> {
-    if crate::core::digest(path).map_err(|_| t().service.core_unreadable)? != env!("CONCORD_SHA256")
-    {
+    let digest = crate::core::digest(path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => t().service.core_missing,
+        std::io::ErrorKind::PermissionDenied => t().core.permission,
+        _ => t().service.core_unreadable,
+    })?;
+    if digest != env!("CONCORD_SHA256") {
         return Err(t().service.core_mismatch);
     }
     Ok(())
@@ -73,8 +77,8 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
 }
 
 fn spawn_catalog(
-    pending: &mut Option<mpsc::Receiver<Result<Catalog, &'static str>>>,
-    job: impl FnOnce() -> Result<Catalog, &'static str> + Send + 'static,
+    pending: &mut Option<mpsc::Receiver<crate::subscriptions::Prepared>>,
+    job: impl FnOnce() -> crate::subscriptions::Prepared + Send + 'static,
 ) {
     let (send, receive) = mpsc::channel();
     *pending = Some(receive);
@@ -247,7 +251,7 @@ pub(crate) fn serve(
         #[cfg(windows)]
         let mut proxy_watch = crate::network::ProxyWatch::default();
         let mut proxy_checked = std::time::Instant::now();
-        let mut pending: Option<mpsc::Receiver<Result<Catalog, &'static str>>> = None;
+        let mut pending: Option<mpsc::Receiver<crate::subscriptions::Prepared>> = None;
         // Settings and expected profile count from a restore waiting on `pending`.
         let mut restoring: Option<(Preferences, crate::dns::Settings, usize)> = None;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
@@ -261,6 +265,7 @@ pub(crate) fn serve(
         });
         let mut geo_task: Option<mpsc::Receiver<Result<u64, &'static str>>> = None;
         let mut geo_restart = false;
+        let mut geo_retry_at = 0;
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
             status.traffic = traffic.borrow().clone();
@@ -397,6 +402,11 @@ pub(crate) fn serve(
                 };
                 if let Some(result) = done {
                     geo_task = None;
+                    geo_retry_at = if result.is_err() {
+                        crate::subscriptions::now().saturating_add(6 * 3600)
+                    } else {
+                        0
+                    };
                     geo_restart = result.is_ok() && core.is_some();
                     *geo.borrow_mut() = GeoState {
                         meta: crate::geo::Meta::load(&dir),
@@ -424,7 +434,9 @@ pub(crate) fn serve(
             }
             let completed = pending.as_ref().and_then(|r| match r.try_recv() {
                 Ok(value) => Some(value),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err(t().service.task_interrupted)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(t().service.task_interrupted.into()))
+                }
                 _ => None,
             });
             let mut automatic = false;
@@ -518,7 +530,7 @@ pub(crate) fn serve(
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
-            } else if revived {
+            } else if revived && files.prefs.auto_restart {
                 Message::Run(Action::Startup)
             } else if geo_restart && core.is_some() && pending.is_none() {
                 geo_restart = false;
@@ -530,6 +542,26 @@ pub(crate) fn serve(
                 Message::Network(session.mode.with_tun(true))
             } else if proxy_granted {
                 Message::Network(session.mode.with_system(true))
+            } else if files.prefs.geo_days != 0
+                && geo_task.is_none()
+                && pending.is_none()
+                && tasks.bandwidth.is_none()
+                && core.as_ref().and_then(|c| c.http_port).is_some()
+                && {
+                    let g = geo.borrow();
+                    crate::geo::due(
+                        files.prefs.geo_days,
+                        g.meta.updated.max(g.meta.reset_at),
+                        geo_retry_at,
+                        now,
+                    )
+                }
+            {
+                let g = geo.borrow();
+                Message::Geo(GeoRequest::Update {
+                    site: g.meta.site_url.clone(),
+                    mmdb: g.meta.mmdb_url.clone(),
+                })
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
                 let busy = pending.is_some()
@@ -551,7 +583,7 @@ pub(crate) fn serve(
                             any(windows, target_os = "linux", target_os = "macos"),
                             not(test)
                         ))]
-                        if !files.prefs.fail_closed && session.guard_failed() {
+                        if session.guard_failed() {
                             let next = session.mode.with_system(false);
                             let error = session
                                 .set(Some(c), next)
@@ -590,17 +622,20 @@ pub(crate) fn serve(
                                 };
                                 view = Status::idle(&files);
                                 view.network = session.mode;
-                                view.error = Some(
-                                    match revive
-                                        .crashed(std::time::Instant::now())
-                                        .filter(|_| files.prefs.auto_restart)
-                                    {
-                                        Some(delay) => {
-                                            t().service.core_restarting(e, delay.as_secs())
-                                        }
-                                        None => e.into(),
-                                    },
-                                );
+                                let restart = if files.prefs.auto_restart {
+                                    revive.crashed(std::time::Instant::now())
+                                } else {
+                                    None
+                                };
+                                view.restart_exhausted =
+                                    files.prefs.auto_restart && restart.is_none();
+                                view.error = Some(match restart {
+                                    None if view.restart_exhausted => {
+                                        t().service.restart_exhausted.into()
+                                    }
+                                    Some(delay) => t().service.core_restarting(e, delay.as_secs()),
+                                    None => e.into(),
+                                });
                                 view.network_error = issue.map(String::from);
                                 view.recovery = session.pending();
                                 publish(&view, pending.is_some(), &updater)
@@ -840,7 +875,7 @@ pub(crate) fn serve(
                     }
                     continue;
                 }
-                #[cfg(all(test, unix))]
+                #[cfg(test)]
                 Message::CrashTestCore => core.as_mut().unwrap().crash_for_test(),
                 Message::Quit => break,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -848,7 +883,7 @@ pub(crate) fn serve(
                     if updater.install() {
                         break;
                     }
-                    if before_shutdown.system() {
+                    if before_shutdown != Mode::Local {
                         view.network_error = release_warning
                             .or_else(|| session.resume(core.as_ref(), before_shutdown).err())
                             .map(String::from);
@@ -880,6 +915,9 @@ pub(crate) fn serve(
                         }
                         GeoRequest::Reset => {
                             let result = crate::geo::reset(&dir);
+                            if result.is_ok() {
+                                geo_retry_at = 0;
+                            }
                             geo_restart = result.is_ok() && core.is_some();
                             *geo.borrow_mut() = GeoState {
                                 meta: crate::geo::Meta::load(&dir),
@@ -949,12 +987,16 @@ pub(crate) fn serve(
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     spawn_catalog(&mut pending, move || {
-                        catalog.restore(bundle.profiles, &folder, &exe)
+                        catalog
+                            .restore(bundle.profiles, &folder, &exe)
+                            .map_err(Into::into)
                     });
                 }
                 Message::Prepared(Err(e)) => {
                     restoring = None;
-                    view.library.result = Some(Err(e.into()))
+                    view.library.result = Some(Err(e.message.into()));
+                    files.profiles.record_failure(e);
+                    view.library.cards = files.profiles.cards();
                 }
                 Message::Dns(ref settings) if settings.validate().is_err() => {
                     view.error = settings.validate().err().map(String::from);
@@ -1166,6 +1208,9 @@ pub(crate) fn serve(
                         publish(&view, pending.is_some(), &updater);
                         continue;
                     }
+                    let retry = view.restart_exhausted
+                        && matches!(action, Action::Start)
+                        && requested_network.is_none();
                     let startup_error = view.network_error.take();
                     resume = Some(active);
                     tasks.retire();
@@ -1214,7 +1259,10 @@ pub(crate) fn serve(
                                 }
                                 save_state(&path, &files, &mut view);
                             }
-                            if matches!(action, Action::Startup) || manual_resume {
+                            if protecting && (matches!(action, Action::Startup) || retry) {
+                                // The proxy stayed claimed while the dead core lost its TUN device.
+                                resume = Some(active.with_tun(files.prefs.startup_tun));
+                            } else if matches!(action, Action::Startup) || manual_resume || retry {
                                 view.network_error = startup_error;
                                 let proxy =
                                     crate::network::supported() && files.prefs.startup_proxy;

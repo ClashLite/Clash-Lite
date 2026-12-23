@@ -36,13 +36,61 @@ impl Measurement {
     }
 }
 
-fn probe(host: &str, port: u16) -> Result<Measurement, String> {
-    request(host, port, false).map(|(m, _)| m)
+fn run_diagnosis(input: crate::diagnose::Input) -> Vec<crate::diagnose::Check> {
+    #[cfg(any(windows, target_os = "linux"))]
+    let input = crate::diagnose::Input {
+        system_proxy: crate::network::diagnostic_proxy(input.mode, input.port),
+        ..input
+    };
+    crate::diagnose::run(
+        &input,
+        crate::diagnose::listening,
+        crate::diagnose::resolve,
+        |url, port| probe(url, port).map(|m| (m.code, m.ms)),
+    )
 }
-fn request(host: &str, port: u16, media: bool) -> Result<(Measurement, Option<String>), String> {
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires the active Windows system proxy port in CLASHLITE_TEST_PROXY_PORT and public connectivity"]
+fn live_windows_diagnostic() {
+    use crate::diagnose::{Input, Level};
+    let port = std::env::var("CLASHLITE_TEST_PROXY_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    assert_ne!(port, 0);
+    let input = Input {
+        running: true,
+        version: env!("CONCORD_VERSION").into(),
+        port: Some(port),
+        mode: crate::network::Mode::System,
+        system_proxy: None,
+        app_error: false,
+        core_errors: 0,
+    };
+    let checks = run_diagnosis(input);
+    let text = crate::diagnose::report(
+        &checks,
+        env!("CARGO_PKG_VERSION"),
+        crate::subscriptions::now(),
+    );
+    assert!(!text.contains("127.0.0.1"));
+    assert!(!text.contains("www.gstatic.com"));
+    assert!(checks.iter().all(|c| c.level == Level::Pass), "{text}");
+}
+
+fn probe(url: &str, port: u16) -> Result<Measurement, String> {
+    request(url, port, None).map(|(m, _)| m)
+}
+fn request(
+    url: &str,
+    port: u16,
+    media: Option<&str>,
+) -> Result<(Measurement, Option<String>), String> {
     let mut curl = crate::subscriptions::curl()?;
     curl.arg("-q");
-    if media {
+    if media.is_some() {
         curl.args(["--location", "--max-redirs", "3", "--proto-redir", "=https"]);
     }
     let output = curl
@@ -61,7 +109,7 @@ fn request(host: &str, port: u16, media: bool) -> Result<(Measurement, Option<St
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "--write-out",
             "%{http_code} %{time_total}\\n%{url_effective}",
-            &format!("https://{host}/"),
+            url,
         ])
         .output()
         .map_err(|_| t().probes.no_curl)?;
@@ -77,7 +125,7 @@ fn request(host: &str, port: u16, media: bool) -> Result<(Measurement, Option<St
     let (metrics, url) = text.split_once('\n').ok_or(t().probes.no_response)?;
     Ok((
         Measurement::parse(metrics)?,
-        media.then(|| site_locale(host, url)).flatten(),
+        media.and_then(|host| site_locale(host, url)),
     ))
 }
 fn site_locale(host: &str, raw: &str) -> Option<String> {
@@ -136,7 +184,7 @@ impl Checks {
         let generation = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(request(host, port, true));
+            let _ = tx.send_blocking(request(&format!("https://{host}/"), port, Some(host)));
         });
         run_task(self.owner, async move {
             let result = rx
@@ -177,12 +225,7 @@ impl Checks {
         };
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let checks = crate::diagnose::run(
-                &input,
-                crate::diagnose::listening,
-                crate::diagnose::resolve,
-                |host, port| probe(host, port).map(|m| (m.code, m.ms)),
-            );
+            let checks = run_diagnosis(input);
             let _ = tx.send_blocking(checks);
         });
         run_task(self.owner, async move {
@@ -225,7 +268,7 @@ impl Checks {
         let generation = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(probe(SITES[index].1, port));
+            let _ = tx.send_blocking(probe(&format!("https://{}/", SITES[index].1), port));
         });
         run_task(self.owner, async move {
             let response = rx

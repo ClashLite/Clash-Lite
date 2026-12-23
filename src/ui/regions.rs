@@ -144,6 +144,16 @@ mod tests {
             ("中国香港 01", "HK"),
             ("China → Japan", "JP"),
             ("回国 上海", "CN"),
+            ("南京 01", "CN"),
+            ("廣州中轉 → 高雄", "TW"),
+            ("Nanjing → HKG", "HK"),
+            ("名古屋 02", "JP"),
+            ("Busan-03", "KR"),
+            ("新加坡 → LAX", "SG"),
+            ("LAX01", "US"),
+            ("San Francisco 1x", "US"),
+            ("溫哥華 04", "CA"),
+            ("São Paulo", "BR"),
             ("UK London", "GB"),
             ("🇰🇷 Seoul", "KR"),
             ("Node 🇩🇪", "DE"),
@@ -154,7 +164,14 @@ mod tests {
 
     #[test]
     fn words_inside_others_are_not_regions() {
-        for name in ["PUSH relay", "Premium 01", "Best node", "Trojan", "Auto"] {
+        for name in [
+            "PUSH relay",
+            "Premium 01",
+            "Best node",
+            "Trojan",
+            "Auto",
+            "Relax 01",
+        ] {
             assert_eq!(region(name), None, "{name}");
         }
     }

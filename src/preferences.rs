@@ -93,6 +93,7 @@ pub struct Preferences {
     pub global_shortcuts: bool,
     /// Restart a core that exits on its own.
     pub auto_restart: bool,
+    pub geo_days: u8,
     /// Start with only the tray icon; opening the app again shows the window.
     pub silent_start: bool,
     /// macOS: keep the Dock icon visible after the window is closed to the menu bar.
@@ -170,6 +171,7 @@ impl Default for Preferences {
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
             auto_restart: true,
+            geo_days: 0,
             silent_start: false,
             keep_in_dock: false,
             ipv6: true,
@@ -204,6 +206,7 @@ pub enum Change {
     Language(crate::i18n::Language),
     GlobalShortcuts(bool),
     AutoRestart(bool),
+    GeoDays(u8),
     SilentStart(bool),
     KeepInDock(bool),
     Ipv6(bool),
@@ -237,6 +240,7 @@ impl Preferences {
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::AutoRestart(v) => self.auto_restart = v,
+            Change::GeoDays(days) => self.geo_days = days,
             Change::SilentStart(v) => self.silent_start = v,
             Change::KeepInDock(v) => self.keep_in_dock = v,
             Change::Ipv6(v) => self.ipv6 = v,
@@ -322,6 +326,7 @@ fn reset_keeps_recorded_state_and_vault() {
         }
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
+    assert_eq!(old.geo_days, 0);
     assert!(old.ipv6 && !old.silent_start && !old.keep_in_dock);
     assert!(!old.settings_cards && old.settings_open == DEFAULT_SETTINGS_OPEN);
 }

@@ -29,6 +29,48 @@ impl Routes {
             .find(|(r, _)| r == rule)
             .map(|(_, v)| v.as_str())
     }
+    fn targets(&self) -> impl Iterator<Item = &String> {
+        self.apps
+            .values()
+            .chain(self.sites.values())
+            .chain(self.overrides.iter().map(|(_, target)| target))
+            .chain(self.custom.iter().map(|rule| &rule.target))
+            .chain(self.smart.iter().map(|active| &active.settings.target))
+            .chain(self.groups.iter().flat_map(|group| &group.members))
+    }
+
+    // Only report names referenced by local rules. The rejected profile is never saved.
+    pub fn missing_targets(&self, raw: &str) -> Vec<String> {
+        let Ok(mut v) = serde_yaml::from_str::<Value>(raw) else {
+            return vec![];
+        };
+        if v.apply_merge().is_err() || !v.is_mapping() {
+            return vec![];
+        }
+        let mut known = std::collections::HashSet::from(["DIRECT", "REJECT"]);
+        known.extend(self.groups.iter().map(|g| g.name.as_str()));
+        for key in ["proxies", "proxy-groups"] {
+            if let Some(items) = v[key].as_sequence() {
+                known.extend(items.iter().filter_map(|item| item["name"].as_str()));
+            }
+        }
+        self.targets()
+            .filter(|name| !known.contains(name.as_str()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    pub fn retain_missing(&self, missing: &mut Vec<String>) {
+        if !missing.is_empty() {
+            let targets: std::collections::HashSet<_> = self.targets().collect();
+            missing.retain(|name| {
+                targets.contains(name) && !self.groups.iter().any(|g| g.name == *name)
+            });
+        }
+    }
+
     pub fn retain_matching(&mut self, raw: &str) {
         if !self.overrides.is_empty()
             && let Ok(v) = serde_yaml::from_str(raw)
@@ -155,6 +197,8 @@ pub fn apply_patch(v: &mut Value, raw: &str) -> Result<()> {
 }
 
 pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Result<()> {
+    // Retargeted subscription rules can reference a group created in this overlay.
+    add_groups(v, &routes.groups)?;
     for (rule, target) in &routes.overrides {
         if !rule.matches(v) {
             return Err(t().routing.rules_changed);
@@ -180,7 +224,6 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
         }
         return Ok(());
     }
-    add_groups(v, &routes.groups)?;
     add_rule_sets(v, &routes.rule_sets)?;
     let mut rules = Vec::new();
     for (process, target) in &routes.apps {
@@ -601,6 +644,27 @@ mod tests {
         assert!(rules[3].process().is_none());
     }
     #[test]
+    fn missing_group_members_clear_when_reassigned() {
+        let mut routes = Routes {
+            apps: [("demo.exe".into(), "Local".into())].into(),
+            sites: [("example.org".into(), "DIRECT".into())].into(),
+            groups: vec![Group {
+                name: "Local".into(),
+                kind: "select".into(),
+                members: vec!["Gone".into(), "Node".into()],
+                url: String::new(),
+                interval: 0,
+            }],
+            ..Default::default()
+        };
+        let mut missing = routes.missing_targets("proxies: [{name: Node}]");
+        assert_eq!(missing, ["Gone"]);
+        routes.groups[0].members.remove(0);
+        routes.retain_missing(&mut missing);
+        assert!(missing.is_empty());
+    }
+
+    #[test]
     fn custom_groups_rule_sets_and_rules() {
         let mut v: Value = serde_yaml::from_str(
             "proxies: [{name: A}, {name: B}]\nproxy-groups: [{name: P, type: select, proxies: [A]}]\nrules: ['MATCH,P']",
@@ -669,6 +733,15 @@ mod tests {
     fn live_core_accepts_custom_overlay() {
         let raw = "proxies: [{name: A, type: socks5, server: 127.0.0.1, port: 9}]\nproxy-groups: [{name: P, type: select, proxies: [A]}]\nrules: ['MATCH,P']";
         let routes = Routes {
+            overrides: vec![(
+                Rule {
+                    scope: String::new(),
+                    index: 1,
+                    category: 0,
+                    line: "MATCH,P".into(),
+                },
+                "Pick".into(),
+            )],
             groups: vec![Group {
                 name: "Pick".into(),
                 kind: "fallback".into(),

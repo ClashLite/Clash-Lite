@@ -50,6 +50,11 @@ fn main() {
         network::guard_main(&dir);
         return;
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--launch-proxy-guard")) {
+        network::launch_guard(dev);
+        return;
+    }
     std::fs::create_dir_all(&dir).expect("local storage");
     delay_cache::init(&dir);
     if !platform::primary(&dir, silent, session::ask_show).expect("instance") {

@@ -207,6 +207,22 @@ pub enum Operation {
         source: Option<Source>,
     },
 }
+pub struct PrepareError {
+    pub message: &'static str,
+    missing: Vec<(u64, Vec<String>)>,
+}
+
+impl From<&'static str> for PrepareError {
+    fn from(message: &'static str) -> Self {
+        Self {
+            message,
+            missing: Vec::new(),
+        }
+    }
+}
+
+pub type Prepared = std::result::Result<Catalog, PrepareError>;
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Catalog {
     items: Vec<Profile>,
@@ -220,6 +236,8 @@ struct Profile {
     interval: Option<u32>,
     #[serde(skip)]
     attempted: u64,
+    #[serde(skip)]
+    missing_targets: Vec<String>,
     #[serde(default)]
     routes: Routes,
     id: u64,
@@ -250,6 +268,8 @@ pub struct Exported {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Card {
+    #[serde(default)]
+    pub missing_targets: Vec<String>,
     #[serde(default)]
     pub interval: Option<u32>,
     #[serde(default)]
@@ -483,7 +503,41 @@ pub(crate) fn curl() -> Result<Command> {
     let cmd = Command::new("curl");
     Ok(cmd)
 }
+// A retry gets fresh pipes and files. Never append to a partial subscription.
 fn download(url: &str) -> Result<Fetched> {
+    let mut retry = false;
+    match download_once(url, &mut retry) {
+        Err(_) if retry => {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            download_once(url, &mut retry)
+        }
+        result => result,
+    }
+}
+
+fn curl_failure(code: Option<i32>, headers: &str) -> (&'static str, bool) {
+    let s = &t().subscription;
+    match code {
+        Some(51 | 58 | 60 | 77 | 83 | 90 | 91) => (s.certificate, false),
+        Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56 | 92) => (s.network, true),
+        Some(22) => {
+            let status = headers
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("HTTP/"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|s| s.parse::<u16>().ok());
+            match status {
+                Some(408 | 500 | 502 | 503 | 504) => (s.unavailable, true),
+                Some(429) => (s.rate_limited, false),
+                _ => (s.fetch, false),
+            }
+        }
+        _ => (s.fetch, false),
+    }
+}
+
+fn download_once(url: &str, retry: &mut bool) -> Result<Fetched> {
     // Headers go to a private file and only two of them are kept. Cookies are discarded.
     let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -540,12 +594,14 @@ fn download(url: &str) -> Result<Fetched> {
     }
     let status = child.wait().map_err(|_| fetch())?;
     let body = result?;
-    if !status.success() {
-        return Err(fetch());
-    }
     let mut dump = String::new();
     let _ =
         fs::File::open(headers.path()).and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
+    if !status.success() {
+        let (message, transient) = curl_failure(status.code(), &dump);
+        *retry = transient;
+        return Err(message);
+    }
     let (usage, title) = response_headers(&dump);
     Ok(Fetched { body, usage, title })
 }
@@ -605,6 +661,7 @@ impl Catalog {
                 choices: Default::default(),
                 interval: None,
                 attempted: 0,
+                missing_targets: Vec::new(),
                 routes: Routes::default(),
                 id: 1,
                 name: source.label(),
@@ -627,6 +684,7 @@ impl Catalog {
         self.items
             .iter()
             .map(|p| Card {
+                missing_targets: p.missing_targets.clone(),
                 interval: p.interval,
                 routes: p.routes.clone(),
                 id: p.id,
@@ -661,6 +719,7 @@ impl Catalog {
         let latest: std::collections::HashMap<_, _> =
             current.items.iter().map(|p| (p.id, &p.choices)).collect();
         for p in &mut self.items {
+            p.routes.retain_missing(&mut p.missing_targets);
             if let Some(choices) = latest.get(&p.id) {
                 p.choices.clone_from(choices);
             }
@@ -687,7 +746,15 @@ impl Catalog {
     }
     #[cfg(test)]
     pub fn apply(self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
-        self.apply_via(op, dir, exe, None)
+        self.apply_via(op, dir, exe, None).map_err(|e| e.message)
+    }
+
+    pub fn record_failure(&mut self, error: PrepareError) {
+        for (id, names) in error.missing {
+            if let Some(profile) = self.items.iter_mut().find(|p| p.id == id) {
+                profile.missing_targets = names;
+            }
+        }
     }
 
     pub fn apply_via(
@@ -696,24 +763,25 @@ impl Catalog {
         dir: &Path,
         exe: &Path,
         port: Option<u16>,
-    ) -> Result<Self> {
+    ) -> Prepared {
         use Operation::*;
+        let refresh = matches!(op, Update(_));
         let mut draft = None;
         let (id, source, name) = match op {
             SaveLocal { id, original, text } => {
                 let p = &self.items[self.index(id)?];
                 let Source::Local(path) = &p.source else {
-                    return Err(t().subscription.local_only);
+                    return Err(t().subscription.local_only.into());
                 };
                 if text.len() as u64 > MAX {
-                    return Err(t().subscription.too_large);
+                    return Err(t().subscription.too_large.into());
                 }
                 if path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("json"))
                     && serde_json::from_str::<serde_json::Value>(&text).is_err()
                 {
-                    return Err(t().subscription.invalid_json);
+                    return Err(t().subscription.invalid_json.into());
                 }
                 draft = Some((original, text));
                 (
@@ -724,7 +792,7 @@ impl Catalog {
             }
             Smart { id, .. } | RefreshSmart(id) => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let idx = self.index(id)?;
                 let p = &mut self.items[idx];
@@ -761,7 +829,7 @@ impl Catalog {
             }
             Retarget { id, rule, target } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -776,7 +844,7 @@ impl Catalog {
             }
             Site { id, host, target } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -797,7 +865,7 @@ impl Catalog {
                 groups,
             } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -817,7 +885,7 @@ impl Catalog {
                 target,
             } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 crate::routing::validate_process(&process)?;
                 let i = self.index(id)?;
@@ -869,14 +937,14 @@ impl Catalog {
                     }
                 }
                 if unique_ids.len() < 2 {
-                    return Err(t().subscription.merge_need_two);
+                    return Err(t().subscription.merge_need_two.into());
                 }
                 let trimmed = name.trim();
                 let final_name = if trimmed.is_empty() {
                     t().subscription.merged_name.to_owned()
                 } else {
                     if trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
-                        return Err(t().subscription.name_length);
+                        return Err(t().subscription.name_length.into());
                     }
                     trimmed.to_owned()
                 };
@@ -928,23 +996,27 @@ impl Catalog {
                     .map(|p| p.id)
                     .collect();
                 if ids.is_empty() {
-                    return Err(t().subscription.remote_only);
+                    return Err(t().subscription.remote_only.into());
                 }
                 let mut current = self;
                 let mut ok_count = 0usize;
-                let mut last_err = None;
+                let mut failures = PrepareError::from(fetch());
                 for id in ids {
                     match current.clone().apply_via(Update(id), dir, exe, port) {
                         Ok(next) => {
                             current = next;
                             ok_count += 1;
                         }
-                        Err(e) => last_err = Some(e),
+                        Err(e) => {
+                            failures.message = e.message;
+                            failures.missing.extend(e.missing);
+                        }
                     }
                 }
                 if ok_count == 0 {
-                    return Err(last_err.unwrap_or_else(fetch));
+                    return Err(failures);
                 }
+                current.record_failure(failures);
                 return Ok(current);
             }
             Edit {
@@ -958,18 +1030,18 @@ impl Catalog {
                     || name.chars().count() > 64
                     || name.chars().any(char::is_control)
                 {
-                    return Err(t().subscription.name_length);
+                    return Err(t().subscription.name_length.into());
                 }
                 let i = self.index(id)?;
                 if let Some(m) = interval {
                     if !(1..=10080).contains(&m) {
-                        return Err(t().subscription.interval_range);
+                        return Err(t().subscription.interval_range.into());
                     }
                     if !matches!(
                         source.as_ref().unwrap_or(&self.items[i].source),
                         Source::Remote(_)
                     ) {
-                        return Err(t().subscription.remote_only);
+                        return Err(t().subscription.remote_only.into());
                     }
                 }
                 self.items[i].interval = interval;
@@ -985,7 +1057,7 @@ impl Catalog {
             .iter()
             .any(|p| Some(p.id) != id && p.source == source)
         {
-            return Err(t().subscription.duplicate);
+            return Err(t().subscription.duplicate.into());
         }
         let (original, raw, usage, title) = match draft {
             Some((before, text)) => (Some(before), text, None, None),
@@ -1004,14 +1076,28 @@ impl Catalog {
             Routes::default()
         };
         routes.retain_matching(&raw);
-        let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+        let nodes = crate::core::inspect(exe, dir, &raw, &routes).map_err(|message| {
+            if refresh
+                && let Some(id) = id
+                && (message == t().routing.missing_target || message == t().routing.group_members)
+            {
+                let names = routes.missing_targets(&raw);
+                if !names.is_empty() {
+                    return PrepareError {
+                        message: t().subscription.missing_targets,
+                        missing: vec![(id, names)],
+                    };
+                }
+            }
+            PrepareError::from(message)
+        })?;
         if let (Some(before), Source::Local(path)) = (original, &source) {
             let mut tmp =
                 tempfile::NamedTempFile::new_in(path.parent().ok_or(io())?).map_err(|_| io())?;
             tmp.write_all(raw.as_bytes()).map_err(|_| io())?;
             tmp.as_file().sync_all().map_err(|_| io())?;
             if file_hash(&read_snapshot(path)?) != before {
-                return Err(t().subscription.file_changed);
+                return Err(t().subscription.file_changed.into());
             }
             tmp.persist(path).map_err(|_| io())?;
         }
@@ -1020,6 +1106,7 @@ impl Catalog {
             let i = self.index(id)?;
             let old = &mut self.items[i];
             if old.updated != 0 && read_snapshot(&old.path).is_ok_and(|v| v == raw) {
+                old.missing_targets.clear();
                 old.source = source;
                 old.updated = now();
                 old.nodes = Some(nodes);
@@ -1048,6 +1135,7 @@ impl Catalog {
                 .find(|p| Some(p.id) == id)
                 .and_then(|p| p.interval),
             attempted: 0,
+            missing_targets: Vec::new(),
             routes,
             id: key,
             name: name.unwrap_or_else(|| source.label()),
@@ -1141,6 +1229,7 @@ impl Catalog {
                 choices: e.choices,
                 interval: e.interval,
                 attempted: 0,
+                missing_targets: Vec::new(),
                 routes: e.routes,
                 id,
                 name: e.name,
@@ -1232,6 +1321,96 @@ mod tests {
     use super::*;
     use crate::service::{self, Action, Message, Phase, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};
+    #[test]
+    #[ignore = "requires packaged Concord and loopback curl"]
+    fn live_missing_targets_keep_last_good_profile_and_clear_after_refresh() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", listener.local_addr().unwrap());
+        let valid = "proxies: [{name: Node, type: socks5, server: 127.0.0.1, port: 9}]\nproxy-groups: [{name: Pick, type: select, proxies: [Node]}]\nrules: ['MATCH,DIRECT']\n";
+        let peer = std::thread::spawn(move || {
+            for (status, body) in [
+                ("503 Unavailable", ""),
+                ("200 OK", valid),
+                // Single refresh fails, then only the first of two batch refreshes fails.
+                ("200 OK", "rules: ['MATCH,DIRECT']\n"),
+                ("200 OK", "rules: ['MATCH,DIRECT']\n"),
+                ("200 OK", valid),
+                ("200 OK", valid),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let mut c = Catalog::default()
+            .apply(
+                Operation::Import(Source::Remote(url.clone())),
+                dir.path(),
+                &exe,
+            )
+            .unwrap();
+        c.items[0]
+            .routes
+            .apps
+            .insert("demo.exe".into(), "Pick".into());
+        c.items[0]
+            .routes
+            .sites
+            .insert("example.org".into(), "Node".into());
+        let file = c.current();
+        let failure = c
+            .clone()
+            .apply_via(Operation::Update(1), dir.path(), &exe, None)
+            .err()
+            .unwrap();
+        assert_eq!(failure.message, t().subscription.missing_targets);
+        c.record_failure(failure);
+        assert_eq!(c.cards()[0].missing_targets, ["Node", "Pick"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+        // A successful sibling refresh must not mask a failed profile's missing targets.
+        let mut other = c.items[0].clone();
+        other.id = 2;
+        other.routes = Routes::default();
+        other.source = Source::Remote(format!("{url}/other"));
+        c.items.push(other);
+        c.items[0].missing_targets.clear();
+        let c = c.apply(Operation::UpdateAll, dir.path(), &exe).unwrap();
+        assert_eq!(c.cards()[0].missing_targets, ["Node", "Pick"]);
+        assert!(c.cards()[1].missing_targets.is_empty());
+        let restored = c.apply(Operation::Update(1), dir.path(), &exe).unwrap();
+        assert!(restored.cards()[0].missing_targets.is_empty());
+        assert_eq!(restored.current(), file);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn download_retries_only_transient_failures() {
+        let s = &t().subscription;
+        assert_eq!(curl_failure(Some(60), ""), (s.certificate, false));
+        assert_eq!(curl_failure(Some(28), ""), (s.network, true));
+        assert_eq!(
+            curl_failure(Some(22), "HTTP/1.1 301 Moved\nHTTP/2 503"),
+            (s.unavailable, true)
+        );
+        assert_eq!(
+            curl_failure(Some(22), "HTTP/2 429"),
+            (s.rate_limited, false)
+        );
+        assert_eq!(curl_failure(Some(22), "HTTP/2 403"), (s.fetch, false));
+    }
+
     #[test]
     fn refresh_schedule_is_per_remote_and_cools_down_on_failure() {
         let mut c = Catalog::default();
@@ -1435,9 +1614,11 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&files).unwrap()).unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let mut buf = [0; 4096];
-            stream.read_exact(&mut buf[..4]).unwrap();
-            assert_eq!(&buf[..4], b"GET ");
+            // Closing a socket with unread request headers may reset it on Windows.
+            use std::io::{BufRead, BufReader};
+            let mut lines = BufReader::new(&stream).lines();
+            assert!(lines.next().unwrap().unwrap().starts_with("GET /sub "));
+            assert!(lines.any(|line| line.unwrap().is_empty()));
             let body = "mode: rule\nrules: ['MATCH,DIRECT']\n";
             write!(
                 stream,
@@ -1488,6 +1669,7 @@ mod tests {
             choices: Default::default(),
             interval: Some(30),
             attempted: 0,
+            missing_targets: Vec::new(),
             routes: Routes::default(),
             id,
             name: name.into(),
@@ -1718,6 +1900,7 @@ mod tests {
             items: [1u64, 2, 3]
                 .into_iter()
                 .map(|id| Profile {
+                    missing_targets: Vec::new(),
                     choices: Default::default(),
                     interval: None,
                     attempted: 0,

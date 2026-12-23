@@ -67,6 +67,14 @@ pub fn run(
             Level::Pass,
             if tun { d.both_on } else { d.proxy_on }.into(),
         ),
+        (true, _)
+            if input
+                .system_proxy
+                .as_ref()
+                .is_none_or(|s| s.owner == ProxyOwner::Unknown) =>
+        {
+            check(d.takeover, Level::Warn, t().phase.takeover_unknown.into())
+        }
         (true, _) => check(d.takeover, Level::Warn, d.proxy_mismatch.into()),
         (false, _) if other => check(d.takeover, Level::Warn, d.proxy_other.into()),
         _ => check(d.takeover, Level::Warn, d.takeover_off.into()),
@@ -77,7 +85,7 @@ pub fn run(
         None => check(d.dns, Level::Fail, d.dns_failed.into()),
     });
     out.push(match port {
-        Some(p) => match fetch("www.gstatic.com", p) {
+        Some(p) => match fetch(crate::proxy::ProbeTarget::Google.url(), p) {
             Ok((code, ms)) if (200..400).contains(&code) => {
                 check(d.reach, Level::Pass, d.reach_ok(code, ms))
             }
@@ -163,13 +171,30 @@ mod tests {
             &input(),
             |_| true,
             |_| Some("198.18.0.5".parse().unwrap()),
-            |_, _| Ok((204, 120)),
+            |url, _| {
+                assert_eq!(url, "https://www.gstatic.com/generate_204");
+                Ok((204, 120))
+            },
         );
         assert!(checks.iter().all(|c| c.level == Level::Pass), "{checks:?}");
         let text = report(&checks, "0.4.2", 1709164805);
         assert!(text.contains("2024-02-29 UTC"));
         assert!(!text.contains("198.18"));
         assert_eq!(text.lines().count(), 2 + checks.len());
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_imply_a_mismatched_proxy() {
+        let mut state = input();
+        for (proxy, expected) in [
+            (None, t().phase.takeover_unknown),
+            (Some(SystemProxy::default()), t().diagnose.proxy_mismatch),
+        ] {
+            state.system_proxy = proxy;
+            let checks = run(&state, |_| true, |_| None, |_, _| Ok((204, 1)));
+            assert_eq!(checks[2].level, Level::Warn);
+            assert_eq!(checks[2].detail, expected);
+        }
     }
 
     #[test]

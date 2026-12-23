@@ -670,7 +670,7 @@ impl SettingsSnapshot {
         {
             mask |= 1 << 4;
         }
-        if self.geo != next.geo {
+        if self.geo != next.geo || old.geo_days != new.geo_days {
             mask |= 1 << 5;
         }
         if self.phase != next.phase
