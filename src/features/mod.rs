@@ -27,6 +27,17 @@ pub(crate) fn set_window_open(open: bool) {
 /// initialized onboarding on the service thread; only a silent launch first becomes visible
 /// here, so initialization is raced no more than the actual open event.
 pub(crate) fn window_presented() -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::session::is_helper() {
+        let fresh = onboarding::snapshot()
+            .get("auto_present")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if !fresh || WINDOW_OPEN.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        return onboarding::has_other_client_files();
+    }
     if !WINDOW_OPEN.swap(true, Ordering::AcqRel) {
         onboarding::init_for_startup(&crate::session::data_dir(), true);
         let fresh = onboarding::snapshot()
@@ -143,6 +154,18 @@ pub(crate) fn apply_remote_wire(value: serde_json::Value) {
         .get("reply")
         .and_then(|reply| serde_json::from_value(reply.clone()).ok());
     if let Some(reply) = remote.reply.clone() {
+        if reply.module == "config_check"
+            && reply.ok
+            && let Some(req_id) = reply
+                .data
+                .get("request_id")
+                .and_then(serde_json::Value::as_str)
+            && let Some(raw_outcome) = reply.data.get("outcome")
+            && let Ok(outcome) =
+                serde_json::from_value::<compat::check::CheckOutcome>(raw_outcome.clone())
+        {
+            compat::check::store_remote(req_id.to_owned(), outcome);
+        }
         common::remember_reply(reply);
     }
 }

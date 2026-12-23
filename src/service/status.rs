@@ -33,11 +33,11 @@ pub struct Status {
     pub started_at: u64,
     #[serde(default)]
     pub bandwidth: Box<crate::bandwidth::Report>,
-    #[serde(skip)]
+    #[serde(default)]
     pub bandwidth_auto: bool,
-    #[serde(skip)]
+    #[serde(default)]
     pub delay_group: Option<String>,
-    #[serde(skip)]
+    #[serde(default)]
     pub delay_node: Option<String>,
     #[serde(default)]
     pub update: Box<crate::updater::State>,
@@ -47,9 +47,9 @@ pub struct Status {
     pub update_confirm: bool,
     #[serde(default)]
     pub network: Mode,
-    #[serde(skip)]
+    #[serde(default)]
     pub tun_authorizing: bool,
-    #[serde(skip)]
+    #[serde(default)]
     pub proxy_authorizing: bool,
     #[serde(default)]
     pub system_proxy: Option<crate::network::SystemProxy>,
@@ -87,10 +87,10 @@ pub struct Status {
     pub totals: (u64, u64),
     #[serde(skip)]
     pub traffic: std::sync::Arc<crate::traffic::Summary>,
-    #[serde(skip)]
+    #[serde(default)]
     pub geo: GeoState,
     /// The last quick repair, kept only while it has something to show.
-    #[serde(skip)]
+    #[serde(default)]
     pub repair: Option<RepairReport>,
 }
 impl Status {
@@ -305,7 +305,7 @@ pub enum GeoRequest {
     },
     Reset,
 }
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GeoState {
     pub meta: crate::geo::Meta,
     pub busy: bool,

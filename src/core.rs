@@ -390,7 +390,7 @@ fn prepare(
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
     }
-    if prefs.allow_lan && cfg!(not(target_os = "macos")) {
+    if prefs.allow_lan {
         v["allow-lan"] = true.into();
         v["bind-address"] = "*".into();
         v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
@@ -657,7 +657,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
     if let Some(port) = files.prefs.mixed_port {
         v["mixed-port"] = port.get().into();
     }
-    if files.prefs.allow_lan && cfg!(not(target_os = "macos")) {
+    if files.prefs.allow_lan {
         v["allow-lan"] = true.into();
         v["bind-address"] = "*".into();
         v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
@@ -1201,20 +1201,16 @@ dns:
             ..Default::default()
         };
         let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
-        if cfg!(target_os = "macos") {
-            assert_eq!(v["allow-lan"], false);
-        } else {
-            assert_eq!(v["allow-lan"], true);
-            assert_eq!(v["bind-address"], "*");
-            assert_eq!(v["lan-allowed-ips"][1], "10.0.0.0/8");
-            assert!(
-                !v["lan-allowed-ips"]
-                    .as_sequence()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r == "0.0.0.0/0")
-            );
-        }
+        assert_eq!(v["allow-lan"], true);
+        assert_eq!(v["bind-address"], "*");
+        assert_eq!(v["lan-allowed-ips"][1], "10.0.0.0/8");
+        assert!(
+            !v["lan-allowed-ips"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|r| r == "0.0.0.0/0")
+        );
         assert_eq!(v["external-controller"], "127.0.0.1:1");
     }
 

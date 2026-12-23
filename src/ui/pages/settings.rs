@@ -860,7 +860,7 @@ fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>)
             .into_element(),
         );
     }
-    if cfg!(not(target_os = "macos")) && crate::network::supported() {
+    if crate::network::supported() {
         takeover.push(bypass_row(i, s));
     }
     takeover.push(
@@ -945,13 +945,13 @@ fn network(i: Inputs, s: &crate::service::Status, selected: Signal<Option<Tab>>)
                 .into_element(),
                 setting_toggle(
                     st.network.allow_lan,
-                    if s.prefs.allow_lan || cfg!(target_os = "macos") {
+                    if s.prefs.allow_lan {
                         SettingHint::from(Some(lan_hint(s)))
                     } else {
                         hint(st.lan.off).restart(s.phase == Phase::Running)
                     },
                     s.prefs.allow_lan,
-                    cfg!(not(target_os = "macos")) && !s.library.busy && s.phase != Phase::Starting,
+                    !s.library.busy && s.phase != Phase::Starting,
                     || {
                         session::send(Message::Set(Change::AllowLan(
                             !session::status().prefs.allow_lan,
@@ -1515,9 +1515,6 @@ fn language_flag(tag: Option<&str>) -> &'static str {
 }
 fn lan_hint(s: &crate::service::Status) -> String {
     let lan = &t().settings.lan;
-    if cfg!(target_os = "macos") {
-        return lan.mac.into();
-    }
     let state = match (
         s.phase == Phase::Running,
         crate::core::lan_address(),

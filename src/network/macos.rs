@@ -37,7 +37,7 @@ fn keys(protocol: &str) -> [String; 3] {
     ["Enable", "Proxy", "Port"].map(|suffix| format!("{protocol}{suffix}"))
 }
 
-pub(super) fn enable(before: &Services, port: u16) -> super::Result<Services> {
+pub(super) fn enable(before: &Services, port: u16, extra: &[String]) -> super::Result<Services> {
     if !before.values().any(active) {
         return Err(crate::i18n::t().proxy_settings.macos_no_service);
     }
@@ -50,6 +50,22 @@ pub(super) fn enable(before: &Services, port: u16) -> super::Result<Services> {
             for (key, value) in keys(protocol).into_iter().zip(local(port)) {
                 row[key] = value;
             }
+        }
+        if !extra.is_empty() {
+            let mut list: Vec<Value> = row
+                .get("ExceptionsList")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for host in extra {
+                if !list
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(host)))
+                {
+                    list.push(Value::String(host.clone()));
+                }
+            }
+            row["ExceptionsList"] = Value::Array(list);
         }
     }
     Ok(result)
@@ -65,9 +81,11 @@ pub(super) fn restore(before: &Services, current: &Services, port: u16) -> (Serv
             changed = true;
             continue;
         };
+        let mut owned_any = false;
         for protocol in PROTOCOLS {
             let fields = keys(protocol);
             if fields.iter().zip(local(port)).all(|(k, v)| row[k] == v) {
+                owned_any = true;
                 for k in fields {
                     if let Some(v) = original.get(&k) {
                         row[k] = v.clone();
@@ -77,6 +95,13 @@ pub(super) fn restore(before: &Services, current: &Services, port: u16) -> (Serv
                 }
             } else if fields.iter().any(|k| row[k] != original[k]) {
                 changed = true;
+            }
+        }
+        if owned_any {
+            if let Some(v) = original.get("ExceptionsList") {
+                row["ExceptionsList"] = v.clone();
+            } else if let Some(map) = row.as_object_mut() {
+                map.remove("ExceptionsList");
             }
         }
     }
@@ -359,7 +384,7 @@ digest=$(/usr/bin/shasum -a 256 "$dir/proxy")
             .services
             .as_ref()
             .ok_or(crate::i18n::t().proxy_settings.macos_read)?;
-        enable(rows, 1).map(|_| ())
+        enable(rows, 1, &[]).map(|_| ())
     }
 
     pub(in crate::network) fn read() -> Result<Settings> {
@@ -470,7 +495,7 @@ mod tests {
             ("wired".into(), json!({"active":true,"HTTPSProxy":"other"})),
             ("inactive".into(), json!({"active":false,"HTTPEnable":1})),
         ]);
-        let mut current = enable(&before, 7891).unwrap();
+        let mut current = enable(&before, 7891, &[]).unwrap();
         assert_eq!(current["inactive"], before["inactive"]);
         assert_eq!(current["wired"]["HTTPSPort"], 7891);
         assert_eq!(restore(&before, &current, 7891), (before.clone(), false));
@@ -493,7 +518,7 @@ mod tests {
             "ProxyAutoDiscoveryEnable",
         ] {
             let before = Services::from([("wifi".into(), json!({"active":true,(key):1}))]);
-            assert!(enable(&before, 7891).is_err());
+            assert!(enable(&before, 7891, &[]).is_err());
         }
     }
 
@@ -504,14 +529,14 @@ mod tests {
                 "wifi".into(),
                 json!({"active":flag,"HTTPEnable":0,"HTTPSEnable":0}),
             )]);
-            let after = enable(&before, 7891).unwrap();
+            let after = enable(&before, 7891, &[]).unwrap();
             assert_eq!(after["wifi"]["HTTPEnable"], 1);
             assert_eq!(after["wifi"]["HTTPPort"], 7891);
             assert_eq!(after["wifi"]["HTTPSPort"], 7891);
         }
         for flag in [json!(false), json!(0)] {
             let before = Services::from([("wifi".into(), json!({"active":flag}))]);
-            assert!(enable(&before, 7891).is_err());
+            assert!(enable(&before, 7891, &[]).is_err());
         }
     }
 
@@ -605,7 +630,7 @@ mod tests {
             ),
             ("inactive".into(), json!({"active":false})),
         ]);
-        let enabled = enable(&before, 7891).unwrap();
+        let enabled = enable(&before, 7891, &[]).unwrap();
         assert!(native::validate_transition_json(&before, &enabled));
         // No-op transition is allowed.
         assert!(native::validate_transition_json(&before, &before));
@@ -657,6 +682,48 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn bypass_exceptions_append_restore_and_validate() {
+        let before = Services::from([(
+            "wifi".into(),
+            json!({
+                "active": true,
+                "HTTPEnable": 0,
+                "HTTPSEnable": 0,
+                "ExceptionsList": ["*.local", "169.254/16"]
+            }),
+        )]);
+        let extra = vec![
+            "*.local".into(),
+            "*.corp.example".into(),
+            "10.0.0.0/8".into(),
+        ];
+        let enabled = enable(&before, 7891, &extra).unwrap();
+        assert_eq!(
+            enabled["wifi"]["ExceptionsList"],
+            json!(["*.local", "169.254/16", "*.corp.example", "10.0.0.0/8"])
+        );
+        assert!(native::validate_transition_json(&before, &enabled));
+
+        let (restored, changed) = restore(&before, &enabled, 7891);
+        assert!(!changed);
+        assert_eq!(
+            restored["wifi"]["ExceptionsList"],
+            json!(["*.local", "169.254/16"])
+        );
+        assert!(native::validate_transition_json(&enabled, &restored));
+
+        // Reject mutating ExceptionsList on an external non-loopback proxy.
+        let external = Services::from([(
+            "wifi".into(),
+            json!({"active":true,"HTTPEnable":1,"HTTPProxy":"corp.proxy","HTTPPort":8080}),
+        )]);
+        let mut tampered = external.clone();
+        tampered.get_mut("wifi").unwrap()["ExceptionsList"] = json!(["*.corp"]);
+        assert!(!native::validate_transition_json(&external, &tampered));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn listener_must_belong_to_the_expected_process() {
         let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = socket.local_addr().unwrap().port();
@@ -665,6 +732,11 @@ mod tests {
         assert!(!native::listens((0, port)));
         drop(socket);
         assert!(!native::listens((pid, port)));
+
+        let lan_socket = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let lan_port = lan_socket.local_addr().unwrap().port();
+        assert!(native::listens((pid, lan_port)));
+        drop(lan_socket);
     }
 
     #[cfg(target_os = "macos")]

@@ -239,8 +239,7 @@ impl Preferences {
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
             Change::UpdateChannel(v) => self.update_channel = v,
             Change::CoreLog(v) => self.core_log = v,
-            // macOS confirms proxy ownership through a loopback-only listener.
-            Change::AllowLan(v) => self.allow_lan = v && cfg!(not(target_os = "macos")),
+            Change::AllowLan(v) => self.allow_lan = v,
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::AutoRestart(v) => self.auto_restart = v,

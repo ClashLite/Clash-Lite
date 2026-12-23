@@ -453,10 +453,26 @@ pub(crate) fn handle(command: crate::features::common::FeatureCommand) -> Featur
     if results.len() >= RESULTS_KEPT {
         results.pop_front();
     }
-    results.push_back((id.clone(), outcome));
+    results.push_back((id.clone(), outcome.clone()));
     drop(results);
     envelope.phase = FeaturePhase::Done;
-    FeatureReply::ok(envelope, "config_check", json!({ "request_id": id }))
+    FeatureReply::ok(
+        envelope,
+        "config_check",
+        json!({ "request_id": id, "outcome": outcome }),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn store_remote(request_id: String, outcome: CheckOutcome) {
+    let mut results = RESULTS.lock().unwrap_or_else(|e| e.into_inner());
+    if results.iter().any(|(id, _)| id == &request_id) {
+        return;
+    }
+    if results.len() >= RESULTS_KEPT {
+        results.pop_front();
+    }
+    results.push_back((request_id, outcome));
 }
 
 /// The result of one request, if it has arrived.
