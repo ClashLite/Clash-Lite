@@ -24,12 +24,34 @@ pub struct Meta {
     #[serde(default)]
     pub updated: u64,
     #[serde(default)]
+    pub reset_at: u64,
+    #[serde(default)]
     pub hashes: BTreeMap<String, String>,
     /// Custom sources; empty means the defaults.
     #[serde(default)]
     pub site_url: String,
     #[serde(default)]
     pub mmdb_url: String,
+}
+
+/// Only a running HTTP proxy can trigger an unattended download.
+pub fn due(days: u8, updated: u64, retry_at: u64, now: u64) -> bool {
+    matches!(days, 1 | 7 | 30)
+        && now >= retry_at
+        && (updated == 0 || now.saturating_sub(updated) >= u64::from(days) * 86400)
+}
+
+#[test]
+fn scheduled_updates_require_opt_in_and_respect_backoff() {
+    assert!(!due(0, 0, 0, u64::MAX));
+    assert!(!due(2, 0, 0, u64::MAX));
+    assert!(due(7, 0, 0, 1));
+    for days in [1, 7, 30] {
+        let at = 100 + u64::from(days) * 86400;
+        assert!(!due(days, 100, 0, at - 1));
+        assert!(!due(days, 100, at + 1, at));
+        assert!(due(days, 100, 0, at));
+    }
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -167,6 +189,7 @@ fn install(exe: &Path, dir: &Path, work: &Path, site: &str, mmdb: &str) -> Resul
         meta.hashes.insert(name.into(), sha);
     }
     meta.updated = crate::subscriptions::now();
+    meta.reset_at = 0;
     meta.site_url = site.into();
     meta.mmdb_url = mmdb.into();
     meta.save(dir)?;
@@ -181,6 +204,7 @@ pub fn reset(dir: &Path) -> Result<()> {
     }
     meta.hashes.clear();
     meta.updated = 0;
+    meta.reset_at = crate::subscriptions::now();
     fs::create_dir_all(folder(dir)).map_err(|_| t().geo.io)?;
     meta.save(dir)
 }
@@ -213,7 +237,10 @@ mod tests {
         fs::write(folder(dir.path()).join(SITE), b"changed").unwrap();
         assert!(meta.verified(dir.path(), SITE).is_none());
         reset(dir.path()).unwrap();
-        assert!(Meta::load(dir.path()).hashes.is_empty());
+        let reset = Meta::load(dir.path());
+        assert!(reset.hashes.is_empty());
+        assert!(reset.reset_at > 0);
+        assert!(!due(1, reset.reset_at, 0, reset.reset_at + 60));
     }
 
     #[test]

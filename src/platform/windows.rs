@@ -107,7 +107,7 @@ impl Process {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| fail)?;
+            .map_err(|err| super::spawn_error(err, fail))?;
         let p = Self { child, _job: job };
         if unsafe { AssignProcessToJobObject(p._job.as_raw_handle(), p.child.as_raw_handle()) } == 0
         {

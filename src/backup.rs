@@ -173,6 +173,56 @@ mod tests {
         assert!(read(&path).is_err());
     }
 
+    // Frozen v0.4.1 format. Using today's exporter would hide incompatible changes.
+    fn legacy_backup(dir: &Path) -> Bundle {
+        let path = dir.join("legacy.json");
+        std::fs::write(&path, r#"{
+            "format":"clash-lite-backup","version":1,
+            "prefs":{"mixed_port":17891,"startup_proxy":true,"startup_running":true},
+            "profiles":[{
+                "name":"legacy","active":true,
+                "routes":{"demo.exe":"DIRECT",":sites":{"example.org":"DIRECT"}},
+                "choices":{"mode":"rule","pinned":{"group":"node"}},
+                "config":"mode: rule\nproxies: [{name: node, type: socks5, server: 127.0.0.1, port: 9}]\nproxy-groups: [{name: group, type: select, proxies: [node]}]\nrules: ['MATCH,DIRECT']\n"
+            }]
+        }"#).unwrap();
+        read(&path).unwrap()
+    }
+
+    #[test]
+    fn legacy_settings_preserve_local_run_state_and_default_new_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = legacy_backup(dir.path());
+        let (prefs, _) = old.settings(Preferences {
+            startup_proxy: false,
+            startup_running: false,
+            ..Default::default()
+        });
+        assert!(!prefs.startup_proxy && !prefs.startup_running);
+        assert_eq!(prefs.mixed_port.unwrap().get(), 17891);
+        assert!(old.profiles[0].routes.smart.is_none());
+        assert_eq!(old.profiles[0].routes.apps["demo.exe"], "DIRECT");
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_import_v041_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let old = legacy_backup(dir.path());
+        let catalog = crate::subscriptions::Catalog::default()
+            .restore(old.profiles, dir.path(), &exe)
+            .unwrap();
+        let cards = catalog.cards();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].active);
+        assert_eq!(cards[0].name, "legacy");
+        assert_eq!(catalog.routes().unwrap().sites["example.org"], "DIRECT");
+        assert_eq!(catalog.routes().unwrap().apps["demo.exe"], "DIRECT");
+        let choices = serde_json::to_value(catalog.choices().unwrap()).unwrap();
+        assert_eq!(choices["pinned"]["group"], "node");
+    }
+
     #[test]
     fn restored_settings_are_sanitized() {
         let mut bundle = Bundle::new(&Files::default(), false).0;

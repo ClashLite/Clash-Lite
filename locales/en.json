@@ -240,6 +240,9 @@
     "bypass_failed": "Could not write the bypass list. The previous system proxy was restored."
   },
   "core": {
+    "permission": "Cannot read or execute the core. Check file permissions and security software logs.",
+    "port_busy": "The local proxy port is in use. Change the mixed port or enable port fallback in Settings.",
+    "port_denied": "The system denied access to the proxy port. Check port restrictions or change the mixed port.",
     "no_port": "No local proxy port is available. Check port usage or the configuration.",
     "invalid_yaml": "Invalid YAML. Check the configuration file.",
     "io": "Unable to read or write local files. Check the path and permissions.",
@@ -308,6 +311,11 @@
     "task_ended": "The update task ended unexpectedly."
   },
   "subscription": {
+    "certificate": "Subscription certificate verification failed. Check the system clock and subscription domain.",
+    "network": "Cannot reach the subscription server. Check the network and DNS.",
+    "unavailable": "The subscription server is temporarily unavailable. Try again later.",
+    "rate_limited": "Too many subscription requests. Try again later.",
+    "missing_targets": "The new subscription lacks these targets. The previous configuration is still active. Change the targets and update again.",
     "io": "Unable to read or write the configuration. Check the file path and permissions.",
     "fetch": "Download failed. Check the subscription link, the network, or whether the subscription has expired.",
     "pick_file": "Choose a YAML or JSON file.",
@@ -405,6 +413,7 @@
     "proxy_auth_interrupted": "System proxy authorization was interrupted. The original settings were kept.",
     "backup_pending": "The system proxy backup has not been handled yet. Network takeover is paused.",
     "need_port": "Set a mixed port in Settings first.",
+    "restart_exhausted": "Automatic restart limit reached (3 in 5 minutes). Check the logs or configuration before retrying.",
     "core_restarting": "{error}\nThe core stopped unexpectedly and restarts in {seconds} s."
   },
   "pages": {
@@ -468,6 +477,7 @@
     "hint_running": "{mode} mode   ·   {endpoint}",
     "hint_starting": "Checking version, ports and rules",
     "hint_processing": "You can start once the subscription has been processed.",
+    "retry_now": "Retry now",
     "hint_empty": "Unable to start the proxy. Import a subscription link or a local configuration file first.",
     "profile_ports": "Using the current subscription's ports",
     "mixed_port": "Mixed 127.0.0.1:{port}",
@@ -572,7 +582,7 @@
       "fail_closed": "Kill switch",
       "fail_closed_confirm": "If the service fails, apps may connect directly without the proxy. Turn off the kill switch?",
       "fail_closed_disable": "Turn off kill switch",
-      "fail_closed_hint": "Keeps the system proxy when the service fails. Only affects apps that follow this setting. Quitting still restores it.",
+      "fail_closed_hint": "Keeps apps using the system proxy from connecting directly if the core fails. When Clash Lite quits or is terminated, it tries to restore the previous settings.",
       "secure_dns": "Encrypted DNS",
       "secure_dns_hint": "Uses Cloudflare DoH / DoT and keeps the subscription's domain policies. Changing it restarts the service.",
       "startup_proxy": "Restore system proxy at startup",
@@ -1041,7 +1051,7 @@
     "test_all": "Test all",
     "not_ready": "Start the proxy with an HTTP or mixed port to run tests.",
     "speed_title": "Download speed test",
-    "speed_hint": "GitHub download · 4 MiB per individual node",
+    "speed_hint": "Cloudflare download · 4 MiB per individual node",
     "speed_only": "Test only",
     "speed_select": "Test and pick fastest",
     "delay_running": "Testing delay. The download test can start once it finishes.",
@@ -1322,6 +1332,12 @@
     "errors_found": "Interface error shown: {app}; core errors in the last 10 minutes: {count}"
   },
   "geo": {
+    "schedule": "Auto-update",
+    "schedule_hint": "Uses the running proxy. The core restarts on success. Failed updates retry after 6 hours.",
+    "off": "Off",
+    "daily": "Daily",
+    "weekly": "Weekly",
+    "monthly": "30 days",
     "invalid": "The core couldn't load the new Geo data, so the previous data was kept.",
     "io": "Couldn't write the Geo data files.",
     "source": "Sources must be https links.",

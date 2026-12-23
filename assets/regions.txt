@@ -5,25 +5,25 @@
 # The earliest keyword in a name wins, the longer one at the same place (印度尼西亚 over 印度).
 # CN comes last and only applies when no other region matches (中国香港 is HK).
 HK: 香港, hk, hkg, hong kong, hongkong
-TW: 台湾, 臺灣, 台灣, 台北, 臺北, 新北, 彰化, tw, twn, taiwan, taipei
+TW: 台湾, 臺灣, 台灣, 台北, 臺北, 新北, 彰化, tw, twn, taiwan, taipei, 高雄, 台中, 臺中, 台南, 臺南, kaohsiung, taichung, tainan, tpe
 MO: 澳门, 澳門, mo, macau, macao
-JP: 日本, 东京, 東京, 大阪, 埼玉, jp, jpn, japan, tokyo, osaka
-KR: 韩国, 韓國, 南韩, 首尔, 首爾, 春川, kr, kor, korea, seoul
+JP: 日本, 东京, 東京, 大阪, 埼玉, jp, jpn, japan, tokyo, osaka, 名古屋, 福冈, 福岡, 横滨, 橫濱, nagoya, fukuoka, yokohama, nrt, kix
+KR: 韩国, 韓國, 南韩, 首尔, 首爾, 春川, kr, kor, korea, seoul, 釜山, 仁川, busan, incheon, icn
 KP: 朝鲜, north korea
 SG: 新加坡, 狮城, 獅城, sg, sgp, singapore
-US: 美国, 美國, 洛杉矶, 洛杉磯, 圣何塞, 聖何塞, 硅谷, 西雅图, 纽约, 紐約, 芝加哥, 达拉斯, 凤凰城, 波特兰, 阿什本, 迈阿密, us, usa, united states, america, los angeles, san jose, silicon valley, seattle, new york, chicago, dallas, phoenix, portland, ashburn, miami
+US: 美国, 美國, 洛杉矶, 洛杉磯, 圣何塞, 聖何塞, 硅谷, 西雅图, 纽约, 紐約, 芝加哥, 达拉斯, 凤凰城, 波特兰, 阿什本, 迈阿密, us, usa, united states, america, los angeles, san jose, silicon valley, seattle, new york, chicago, dallas, phoenix, portland, ashburn, miami, 旧金山, 舊金山, 三藩市, 圣迭戈, 拉斯维加斯, 亞特蘭大, 亚特兰大, 波士顿, san francisco, san diego, las vegas, atlanta, boston, lax, sfo, sjc, nyc
 GB: 英国, 英國, 伦敦, 倫敦, uk, gb, united kingdom, britain, london
 DE: 德国, 德國, 法兰克福, de, germany, frankfurt
 FR: 法国, 法國, 巴黎, 马赛, fr, france, paris, marseille
 NL: 荷兰, 荷蘭, 阿姆斯特丹, nl, netherlands, holland, amsterdam
-CA: 加拿大, 多伦多, 温哥华, 蒙特利尔, ca, canada, toronto, vancouver, montreal
+CA: 加拿大, 多伦多, 温哥华, 蒙特利尔, ca, canada, toronto, vancouver, montreal, 多倫多, 溫哥華, 蒙特利爾, yvr, yyz
 AU: 澳大利亚, 澳洲, 悉尼, 墨尔本, au, australia, sydney, melbourne
 NZ: 新西兰, 紐西蘭, nz, new zealand
 RU: 俄罗斯, 俄羅斯, 莫斯科, 伯力, 新西伯利亚, ru, russia, moscow
 IN: 印度, 孟买, india, mumbai
 ID: 印度尼西亚, 印尼, 雅加达, indonesia, jakarta
 TR: 土耳其, 伊斯坦布尔, tr, turkey, turkiye, istanbul
-BR: 巴西, 圣保罗, br, brazil, sao paulo
+BR: 巴西, 圣保罗, br, brazil, sao paulo, 聖保羅, são paulo
 AR: 阿根廷, ar, argentina
 CL: 智利, cl, chile
 CO: 哥伦比亚, colombia
@@ -86,4 +86,4 @@ MA: 摩洛哥, morocco
 NG: 尼日利亚, ng, nigeria, lagos
 KE: 肯尼亚, kenya, nairobi
 ZA: 南非, za, south africa, johannesburg
-CN: 中国, 中國, 回国, 北京, 上海, 广州, 深圳, 杭州, cn, china, beijing, shanghai
+CN: 中国, 中國, 回国, 北京, 上海, 广州, 深圳, 杭州, cn, china, beijing, shanghai, 南京, 廣州, 成都, 重庆, 重慶, 武汉, 武漢, 苏州, 蘇州, 回國, nanjing, guangzhou, shenzhen, hangzhou, chengdu, chongqing, wuhan, suzhou

@@ -71,6 +71,8 @@ pub struct Status {
     pub yaml: String,
     pub phase: Phase,
     pub error: Option<String>,
+    #[serde(default)]
+    pub restart_exhausted: bool,
     pub version: String,
     #[serde(default)]
     pub mode: crate::proxy::ProxyMode,
@@ -122,6 +124,7 @@ impl Status {
             && self.yaml == other.yaml
             && self.phase == other.phase
             && self.error == other.error
+            && self.restart_exhausted == other.restart_exhausted
             && self.version == other.version
             && self.mode == other.mode
             && self.favorites == other.favorites
@@ -237,7 +240,7 @@ impl OnboardingRequest {
 
 #[derive(Serialize, Deserialize)]
 pub enum Message {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     #[serde(skip)]
     CrashTestCore,
     #[serde(skip)]
@@ -272,7 +275,7 @@ pub enum Message {
     Feature(crate::features::common::FeatureCommand),
 
     #[serde(skip)]
-    Prepared(Result<Catalog, &'static str>),
+    Prepared(crate::subscriptions::Prepared),
     #[serde(skip)]
     EnhanceDrafts(Vec<crate::features::Draft>),
     Proxy(crate::proxy::Request),
@@ -408,6 +411,7 @@ mod tests {
         changed!(yaml = "synthetic profile".into());
         changed!(phase = Phase::Idle);
         changed!(error = Some("synthetic error".into()));
+        changed!(restart_exhausted = true);
         changed!(version = "synthetic".into());
         changed!(mode = crate::proxy::ProxyMode::Direct);
         changed!(endpoint = "synthetic".into());

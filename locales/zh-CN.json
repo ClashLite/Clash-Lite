@@ -240,6 +240,9 @@
     "bypass_failed": "无法写入不走代理的地址，已恢复原来的系统代理。"
   },
   "core": {
+    "permission": "无法读取或执行内核，请检查文件权限及安全软件的拦截记录。",
+    "port_busy": "本地代理端口已被占用，请在设置中更换混合端口或开启端口占用时顺延。",
+    "port_denied": "系统拒绝绑定代理端口，请检查端口限制或更换混合端口。",
     "no_port": "没有可用的本地代理端口，请检查端口占用或配置。",
     "invalid_yaml": "YAML 格式无效，请检查配置文件。",
     "io": "无法读写本地文件，请检查路径和权限。",
@@ -308,6 +311,11 @@
     "task_ended": "更新任务意外结束。"
   },
   "subscription": {
+    "certificate": "订阅服务器证书校验失败，请检查系统时间和订阅域名。",
+    "network": "无法连接订阅服务器，请检查网络和 DNS。",
+    "unavailable": "订阅服务器暂时不可用，请稍后再试。",
+    "rate_limited": "订阅请求过于频繁，请稍后再试。",
+    "missing_targets": "新订阅缺少以下分流目标，仍在使用原配置。请修改目标后重新更新。",
     "io": "无法读写配置，请检查文件路径与权限。",
     "fetch": "下载失败，请检查订阅链接、网络或订阅有效期。",
     "pick_file": "请选择 YAML 或 JSON 文件。",
@@ -405,6 +413,7 @@
     "proxy_auth_interrupted": "系统代理授权中断，已保留原设置。",
     "backup_pending": "系统代理备份尚未处理，已暂停网络接管。",
     "need_port": "请先在设置中指定混合端口。",
+    "restart_exhausted": "自动重启已达上限（5 分钟内 3 次）。请检查日志或配置后重试。",
     "core_restarting": "{error}\n内核意外退出，{seconds} 秒后自动重启。"
   },
   "pages": {
@@ -468,6 +477,7 @@
     "hint_running": "{mode}模式   ·   {endpoint}",
     "hint_starting": "正在检查版本、端口和规则",
     "hint_processing": "订阅处理完成后即可启动。",
+    "retry_now": "立即重试",
     "hint_empty": "无法启动代理，请先导入订阅链接或本地配置文件。",
     "profile_ports": "使用当前订阅的端口",
     "mixed_port": "混合 127.0.0.1:{port}",
@@ -572,7 +582,7 @@
       "fail_closed": "断网保护",
       "fail_closed_confirm": "关闭后，如果服务异常退出，应用可能绕过代理直接联网。确定关闭断网保护吗？",
       "fail_closed_disable": "关闭断网保护",
-      "fail_closed_hint": "服务异常时保留系统代理，仅影响遵循该设置的应用。主动退出仍恢复。",
+      "fail_closed_hint": "主程序运行时，内核异常会保留系统代理，防止使用系统代理的应用直连。主程序退出或被结束后尝试恢复原设置。",
       "secure_dns": "加密 DNS",
       "secure_dns_hint": "使用 Cloudflare DoH / DoT，保留订阅域名策略。修改会重启服务。",
       "startup_proxy": "启动时恢复系统代理",
@@ -1041,7 +1051,7 @@
     "test_all": "测试全部",
     "not_ready": "启动带 HTTP 或混合端口的代理后即可测试。",
     "speed_title": "下载测速",
-    "speed_hint": "GitHub 下载 · 每个独立节点 4 MiB",
+    "speed_hint": "Cloudflare 下载 · 每个独立节点 4 MiB",
     "speed_only": "只测速",
     "speed_select": "测速并选最快",
     "delay_running": "正在测试延迟，完成后可开始下载测速。",
@@ -1322,6 +1332,12 @@
     "errors_found": "界面错误提示：{app}；近 10 分钟内核错误 {count} 条"
   },
   "geo": {
+    "schedule": "自动更新",
+    "schedule_hint": "通过运行中的代理下载，更新成功后将重启内核。失败后 6 小时再试。",
+    "off": "关闭",
+    "daily": "每天",
+    "weekly": "每周",
+    "monthly": "30 天",
     "invalid": "新的 Geo 数据无法被内核加载，已保留原来的数据。",
     "io": "无法写入 Geo 数据文件。",
     "source": "数据源必须是 https 链接。",

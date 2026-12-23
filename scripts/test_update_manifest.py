@@ -7,8 +7,11 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).parent))
+import release_status  # noqa: E402
 import update_manifest  # noqa: E402
 from release_matrix import filenames  # noqa: E402
 
@@ -28,6 +31,40 @@ class ManifestTests(unittest.TestCase):
         (self.dir / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         sums = update_manifest.read_sums(self.dir / "SHA256SUMS.txt")
         return update_manifest.entries(tag, self.dir, sums, "1. **A**：说明")
+
+    def test_public_release_matches_only_the_requested_channel(self):
+        tag = "v1.2.0"
+        rows = self.release(tag)
+        assets = [
+            dict(name=name, size=100 + i, state="uploaded", digest=f"sha256:{i:064x}",
+                 browser_download_url=f"{update_manifest.REPOSITORY}/releases/download/{tag}/{name}")
+            for i, name in enumerate(filenames(tag[1:]))
+        ]
+        assets.append(dict(name="SHA256SUMS.txt", size=101, state="uploaded"))
+        release = dict(tag_name=tag, assets=assets, prerelease=False, draft=False)
+        mixed = self.release("v1.3.0-beta.1") + rows
+        self.assertIn(tag, release_status.check(release, mixed))
+        for key, value in (("size", 0), ("sha256", "f" * 64), ("abis", []),
+                           ("version_channel", ["beta"]), ("url", "https://example.org/")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release_status.check(release, [dict(rows[0], **{key: value}), *rows[1:]])
+        for bad in (rows[1:], rows + rows[:1]):
+            with self.assertRaises(ValueError):
+                release_status.check(release, bad)
+        with self.assertRaises(ValueError):
+            release_status.check(dict(release, assets=assets[:-1]), rows)
+
+    def test_rate_limits_never_trigger_immediate_retries(self):
+        for status, headers, code in [
+            (403, {}, 1), (404, {}, 1), (429, {"Retry-After": "60"}, 2),
+            (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "200"}, 2),
+        ]:
+            exc = HTTPError(release_status.API, status, "blocked", headers, None)
+            with self.subTest(status=status), patch("sys.stderr"), patch.object(
+                release_status, "fetch_json", side_effect=exc
+            ) as request:
+                self.assertEqual(release_status.main([]), code)
+                request.assert_called_once()
 
     def test_lists_only_packages_the_app_can_install(self):
         fresh = self.release("v1.2.0")
@@ -93,8 +130,10 @@ class ManifestTests(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        self.addCleanup(server.shutdown)
+        # unittest runs cleanups in reverse order. Stop polling before closing the socket.
         self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_address[1]}"
 
     def test_prune_dead_removes_404_and_keeps_live_links(self):

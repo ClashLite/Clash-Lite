@@ -154,6 +154,7 @@ fn settings_content(
                 t().geo.title,
                 "geoip geosite mmdb",
                 t().geo.update,
+                t().geo.schedule,
                 t().geo.reset,
             ]),
             build: Rc::new(|i| {
@@ -1730,6 +1731,21 @@ fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
                 .child(view().flex_1().child(subtle(g.hint)))
                 .child(status_badge(status, muted(), false)),
         )
+        .child(setting_row(
+            g.schedule,
+            hint(g.schedule_hint),
+            segmented_bar(
+                [(0, g.off), (1, g.daily), (7, g.weekly), (30, g.monthly)]
+                    .into_iter()
+                    .map(|(days, label)| {
+                        segment_button(label, s.prefs.geo_days == days, !state.busy, move || {
+                            session::send(Message::Set(Change::GeoDays(days)))
+                        })
+                        .into_element()
+                    })
+                    .collect(),
+            ),
+        ))
         .child(view().flex_row().child(field(i.geo_site, g.site_url)))
         .child(view().flex_row().child(field(i.geo_mmdb, g.mmdb_url)))
         .when(!custom.is_empty(), |v| {

@@ -156,28 +156,31 @@ fn reserve(
     preferred: &[u16],
     fallback: bool,
 ) -> Result<Reservation> {
+    let mut error = crate::i18n::t().core.port_busy;
     for number in first..=first.saturating_add(if fallback { 255 } else { 0 }) {
         if number == api || (number != first && preferred.contains(&number)) {
             continue;
         }
-        let Ok(tcp) = TcpListener::bind((LOCAL, number)) else {
-            continue;
+        let bind = || -> std::io::Result<Reservation> {
+            let addr = (LOCAL, number);
+            Ok(Reservation {
+                number,
+                _tcp: TcpListener::bind(addr)?,
+                _udp: udp.then(|| UdpSocket::bind(addr)).transpose()?,
+            })
         };
-        let socket = if udp {
-            let Ok(socket) = UdpSocket::bind((LOCAL, number)) else {
-                continue;
-            };
-            Some(socket)
-        } else {
-            None
-        };
-        return Ok(Reservation {
-            number,
-            _tcp: tcp,
-            _udp: socket,
-        });
+        match bind() {
+            Ok(reservation) => return Ok(reservation),
+            Err(e) => {
+                error = match e.kind() {
+                    std::io::ErrorKind::AddrInUse => crate::i18n::t().core.port_busy,
+                    std::io::ErrorKind::PermissionDenied => crate::i18n::t().core.port_denied,
+                    _ => no_port(),
+                }
+            }
+        }
     }
-    Err(no_port())
+    Err(error)
 }
 
 // Never let a subscription choose a file to read or overwrite.
@@ -685,7 +688,7 @@ impl Core {
         self.privileged
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn crash_for_test(&mut self) {
         self.process.child.kill().unwrap();
     }
@@ -1452,6 +1455,188 @@ rules:
         drop(core);
         worker.join().unwrap();
     }
+    fn socks_request(core: &Core, request: &[u8]) -> (TcpStream, u16) {
+        let timeout = Duration::from_secs(3);
+        let mut socket = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
+        socket.set_read_timeout(Some(timeout)).unwrap();
+        socket.write_all(&[5, 1, 0]).unwrap();
+        let mut auth = [0; 2];
+        socket.read_exact(&mut auth).unwrap();
+        assert_eq!(auth, [5, 0]);
+        socket.write_all(request).unwrap();
+        let mut header = [0; 4];
+        socket.read_exact(&mut header).unwrap();
+        assert_eq!(&header[..3], &[5, 0, 0]);
+        let mut address = [0; 16];
+        let len = match header[3] {
+            1 => 4,
+            4 => 16,
+            _ => panic!("unexpected SOCKS address"),
+        };
+        socket.read_exact(&mut address[..len]).unwrap();
+        let mut port = [0; 2];
+        socket.read_exact(&mut port).unwrap();
+        (socket, u16::from_be_bytes(port))
+    }
+
+    fn socks_frame(mut frame: Vec<u8>, dest: SocketAddr) -> Vec<u8> {
+        match dest {
+            SocketAddr::V4(a) => {
+                frame.push(1);
+                frame.extend(a.ip().octets());
+            }
+            SocketAddr::V6(a) => {
+                frame.push(4);
+                frame.extend(a.ip().octets());
+            }
+        }
+        frame.extend(dest.port().to_be_bytes());
+        frame
+    }
+
+    fn tcp_echo(core: &Core, dest: SocketAddr, check: impl FnOnce(SocketAddr)) {
+        let timeout = Duration::from_secs(3);
+        let echo = TcpListener::bind(dest).unwrap();
+        let dst = echo.local_addr().unwrap();
+        let request = socks_frame(vec![5, 1, 0], dst);
+        let (mut client, _) = socks_request(core, &request);
+        client.write_all(b"ping").unwrap();
+        echo.set_nonblocking(true).unwrap();
+        let start_time = Instant::now();
+        let mut peer = loop {
+            if let Ok((socket, _)) = echo.accept() {
+                break socket;
+            }
+            assert!(start_time.elapsed() < timeout);
+            sleep(Duration::from_millis(10));
+        };
+        peer.set_read_timeout(Some(timeout)).unwrap();
+        let mut data = [0; 4];
+        peer.read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"ping");
+        peer.write_all(b"pong").unwrap();
+        client.read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"pong");
+        check(dst);
+    }
+
+    fn udp_echo(core: &Core, dest: SocketAddr, check: impl FnOnce(SocketAddr)) {
+        let timeout = Duration::from_secs(3);
+        let echo = UdpSocket::bind(dest).unwrap();
+        let client = UdpSocket::bind((LOCAL, 0)).unwrap();
+        echo.set_read_timeout(Some(timeout)).unwrap();
+        client.set_read_timeout(Some(timeout)).unwrap();
+        let (_control, relay) = socks_request(core, &[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]);
+        let dst = echo.local_addr().unwrap();
+        let mut frame = socks_frame(vec![0, 0, 0], dst);
+        frame.extend(b"ping");
+        client.send_to(&frame, (LOCAL, relay)).unwrap();
+        let mut buf = [0; 128];
+        let (size, peer) = echo.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..size], b"ping");
+        echo.send_to(b"pong", peer).unwrap();
+        let n = client.recv(&mut buf).unwrap();
+        assert!(buf[..n].ends_with(b"pong"));
+        check(dst);
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_chain_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let start = |spec: &str| {
+            let port = free().unwrap().local_addr().unwrap().port();
+            let raw = format!("mixed-port: {port}\n{spec}\n");
+            Core::start_raw(&files, dir.path(), None, &raw).unwrap()
+        };
+        let first = start("rules: ['MATCH,DIRECT']");
+        let last = start("rules: ['MATCH,DIRECT']");
+        let a = first.http_port.unwrap();
+        let b = last.http_port.unwrap();
+        let nodes = format!(
+            "mode: rule\nproxies:\n - {{name: A, type: socks5, server: 127.0.0.1, port: {a}, udp: true}}\n - {{name: B, type: socks5, server: 127.0.0.1, port: {b}, udp: true}}"
+        );
+        let spec = format!(
+            "{}\nrules: ['MATCH,B']",
+            nodes.replace("name: B,", "name: B, dialer-proxy: A,")
+        );
+        let inspect_chain = |raw: &str| inspect(&files.exe, dir.path(), raw, &Default::default());
+        assert_eq!(inspect_chain(&spec), Ok(2));
+        for invalid in [
+            spec.replace("dialer-proxy: A,", "dialer-proxy: Missing,"),
+            format!(
+                "{nodes}\nproxy-groups: [{{name: Chain, type: relay, proxies: [A, B]}}]\nrules: ['MATCH,Chain']"
+            ),
+        ] {
+            assert_eq!(
+                inspect_chain(&invalid),
+                Err(crate::i18n::t().core.check_failed)
+            );
+        }
+        let core = start(&spec);
+        // Echo alone also passes if the dialer is silently ignored. Verify data in
+        // both directions at each hop while its SOCKS association is still open.
+        let check = |network: &str, dst: SocketAddr| {
+            let since = Instant::now();
+            loop {
+                let carried = |hop: &Core, target: Option<SocketAddr>| {
+                    crate::connections::fetch(&hop.controller)
+                        .unwrap()
+                        .iter()
+                        .any(|flow| {
+                            flow.network == network
+                                && flow.up >= 4
+                                && flow.down >= 4
+                                && target.is_none_or(|addr| flow.host == addr.to_string())
+                        })
+                };
+                // SOCKS5 negotiates a separate UDP relay port on B.
+                let next = (network == "TCP").then(|| SocketAddr::from((LOCAL, b)));
+                if carried(&first, next) && carried(&last, Some(dst)) {
+                    break;
+                }
+                assert!(
+                    since.elapsed() < Duration::from_secs(3),
+                    "{network} did not cross both hops"
+                );
+                sleep(Duration::from_millis(40));
+            }
+        };
+        let local = SocketAddr::from((LOCAL, 0));
+        tcp_echo(&core, local, |dst| check("TCP", dst));
+        udp_echo(&core, local, |dst| check("UDP", dst));
+
+        // Keep B and the client running. Losing A must not turn the chain into
+        // a single-hop connection or send fresh traffic directly to the target.
+        drop(first);
+        let tcp = TcpListener::bind(local).unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        let dst = tcp.local_addr().unwrap();
+        let mut client = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
+        write!(client, "CONNECT {dst} HTTP/1.1\r\nHost: {dst}\r\n\r\n").unwrap();
+        let udp = UdpSocket::bind(local).unwrap();
+        let sender = UdpSocket::bind(local).unwrap();
+        let (_control, relay) = socks_request(&core, &[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]);
+        let mut frame = socks_frame(vec![0, 0, 0], udp.local_addr().unwrap());
+        frame.extend(b"ping");
+        sender.send_to(&frame, (LOCAL, relay)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert!(matches!(
+            udp.recv(&mut [0; 32]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+        assert_eq!(
+            tcp.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(crate::connections::fetch(&last.controller).is_ok());
+        assert!(crate::connections::fetch(&core.controller).is_ok());
+    }
+
     #[test]
     #[ignore = "requires packaged Concord and IPv6 loopback"]
     fn live_udp_and_ipv6_loopback() {
@@ -1469,75 +1654,11 @@ rules:
         )
         .unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
-        let timeout = Duration::from_secs(3);
-        let connect = |request: &[u8]| {
-            let mut socket = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
-            socket.set_read_timeout(Some(timeout)).unwrap();
-            socket.write_all(&[5, 1, 0]).unwrap();
-            let mut auth = [0; 2];
-            socket.read_exact(&mut auth).unwrap();
-            assert_eq!(auth, [5, 0]);
-            socket.write_all(request).unwrap();
-            let mut header = [0; 4];
-            socket.read_exact(&mut header).unwrap();
-            assert_eq!(&header[..3], &[5, 0, 0]);
-            let mut address = [0; 16];
-            let len = match header[3] {
-                1 => 4,
-                4 => 16,
-                _ => panic!("unexpected SOCKS address"),
-            };
-            socket.read_exact(&mut address[..len]).unwrap();
-            let mut port = [0; 2];
-            socket.read_exact(&mut port).unwrap();
-            (socket, u16::from_be_bytes(port))
-        };
         let v6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 0, 0, 0));
         for dest in [SocketAddr::from((LOCAL, 0)), v6] {
-            let echo = UdpSocket::bind(dest).unwrap();
-            let client = UdpSocket::bind((LOCAL, 0)).unwrap();
-            echo.set_read_timeout(Some(timeout)).unwrap();
-            client.set_read_timeout(Some(timeout)).unwrap();
-            let (_control, relay) = connect(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]);
-            let mut frame = vec![0, 0, 0];
-            match dest {
-                SocketAddr::V4(a) => {
-                    frame.push(1);
-                    frame.extend(a.ip().octets());
-                }
-                SocketAddr::V6(a) => {
-                    frame.push(4);
-                    frame.extend(a.ip().octets());
-                }
-            }
-            frame.extend(echo.local_addr().unwrap().port().to_be_bytes());
-            frame.extend(b"ping");
-            client.send_to(&frame, (LOCAL, relay)).unwrap();
-            let mut buf = [0; 128];
-            let (size, peer) = echo.recv_from(&mut buf).unwrap();
-            assert_eq!(&buf[..size], b"ping");
-            echo.send_to(b"pong", peer).unwrap();
-            let n = client.recv(&mut buf).unwrap();
-            assert!(buf[..n].ends_with(b"pong"));
+            udp_echo(&core, dest, |_| {});
         }
-        let echo = TcpListener::bind(v6).unwrap();
-        let mut req = vec![5, 1, 0, 4];
-        req.extend(Ipv6Addr::LOCALHOST.octets());
-        req.extend(echo.local_addr().unwrap().port().to_be_bytes());
-        let (mut client, _) = connect(&req);
-        echo.set_nonblocking(true).unwrap();
-        let start = Instant::now();
-        let mut peer = loop {
-            if let Ok((socket, _)) = echo.accept() {
-                break socket;
-            }
-            assert!(start.elapsed() < timeout);
-            sleep(Duration::from_millis(10));
-        };
-        peer.write_all(b"ipv6").unwrap();
-        let mut reply = [0; 4];
-        client.read_exact(&mut reply).unwrap();
-        assert_eq!(&reply, b"ipv6");
+        tcp_echo(&core, v6, |_| {});
     }
     #[test]
     fn restricts_inbound_and_controller() {
@@ -1591,6 +1712,68 @@ rules:
         let held = reserve(first, first + 1, true, &[first + 2], true).unwrap();
         assert!(held.number >= first + 3);
         assert!(reserve(u16::MAX, u16::MAX, true, &[], true).is_err());
+    }
+    #[test]
+    fn merged_profile_snapshot_preserves_rule_and_local_setting_priority() {
+        use crate::routing::{Group, Routes, Rule};
+        let raw = "mode: rule\nipv6: true\nproxies: [{name: Node}]\nrules: ['DOMAIN,example.org,DIRECT', 'MATCH,DIRECT']";
+        let prefs = Preferences {
+            ipv6: false,
+            secure_dns: true,
+            ..Default::default()
+        };
+        let (mut config, _ports) = prepare(raw, 0, "test", prefs, &Default::default()).unwrap();
+        let routes = Routes {
+            groups: vec![Group {
+                name: "Office".into(),
+                kind: "select".into(),
+                members: vec!["Node".into()],
+                url: String::new(),
+                interval: 0,
+            }],
+            overrides: vec![(
+                Rule {
+                    scope: String::new(),
+                    index: 1,
+                    category: 0,
+                    line: "DOMAIN,example.org,DIRECT".into(),
+                },
+                "Office".into(),
+            )],
+            apps: [("demo.exe".into(), "DIRECT".into())].into(),
+            sites: [("example.org".into(), "Office".into())].into(),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        crate::routing::overlay_in(&mut config, &routes, dir.path()).unwrap();
+        let snapshot = serde_json::json!({
+            "group": config["proxy-groups"][0]["name"],
+            "rules": config["rules"],
+            "ipv6": config["ipv6"],
+            "dns": config["dns"]["enable"],
+        });
+        assert_eq!(
+            snapshot,
+            serde_json::json!({
+                "group":"Office",
+                "rules":["PROCESS-NAME,demo.exe,DIRECT","DOMAIN-SUFFIX,example.org,Office",
+                         "DOMAIN,example.org,Office","MATCH,DIRECT"],
+                "ipv6":false, "dns":true,
+            })
+        );
+    }
+    #[test]
+    fn occupied_port_and_invalid_yaml_have_distinct_remedies() {
+        let busy = free().unwrap();
+        let port = busy.local_addr().unwrap().port();
+        assert_eq!(
+            reserve(port, 0, false, &[], false).unwrap_err(),
+            crate::i18n::t().core.port_busy
+        );
+        assert_eq!(
+            prepare("bad: [", 0, "", Preferences::default(), &Default::default()).unwrap_err(),
+            crate::i18n::t().core.invalid_yaml
+        );
     }
     #[test]
     fn preferred_port_overrides_yaml_and_fallback_can_be_disabled() {

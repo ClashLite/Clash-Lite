@@ -17,7 +17,8 @@ use std::{
     time::Duration,
 };
 
-const ASSET: &str = "https://github.com/ClashLite/Clash-Lite/releases/download/v0.2.1/ClashLite-0.2.1-windows-x64.zip";
+// Request an exact-size binary sample independent of release asset retention.
+const PROBE_HOST: &str = "speed.cloudflare.com";
 const SIZE: u64 = 4 * 1024 * 1024;
 const PROBE: &str = "LiteDownloadProbe";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -49,7 +50,12 @@ impl Drop for Job {
 
 fn rate(output: &[u8]) -> Option<u64> {
     let mut fields = std::str::from_utf8(output).ok()?.split_whitespace();
-    if fields.next()? != "206" || fields.next()?.parse::<u64>().ok()? != SIZE {
+    if fields.next()? != "200"
+        || fields.next()?.parse::<u64>().ok()? != SIZE
+        || !fields
+            .next()?
+            .eq_ignore_ascii_case("application/octet-stream")
+    {
         return None;
     }
     let sec = fields.next()?.parse::<f64>().ok()?;
@@ -60,30 +66,24 @@ fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
         .ok()?
         .args([
             "-q",
-            "-sfL",
+            "-sf",
             "--proto",
             "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "5",
             "--proxy",
             &format!("http://127.0.0.1:{port}"),
             "--noproxy",
             "localhost",
-            "--range",
-            &format!("0-{}", SIZE - 1),
             "--max-filesize",
             &SIZE.to_string(),
             "--output",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "--write-out",
-            "%{http_code} %{size_download} %{time_total}",
+            "%{http_code} %{size_download} %{content_type} %{time_total}",
             "--connect-timeout",
             "6",
             "--max-time",
             "20",
-            ASSET,
+            &format!("https://{PROBE_HOST}/__down?bytes={SIZE}"),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -438,13 +438,18 @@ mod tests {
     use super::*;
     #[test]
     fn sample_must_be_complete() {
-        assert_eq!(rate(b"206 4194304 2.000"), Some(2097152));
+        assert_eq!(
+            rate(b"200 4194304 application/octet-stream 2.000"),
+            Some(2097152)
+        );
         for v in [
-            "200 4194304 2",
-            "206 1 2",
-            "206 4194304 0",
-            "403 0 0",
-            "206 4194304 NaN",
+            "404 4194304 application/octet-stream 2",
+            "206 4194304 application/octet-stream 2",
+            "200 4194304 text/html 2",
+            "200 4194303 application/octet-stream 2",
+            "200 4194305 application/octet-stream 2",
+            "200 4194304 application/octet-stream 0",
+            "200 4194304 application/octet-stream NaN",
         ] {
             assert_eq!(rate(v.as_bytes()), None)
         }
@@ -580,7 +585,7 @@ mod tests {
             .apply(
                 subscriptions::Operation::Site {
                     id: 1,
-                    host: crate::routing::GITHUB.into(),
+                    host: PROBE_HOST.into(),
                     target: Some(chosen),
                 },
                 dir.path(),
@@ -593,14 +598,14 @@ mod tests {
             false
         );
         let score = download(c.http_port.unwrap(), &AtomicBool::default()).unwrap();
-        println!("GitHub rule + MATCH,REJECT: {}", speed(score));
+        println!("{PROBE_HOST} rule + MATCH,REJECT: {}", speed(score));
         drop(c);
         files.profiles = files
             .profiles
             .apply(
                 subscriptions::Operation::Site {
                     id: 1,
-                    host: crate::routing::GITHUB.into(),
+                    host: PROBE_HOST.into(),
                     target: None,
                 },
                 dir.path(),

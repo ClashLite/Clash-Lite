@@ -335,6 +335,23 @@ fn atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub struct PrepareError {
+    pub message: &'static str,
+    missing: Vec<(u64, Vec<String>)>,
+}
+
+impl From<&'static str> for PrepareError {
+    fn from(message: &'static str) -> Self {
+        Self {
+            message,
+            missing: Vec::new(),
+        }
+    }
+}
+
+pub type Prepared = std::result::Result<Catalog, PrepareError>;
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Catalog {
     items: Vec<Profile>,
@@ -405,6 +422,8 @@ struct Profile {
     timeout_secs: Option<u32>,
     #[serde(skip)]
     attempted: u64,
+    #[serde(skip)]
+    missing_targets: Vec<String>,
     #[serde(default)]
     routes: Routes,
     id: u64,
@@ -443,6 +462,8 @@ pub struct Exported {
 pub struct Card {
     #[serde(default)]
     pub draft: Option<(String, String)>,
+    #[serde(default)]
+    pub missing_targets: Vec<String>,
     #[serde(default)]
     pub interval: Option<u32>,
     #[serde(default)]
@@ -740,12 +761,53 @@ pub(crate) fn sanitize_timeout(secs: Option<u32>) -> Result<Option<u32>> {
     }
 }
 
+// A retry gets fresh pipes and files. Never append to a partial subscription.
 fn download(
     url: &str,
     via: FetchVia,
     port: Option<u16>,
     user_agent: Option<&str>,
     timeout_secs: Option<u32>,
+) -> Result<Fetched> {
+    let mut retry = false;
+    match download_once(url, via, port, user_agent, timeout_secs, &mut retry) {
+        Err(_) if retry => {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            download_once(url, via, port, user_agent, timeout_secs, &mut retry)
+        }
+        result => result,
+    }
+}
+
+fn curl_failure(code: Option<i32>, headers: &str) -> (&'static str, bool) {
+    let s = &t().subscription;
+    match code {
+        Some(51 | 58 | 60 | 77 | 83 | 90 | 91) => (s.certificate, false),
+        Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56 | 92) => (s.network, true),
+        Some(22) => {
+            let status = headers
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("HTTP/"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|s| s.parse::<u16>().ok());
+            match status {
+                Some(408 | 500 | 502 | 503 | 504) => (s.unavailable, true),
+                Some(429) => (s.rate_limited, false),
+                _ => (s.fetch, false),
+            }
+        }
+        _ => (s.fetch, false),
+    }
+}
+
+fn download_once(
+    url: &str,
+    via: FetchVia,
+    port: Option<u16>,
+    user_agent: Option<&str>,
+    timeout_secs: Option<u32>,
+    retry: &mut bool,
 ) -> Result<Fetched> {
     let proxy_arg = match via {
         FetchVia::Auto | FetchVia::Direct => None,
@@ -824,12 +886,14 @@ fn download(
     }
     let status = child.wait().map_err(|_| fetch())?;
     let body = result?;
-    if !status.success() {
-        return Err(fetch());
-    }
     let mut dump = String::new();
     let _ =
         fs::File::open(headers.path()).and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
+    if !status.success() {
+        let (message, transient) = curl_failure(status.code(), &dump);
+        *retry = transient;
+        return Err(message);
+    }
     let (usage, title) = response_headers(&dump);
     Ok(Fetched { body, usage, title })
 }
@@ -893,6 +957,7 @@ impl Catalog {
                 user_agent: None,
                 timeout_secs: None,
                 attempted: 0,
+                missing_targets: Vec::new(),
                 routes: Routes::default(),
                 id: 1,
                 name: source.label(),
@@ -1061,6 +1126,7 @@ impl Catalog {
             .iter()
             .map(|p| Card {
                 draft: p.draft.clone(),
+                missing_targets: p.missing_targets.clone(),
                 interval: p.interval,
                 via: p.via,
                 user_agent: p.user_agent.clone(),
@@ -1098,6 +1164,7 @@ impl Catalog {
         let latest: std::collections::HashMap<_, _> =
             current.items.iter().map(|p| (p.id, &p.choices)).collect();
         for p in &mut self.items {
+            p.routes.retain_missing(&mut p.missing_targets);
             if let Some(choices) = latest.get(&p.id) {
                 p.choices.clone_from(choices);
             }
@@ -1168,6 +1235,7 @@ impl Catalog {
         let path = keep(&dir.join("profiles"), "profile-", &yaml)?;
         let profile = Profile {
             draft: Some((key, digest)),
+            missing_targets: Vec::new(),
             choices: existing
                 .map(|i| self.items[i].choices.clone())
                 .unwrap_or_default(),
@@ -1211,16 +1279,18 @@ impl Catalog {
     }
     #[cfg(test)]
     pub fn apply(self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
-        self.apply_via(op, dir, exe, None)
+        self.apply_via(op, dir, exe, None).map_err(|e| e.message)
     }
 
-    pub fn apply_via(
-        self,
-        op: Operation,
-        dir: &Path,
-        exe: &Path,
-        port: Option<u16>,
-    ) -> Result<Self> {
+    pub fn record_failure(&mut self, error: PrepareError) {
+        for (id, names) in error.missing {
+            if let Some(profile) = self.items.iter_mut().find(|p| p.id == id) {
+                profile.missing_targets = names;
+            }
+        }
+    }
+
+    pub fn apply_via(self, op: Operation, dir: &Path, exe: &Path, port: Option<u16>) -> Prepared {
         self.apply_via_cancellable(op, dir, exe, port, None)
     }
 
@@ -1233,8 +1303,9 @@ impl Catalog {
         exe: &Path,
         port: Option<u16>,
         cancel: Option<&AtomicBool>,
-    ) -> Result<Self> {
+    ) -> Prepared {
         use Operation::*;
+        let refresh = matches!(op, Update(_));
         // `(expected hash of the file being replaced, new text)`; no hash for a restore.
         let mut draft: Option<(Option<String>, String)> = None;
         let mut managed_edit = false;
@@ -1247,17 +1318,17 @@ impl Catalog {
             SaveLocal { id, original, text } => {
                 let p = &self.items[self.index(id)?];
                 let Source::Local(path) = &p.source else {
-                    return Err(t().subscription.local_only);
+                    return Err(t().subscription.local_only.into());
                 };
                 if text.len() as u64 > MAX {
-                    return Err(t().subscription.too_large);
+                    return Err(t().subscription.too_large.into());
                 }
                 if path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("json"))
                     && serde_json::from_str::<serde_json::Value>(&text).is_err()
                 {
-                    return Err(t().subscription.invalid_json);
+                    return Err(t().subscription.invalid_json.into());
                 }
                 // A published draft uses its cache as the source. Editing it
                 // in place would make the unchanged-content check skip restart
@@ -1274,7 +1345,7 @@ impl Catalog {
             }
             Smart { id, .. } | RefreshSmart(id) => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let idx = self.index(id)?;
                 let p = &mut self.items[idx];
@@ -1311,7 +1382,7 @@ impl Catalog {
             }
             Retarget { id, rule, target } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -1326,7 +1397,7 @@ impl Catalog {
             }
             Site { id, host, target } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -1348,7 +1419,7 @@ impl Catalog {
                 chains,
             } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 let i = self.index(id)?;
                 let p = &mut self.items[i];
@@ -1369,7 +1440,7 @@ impl Catalog {
                 target,
             } => {
                 if Some(id) != self.active {
-                    return Err(t().subscription.changed);
+                    return Err(t().subscription.changed.into());
                 }
                 crate::routing::validate_process(&process)?;
                 let i = self.index(id)?;
@@ -1430,14 +1501,14 @@ impl Catalog {
                     }
                 }
                 if unique_ids.len() < 2 {
-                    return Err(t().subscription.merge_need_two);
+                    return Err(t().subscription.merge_need_two.into());
                 }
                 let trimmed = name.trim();
                 let final_name = if trimmed.is_empty() {
                     t().subscription.merged_name.to_owned()
                 } else {
                     if trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
-                        return Err(t().subscription.name_length);
+                        return Err(t().subscription.name_length.into());
                     }
                     trimmed.to_owned()
                 };
@@ -1464,7 +1535,7 @@ impl Catalog {
                 return Ok(self);
             }
             // Undo goes through `undo_remove`, which alone knows the kept card.
-            UndoRemove => return Err(t().subscription.nothing_to_undo),
+            UndoRemove => return Err(t().subscription.nothing_to_undo.into()),
             Import(s) => (None, s.normalize()?, None),
             RestoreVersion { id, version } => {
                 let i = self.index(id)?;
@@ -1498,14 +1569,14 @@ impl Catalog {
                 // Checked like a save of the card it came from.
                 let p = &self.items[self.index(id)?];
                 if text.len() as u64 > MAX {
-                    return Err(t().subscription.too_large);
+                    return Err(t().subscription.too_large.into());
                 }
                 if p.path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("json"))
                     && serde_json::from_str::<serde_json::Value>(&text).is_err()
                 {
-                    return Err(t().subscription.invalid_json);
+                    return Err(t().subscription.invalid_json.into());
                 }
                 let path = keep(&dir.join("profiles"), "version-", &text)?;
                 draft = Some((None, text));
@@ -1542,7 +1613,7 @@ impl Catalog {
                         .collect(),
                 };
                 if ids.is_empty() {
-                    return Err(t().subscription.remote_only);
+                    return Err(t().subscription.remote_only.into());
                 }
                 return self.update_batch(&ids, dir, exe, port, cancel);
             }
@@ -1562,13 +1633,13 @@ impl Catalog {
                 let i = self.index(id)?;
                 if let Some(m) = interval {
                     if !(1..=10080).contains(&m) {
-                        return Err(t().subscription.interval_range);
+                        return Err(t().subscription.interval_range.into());
                     }
                     if !matches!(
                         source.as_ref().unwrap_or(&self.items[i].source),
                         Source::Remote(_)
                     ) {
-                        return Err(t().subscription.remote_only);
+                        return Err(t().subscription.remote_only.into());
                     }
                 }
                 self.items[i].interval = interval;
@@ -1602,7 +1673,7 @@ impl Catalog {
             .iter()
             .any(|p| Some(p.id) != id && p.source == source)
         {
-            return Err(t().subscription.duplicate);
+            return Err(t().subscription.duplicate.into());
         }
         let (original, raw, usage, title) = match &draft {
             Some((before, text)) => (before.as_deref(), text.clone(), None, None),
@@ -1621,7 +1692,21 @@ impl Catalog {
             Routes::default()
         };
         routes.retain_matching(&raw);
-        let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+        let nodes = crate::core::inspect(exe, dir, &raw, &routes).map_err(|message| {
+            if refresh
+                && let Some(id) = id
+                && (message == t().routing.missing_target || message == t().routing.group_members)
+            {
+                let names = routes.missing_targets(&raw);
+                if !names.is_empty() {
+                    return PrepareError {
+                        message: t().subscription.missing_targets,
+                        missing: vec![(id, names)],
+                    };
+                }
+            }
+            PrepareError::from(message)
+        })?;
         // A user's file is only written when it is still what the editor opened.
         if let (Some(before), Source::Local(path)) = (original, &source) {
             let mut tmp =
@@ -1629,7 +1714,7 @@ impl Catalog {
             tmp.write_all(raw.as_bytes()).map_err(|_| io())?;
             tmp.as_file().sync_all().map_err(|_| io())?;
             if file_hash(&read_snapshot(path)?) != before {
-                return Err(t().subscription.file_changed);
+                return Err(t().subscription.file_changed.into());
             }
             if !managed_edit {
                 tmp.persist(path).map_err(|_| io())?;
@@ -1640,6 +1725,7 @@ impl Catalog {
             let i = self.index(id)?;
             let old = &mut self.items[i];
             if old.updated != 0 && read_snapshot(&old.path).is_ok_and(|v| v == raw) {
+                old.missing_targets.clear();
                 if !managed_edit {
                     old.source = source;
                 }
@@ -1693,6 +1779,7 @@ impl Catalog {
                 .find(|p| Some(p.id) == id)
                 .map_or(fetch_timeout, |p| p.timeout_secs),
             attempted: 0,
+            missing_targets: Vec::new(),
             routes,
             id: key,
             name: name.unwrap_or_else(|| source.label()),
@@ -1726,9 +1813,10 @@ impl Catalog {
         exe: &Path,
         port: Option<u16>,
         cancel: Option<&AtomicBool>,
-    ) -> Result<Self> {
+    ) -> Prepared {
         let mut current = self;
         let mut batch = Batch::default();
+        let mut missing = Vec::new();
         for id in ids {
             // Local profiles have nothing to download, so they are reported, not fetched.
             let remote = current
@@ -1753,8 +1841,17 @@ impl Catalog {
                     }
                     current = next;
                 }
-                Err(e) => batch.failed.push((*id, e.to_string())),
+                Err(e) => {
+                    missing.extend(e.missing);
+                    batch.failed.push((*id, e.message.to_owned()));
+                }
             }
+        }
+        if !missing.is_empty() {
+            current.record_failure(PrepareError {
+                message: t().subscription.missing_targets,
+                missing,
+            });
         }
         current.batch = Some(batch);
         Ok(current)
@@ -1860,6 +1957,7 @@ impl Catalog {
                 user_agent: sanitize_user_agent(e.user_agent).ok().flatten(),
                 timeout_secs: sanitize_timeout(e.timeout_secs).ok().flatten(),
                 attempted: 0,
+                missing_targets: Vec::new(),
                 routes: e.routes,
                 id,
                 name: e.name,
@@ -1959,6 +2057,96 @@ mod tests {
     use super::*;
     use crate::service::{self, Action, Message, Phase, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};
+    #[test]
+    #[ignore = "requires packaged Concord and loopback curl"]
+    fn live_missing_targets_keep_last_good_profile_and_clear_after_refresh() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", listener.local_addr().unwrap());
+        let valid = "proxies: [{name: Node, type: socks5, server: 127.0.0.1, port: 9}]\nproxy-groups: [{name: Pick, type: select, proxies: [Node]}]\nrules: ['MATCH,DIRECT']\n";
+        let peer = std::thread::spawn(move || {
+            for (status, body) in [
+                ("503 Unavailable", ""),
+                ("200 OK", valid),
+                // Single refresh fails, then only the first of two batch refreshes fails.
+                ("200 OK", "rules: ['MATCH,DIRECT']\n"),
+                ("200 OK", "rules: ['MATCH,DIRECT']\n"),
+                ("200 OK", valid),
+                ("200 OK", valid),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let mut c = Catalog::default()
+            .apply(
+                Operation::Import(Source::Remote(url.clone())),
+                dir.path(),
+                &exe,
+            )
+            .unwrap();
+        c.items[0]
+            .routes
+            .apps
+            .insert("demo.exe".into(), "Pick".into());
+        c.items[0]
+            .routes
+            .sites
+            .insert("example.org".into(), "Node".into());
+        let file = c.current();
+        let failure = c
+            .clone()
+            .apply_via(Operation::Update(1), dir.path(), &exe, None)
+            .err()
+            .unwrap();
+        assert_eq!(failure.message, t().subscription.missing_targets);
+        c.record_failure(failure);
+        assert_eq!(c.cards()[0].missing_targets, ["Node", "Pick"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+        // A successful sibling refresh must not mask a failed profile's missing targets.
+        let mut other = c.items[0].clone();
+        other.id = 2;
+        other.routes = Routes::default();
+        other.source = Source::Remote(format!("{url}/other"));
+        c.items.push(other);
+        c.items[0].missing_targets.clear();
+        let c = c.apply(Operation::UpdateAll, dir.path(), &exe).unwrap();
+        assert_eq!(c.cards()[0].missing_targets, ["Node", "Pick"]);
+        assert!(c.cards()[1].missing_targets.is_empty());
+        let restored = c.apply(Operation::Update(1), dir.path(), &exe).unwrap();
+        assert!(restored.cards()[0].missing_targets.is_empty());
+        assert_eq!(restored.current(), file);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn download_retries_only_transient_failures() {
+        let s = &t().subscription;
+        assert_eq!(curl_failure(Some(60), ""), (s.certificate, false));
+        assert_eq!(curl_failure(Some(28), ""), (s.network, true));
+        assert_eq!(
+            curl_failure(Some(22), "HTTP/1.1 301 Moved\nHTTP/2 503"),
+            (s.unavailable, true)
+        );
+        assert_eq!(
+            curl_failure(Some(22), "HTTP/2 429"),
+            (s.rate_limited, false)
+        );
+        assert_eq!(curl_failure(Some(22), "HTTP/2 403"), (s.fetch, false));
+    }
+
     #[test]
     fn refresh_schedule_is_per_remote_and_cools_down_on_failure() {
         let mut c = Catalog::default();
@@ -2166,9 +2354,11 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&files).unwrap()).unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let mut buf = [0; 4096];
-            stream.read_exact(&mut buf[..4]).unwrap();
-            assert_eq!(&buf[..4], b"GET ");
+            // Closing a socket with unread request headers may reset it on Windows.
+            use std::io::{BufRead, BufReader};
+            let mut lines = BufReader::new(&stream).lines();
+            assert!(lines.next().unwrap().unwrap().starts_with("GET /sub "));
+            assert!(lines.any(|line| line.unwrap().is_empty()));
             let body = "mode: rule\nrules: ['MATCH,DIRECT']\n";
             write!(
                 stream,
@@ -2223,6 +2413,7 @@ mod tests {
             user_agent: None,
             timeout_secs: None,
             attempted: 0,
+            missing_targets: Vec::new(),
             routes: Routes::default(),
             id,
             name: name.into(),
@@ -2481,6 +2672,7 @@ mod tests {
                 .into_iter()
                 .map(|id| Profile {
                     draft: None,
+                    missing_targets: Vec::new(),
                     via: FetchVia::Auto,
                     user_agent: None,
                     timeout_secs: None,
@@ -2530,6 +2722,7 @@ mod tests {
                     fs::write(&path, format!("rules: ['MATCH,DIRECT'] # {id}\n")).unwrap();
                     Profile {
                         draft: None,
+                        missing_targets: Vec::new(),
                         via: FetchVia::Auto,
                         user_agent: None,
                         timeout_secs: None,
@@ -2855,6 +3048,7 @@ mod tests {
     fn batch_profile(id: u64, source: Source, cached: &Path) -> Profile {
         Profile {
             draft: None,
+            missing_targets: Vec::new(),
             choices: Default::default(),
             interval: Some(30),
             via: FetchVia::Auto,

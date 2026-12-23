@@ -223,7 +223,15 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         .py_2()
                         .rounded(px(CONTROL_RADIUS))
                         .bg(with_alpha(danger_color(), 22))
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())),
+                        .gap_2()
+                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
+                        .when(s.restart_exhausted, |v| {
+                            v.child(view().flex_row().child(action(
+                                t().home.retry_now,
+                                can_start(&s),
+                                || session::send(Message::Run(Action::Start)),
+                            )))
+                        }),
                 )
             },
         )
