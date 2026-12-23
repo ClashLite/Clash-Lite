@@ -441,6 +441,24 @@ pub(super) fn shell(
                 let _ = inputs.locale_rev.get();
                 window_buttons()
             }));
+        #[cfg(target_os = "macos")]
+        let pane = view()
+            .test_id("content-pane")
+            .flex_1()
+            .bg(backdrop())
+            .border_l_1()
+            .border_color(edge())
+            .child(title_bar().h(px(16.)).w_full())
+            .child(
+                view().items_center().px_5().pb_2().child(
+                    view()
+                        .w_full()
+                        .max_w(px(CONTENT_MAX_WIDTH))
+                        .child(full_page_header(sections, page, rev, inputs)),
+                ),
+            )
+            .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
+        #[cfg(not(target_os = "macos"))]
         let pane = view()
             .test_id("content-pane")
             .flex_1()
@@ -483,7 +501,7 @@ pub(super) fn shell(
                 .pointer_events(PointerEvents::None)
                 .bg(rail())
         }));
-        frame
+        let frame = frame
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -502,25 +520,49 @@ pub(super) fn shell(
                     // cancel (causing the content pane and hero button to snap).
                     sidebar_anim.set_small(collapsed.get_untracked() || narrow, !first);
                 }
-            })
-            .child(top_bar)
-            .child(
-                view()
-                    .flex_1()
-                    .flex_row()
-                    .child(dynamic(move || {
-                        if page.get() == Page::Welcome {
-                            view().into_element()
-                        } else {
-                            view()
-                                .flex_row()
-                                .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                                .child(sidebar_overlay(page, sidebar_anim, inputs))
-                                .into_element()
-                        }
-                    }))
-                    .child(pane),
-            )
+            });
+        #[cfg(target_os = "macos")]
+        let frame = frame.flex_row().child(
+            view()
+                .flex_1()
+                .flex_row()
+                .child(
+                    view()
+                        .child(top_bar)
+                        .child(dynamic(move || {
+                            if page.get() == Page::Welcome {
+                                view().into_element()
+                            } else {
+                                view()
+                                    .flex_1()
+                                    .flex_row()
+                                    .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
+                                    .child(sidebar_overlay(page, sidebar_anim, inputs))
+                                    .into_element()
+                            }
+                        })),
+                )
+                .child(pane),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let frame = frame.child(top_bar).child(
+            view()
+                .flex_1()
+                .flex_row()
+                .child(dynamic(move || {
+                    if page.get() == Page::Welcome {
+                        view().into_element()
+                    } else {
+                        view()
+                            .flex_row()
+                            .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
+                            .child(sidebar_overlay(page, sidebar_anim, inputs))
+                            .into_element()
+                    }
+                }))
+                .child(pane),
+        );
+        frame
     };
     // Palette colors are adaptive, so flipping the theme patches styles in
     // place without rebuilding the frame or the mounted page.
