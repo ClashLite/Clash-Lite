@@ -30,6 +30,15 @@ impl Inputs {
         self.notice.set(String::new());
         self.route_open.set(true);
     }
+    pub(super) fn edit_site(self, host: &str) {
+        self.manual_route.set(false);
+        self.retarget.set(None);
+        self.site.set(true);
+        self.process.set(host.to_owned());
+        self.target.set(String::new());
+        self.notice.set(String::new());
+        self.route_open.set(true);
+    }
 }
 fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
     let exe = app.exe.clone();
@@ -71,30 +80,69 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         return out.child(empty(page, t().rules.empty));
     };
     let id = profile.id;
+    let missing = profile.missing_targets.clone();
+    if !missing.is_empty() {
+        let mut names = missing
+            .iter()
+            .take(5)
+            .map(|name| {
+                let mut chars = name.chars();
+                let mut label: String = chars.by_ref().take(32).collect();
+                if chars.next().is_some() {
+                    label.push('…');
+                }
+                label
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if missing.len() > 5 {
+            names.push_str(" …");
+        }
+        out = out.child(warning(format!(
+            "{} {}",
+            t().subscription.missing_targets,
+            names
+        )));
+    }
     let ready = !s.library.busy;
     let shown = i.rules_view.get();
-    let tabs = view().flex_row().child(segmented_bar(
-        [
-            t().rules.title,
-            t().custom.rules_title,
-            t().custom.sets_title,
-            t().smart.title,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(k, label)| {
-            segment_button(label, k == shown, true, move || {
-                animate_next(false);
-                i.rules_view.set(k)
-            })
-            .into_element()
+    let tabs = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(segmented_bar(
+            [(0, t().rules.title), (1, t().custom.rules_title)]
+                .into_iter()
+                .map(|(k, label)| {
+                    segment_button(label, k == shown, true, move || i.rules_view.set(k))
+                        .into_element()
+                })
+                .collect(),
+        ))
+        .child(view().flex_1())
+        .child(action(t().custom.sets_title, true, move || {
+            i.rules_origin.set(shown);
+            i.rules_view.set(2)
+        }))
+        .child(action(t().smart.title, true, move || {
+            i.rules_origin.set(shown);
+            i.rules_view.set(3)
+        }));
+    let back = || {
+        action(t().studio.back, true, move || {
+            i.rules_view.set(i.rules_origin.get())
         })
-        .collect(),
-    ));
+    };
     match shown {
-        1 => return out.child(tabs).child(custom::rules_card(i, ready)),
-        2 => return out.child(tabs).child(custom::sets_card(i, ready)),
-        3 => return out.child(tabs).child(smart::panel(i, profile, ready)),
+        1 => {
+            return out
+                .child(tabs)
+                .child(custom::match_tester_card(i, &profile.routes))
+                .child(custom::rules_card(i, ready));
+        }
+        2 => return out.child(back()).child(custom::sets_card(i, ready)),
+        3 => return out.child(back()).child(smart::panel(i, profile, ready)),
         _ => {}
     }
     let site = i.site.get();
@@ -102,14 +150,35 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let r = &t().rules;
     let mut choices = vec![nsh_base::SelectItem::new("DIRECT", r.direct)];
     if i.route_open.get() {
-        choices.extend(session::route_targets().iter().map(|(name, group)| {
-            let t = crate::i18n::t();
-            nsh_base::SelectItem::new(name.clone(), name.clone()).group(if *group {
-                t.targets.group
-            } else {
-                t.targets.node
-            })
-        }));
+        let mut seen = std::collections::HashSet::new();
+        for (name, group) in session::route_targets().iter() {
+            if seen.insert(name.clone()) {
+                let t = crate::i18n::t();
+                choices.push(nsh_base::SelectItem::new(name.clone(), name.clone()).group(
+                    if *group {
+                        t.targets.group
+                    } else {
+                        t.targets.node
+                    },
+                ));
+            }
+        }
+        for g in &profile.routes.groups {
+            if seen.insert(g.name.clone()) {
+                choices.push(
+                    nsh_base::SelectItem::new(g.name.clone(), g.name.clone())
+                        .group(crate::i18n::t().targets.group),
+                );
+            }
+        }
+        for ch in &profile.routes.chains {
+            if seen.insert(ch.name.clone()) {
+                choices.push(
+                    nsh_base::SelectItem::new(ch.name.clone(), ch.name.clone())
+                        .group(crate::i18n::t().targets.node),
+                );
+            }
+        }
     }
     let targets = dropdown(move || match i.target.get().as_str() {
         "" => r.choose_target.into(),
@@ -451,7 +520,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     .when(!website, |v| v.child(icons::mark(i, exe, path, "", 18.)))
                     .child(name_text(name))
                     .child(arrow())
-                    .child(tag(dest.clone(), accent()));
+                    .child(tag(
+                        dest.clone(),
+                        if missing.contains(dest) {
+                            danger_color()
+                        } else {
+                            accent()
+                        },
+                    ));
             } else if let Some(rule) = rule {
                 let parts: Vec<&str> = rule.line.split(',').map(str::trim).collect();
                 let kind = parts.first().copied().unwrap_or_default();
@@ -476,7 +552,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     })
                     .when(!value.is_empty(), |v| v.child(name_text(value)))
                     .child(arrow())
-                    .child(tag(dest, accent()))
+                    .child(tag(
+                        dest.clone(),
+                        if changed.is_some() && missing.contains(&dest) {
+                            danger_color()
+                        } else {
+                            accent()
+                        },
+                    ))
                     .when(changed.is_some(), |v| v.child(tag(r.custom, warn_color())));
             }
             let mut row = view()

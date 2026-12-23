@@ -10,13 +10,17 @@ mod components;
 mod dashboard;
 #[cfg(windows)]
 mod exe_icon;
+mod features;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
 #[cfg(test)]
 pub(crate) use pages::logs::visible_rows as visible_log_rows;
-mod regions;
+#[cfg(target_os = "macos")]
+pub(crate) mod agent_tray;
+mod region_map;
+pub(crate) mod regions;
 mod shell;
 mod site_icons;
 mod tray;
@@ -32,6 +36,7 @@ pub(crate) fn widget_registry() -> nsh_core::element::Registry {
         parts::editor,
     ])
 }
+
 use pages::*;
 use shell::shell;
 use tray::menu;
@@ -56,6 +61,7 @@ struct Inputs {
     links: Filter,
     rules: Filter,
     rules_view: Signal<usize>,
+    rules_origin: Signal<usize>,
     smart_draft: Signal<Option<(u64, Option<crate::smart::Settings>)>>,
     custom: pages::CustomForm,
     logs: Filter,
@@ -65,12 +71,18 @@ struct Inputs {
     group_open: Signal<std::collections::HashSet<String>>,
     group_sort: Signal<std::collections::HashSet<String>>,
     group_hide_timeouts: Signal<std::collections::HashSet<String>>,
+    group_only_favorites: Signal<std::collections::HashSet<String>>,
     group_queries: Signal<std::collections::HashMap<String, String>>,
     group_regions: Signal<std::collections::HashMap<String, String>>,
     node_detail: Signal<Option<(String, String)>>,
+    /// Which Nodes page secondary management modal is open: `Some(0)` = Chains,
+    /// `Some(1)` = Custom Groups.
+    proxy_modal: Signal<Option<u8>>,
+    traffic_window: Signal<usize>,
     dns_main: Signal<String>,
     dns_fallback: Signal<String>,
     dns_policy: Signal<String>,
+    dns_filter: Signal<String>,
     dns_error: Signal<String>,
     geo_site: Signal<String>,
     geo_mmdb: Signal<String>,
@@ -86,6 +98,10 @@ struct Inputs {
     rules_wide: Signal<bool>,
     narrow: Signal<bool>,
     dashboard: Signal<Option<crate::preferences::Dashboard>>,
+    /// The page shown now; pages that need to navigate share this signal.
+    page: Signal<Page>,
+    /// Where the onboarding page returns to when it closes.
+    welcome_from: Signal<Page>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
     /// Incremented only when the sidebar service-status card's inputs change.
@@ -105,6 +121,7 @@ struct Inputs {
     settings_section_rev: [Signal<u64>; SETTINGS_SECTIONS],
     speed_group: Signal<String>,
     test_view: Signal<usize>,
+    traffic_history: Signal<bool>,
     sort: Signal<(usize, bool)>,
     manual_route: Signal<bool>,
     site: Signal<bool>,
@@ -115,11 +132,15 @@ struct Inputs {
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
     confirm_reset: Signal<bool>,
+    confirm_repair: Signal<bool>,
+    generated_config: Signal<Option<String>>,
     #[cfg(windows)]
     loopback_busy: Signal<bool>,
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
+    accent_hex: Signal<String>,
+    accent_error: Signal<bool>,
     bypass: Signal<String>,
     bypass_error: Signal<bool>,
     process: Signal<String>,
@@ -132,7 +153,6 @@ use nsh_core::desktop::TitleBarControls;
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
-
 /// The app draws the full-width top bar on every platform.
 const TITLE_BAR_HEIGHT: f32 = 40.;
 #[cfg(target_os = "macos")]
@@ -190,12 +210,18 @@ pub fn App() -> impl IntoElement {
     #[cfg(target_os = "macos")]
     {
         desktop::on_reopen(show_panel);
-        desktop::on_quit_request(|| session::send(Message::Quit));
+        desktop::on_quit_request(|| {
+            if session::is_helper() {
+                session::request_local_quit();
+            } else {
+                session::send(Message::Quit);
+            }
+        });
     }
-    let page = signal(session::status().prefs.page);
+    let inputs = Inputs::new();
+    let page = inputs.page;
     let rev = signal(0u64);
     let collapsed = signal(false);
-    let inputs = Inputs::new();
     let language = signal(session::status().prefs.language);
     #[cfg(target_os = "macos")]
     let keep_in_dock = signal(session::status().prefs.keep_in_dock);
@@ -210,7 +236,9 @@ pub fn App() -> impl IntoElement {
             inputs
                 .locale_rev
                 .set(inputs.locale_rev.get_untracked().wrapping_add(1));
-            set_tray(menu(open, page, show_panel, inputs));
+            if !session::is_helper() {
+                set_tray(menu(open, page, show_panel, inputs));
+            }
         }
     });
     let shortcuts = signal(session::status().prefs.global_shortcuts);
@@ -233,29 +261,48 @@ pub fn App() -> impl IntoElement {
     spawn(async move {
         inputs.login.set(Some(desktop::launch_at_login().await));
     });
-    #[cfg(any(windows, target_os = "macos"))]
-    icons::init(inputs.icon_rev);
     #[cfg(target_os = "macos")]
     effect(move || {
         let visible = open.get();
-        let show_dock = should_show_in_dock(visible, keep_in_dock.get());
+        let show_dock = if session::is_helper() {
+            visible
+        } else {
+            should_show_in_dock(visible, keep_in_dock.get())
+        };
         macos_icon::set_dock_visible(show_dock, visible);
     });
     effect(move || {
         let visible = open.get();
         session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
         session::set_page(page.get());
+        #[cfg(target_os = "macos")]
+        if visible {
+            request_animation_frame(|_| {});
+        }
+        // App-icon scanning serves only the connections page; starting it
+        // there keeps its process snapshot and worker off every other page.
+        #[cfg(any(windows, target_os = "macos"))]
+        if page.get() == Page::Links {
+            icons::init(inputs.icon_rev);
+        }
+        if session::is_helper() {
+            #[cfg(target_os = "macos")]
+            crate::mac_lite::client_visible(visible, page.get());
+        }
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
         }
         if !visible || page.get() != Page::Proxy {
             inputs.node_detail.set(None);
+            inputs.proxy_modal.set(None);
         }
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
         }
-        set_tray(menu(open, page, show_panel, inputs));
+        if !session::is_helper() {
+            set_tray(menu(open, page, show_panel, inputs));
+        }
         if visible {
             if page.get() == Page::Links {
                 inputs.link_rate.set(session::rate());
@@ -272,7 +319,9 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
-            session::release_ui_caches();
+            if !session::is_helper() {
+                session::release_ui_caches();
+            }
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
                 set_timeout(std::time::Duration::from_millis(400), move || {
@@ -286,6 +335,7 @@ pub fn App() -> impl IntoElement {
     let wake = session::take_wake();
     let open_task = open;
     set_color_scheme(appearance(session::status().prefs.dark));
+    set_accent(session::status().prefs.accent);
     let page_task = page;
     let rev_task = rev;
     spawn(async move {
@@ -296,11 +346,19 @@ pub fn App() -> impl IntoElement {
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
+        let mut last_accent = Some(session::status().prefs.accent);
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
+        let mut reminded = false;
         loop {
             if wake.recv().await.is_err() {
+                break;
+            }
+            if session::is_helper() && session::take_local_quit() {
+                #[cfg(target_os = "macos")]
+                macos_icon::set_dock_visible(false, false);
+                desktop::quit();
                 break;
             }
             if session::quit_requested() {
@@ -317,7 +375,15 @@ pub fn App() -> impl IntoElement {
                 break;
             }
             if session::take_show() {
+                if let Some(target) = session::take_show_page() {
+                    page_task.set(target);
+                    started = true;
+                    rev_task.set(rev_task.get_untracked().wrapping_add(1));
+                }
                 show_panel();
+            }
+            if session::take_run_checks() {
+                inputs.checks.run_all();
             }
             // The window is rebuilt when reopened, so hidden pages read fresh
             // session snapshots when they mount. Avoid invalidating detached
@@ -341,7 +407,9 @@ pub fn App() -> impl IntoElement {
                         .home_tick
                         .set(inputs.home_tick.get_untracked().wrapping_add(1));
                 }
-                if session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed) {
+                if !session::is_helper()
+                    && session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     #[cfg(target_os = "macos")]
                     tray::sync_speed(&session::status(), false);
                     #[cfg(not(target_os = "macos"))]
@@ -352,7 +420,30 @@ pub fn App() -> impl IntoElement {
             let status = session::status();
             if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
                 started = true;
-                page_task.set(status.prefs.page);
+                if !session::is_helper() {
+                    page_task.set(status.prefs.page);
+                }
+            }
+            // The service initializes onboarding before its first status publish. Only open
+            // the onboarding page when no subscriptions exist yet AND another proxy
+            // client's config files are detected on this machine.
+            // Once the window is first seen with an import that stopped halfway, say
+            // where it continues. The page itself stays where the user left it.
+            if started && !reminded && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                reminded = true;
+                if crate::features::onboarding::unfinished() {
+                    inputs.notify(t().onboarding.unfinished_toast);
+                }
+            }
+            if started
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                && crate::features::window_presented()
+                && status.library.cards.is_empty()
+                && crate::features::other_clients_detected()
+            {
+                // The request is consumed once; closing or reopening later is user-owned.
+                inputs.welcome_from.set(Page::Home);
+                page_task.set(Page::Welcome);
             }
             // A restored backup changes these outside the controls that normally edit them.
             if started && last_port != Some(status.prefs.mixed_port) {
@@ -374,6 +465,22 @@ pub fn App() -> impl IntoElement {
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);
                 set_color_scheme(appearance(status.prefs.dark));
+            }
+            if started && last_accent != Some(status.prefs.accent) {
+                last_accent = Some(status.prefs.accent);
+                set_accent(status.prefs.accent);
+                inputs.accent_hex.set(
+                    status
+                        .prefs
+                        .accent
+                        .map(crate::preferences::format_accent_hex)
+                        .unwrap_or_default(),
+                );
+                inputs.accent_error.set(false);
+                rev_task.set(rev_task.get_untracked().wrapping_add(1));
+                inputs
+                    .locale_rev
+                    .set(inputs.locale_rev.get_untracked().wrapping_add(1));
             }
             if started && status.prefs.global_shortcuts != shortcuts.get_untracked() {
                 shortcuts.set(status.prefs.global_shortcuts);
@@ -426,7 +533,9 @@ pub fn App() -> impl IntoElement {
                 }
             }
             previous = Some((status.prefs, status.save_failed));
-            inputs.files.complete(&status);
+            inputs
+                .files
+                .complete(inputs.url, &status, session::library_results());
             let key = (status.yaml.clone(), status.http_port);
             if key != last_check {
                 inputs.route_open.set(false);
@@ -449,7 +558,9 @@ pub fn App() -> impl IntoElement {
                     .set(inputs.update_overlay_rev.get_untracked().wrapping_add(1));
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            set_tray(menu(open_task, page_task, show_panel, inputs));
+            if !session::is_helper() {
+                set_tray(menu(open_task, page_task, show_panel, inputs));
+            }
         }
     });
     let shown = open;
@@ -470,7 +581,14 @@ pub fn App() -> impl IntoElement {
             {
                 session::send(Message::Update(crate::updater::Action::Dismiss));
             }
-            shown.set(false)
+            if session::is_helper() {
+                #[cfg(target_os = "macos")]
+                macos_icon::set_dock_visible(false, false);
+                shown.set(false);
+                session::request_local_quit();
+            } else {
+                shown.set(false);
+            }
         })
         .content(move || {
             register_emoji_font();
@@ -605,16 +723,18 @@ impl SettingsSnapshot {
         let (old, new) = (&self.prefs, &next.prefs);
         let mut mask = 0u32;
         if old.language != new.language
-            || old.page != new.page
             || old.dark != new.dark
+            || old.accent != new.accent
             || old.global_shortcuts != new.global_shortcuts
             || old.keep_in_dock != new.keep_in_dock
         {
             mask |= 1 << 0;
         }
-        if old.silent_start != new.silent_start
+        if old.page != new.page
+            || old.silent_start != new.silent_start
             || old.startup_proxy != new.startup_proxy
             || old.auto_restart != new.auto_restart
+            || old.accent != new.accent
         {
             mask |= 1 << 1;
         }
@@ -630,6 +750,7 @@ impl SettingsSnapshot {
             || old.allow_lan != new.allow_lan
             || old.fallback != new.fallback
             || old.ipv6 != new.ipv6
+            || old.sniffer != new.sniffer
             || old.mixed_port != new.mixed_port
         {
             mask |= 1 << 2;
@@ -649,7 +770,7 @@ impl SettingsSnapshot {
         {
             mask |= 1 << 4;
         }
-        if self.geo != next.geo {
+        if self.geo != next.geo || old.geo_days != new.geo_days {
             mask |= 1 << 5;
         }
         if self.phase != next.phase
@@ -750,6 +871,7 @@ impl Inputs {
             links: Filter::new(),
             rules: Filter::new(),
             rules_view: signal(0),
+            rules_origin: signal(0),
             smart_draft: signal(None),
             custom: CustomForm::new(),
             logs: Filter::new(),
@@ -759,12 +881,16 @@ impl Inputs {
             group_open: signal(Default::default()),
             group_sort: signal(Default::default()),
             group_hide_timeouts: signal(Default::default()),
+            group_only_favorites: signal(Default::default()),
             group_queries: signal(Default::default()),
             group_regions: signal(Default::default()),
             node_detail: signal(None),
+            proxy_modal: signal(None),
+            traffic_window: signal(60),
             dns_main: signal(String::new()),
             dns_fallback: signal(String::new()),
             dns_policy: signal(String::new()),
+            dns_filter: signal(String::new()),
             dns_error: signal(String::new()),
             geo_site: signal(String::new()),
             geo_mmdb: signal(String::new()),
@@ -778,6 +904,8 @@ impl Inputs {
             rules_wide: signal(false),
             narrow: signal(false),
             dashboard: signal(None),
+            page: signal(session::initial_page(session::status().prefs.page)),
+            welcome_from: signal(Page::Home),
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),
@@ -788,6 +916,7 @@ impl Inputs {
             settings_section_rev: std::array::from_fn(|_| signal(0)),
             speed_group: signal(String::new()),
             test_view: signal(0),
+            traffic_history: signal(false),
             sort: signal((0, true)),
             manual_route: signal(false),
             site: signal(false),
@@ -798,11 +927,21 @@ impl Inputs {
             vault_off: signal(false),
             confirm_fail_open: signal(false),
             confirm_reset: signal(false),
+            confirm_repair: signal(false),
+            generated_config: signal(None),
             #[cfg(windows)]
             loopback_busy: signal(false),
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),
+            accent_hex: signal(
+                session::status()
+                    .prefs
+                    .accent
+                    .map(crate::preferences::format_accent_hex)
+                    .unwrap_or_default(),
+            ),
+            accent_error: signal(false),
             bypass: signal(String::new()),
             bypass_error: signal(false),
             process: signal(String::new()),
@@ -853,17 +992,6 @@ fn refresh(id: Page) {
         session::send(Message::ReadRules);
     }
 }
-fn theme_button(
-    label: &'static str,
-    value: Option<bool>,
-    current: Option<bool>,
-) -> impl IntoElement {
-    segment_button(label, current == value, true, move || {
-        set_color_scheme(appearance(value));
-        session::send(Message::Set(Change::Theme(value)));
-    })
-}
-
 fn reveal(id: &str) {
     let dir = session::data_dir();
     let folder = match id {
@@ -886,40 +1014,48 @@ fn appearance(value: Option<bool>) -> Appearance {
 }
 fn traffic_plot(
     samples: &std::collections::VecDeque<(u64, u64)>,
+    window_secs: usize,
     grid: u32,
     download: u32,
     upload: u32,
 ) -> String {
+    let window = window_secs.max(1);
+    let visible = window + 1;
+    let step = 600. / window as f64;
     let mut plot = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="4 6" fill="none" d="M0 60.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" preserveAspectRatio="none"><path stroke="#{grid:06x}" stroke-dasharray="3 5" stroke-opacity="0.7" fill="none" d="M0 16.5H600"/><path stroke="#{grid:06x}" stroke-dasharray="3 5" stroke-opacity="0.7" fill="none" d="M0 64.5H600"/><path stroke="#{grid:06x}" fill="none" d="M0 119.5H600"/>"##
     );
     let peak = samples
         .iter()
+        .rev()
+        .take(visible)
         .map(|(d, u)| (*d).max(*u))
         .max()
         .unwrap_or(0)
         .max(1) as f64;
     // Upload first so the download area, usually larger, stays on top.
-    for (down, color, fill) in [(false, upload, 0.10), (true, download, 0.18)] {
+    for (down, color, fill) in [(false, upload, 0.12), (true, download, 0.22)] {
         let mut points: Vec<(f64, f64)> = samples
             .iter()
             .rev()
+            .take(visible)
             .enumerate()
             .map(|(i, (d, u))| {
                 let value = if down { *d } else { *u };
-                (600. - i as f64 * 10., 118. - 104. * value as f64 / peak)
+                (600. - i as f64 * step, 117. - 101. * value as f64 / peak)
             })
             .collect();
         // Until the window fills, the chart rises from the baseline instead of a wall.
         if let Some(&(x, _)) = points.last().filter(|p| p.0 > 0.) {
-            points.push((x - 10., 118.));
+            points.push(((x - step).max(0.), 117.));
         }
         let Some(line) = smooth(&points) else {
             continue;
         };
         let (left, right) = (points[points.len() - 1].0, points[0].0);
+        let newest_y = points[0].1;
         plot.push_str(&format!(
-            r##"<path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="#{color:06x}" fill-opacity="{fill}"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"##
+            r##"<path d="{line}L{right:.1} 120L{left:.1} 120Z" fill="#{color:06x}" fill-opacity="{fill}"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="{right:.1}" cy="{newest_y:.1}" r="5" fill="#{color:06x}" opacity="0.28"/><circle cx="{right:.1}" cy="{newest_y:.1}" r="2.6" fill="#{color:06x}"/>"##
         ));
     }
     plot.push_str("</svg>");

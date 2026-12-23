@@ -1,8 +1,20 @@
 //! Tray and page actions. Names stay stable so the menu and the window send the same messages.
 use crate::i18n::t;
 use crate::network;
-use crate::service::{Action, Message, Phase, Status};
+use crate::service::{Action, Message, Phase, RepairPlan, Status};
 use crate::subscriptions;
+
+/// The repair the confirmation describes. Reads only published status, so it is the
+/// plan the service executes for the same state.
+pub(crate) fn repair_plan(s: &Status) -> RepairPlan {
+    RepairPlan::new(
+        s.dns != crate::dns::Settings::default() || s.prefs.secure_dns,
+        s.network.system() || s.recovery,
+        s.phase == Phase::Running,
+        !s.yaml.is_empty(),
+        s.available,
+    )
+}
 
 pub(crate) fn can_start(s: &Status) -> bool {
     s.phase == Phase::Idle && s.available && !s.yaml.is_empty() && !s.library.busy
@@ -46,9 +58,10 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
 
 /// System-wide keystrokes and what they do. Off unless the user turns them on,
 /// since another app may already rely on the same keys.
-pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
     ("ctrl+alt+c", "show"),
     ("ctrl+alt+p", "system"),
+    ("ctrl+alt+t", "tun"),
     ("ctrl+alt+m", "next_mode"),
 ];
 
@@ -57,6 +70,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 3] = [
 pub(crate) fn shortcut(id: &str, s: &Status) -> Option<Message> {
     match id {
         "system" if can_toggle(s, "system", s.network.system()) => command("system", s),
+        "tun" if can_toggle(s, "tun", s.network.tun()) => command("tun", s),
         "next_mode" if s.phase == Phase::Running => {
             let all = crate::proxy::ProxyMode::ALL;
             let next = all[(all.iter().position(|m| *m == s.mode)? + 1) % all.len()];

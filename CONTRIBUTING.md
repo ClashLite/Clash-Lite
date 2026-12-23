@@ -86,18 +86,20 @@ cargo dev
 - `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并对疑似多条合并的长汇总条目发出提醒；Desktop checks 还会结合提交差异检查是否遗漏更新日志。
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
-- Alpha、Beta 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
+- Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
 
 ### 手动发布
 
 在 Actions → Desktop release → Run workflow 选择含有本工作流的分支。推送分支或标签不会发版。先用默认的 `preview` 核对版本、目标和说明。仅 `build` 可单独构建 Windows、Linux 或 macOS，也可构建全部。预演和仅构建均不会回写仓库。
 
-1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
-2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0`。同一版本不能从 Beta 回到 Alpha。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
+1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta`、`rc` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
+2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0-rc.1 → 0.5.0`。同一版本不能退回更早的发布渠道（如从 RC 回到 Beta，或从 Beta 回到 Alpha）。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证三端安装包、升级与系统接管流程。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
 3. `draft` 和 `publish` 均需 `all`。六个目标全部通过后，按[发布矩阵](scripts/release_matrix.py)校验安装包和便携包、生成校验和及更新清单。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
 4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
 5. 管理员应在 GitHub 为 `desktop-release` 环境设置受信任的审核人，审核所选分支的工作流和脚本。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
 6. `publish` 成功后会自动检出 `ClashLite/ClashLite-web` 的 `main` 分支，合并 Windows、Linux、macOS 三端记录并自动清理已失效的发行版下载链接，推送 `update.json` 后轮询校验 `https://clashlite.github.io/ClashLite-web/update.json` 已生效。正式版同时把本版更新说明写入官网 `data/notes.json`，并补齐当前 `ChangeLog.md` 中缺失的正式版条目，作为 GitHub API 不可用时的离线日志；预发布不修改该文件。需在仓库或 `desktop-release` 环境中配置具备 `ClashLite/ClashLite-web` 仓库 `Contents: Read and write` 权限的 `WEB_SYNC_TOKEN`。如需手动同步，可执行 `python3 scripts/update_manifest.py --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json --prune-dead` 和 `python3 scripts/site_notes.py --tag vX.Y.Z --notes changes.md --log ChangeLog.md --merge ../ClashLite-web/data/notes.json --output ../ClashLite-web/data/notes.json`，推送后再运行 `python3 scripts/update_manifest.py --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z`。预发布要保留官网现有有效稳定通道，不能直接覆盖整份清单。
+
+公开发布后运行 `python3 scripts/release_status.py` 核对最新稳定版，或加 `--tag vX.Y.Z` 指定官网清单中仍保留的版本。脚本只读 GitHub 公开接口和官网清单，无需登录或安装 `gh`。它检查全部包及校验和文件是否已上传，并核对可更新包的地址、大小、SHA-256 元数据、架构和通道，不下载包体。退出码 0 表示匹配，1 表示检查失败，2 表示限流，按提示稍后再查。公开接口看不到草稿。
 
 ## 3. 提交前检查
 
@@ -108,10 +110,23 @@ cargo clippy --locked --all-targets -- -D warnings
 git diff --check
 ```
 
-- **界面**　检查亮暗主题、窄窗口、双栏、键盘焦点及长文本。附脱敏前后截图，注明系统缩放比例。
+- **界面**　每次改动核对受影响页面在 640、860、1100 逻辑宽度、1× 和 2× 下的亮暗截图。按[截图指南](docs/GUIDE.md#界面截图核对)生成合成样例，另查双栏、键盘焦点和长文本。附脱敏前后截图，注明离屏渲染倍率或真机系统缩放。
 - **后台与网络**　补充可重复的测试，优先使用临时目录、合成配置和随机回环端口。系统代理与 TUN 测试应在可恢复的隔离环境执行。说明失败路径以及如何验证退出恢复。
 - **性能**　记录硬件、系统、内核版本、配置规模、采样方法和原始数值。标明是否包含面板、托盘及内核，区分回环吞吐与公网速度。采样脚本见 `scripts/bench/`。
 - **隐私**　不要提交真实订阅地址、节点凭据、控制密钥、个人路径、用户目录或未经脱敏的日志。公开提交前检查 Git 作者邮箱，必要时使用 GitHub 提供的 noreply 地址。
+
+### 升级 Concord 内核
+
+1. 从 [Concord 上游发布页](https://github.com/concord-net/concord/releases) 核对版本、发行说明、校验值和许可证。更新 [scripts/concord.lock](scripts/concord.lock) 首行版本，再逐项核对 Windows、Linux、macOS 的 x86_64 和 aarch64 文件名及 SHA-256。资产名中的版本将 `+` 替换为 `.`。同步检查 [打包逻辑](scripts/package.py) 和 [构建校验](build.rs)。不要提交二进制或跳过校验。
+2. 将 `CLASHLITE_TEST_EXE` 设为本平台可信内核副本的绝对路径。先验证锁文件，再用临时订阅跑端口冲突、连接和 UDP/IPv6 回环测试。确认每条命令实际执行了对应测试。
+
+   ```sh
+   cargo test --locked --bin clashlite -- --ignored --exact service::tests::packaged_core_matches_pin
+   cargo test --locked --bin clashlite -- --ignored --exact --test-threads=1 core::tests::live core::tests::live_connections core::tests::live_udp_and_ipv6_loopback
+   ```
+
+3. 在可恢复的独立系统中记录代理、网卡、路由和 DNS。用合成配置分别开启系统代理、TUN、两者同时开启，逐项测试单杀内核、托盘退出和强制结束测试进程树。单杀内核时核对自动重启及接管模式。退出后核对原代理、路由和 DNS，确认测试网卡消失、端口释放。每轮恢复快照，不用承担开发连接的客户端测试。
+4. Linux 按 [桌面检查](.github/workflows/desktop.yml) 在私有命名空间运行 `scripts/test_linux_egress.py`，另用 `scripts/test_linux_recovery.py` 验证系统代理恢复。记录各平台实际结果、未测场景和回退版本。校验或恢复失败时保留复现步骤，恢复上一个已验证版本的完整锁文件并重新构建。
 
 ## 4. 发起 Pull Request
 

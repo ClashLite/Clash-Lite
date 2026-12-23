@@ -1,0 +1,7 @@
+port: 7890
+tun:
+  enable: true
+  stack: system
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack: [any:53]

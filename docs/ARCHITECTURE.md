@@ -13,7 +13,8 @@
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
 | 内核管理 | [core.rs](../src/core.rs)、[geo.rs](../src/geo.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程。Geo 数据优先用内核试加载过的更新，否则回退随包数据 |
 | 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复。macOS TUN 的授权和嵌入式会话见 [macos_tun.rs](../src/platform/macos_tun.rs)，Linux TUN 的 pkexec 授权和能力校验见 [linux_tun.rs](../src/platform/linux_tun.rs) |
-| 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[links.rs](../src/subscriptions/links.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照，把节点分享链接转换成配置，并在生成配置时叠加每个订阅的规则覆盖、自定义规则、规则集和分组 |
+| 数据与分流 | [subscriptions.rs](../src/subscriptions.rs)、[links.rs](../src/subscriptions/links.rs)、[routing.rs](../src/routing.rs) | 管理订阅快照，把节点分享链接转换成配置，并在生成配置时叠加每个订阅的规则覆盖、自定义规则、规则集和分组。被替换的内容按卡片保留有限的历史版本；移除的卡片随目录保留到下一次内容变更，期间可以撤销 |
+| 迁移与首次引导 | [features/migration/](../src/features/migration/)、[features/onboarding/](../src/features/onboarding/)、[features/compat/](../src/features/compat/)、[legacy_store.rs](../src/legacy_store.rs) | 扫描其他客户端的备份并预览，经服务线程的原生恢复一次保存，留恢复点供撤销。首次引导是独立页面，驱动同一套迁移事务，不另存配置。兼容模块只做无状态的配置检查。早期实验版留下的工作台数据只读导出，不进入配置库 |
 | 本机记录与诊断 | [traffic.rs](../src/traffic.rs)、[diagnose.rs](../src/diagnose.rs) | 按本机时区保存 90 天流量；一键诊断只输出状态和计数，不含链接、密钥和节点地址 |
 | 界面语言 | [i18n.rs](../src/i18n.rs)、[build/i18n.rs](../build/i18n.rs)、[locales/](../locales/) | 构建时把语言文件生成带类型的文案表，运行时按设置或系统语言选择 |
 

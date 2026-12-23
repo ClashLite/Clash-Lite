@@ -1,0 +1,34 @@
+{
+  "name": "script receives and returns the whole candidate tree",
+  "definition": {
+    "format": 1,
+    "source": "function main(config) { config.proxies[0].name = config.proxies[0].name + \"-out\"; config.rules.push(\"MATCH,Old-out\"); return config; }"
+  },
+  "input": {
+    "proxies": [
+      {
+        "name": "Old",
+        "type": "ss",
+        "server": "127.0.0.1",
+        "port": 1080
+      }
+    ],
+    "rules": [
+      "DOMAIN,example.test,DIRECT"
+    ]
+  },
+  "expected": {
+    "proxies": [
+      {
+        "name": "Old-out",
+        "type": "ss",
+        "server": "127.0.0.1",
+        "port": 1080
+      }
+    ],
+    "rules": [
+      "DOMAIN,example.test,DIRECT",
+      "MATCH,Old-out"
+    ]
+  }
+}

@@ -268,7 +268,7 @@ static NSDictionary *lite_tray_speed_attrs(void) {
         attrs = @{
             NSFontAttributeName: font,
             NSParagraphStyleAttributeName: style,
-            NSForegroundColorAttributeName: [NSColor labelColor],
+            NSForegroundColorAttributeName: [NSColor blackColor],
         };
     });
     return attrs;
@@ -332,7 +332,7 @@ void lite_set_tray_speed(
                 }
                 return YES;
             }];
-            img.template = NO;
+            img.template = YES;
             g_tray_speed_image = img;
             lite_apply_tray_speed();
             // Re-apply once after NSH's queued SetTray command drains on the main queue.

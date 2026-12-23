@@ -15,6 +15,24 @@ pub use windows::*;
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+fn spawn_error(error: std::io::Error, fallback: &'static str) -> &'static str {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        crate::i18n::t().core.permission
+    } else {
+        fallback
+    }
+}
+
+#[test]
+fn denied_execution_is_distinct_from_other_spawn_failures() {
+    use std::io::ErrorKind;
+    assert_eq!(
+        spawn_error(ErrorKind::PermissionDenied.into(), "fallback"),
+        crate::i18n::t().core.permission
+    );
+    assert_eq!(spawn_error(ErrorKind::Other.into(), "fallback"), "fallback");
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]

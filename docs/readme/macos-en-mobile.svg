@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="188" viewBox="0 0 360 188" role="img">
+<title>macOS</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;fill:#1f2328}
+.panel{fill:#fff;stroke:#d1d9e0}.head{fill:#f6f8fa}.rule{fill:#d8dee4}
+.muted{fill:#59636e}.accent{fill:#0969da}.track{fill:#eaeef2}.bar{fill:#218bff}.other{fill:#8c9bab}
+@media(prefers-color-scheme:dark){
+text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fill:#30363d}
+.muted{fill:#9da7b3}.accent{fill:#58a6ff}.track{fill:#212830}.bar{fill:#4493f8}.other{fill:#768390}}
+</style>
+<rect x="0.5" y="0.5" width="359" height="187" rx="9" class="panel"/>
+<rect x="1" y="1" width="358" height="40" rx="8" class="head"/>
+<rect x="1" y="32" width="358" height="9" rx="0" class="head"/>
+<rect x="1" y="40" width="358" height="1" rx="0" class="rule"/>
+<text x="14" y="26" font-size="16" font-weight="600" text-anchor="start" class="">macOS</text>
+<text x="346" y="26" font-size="12" font-weight="400" text-anchor="end" class="muted">2026-12-23  ·  MiB</text>
+<text x="14" y="70" font-size="13" font-weight="400" text-anchor="start" class="">Window open</text>
+<rect x="118" y="62" width="166" height="7" rx="3.5" class="track"/>
+<rect x="118" y="62" width="152.58" height="7" rx="3.5" class="bar"/>
+<text x="346" y="70" font-size="15" font-weight="600" text-anchor="end" class="accent">55.2</text>
+<text x="14" y="104" font-size="13" font-weight="400" text-anchor="start" class="">Menu bar only</text>
+<rect x="118" y="96" width="166" height="7" rx="3.5" class="track"/>
+<rect x="118" y="96" width="55.81" height="7" rx="3.5" class="bar"/>
+<text x="346" y="104" font-size="15" font-weight="600" text-anchor="end" class="accent">20.2</text>
+<rect x="14" y="120" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="140" font-size="11" font-weight="400" text-anchor="start" class="muted">Clash Lite 0.6.0-beta.3 · Apple M4 · 16 GiB</text>
+<text x="14" y="157" font-size="11" font-weight="400" text-anchor="start" class="muted">12 idle nodes. Median of 12 app + core footprints</text>
+<text x="14" y="174" font-size="11" font-weight="400" text-anchor="start" class="muted">sampled at one-second intervals.</text>
+</svg>

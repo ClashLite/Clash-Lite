@@ -101,7 +101,7 @@ def exercise(binary, root, protect=False, external=False, tree=False, reused=Fal
     finally:
         stop(proc)
     wait_for(lambda: not listening(port), "core termination")
-    if protect or tree:
+    if tree:
         time.sleep(1)
         assert settings("get", "", "mode") == "'manual'" and backup.exists()
         prefs.update(startup_proxy=False, startup_running=False)

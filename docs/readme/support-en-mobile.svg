@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="611" viewBox="0 0 360 611" role="img">
+<title>Platform support</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;fill:#1f2328}
+.panel{fill:#fff;stroke:#d1d9e0}.head{fill:#f6f8fa}.rule{fill:#d8dee4}
+.muted{fill:#59636e}.accent{fill:#0969da}.track{fill:#eaeef2}.bar{fill:#218bff}.other{fill:#8c9bab}
+@media(prefers-color-scheme:dark){
+text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fill:#30363d}
+.muted{fill:#9da7b3}.accent{fill:#58a6ff}.track{fill:#212830}.bar{fill:#4493f8}.other{fill:#768390}}
+</style>
+<rect x="0.5" y="0.5" width="359" height="610" rx="9" class="panel"/>
+<rect x="1" y="1" width="358" height="40" rx="8" class="head"/>
+<rect x="1" y="32" width="358" height="9" rx="0" class="head"/>
+<rect x="1" y="40" width="358" height="1" rx="0" class="rule"/>
+<text x="14" y="26" font-size="15" font-weight="600" text-anchor="start" class="">Platform support</text>
+<text x="14" y="63" font-size="14" font-weight="600" text-anchor="start" class="">System proxy</text>
+<text x="14" y="84" font-size="13" font-weight="400" text-anchor="start" class="muted">Windows</text>
+<text x="346" y="84" font-size="13" font-weight="400" text-anchor="end" class="">Supported</text>
+<text x="14" y="104" font-size="13" font-weight="400" text-anchor="start" class="muted">macOS</text>
+<text x="346" y="104" font-size="13" font-weight="400" text-anchor="end" class="">Authorize once</text>
+<text x="14" y="124" font-size="13" font-weight="400" text-anchor="start" class="muted">Linux</text>
+<text x="346" y="124" font-size="13" font-weight="400" text-anchor="end" class="">GNOME / KDE ¹</text>
+<rect x="14" y="137" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="160" font-size="14" font-weight="600" text-anchor="start" class="">TUN</text>
+<text x="14" y="181" font-size="13" font-weight="400" text-anchor="start" class="muted">Windows</text>
+<text x="346" y="181" font-size="13" font-weight="400" text-anchor="end" class="">Administrator</text>
+<text x="14" y="201" font-size="13" font-weight="400" text-anchor="start" class="muted">macOS</text>
+<text x="346" y="201" font-size="13" font-weight="400" text-anchor="end" class="">Authorize once</text>
+<text x="14" y="221" font-size="13" font-weight="400" text-anchor="start" class="muted">Linux</text>
+<text x="346" y="221" font-size="13" font-weight="400" text-anchor="end" class="">pkexec ²</text>
+<rect x="14" y="234" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="257" font-size="14" font-weight="600" text-anchor="start" class="">LAN access</text>
+<text x="14" y="278" font-size="13" font-weight="400" text-anchor="start" class="muted">Windows</text>
+<text x="346" y="278" font-size="13" font-weight="400" text-anchor="end" class="">Supported</text>
+<text x="14" y="298" font-size="13" font-weight="400" text-anchor="start" class="muted">macOS</text>
+<text x="346" y="298" font-size="13" font-weight="400" text-anchor="end" class="">Unavailable</text>
+<text x="14" y="318" font-size="13" font-weight="400" text-anchor="start" class="muted">Linux</text>
+<text x="346" y="318" font-size="13" font-weight="400" text-anchor="end" class="">Supported</text>
+<rect x="14" y="331" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="354" font-size="14" font-weight="600" text-anchor="start" class="">Global shortcuts</text>
+<text x="14" y="375" font-size="13" font-weight="400" text-anchor="start" class="muted">Windows</text>
+<text x="346" y="375" font-size="13" font-weight="400" text-anchor="end" class="">Experimental</text>
+<text x="14" y="395" font-size="13" font-weight="400" text-anchor="start" class="muted">macOS</text>
+<text x="346" y="395" font-size="13" font-weight="400" text-anchor="end" class="">Experimental</text>
+<text x="14" y="415" font-size="13" font-weight="400" text-anchor="start" class="muted">Linux</text>
+<text x="346" y="415" font-size="13" font-weight="400" text-anchor="end" class="">Desktop portal ²</text>
+<rect x="14" y="428" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="451" font-size="14" font-weight="600" text-anchor="start" class="">Autostart and tray</text>
+<text x="14" y="472" font-size="13" font-weight="400" text-anchor="start" class="muted">Windows</text>
+<text x="346" y="472" font-size="13" font-weight="400" text-anchor="end" class="">Supported</text>
+<text x="14" y="492" font-size="13" font-weight="400" text-anchor="start" class="muted">macOS</text>
+<text x="346" y="492" font-size="13" font-weight="400" text-anchor="end" class="">Yes (menu bar)</text>
+<text x="14" y="512" font-size="13" font-weight="400" text-anchor="start" class="muted">Linux</text>
+<text x="346" y="512" font-size="13" font-weight="400" text-anchor="end" class="">Supported</text>
+<rect x="14" y="525" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="547" font-size="11" font-weight="400" text-anchor="start" class="muted">¹ Other Linux desktops can try GNOME proxy settings </text>
+<text x="14" y="564" font-size="11" font-weight="400" text-anchor="start" class="muted">(experimental).</text>
+<text x="14" y="581" font-size="11" font-weight="400" text-anchor="start" class="muted">² Linux TUN and global shortcuts are experimental. </text>
+<text x="14" y="598" font-size="11" font-weight="400" text-anchor="start" class="muted">TUN requires initial authorization.</text>
+</svg>

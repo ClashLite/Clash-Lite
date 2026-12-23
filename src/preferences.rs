@@ -13,6 +13,7 @@ pub enum UpdateChannel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
+    #[serde(alias = "Studio")]
     Home,
     Proxy,
     Files,
@@ -20,7 +21,47 @@ pub enum Page {
     Rules,
     Logs,
     Test,
+    #[serde(skip)]
+    Welcome,
     Settings,
+}
+
+pub const ACCENT_PRESETS: [u32; 8] = [
+    0x2f63d0, // Default Royal Blue
+    0x00bcdf, // Cyan Blue
+    0x6366f1, // Indigo
+    0x8b5cf6, // Violet
+    0xec4899, // Rose Pink
+    0xf97316, // Coral Orange
+    0x10b981, // Emerald
+    0x64748b, // Slate
+];
+
+pub fn parse_accent_hex(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    let s = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    if s.len() == 3 {
+        let b = s.as_bytes();
+        let expanded = format!(
+            "{0}{0}{1}{1}{2}{2}",
+            b[0] as char, b[1] as char, b[2] as char
+        );
+        return u32::from_str_radix(&expanded, 16)
+            .ok()
+            .map(|v| v & 0x00ff_ffff);
+    }
+    if s.len() == 6 {
+        return u32::from_str_radix(s, 16).ok().map(|v| v & 0x00ff_ffff);
+    }
+    None
+}
+
+pub fn format_accent_hex(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0x00ff_ffff)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +69,8 @@ pub enum Page {
 pub struct Preferences {
     pub dashboard: Dashboard,
     pub dark: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<u32>,
     pub page: Page,
     pub mixed_port: Option<NonZeroU16>,
     pub fallback: bool,
@@ -53,12 +96,15 @@ pub struct Preferences {
     pub global_shortcuts: bool,
     /// Restart a core that exits on its own.
     pub auto_restart: bool,
+    pub geo_days: u8,
     /// Start with only the tray icon; opening the app again shows the window.
     pub silent_start: bool,
     /// macOS: keep the Dock icon visible after the window is closed to the menu bar.
     pub keep_in_dock: bool,
     /// `false` blocks IPv6 connections and AAAA lookups whatever the subscription says.
     pub ipv6: bool,
+    /// Enables HTTP/TLS/QUIC domain sniffing for all profiles even without site-specific rules.
+    pub sniffer: bool,
     /// Settings page renders every group as an open card instead of collapsible cards.
     pub settings_cards: bool,
     /// Bitmask of expanded groups in the Settings page fold view.
@@ -107,6 +153,7 @@ impl Default for Preferences {
         Self {
             dashboard: Dashboard::default(),
             dark: None,
+            accent: None,
             page: Page::Home,
             mixed_port: None,
             fallback: true,
@@ -129,9 +176,11 @@ impl Default for Preferences {
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
             auto_restart: true,
+            geo_days: 0,
             silent_start: false,
             keep_in_dock: false,
-            ipv6: true,
+            ipv6: false,
+            sniffer: false,
             settings_cards: false,
             settings_open: DEFAULT_SETTINGS_OPEN,
         }
@@ -146,6 +195,7 @@ const SETTINGS_SECTIONS: u32 = 10;
 pub enum Change {
     Dashboard(Dashboard),
     Theme(Option<bool>),
+    Accent(Option<u32>),
     Open(Page),
     MixedPort(Option<NonZeroU16>),
     Fallback(bool),
@@ -162,9 +212,11 @@ pub enum Change {
     Language(crate::i18n::Language),
     GlobalShortcuts(bool),
     AutoRestart(bool),
+    GeoDays(u8),
     SilentStart(bool),
     KeepInDock(bool),
     Ipv6(bool),
+    Sniffer(bool),
     SettingsCards(bool),
     SettingsOpen(u16),
     /// Every choice on the settings page back to its default.
@@ -175,6 +227,7 @@ impl Preferences {
         match change {
             Change::Dashboard(v) => self.dashboard = v,
             Change::Theme(v) => self.dark = v,
+            Change::Accent(v) => self.accent = v.map(|rgb| rgb & 0x00ff_ffff),
             Change::Open(v) => self.page = v,
             Change::MixedPort(v) => self.mixed_port = v,
             Change::Fallback(v) => self.fallback = v,
@@ -189,14 +242,15 @@ impl Preferences {
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
             Change::UpdateChannel(v) => self.update_channel = v,
             Change::CoreLog(v) => self.core_log = v,
-            // macOS confirms proxy ownership through a loopback-only listener.
-            Change::AllowLan(v) => self.allow_lan = v && cfg!(not(target_os = "macos")),
+            Change::AllowLan(v) => self.allow_lan = v,
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::AutoRestart(v) => self.auto_restart = v,
+            Change::GeoDays(days) => self.geo_days = days,
             Change::SilentStart(v) => self.silent_start = v,
             Change::KeepInDock(v) => self.keep_in_dock = v,
             Change::Ipv6(v) => self.ipv6 = v,
+            Change::Sniffer(v) => self.sniffer = v,
             Change::SettingsCards(v) => self.settings_cards = v,
             // Backups may carry extra bits; only known sections are expanded.
             Change::SettingsOpen(v) => self.settings_open = v & ((1 << SETTINGS_SECTIONS) - 1),
@@ -213,6 +267,20 @@ impl Preferences {
     }
 }
 
+/// Home system-proxy/TUN switch presentation, chosen in the card editor.
+/// Files saved before this field existed deserialize to `Compact`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxySwitchStyle {
+    /// A: borderless label with the standard toggle track.
+    Standard,
+    /// B: small rounded icon button; lit with a check while on.
+    #[default]
+    Compact,
+    /// C: borderless icon, name and status line; the whole block is the target.
+    Detailed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dashboard {
@@ -222,6 +290,7 @@ pub struct Dashboard {
     pub protection: bool,
     pub sites: bool,
     pub ip: bool,
+    pub proxy_switch_style: ProxySwitchStyle,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -232,6 +301,7 @@ impl Default for Dashboard {
             protection: true,
             sites: true,
             ip: true,
+            proxy_switch_style: ProxySwitchStyle::Compact,
         }
     }
 }
@@ -241,6 +311,23 @@ impl Default for Dashboard {
 fn dashboard_defaults_and_roundtrip() {
     let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
     assert_eq!(prefs.dashboard, Dashboard::default());
+    // Files predating the style field keep the compact buttons.
+    let legacy: Dashboard = serde_json::from_str(r#"{"traffic":true,"ip":false}"#).unwrap();
+    assert_eq!(legacy.proxy_switch_style, ProxySwitchStyle::Compact);
+    assert!(!legacy.ip);
+    for style in [
+        ProxySwitchStyle::Standard,
+        ProxySwitchStyle::Compact,
+        ProxySwitchStyle::Detailed,
+    ] {
+        let layout = Dashboard {
+            proxy_switch_style: style,
+            ..Default::default()
+        };
+        let loaded: Dashboard =
+            serde_json::from_slice(&serde_json::to_vec(&layout).unwrap()).unwrap();
+        assert_eq!(loaded, layout, "{style:?} must roundtrip");
+    }
     let layout = Dashboard {
         ip: false,
         traffic: false,
@@ -279,7 +366,8 @@ fn reset_keeps_recorded_state_and_vault() {
         }
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
-    assert!(old.ipv6 && !old.silent_start && !old.keep_in_dock);
+    assert_eq!(old.geo_days, 0);
+    assert!(!old.ipv6 && !old.silent_start && !old.keep_in_dock);
     assert!(!old.settings_cards && old.settings_open == DEFAULT_SETTINGS_OPEN);
 }
 
@@ -297,4 +385,22 @@ fn settings_view_roundtrips_and_masks_unknown_sections() {
     prefs.apply(Change::Reset);
     assert!(!prefs.settings_cards);
     assert_eq!(prefs.settings_open, DEFAULT_SETTINGS_OPEN);
+}
+
+#[cfg(test)]
+#[test]
+fn accent_hex_parse_and_roundtrip() {
+    assert_eq!(parse_accent_hex("#38bdf8"), Some(0x38BDF8));
+    assert_eq!(parse_accent_hex("38BDF8"), Some(0x38BDF8));
+    assert_eq!(parse_accent_hex("#abc"), Some(0xAABBCC));
+    assert_eq!(parse_accent_hex("#ab"), None);
+    assert_eq!(parse_accent_hex("#zzzzzz"), None);
+    assert_eq!(format_accent_hex(0x00A854), "#00A854");
+
+    let mut prefs = Preferences::default();
+    prefs.apply(Change::Accent(Some(0x138AE6)));
+    let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(loaded.accent, Some(0x138AE6));
+    prefs.apply(Change::Reset);
+    assert_eq!(prefs.accent, None);
 }

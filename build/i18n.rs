@@ -89,7 +89,96 @@ pub fn generate(dir: &Path, out: &Path) {
         values(root, "Strings", &mut code);
         code.push_str(";\n");
     }
+    generate_features(&dir.join("features"), &mut code);
     std::fs::write(out, code).unwrap();
+}
+
+fn flatten_feature_json(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let next = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                flatten_feature_json(&next, v, out);
+            }
+        }
+        Value::String(s) => {
+            out.insert(prefix.to_owned(), s.clone());
+        }
+        other => {
+            out.insert(prefix.to_owned(), other.to_string());
+        }
+    }
+}
+
+fn generate_features(dir: &Path, code: &mut String) {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    writeln!(
+        code,
+        "\n#[derive(Clone, Copy)]\npub(crate) struct FeatureTable {{\n    pub(crate) blob: &'static str,\n    pub(crate) offsets: &'static [u32],\n}}\npub(crate) mod feature_locales {{\n    use super::FeatureTable;"
+    )
+    .unwrap();
+    let mut modules = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                modules.push(path);
+            }
+        }
+    }
+    modules.sort();
+    for mod_dir in modules {
+        let name = mod_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_uppercase();
+        let en_path = mod_dir.join("en.json");
+        let zh_path = mod_dir.join("zh-CN.json");
+        println!("cargo:rerun-if-changed={}", en_path.display());
+        println!("cargo:rerun-if-changed={}", zh_path.display());
+        let en_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(&en_path).unwrap()).unwrap();
+        let zh_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(&zh_path).unwrap()).unwrap();
+        let mut en_flat = BTreeMap::new();
+        let mut zh_flat = BTreeMap::new();
+        flatten_feature_json("", &en_val, &mut en_flat);
+        flatten_feature_json("", &zh_val, &mut zh_flat);
+        assert_eq!(
+            en_flat.len(),
+            zh_flat.len(),
+            "feature locale {name}: key count mismatch"
+        );
+        let mut blob = String::new();
+        let mut offsets = Vec::with_capacity(en_flat.len());
+        for (k, en_s) in &en_flat {
+            let zh_s = zh_flat
+                .get(k)
+                .unwrap_or_else(|| panic!("feature locale {name}: missing zh-CN key {k}"));
+            assert!(
+                !k.contains('\x1f') && !en_s.contains('\x1f') && !zh_s.contains('\x1f'),
+                "feature locale {name}: unit separator byte in {k}"
+            );
+            offsets.push(u32::try_from(blob.len()).expect("feature locale blob fits u32"));
+            blob.push_str(k);
+            blob.push('\x1f');
+            blob.push_str(en_s);
+            blob.push('\x1f');
+            blob.push_str(zh_s);
+            blob.push('\x1f');
+        }
+        writeln!(
+            code,
+            "    pub(crate) const {name}: FeatureTable = FeatureTable {{\n        blob: {blob:?},\n        offsets: &{offsets:?},\n    }};"
+        )
+        .unwrap();
+    }
+    writeln!(code, "}}").unwrap();
 }
 
 fn group(tag: &str, prefix: &str, map: Map<String, Value>) -> Node {

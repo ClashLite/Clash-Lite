@@ -51,15 +51,24 @@ class ReleaseTests(unittest.TestCase):
         for old, bump, channel, expected in [
             ("1.2.3", "major", "alpha", "2.0.0-alpha.1"),
             ("1.2.3", "minor", "beta", "1.3.0-beta.1"),
+            ("1.2.3", "minor", "rc", "1.3.0-rc.1"),
             ("1.2.3", "patch", "stable", "1.2.4"),
             ("1.2.3-alpha.9", "continue", "alpha", "1.2.3-alpha.10"),
             ("1.2.3-alpha.10", "continue", "beta", "1.2.3-beta.1"),
             ("1.2.3-beta.9", "continue", "beta", "1.2.3-beta.10"),
+            ("1.2.3-beta.10", "continue", "rc", "1.2.3-rc.1"),
+            ("1.2.3-rc.9", "continue", "rc", "1.2.3-rc.10"),
+            ("1.2.3-rc.10", "continue", "stable", "1.2.3"),
             ("1.2.3-beta.10", "continue", "stable", "1.2.3"),
         ]:
             self.assertEqual(next_version(old, bump, channel), expected)
-        with self.assertRaises(ValueError):
-            next_version("1.2.3-beta.1", "continue", "alpha")
+        for old, channel in [
+            ("1.2.3-beta.1", "alpha"),
+            ("1.2.3-rc.1", "beta"),
+            ("1.2.3-rc.1", "alpha"),
+        ]:
+            with self.assertRaises(ValueError):
+                next_version(old, "continue", channel)
         with self.assertRaises(ValueError):
             next_version("1.2.3", "continue", "stable")
 

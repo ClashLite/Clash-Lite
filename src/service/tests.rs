@@ -425,17 +425,55 @@ fn unreadable_settings_are_kept_aside() {
 #[test]
 fn stale_delay_results_are_discarded_after_kernel_switch() {
     let (tx, rx) = mpsc::channel();
-    let mut slot = Some((1u64, rx));
-    tx.send(Err("old-kernel-error".into())).unwrap();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut slot = Some(DelayTask {
+        epoch: 1,
+        rx,
+        cancel: cancel.clone(),
+        snapshot: None,
+    });
+    tx.send(DelayUpdate::Done(Err("old-kernel-error".into())))
+        .unwrap();
     // Kernel switched to epoch 2 before the old delay worker completed.
-    assert_eq!(take_completed_delay(&mut slot, 2), None);
+    assert!(poll_delay_task(&mut slot, 2).is_none());
     assert!(slot.is_none());
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
 
-    // Same-epoch result is delivered cleanly.
+    // Same-epoch incremental node progress and completion are delivered cleanly.
     let (tx, rx) = mpsc::channel();
-    let mut slot = Some((2u64, rx));
-    tx.send(Ok(())).unwrap();
-    assert_eq!(take_completed_delay(&mut slot, 2), Some(Ok(())));
+    let mut snap = crate::proxy::Snapshot::default();
+    snap.nodes.insert(
+        "HK-01".into(),
+        crate::proxy::Node {
+            kind: "Trojan".into(),
+            delay: None,
+            udp: true,
+        },
+    );
+    let mut slot = Some(DelayTask {
+        epoch: 2,
+        rx,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        snapshot: Some(snap),
+    });
+    tx.send(DelayUpdate::Node {
+        name: "HK-01".into(),
+        delay: 88,
+    })
+    .unwrap();
+    match poll_delay_task(&mut slot, 2) {
+        Some(DelayPoll::Progress(updated)) => {
+            assert_eq!(updated.nodes["HK-01"].delay, Some(88));
+        }
+        _ => panic!("expected incremental node delay progress"),
+    }
+    assert!(slot.is_some());
+
+    tx.send(DelayUpdate::Done(Ok(()))).unwrap();
+    assert!(matches!(
+        poll_delay_task(&mut slot, 2),
+        Some(DelayPoll::Done(Ok(())))
+    ));
     assert!(slot.is_none());
 }
 
@@ -648,9 +686,9 @@ fn bypass_list_is_validated_and_kept_across_restarts() {
 fn reject_missing_and_replaced_core() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("concord");
-    assert!(verify_core(&path).is_err());
+    assert_eq!(verify_core(&path), Err(t().service.core_missing));
     std::fs::write(&path, b"unexpected executable").unwrap();
-    assert!(verify_core(&path).is_err());
+    assert_eq!(verify_core(&path), Err(t().service.core_mismatch));
 }
 
 #[test]
@@ -809,9 +847,24 @@ fn packaged_core_matches_pin() {
 }
 
 #[test]
-#[cfg(unix)]
 #[ignore = "requires packaged Concord; kills only the core started in its own temporary folder"]
 fn live_crashed_core_restarts() {
+    check_core_crash(true, false);
+}
+
+#[test]
+#[ignore = "requires packaged Concord; exercises the full 1, 5, 15 second backoff"]
+fn live_restart_limit_and_manual_retry() {
+    check_core_crash(true, true);
+}
+
+#[test]
+#[ignore = "requires packaged Concord; kills only the temporary test core"]
+fn live_crashed_core_respects_disabled_restart() {
+    check_core_crash(false, false);
+}
+
+fn check_core_crash(auto_restart: bool, exhaust: bool) {
     use std::net::{TcpListener, TcpStream};
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -820,6 +873,7 @@ fn live_crashed_core_restarts() {
         yaml: dir.path().join("sample.yaml"),
         prefs: Preferences {
             startup_proxy: false,
+            auto_restart,
             auto_update_check: false,
             mixed_port: std::num::NonZeroU16::new(port),
             fallback: false,
@@ -852,6 +906,19 @@ fn live_crashed_core_restarts() {
     }
     // Embedded macOS sessions don't expose the working directory in argv.
     svc.send(Message::CrashTestCore).unwrap();
+    if !auto_restart {
+        while recv().phase != Phase::Idle {}
+        // Watch past the first retry deadline without relying on a new status event.
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        while let Ok(s) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+        {
+            assert_eq!(s.phase, Phase::Idle);
+        }
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        svc.send(Message::Quit).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        return;
+    }
     let until = std::time::Instant::now() + Duration::from_secs(30);
     let (mut noticed, mut restarted) = (false, false);
     while std::time::Instant::now() < until {
@@ -864,7 +931,294 @@ fn live_crashed_core_restarts() {
         }
     }
     assert!(noticed && restarted);
+    if exhaust {
+        for attempt in 2..=4 {
+            svc.send(Message::CrashTestCore).unwrap();
+            let mut idle = recv();
+            while idle.phase != Phase::Idle {
+                idle = recv();
+            }
+            assert_eq!(idle.restart_exhausted, attempt == 4);
+            if idle.restart_exhausted {
+                assert_eq!(idle.error.as_deref(), Some(t().service.restart_exhausted));
+                svc.send(Message::Run(Action::Start)).unwrap();
+            }
+            let mut running = recv();
+            while running.phase != Phase::Running {
+                running = recv();
+            }
+            assert!(!running.restart_exhausted);
+            assert_eq!(running.http_port, Some(port));
+        }
+    }
     assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    svc.send(Message::Quit).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn onboarding_library_reply_is_what_the_host_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Files::default();
+    files.prefs.auto_update_check = false;
+    files.prefs.startup_proxy = false;
+    files.prefs.startup_running = false;
+    files.prefs.ipv6 = false;
+    persist(&dir.path().join("files.json"), &files).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    let svc = serve(
+        dir.path().into(),
+        dir.path().join("missing.exe"),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        move || done.send(()).unwrap(),
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().phase,
+        Phase::Idle
+    );
+    let ask = |svc: &Sender<Message>| {
+        let (ack, reply) = mpsc::channel();
+        svc.send(Message::Onboarding(OnboardingRequest::new(
+            OnboardingJob::Cards,
+            ack,
+        )))
+        .unwrap();
+        crate::features::onboarding::library_from_reply(
+            &reply
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .expect("the loop answers the library"),
+        )
+    };
+    // No kernel and IPv-6 off: validation must not assume either.
+    assert_eq!(ask(&svc), (0, false, false));
+    std::fs::write(dir.path().join("missing.exe"), "not a kernel").unwrap();
+    assert_eq!(ask(&svc), (0, true, false));
+    svc.send(Message::Set(Change::Ipv6(true))).unwrap();
+    assert_eq!(ask(&svc), (0, true, true));
+    svc.send(Message::Quit).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
+    use crate::subscriptions::Source;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("profiles");
+    std::fs::create_dir_all(&cache).unwrap();
+    for (id, body) in [(1u64, "rules: ['MATCH,DIRECT']\n"), (2, "mode: direct\n")] {
+        std::fs::write(cache.join(format!("profile-{id}.yaml")), body).unwrap();
+    }
+    let card = |id: u64, name: &str| {
+        let path = cache.join(format!("profile-{id}.yaml"));
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "source": serde_json::to_value(Source::Local(path.clone())).unwrap(),
+            "path": path,
+            "updated": 1,
+        })
+    };
+    let mut files = Files::default();
+    files.prefs.auto_update_check = false;
+    files.prefs.startup_proxy = false;
+    files.prefs.startup_running = false;
+    let mut value = serde_json::to_value(&files).unwrap();
+    value["profiles"] =
+        serde_json::json!({ "items": [card(1, "one"), card(2, "two")], "active": 1 });
+    std::fs::write(dir.path().join("files.json"), value.to_string()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    let svc = serve(
+        dir.path().into(),
+        dir.path().join("missing.exe"),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        move || done.send(()).unwrap(),
+    );
+    let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(first.library.cards.len(), 2);
+    assert!(first.library.removed.is_none());
+    // Waits for the operation to finish and leaves nothing queued for the next one.
+    let settled = |rx: &mpsc::Receiver<Status>| loop {
+        let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if let (false, Some(result)) = (s.library.busy, s.library.result.clone()) {
+            while rx.try_recv().is_ok() {}
+            break (s, result);
+        }
+    };
+    let names = |s: &Status| {
+        s.library
+            .cards
+            .iter()
+            .map(|c| (c.name.clone(), c.active))
+            .collect::<Vec<_>>()
+    };
+    let kept = cache.join("profile-1.yaml");
+
+    svc.send(Message::Subscription(Operation::Remove(1)))
+        .unwrap();
+    let (s, result) = settled(&rx);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(names(&s), [("two".to_owned(), true)]);
+    assert_eq!(s.library.removed.as_deref(), Some("one"));
+    // The cache outlives the removal while it can be undone.
+    assert!(kept.is_file());
+
+    // The loop answers `ReadHistory` itself and reads a version on a thread.
+    fn until<T>(rx: &async_channel::Receiver<T>) -> T {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.try_recv() {
+                Ok(value) => break value,
+                Err(async_channel::TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline, "no reply");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("reply dropped"),
+            }
+        }
+    }
+    let (htx, hrx) = async_channel::bounded(1);
+    svc.send(Message::ReadHistory(2, htx)).unwrap();
+    assert!(until(&hrx).is_empty());
+    let (vtx, vrx) = async_channel::bounded(1);
+    svc.send(Message::ReadVersion {
+        id: 2,
+        version: "0".repeat(64),
+        tx: vtx,
+    })
+    .unwrap();
+    assert!(until(&vrx).is_err());
+
+    svc.send(Message::Subscription(Operation::UndoRemove))
+        .unwrap();
+    let (s, result) = settled(&rx);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        names(&s),
+        [("one".to_owned(), true), ("two".to_owned(), false)]
+    );
+    assert!(s.library.removed.is_none());
+    assert_eq!(s.yaml, "one");
+
+    // Nothing is left to put back.
+    svc.send(Message::Subscription(Operation::UndoRemove))
+        .unwrap();
+    let (s, result) = settled(&rx);
+    assert_eq!(result.unwrap_err(), t().subscription.nothing_to_undo);
+    assert_eq!(names(&s).len(), 2);
+
+    // Closing the strip ends the undo and deletes the kept files.
+    svc.send(Message::Subscription(Operation::Remove(1)))
+        .unwrap();
+    let (s, result) = settled(&rx);
+    assert!(result.is_ok());
+    assert_eq!(s.library.removed.as_deref(), Some("one"));
+    assert!(kept.is_file());
+    svc.send(Message::DismissRemoval).unwrap();
+    let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(s.library.removed.is_none());
+    assert!(!kept.exists());
+    svc.send(Message::Quit).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    let saved: Files =
+        serde_json::from_slice(&std::fs::read(dir.path().join("files.json")).unwrap()).unwrap();
+    assert!(saved.profiles.removed_card().is_none());
+}
+
+/// An undo whose card cannot be read back answers with the reason and nothing else: the
+/// strip, the card's cache and its kept versions all stay until the strip is closed.
+#[test]
+fn an_undo_that_cannot_read_the_card_back_deletes_nothing() {
+    use crate::subscriptions::Source;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("profiles");
+    std::fs::create_dir_all(&cache).unwrap();
+    for (id, body) in [(1u64, "rules: ['MATCH,DIRECT']\n"), (2, "mode: direct\n")] {
+        std::fs::write(cache.join(format!("profile-{id}.yaml")), body).unwrap();
+    }
+    let card = |id: u64, name: &str| {
+        let path = cache.join(format!("profile-{id}.yaml"));
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "source": serde_json::to_value(Source::Local(path.clone())).unwrap(),
+            "path": path,
+            "updated": 1,
+        })
+    };
+    let mut files = Files::default();
+    files.prefs.auto_update_check = false;
+    files.prefs.startup_proxy = false;
+    files.prefs.startup_running = false;
+    let mut value = serde_json::to_value(&files).unwrap();
+    value["profiles"] =
+        serde_json::json!({ "items": [card(1, "one"), card(2, "two")], "active": 1 });
+    std::fs::write(dir.path().join("files.json"), value.to_string()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    let svc = serve(
+        dir.path().into(),
+        dir.path().join("missing.exe"),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        move || done.send(()).unwrap(),
+    );
+    let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(first.library.cards.len(), 2);
+    let settled = |rx: &mpsc::Receiver<Status>| loop {
+        let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if let (false, Some(result)) = (s.library.busy, s.library.result.clone()) {
+            while rx.try_recv().is_ok() {}
+            break (s, result);
+        }
+    };
+    let enabled = |s: &Status| {
+        s.library
+            .cards
+            .iter()
+            .filter(|c| c.active)
+            .map(|c| c.name.clone())
+            .collect::<Vec<_>>()
+    };
+
+    svc.send(Message::Subscription(Operation::Remove(1)))
+        .unwrap();
+    let (s, result) = settled(&rx);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(enabled(&s), ["two"]);
+    assert_eq!(s.library.removed.as_deref(), Some("one"));
+    let kept = cache.join("profile-1.yaml");
+    let versions = dir.path().join("history").join("1");
+    std::fs::create_dir_all(&versions).unwrap();
+    std::fs::write(versions.join("kept.yaml"), "rules: ['MATCH,DIRECT']\n").unwrap();
+    // Something outside the app spoiled the cache while the strip was showing.
+    std::fs::write(&kept, [0xff, 0xfe, 0xfd]).unwrap();
+
+    svc.send(Message::Subscription(Operation::UndoRemove))
+        .unwrap();
+    let (s, result) = settled(&rx);
+    assert_eq!(result.unwrap_err(), t().subscription.utf8);
+    assert_eq!(enabled(&s), ["two"]);
+    assert_eq!(s.library.removed.as_deref(), Some("one"));
+    assert!(kept.is_file());
+    assert!(versions.join("kept.yaml").is_file());
+
+    // Closing the strip is the one deliberate end, and it still cleans up.
+    svc.send(Message::DismissRemoval).unwrap();
+    let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(s.library.removed.is_none());
+    assert!(!kept.exists());
+    assert!(!versions.exists());
     svc.send(Message::Quit).unwrap();
     wait.recv_timeout(Duration::from_secs(5)).unwrap();
 }

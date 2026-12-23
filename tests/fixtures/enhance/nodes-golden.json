@@ -1,0 +1,59 @@
+{
+  "name": "rename maps proxies, groups and rules together",
+  "definition": {
+    "format": 1,
+    "op": "rename",
+    "rename": {
+      "Old": "Fresh",
+      "Select": "Fast"
+    }
+  },
+  "input": {
+    "proxies": [
+      {
+        "name": "Old",
+        "type": "ss",
+        "server": "127.0.0.1",
+        "port": 1080
+      }
+    ],
+    "proxy-groups": [
+      {
+        "name": "Select",
+        "type": "select",
+        "proxies": [
+          "Old",
+          "DIRECT"
+        ]
+      }
+    ],
+    "rules": [
+      "DOMAIN,example.test,Old",
+      "MATCH,Select"
+    ]
+  },
+  "expected": {
+    "proxies": [
+      {
+        "name": "Fresh",
+        "type": "ss",
+        "server": "127.0.0.1",
+        "port": 1080
+      }
+    ],
+    "proxy-groups": [
+      {
+        "name": "Fast",
+        "type": "select",
+        "proxies": [
+          "Fresh",
+          "DIRECT"
+        ]
+      }
+    ],
+    "rules": [
+      "DOMAIN,example.test,Fresh",
+      "MATCH,Fast"
+    ]
+  }
+}

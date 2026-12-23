@@ -1,0 +1,124 @@
+{
+  "simulation_only": true,
+  "notice": "Synthetic in-process responses for reserved .test names only; no sockets, DNS wire format, TLS, certificates or public network are involved.",
+  "certificates": {
+    "leaf-good": {
+      "synthetic": true,
+      "synthetic_valid": true,
+      "label": "synthetic-good"
+    },
+    "leaf-expired": {
+      "synthetic": true,
+      "synthetic_valid": false,
+      "reason": "certificate_expired"
+    }
+  },
+  "servers": {
+    "udp://127.0.0.1:5301": {
+      "certificate": null,
+      "responses": {
+        "a.test": {
+          "A": {
+            "answers": [
+              "192.0.2.10"
+            ]
+          },
+          "AAAA": {
+            "answers": [
+              "2001:db8::10"
+            ]
+          }
+        },
+        "slow.test": {
+          "A": {
+            "answers": [
+              "192.0.2.10"
+            ]
+          }
+        },
+        "api.test": {
+          "A": {
+            "answers": [
+              "192.0.2.10"
+            ]
+          }
+        },
+        "nx.test": {
+          "*": {
+            "nxdomain": true
+          }
+        }
+      }
+    },
+    "tcp://127.0.0.1:5302": {
+      "certificate": null,
+      "responses": {
+        "slow.test": {
+          "A": {
+            "timeout": true
+          }
+        },
+        "a.test": {
+          "A": {
+            "answers": [
+              "192.0.2.20"
+            ]
+          },
+          "AAAA": {
+            "answers": [
+              "2001:db8::20"
+            ]
+          }
+        }
+      }
+    },
+    "udp://127.0.0.1:5303": {
+      "certificate": null,
+      "responses": {
+        "api.test": {
+          "A": {
+            "answers": [
+              "192.0.2.33"
+            ]
+          }
+        }
+      }
+    },
+    "tls://127.0.0.1:8853": {
+      "certificate": "leaf-expired",
+      "responses": {
+        "a.test": {
+          "A": {
+            "answers": [
+              "192.0.2.99"
+            ]
+          },
+          "AAAA": {
+            "answers": [
+              "2001:db8::99"
+            ]
+          }
+        }
+      }
+    },
+    "udp://[::1]:5353": {
+      "certificate": null,
+      "responses": {
+        "a.test": {
+          "A": {
+            "answers": [
+              "192.0.2.44"
+            ]
+          }
+        },
+        "slow.test": {
+          "A": {
+            "answers": [
+              "192.0.2.44"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

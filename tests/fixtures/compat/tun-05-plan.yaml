@@ -1,0 +1,47 @@
+# Synthetic route-05 plan sample. Not a real subscription or user configuration.
+port: 7890
+mode: rule
+ipv6: true
+dns:
+  enable: true
+  ipv6: true
+  fallback-filter:
+    geoip: false
+    ipcidr:
+      - 240.0.0.0/4
+      - 2001:db8:9::/48
+tun:
+  stack: mixed
+  auto-route: true
+  auto-detect-interface: true
+  strict-route: true
+  dns-hijack:
+    - any:53
+    - '[2001:db8::1]:53'
+  route-exclude-address:
+    - 10.0.0.0/8
+    - 2001:db8:1::/48
+  route-address:
+    - 0.0.0.0/0
+    - 2001:db8:2::/48
+  mtu: 1500
+  ipv6-route: true
+  device: ClashLite
+  interface: 'Ethernet 2'
+  inet6-address: '2001:db8::1/128'
+  include-interface-ip:
+    - 10.10.0.0/16
+    - 2001:db8:3::/48
+  exclude-interface-ip:
+    - 10.20.0.0/16
+    - 2001:db8:4::/48
+  include-ip:
+    - 10.30.0.1
+    - 2001:db8:5::1
+    - 10.40.0.0/16
+    - 2001:db8:6::/48
+  exclude-ip:
+    - 10.50.0.1
+    - 2001:db8:7::1
+    - 10.60.0.0/16
+    - 2001:db8:8::/48

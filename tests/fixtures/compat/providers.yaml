@@ -1,0 +1,31 @@
+port: 7890
+proxy-providers:
+  inline:
+    type: inline
+    payload:
+      - name: p1
+        type: ss
+        server: 127.0.0.1
+        port: 8080
+        cipher: aes-128-gcm
+        password: synthetic-provider-secret
+  blocked_url:
+    type: http
+    url: http://user:pass@example.test/sub
+    path: ./sub.yaml
+  safe_http:
+    type: http
+    url: https://example.test/sub
+    path: /tmp/attacker.yaml
+rule-providers:
+  r1:
+    type: inline
+    behavior: classical
+    payload: [DOMAIN,example.test]
+proxy-groups:
+  - name: g1
+    type: select
+    use: [inline]
+rules:
+  - RULE-SET,r1,g1
+  - MATCH,DIRECT

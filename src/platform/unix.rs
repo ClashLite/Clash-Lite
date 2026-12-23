@@ -114,7 +114,7 @@ impl Process {
             .stdin(input)
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| fail)?;
+            .map_err(|err| super::spawn_error(err, fail))?;
         // `process_group(0)` makes the child pid its group id; std itself
         // represents pgid as i32, so this conversion cannot truncate.
         let pgid = c_int::try_from(child.id()).map_err(|_| fail)?;

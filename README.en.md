@@ -1,87 +1,116 @@
-<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
+<p align="center"><img src="icons/icon.png" width="84" height="84" alt=""></p>
 
-<h1 align="center">
-  <img src="icons/icon.png" width="80" alt=""><br>
-  Clash Lite
-</h1>
+<h1 align="center">Clash Lite</h1>
+
+<p align="center">A lightweight desktop proxy client for Windows, macOS and Linux</p>
 
 <p align="center">
-  A lightweight desktop proxy client for Windows, macOS and Linux.<br>
-  Closing the window only hides the interface. The proxy keeps running in the tray.
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="https://img.shields.io/github/v/release/ClashLite/Clash-Lite?logo=github&amp;color=0969da" alt="Latest release"></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases"><img src="https://img.shields.io/github/downloads/ClashLite/Clash-Lite/total?color=16875d" alt="Total downloads"></a>
+  <a href="https://t.me/+aDylVteIMMJhZGU1"><img src="https://img.shields.io/badge/Telegram-Join-26A5E4?logo=telegram&amp;logoColor=white" alt="Telegram"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><strong>Download stable</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">Preview</a>
-  &nbsp;·&nbsp;
-  <a href="docs/GUIDE.md">Guide (Chinese)</a>
-  &nbsp;·&nbsp;
-  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram group</a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">Download</a> ·
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">Previews</a> ·
+  <a href="docs/GUIDE.md">Guide</a> ·
+  <a href="https://clashlite.github.io/ClashLite-web/">Site</a> ·
+  <a href="README.md">中文</a>
 </p>
 
 <p align="center">
-  <img src="docs/preview-en.jpg" width="840" alt="Dark home page: status, outbound mode and system proxy and TUN switches in one card; live traffic with a 60-second area chart and today and this-month totals">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview/home-en-dark.webp">
+    <img src="docs/preview/home-en-light.webp" width="100%" alt="Home with the selected node, region map, live traffic, exit IP and proxy group">
+  </picture>
 </p>
 
-## Highlights
+<p align="center"><sub>Captured on macOS from a development build with sample nodes, IP and traffic</sub></p>
 
-| Feature | Description |
-| --- | --- |
-| **Close the window, stay online** | The window and tray share one process, and closing the window only frees the interface. The tray and the Concord core keep forwarding. If the core exits unexpectedly, it restarts and restores the system proxy or TUN. |
-| **Import almost anything** | Subscription URLs, local Clash YAML, ss / vmess / vless / trojan / hysteria2 / tuic share links and Base64 node lists. A profile is replaced only after it validates, and each subscription can update on its own schedule. |
-| **Nodes at a glance** | Region flags read from node names, filters by region, sorting by latency and hiding timed-out nodes, plus one-click latency tests. Create your own proxy groups without editing the subscription. |
-| **Routing your way** | Send apps or websites direct, through the proxy or to a group. Custom rules and remote rule sets are checked by the core before they apply. |
-| **Every way in** | System proxy, TUN and a kill switch. Set hosts that skip the proxy, turn off IPv6, or start silently in the tray. |
-| **Know your traffic** | Live rates and a 60-second chart on the home page, with today and this-month totals. Daily history is kept for 90 days on this device only. |
-| **See where you exit** | The home page shows the public IP, location, network type and risk score when available. IPQuery checks the local connection or proxy exit. Hide the card in Edit cards. |
-| **Easy troubleshooting** | One-click diagnosis with a redacted report to copy, site connectivity, streaming and WebRTC checks, node download tests and log export. |
+## Quick start
+
+1. **Install Clash Lite.** Choose your OS and processor on the [stable release page](https://github.com/ClashLite/Clash-Lite/releases/latest). Extract portable packages fully before launching.
+2. **Add a profile.** In **Subscriptions**, paste a subscription URL or share link, or import a local Clash YAML file (UTF-8, up to 8 MiB).
+3. **Pick a node.** The service starts when a valid profile is available. Choose a node in **Server Nodes**, then turn on System proxy or TUN mode in **Home**.
+
+The proxy keeps running when you close the window. Right-click the tray icon to switch profiles or modes. Choose **Quit** to stop the service.
+
+<details>
+<summary><strong>Packages and system requirements</strong></summary>
+
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/packages-en-mobile.svg">
+    <img src="docs/readme/packages-en.svg" width="100%" alt="Windows EXE and ZIP, macOS DMG only, Linux DEB, RPM, AppImage, TAR.GZ and ZIP">
+  </picture>
+</p>
+
+- **Windows** — The installer is unsigned. SmartScreen may show a warning on first launch.
+- **macOS** — The app is ad-hoc signed and not notarized. You may need to allow it in System Settings → Privacy & Security.
+- **Linux** — Requires GTK 4.14+ and glibc 2.38+.
+
+All packages include Concord and geo data. Verify downloads against <code>SHA256SUMS.txt</code> on the release page.
+
+</details>
+
+<details>
+<summary><strong>Platform support</strong></summary>
+
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/support-en-mobile.svg">
+    <img src="docs/readme/support-en.svg" width="100%" alt="System proxy, TUN, LAN, shortcuts and tray support by platform">
+  </picture>
+</p>
+
+</details>
+
+<details>
+<summary><strong>Upgrades and previews</strong></summary>
+
+Choose Quit from the tray before upgrading. Profiles, rules and settings are kept in a separate directory and carry over.
+
+[Preview builds](https://github.com/ClashLite/Clash-Lite/releases) carry an `-alpha`, `-beta`, or `-rc` suffix and may be unstable. Choose the Preview update channel to receive them in the app.
+
+</details>
+
+## Nodes and routing
+
+Expand a group to filter nodes by region, test latency and hide timeouts. Create custom groups for your favorite routes without editing the original profile.
 
 <p align="center">
-  <img src="docs/preview-proxy-en.jpg" width="840" alt="Proxy Groups in dark mode with sample nodes, region filters and latency indicators">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview/nodes-en-dark.webp">
+    <img src="docs/preview/nodes-en-light.webp" width="100%" alt="An expanded proxy group with region filters and latency for each node">
+  </picture>
 </p>
 
-## Download
+- **Route by app or site.** Send traffic directly, through a specific node or to a proxy group. The core checks custom rules and remote rule sets before applying them.
+- **Schedule updates.** Set an interval for each subscription. New profiles replace cached copies only after validation.
+- **Monitor traffic.** Switch between 1-minute and 5-minute views and check daily and monthly totals. The IP card uses IPQuery to look up your exit address. You can hide it in Edit cards.
+- **Troubleshoot connections.** Check websites, streaming services and WebRTC, or copy a redacted diagnostic report.
 
-| Release | For | Notes |
-| --- | --- | --- |
-| [**Stable**](https://github.com/ClashLite/Clash-Lite/releases/latest) | Everyday use | The latest fully verified release |
-| [**Preview**](https://github.com/ClashLite/Clash-Lite/releases) | Early adopters willing to report issues | Versions end in `-alpha` or `-beta` and carry the newest features, which may be unstable. In the app, only the Preview update channel offers them |
+## Memory usage
 
-Each release ships these packages. Pick your system and architecture on the release page:
+<p>
+  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/macos-en-mobile.svg">
+    <img src="docs/readme/macos-en.svg" width="100%" alt="macOS physical footprint, 55.2 MiB open and 20.2 MiB in the menu bar">
+  </picture></a>
+</p>
+<p>
+  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/windows-en-mobile.svg">
+    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
+  </picture></a>
+</p>
 
-| Platform | Installer | Portable |
-| --- | --- | --- |
-| Windows 10 / 11 · x64 | EXE | ZIP |
-| Windows 11 · ARM64 | EXE | ZIP |
-| macOS 13+ · Apple silicon / Intel | DMG · PKG | ZIP |
-| Linux · x64 / ARM64 | DEB · RPM | AppImage · TAR.GZ · ZIP |
+## Development
 
-- Packages include the Concord core and geo rule data. Extract a ZIP completely before running it. Check files against `SHA256SUMS.txt` on the release page.
-- Linux needs GTK 4.14+ and glibc 2.38+.
-- The Windows installer is unsigned, so SmartScreen may warn on first run.
-- macOS builds are ad-hoc signed and not notarized by Apple, so allow the app under System Settings → Privacy & Security the first time you open it.
-- Before upgrading, choose Quit from the tray. Subscriptions, rules and settings live in a separate data directory and carry over.
+[Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md) · [UI design](design.md) · [Security](SECURITY.md) (Chinese)
 
-## Platform support
-
-| Feature | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| System proxy | Yes | Yes, authorized once | GNOME and KDE; other desktops through the GNOME proxy settings (experimental) |
-| TUN | Yes, run as administrator | Yes, authorized once | Experimental, authorized once through pkexec |
-| LAN connections | Yes | No | Yes |
-| Global shortcuts | Yes (experimental) | Yes (experimental) | Through the desktop's global shortcuts portal (experimental) |
-| Launch at login, tray | Yes | Yes (menu bar) | Yes |
-
-## Getting started
-
-1. Install, or extract a portable package to a new folder and launch it.
-2. In Subscriptions, import a URL, a local Clash YAML or share links. Files must be UTF-8 and at most 8 MiB.
-3. The core starts once a usable profile exists. Turn on the system proxy or TUN on the home page and pick nodes in Proxies.
-
-Right-click the tray to switch outbound mode, subscription and access method, or to quit. The [guide](docs/GUIDE.md) covers every page and setting.
-
-## Run from source
+<details>
+<summary>Run from source</summary>
 
 You need Rust (version in [rust-toolchain.toml](rust-toolchain.toml)), Python 3.9+ and the [platform dependencies](docs/GUIDE.md#构建与启动). On Linux, use `python3` for `python`.
 
@@ -91,9 +120,9 @@ cargo test --locked          # unit tests
 python scripts/package.py    # portable ZIP in target/
 ```
 
-Development data is kept apart from your everyday install, but restarting the development instance briefly interrupts proxied connections. See the [architecture notes](docs/ARCHITECTURE.md) for how modules fit together and the [contributing guide](CONTRIBUTING.md) for formatting, tests and Clippy before you commit.
+Development data is kept apart from your everyday install, but restarting the development instance briefly interrupts proxied connections.
 
-[Roadmap](docs/ROADMAP.md) · [UI design guide](design.md) · [Security policy](SECURITY.md) (Chinese)
+</details>
 
 ## License
 

@@ -44,13 +44,22 @@ int lite_proxy_listens(int pid, uint16_t port) {
             continue;
         }
         const struct socket_info *socket = &info.psi;
-        if (socket->soi_kind != SOCKINFO_TCP || socket->soi_family != AF_INET) continue;
+        if (socket->soi_kind != SOCKINFO_TCP) continue;
         const struct tcp_sockinfo *tcp = &socket->soi_proto.pri_tcp;
         const struct in_sockinfo *ip = &tcp->tcpsi_ini;
-        if (tcp->tcpsi_state == TSI_S_LISTEN && ntohs(ip->insi_lport) == port &&
-            ip->insi_laddr.ina_46.i46a_addr4.s_addr == htonl(INADDR_LOOPBACK)) {
-            found = 1;
-            break;
+        if (tcp->tcpsi_state != TSI_S_LISTEN || ntohs(ip->insi_lport) != port) continue;
+        if (socket->soi_family == AF_INET) {
+            uint32_t addr = ip->insi_laddr.ina_46.i46a_addr4.s_addr;
+            if (addr == htonl(INADDR_LOOPBACK) || addr == htonl(INADDR_ANY)) {
+                found = 1;
+                break;
+            }
+        } else if (socket->soi_family == AF_INET6) {
+            const struct in6_addr *addr6 = &ip->insi_laddr.ina_6;
+            if (IN6_IS_ADDR_LOOPBACK(addr6) || IN6_IS_ADDR_UNSPECIFIED(addr6)) {
+                found = 1;
+                break;
+            }
         }
     }
     free(fds);

@@ -11,6 +11,45 @@ pub(super) enum TrayIcon {
     Tun,
 }
 
+/// Monochrome cat silhouette derived from `icons/icon.svg` without the colored circle,
+/// used as a clean template tray icon across platforms.
+const TRAY_GLYPH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="48 64 304 282">
+  <path fill="#ffffff" fill-rule="evenodd" d="
+    M 82 184
+    C 78 147 82 112 95 86 Q 100 74 111 82
+    Q 136 99 166 124 Q 200 114 234 124
+    Q 264 99 289 82 Q 300 74 305 86
+    C 318 112 322 147 318 184
+    C 332 204 340 219 340 238
+    C 340 287 275 334 200 334
+    C 125 334 60 287 60 238
+    C 60 219 68 204 82 184 Z
+    M 124 232 a 18 24 0 1 0 36 0 a 18 24 0 1 0 -36 0 Z
+    M 230 239 C 237 208 284 208 291 239
+    C 293 248 281 251 279 242
+    C 274 224 247 224 242 242
+    C 240 251 228 248 230 239 Z
+    M 183 268 Q 179 261 188 260
+    Q 200 258 212 260 Q 221 261 217 268
+    L 205 280 Q 200 285 195 280 Z"/>
+</svg>"##;
+
+pub(super) fn app_icon() -> ImageSrc {
+    thread_local! {
+        static APP: std::cell::OnceCell<ImageSrc> = const { std::cell::OnceCell::new() };
+    }
+    APP.with(|cell| {
+        cell.get_or_init(|| {
+            let img = image::load_from_memory(include_bytes!("../../icons/tray-default.png"))
+                .expect("bundled app icon")
+                .into_rgba8();
+            let (w, h) = img.dimensions();
+            ImageSrc::rgba(w, h, img.into_raw())
+        })
+        .clone()
+    })
+}
+
 impl TrayIcon {
     pub(super) fn for_status(status: &Status) -> Self {
         use crate::network::Mode;
@@ -24,20 +63,31 @@ impl TrayIcon {
         }
     }
 
+    pub(super) fn is_lit(self) -> bool {
+        matches!(self, Self::System | Self::Tun)
+    }
+
     pub(super) fn pixels(self) -> &'static image::RgbaImage {
         // NSH and the macOS speed overlay share the same decoded RGBA buffer.
+        // Monochrome template glyph: full opacity when system proxy or TUN is on,
+        // dimmed when neither takeover is active.
         static CACHE: [std::sync::OnceLock<image::RgbaImage>; 4] =
             [const { std::sync::OnceLock::new() }; 4];
         CACHE[self as usize].get_or_init(|| {
-            let png: &[u8] = match self {
-                Self::Stopped => include_bytes!("../../icons/tray-stopped.png"),
-                Self::Default => include_bytes!("../../icons/tray-default.png"),
-                Self::System => include_bytes!("../../icons/tray-system.png"),
-                Self::Tun => include_bytes!("../../icons/tray-tun.png"),
-            };
-            image::load_from_memory(png)
-                .expect("bundled tray icon")
-                .into_rgba8()
+            let raster = nsh_core::svg::rasterize(TRAY_GLYPH_SVG.as_bytes(), 64)
+                .expect("bundled tray glyph");
+            let mut img = image::RgbaImage::from_raw(raster.width, raster.height, raster.pixels)
+                .expect("tray glyph dimensions");
+            let scale = if self.is_lit() { 1.0_f32 } else { 0.40_f32 };
+            for px in img.pixels_mut() {
+                if px[3] > 0 {
+                    px[0] = 255;
+                    px[1] = 255;
+                    px[2] = 255;
+                    px[3] = ((f32::from(px[3]) * scale).round()).clamp(0., 255.) as u8;
+                }
+            }
+            img
         })
     }
 
@@ -71,6 +121,9 @@ mod native {
         static TX: std::cell::OnceCell<async_channel::Sender<Key>>=const{std::cell::OnceCell::new()};
     }
     pub(in crate::ui) fn init(rev: Signal<u64>) {
+        if TX.with(|cell| cell.get().is_some()) {
+            return;
+        }
         let (tx, rx) = async_channel::bounded::<Key>(64);
         if TX.with(|cell| cell.set(tx)).is_err() {
             return;
@@ -226,7 +279,6 @@ fn tray_tracks_active_takeover_and_reuses_pixels() {
         status.network = mode;
         assert_eq!(TrayIcon::for_status(&status), expected);
     }
-    let mut colors = std::collections::HashSet::new();
     for icon in [
         TrayIcon::Stopped,
         TrayIcon::Default,
@@ -237,7 +289,17 @@ fn tray_tracks_active_takeover_and_reuses_pixels() {
         assert!(std::ptr::eq(pixels, icon.pixels()));
         assert_eq!(pixels.dimensions(), (64, 64));
         assert_eq!(pixels.get_pixel(0, 0)[3], 0);
-        assert_eq!(pixels.get_pixel(32, 32).0, [255; 4]);
-        assert!(colors.insert(pixels.get_pixel(32, 7).0));
+        // Monochrome template: every visible pixel is pure white with state-based alpha.
+        for px in pixels.pixels() {
+            if px[3] > 0 {
+                assert_eq!((px[0], px[1], px[2]), (255, 255, 255));
+            }
+        }
     }
+    let lit = TrayIcon::System.pixels().get_pixel(32, 32)[3];
+    let dim = TrayIcon::Default.pixels().get_pixel(32, 32)[3];
+    assert_eq!(lit, 255);
+    assert_eq!(TrayIcon::Tun.pixels().get_pixel(32, 32)[3], 255);
+    assert!(dim > 60 && dim < 160, "dimmed alpha should be muted: {dim}");
+    assert_eq!(TrayIcon::Stopped.pixels().get_pixel(32, 32)[3], dim);
 }

@@ -7,10 +7,11 @@
 | 需求 | 优先使用 | 参考位置 |
 | --- | --- | --- |
 | 卡片、标题、工具栏 | `card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [首页](src/ui/dashboard.rs) |
-| 主操作、次操作、危险操作 | `primary_action`、`action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
-| 启动、测速等耗时操作 | `task_action`，首页电源控制用 `power_button` | [代理服务](src/ui/pages/home.rs) |
+| 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
+| 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
-| 状态开关 | `switch`、`switch_with_detail` | [代理服务](src/ui/pages/home.rs) |
+| 状态开关 | `switch`、`switch_with_detail`、`switch_tile` | [代理服务](src/ui/pages/home.rs) |
+| 首页代理开关（三种样式） | `proxy_switch`（标准开关 / 小圆角按键 / 图标与状态），样式存于 `Dashboard.proxy_switch_style`，在「编辑卡片」中切换 | [代理服务](src/ui/pages/home.rs) |
 | 选项切换 | `segmented_bar`、`segment_button`、`segment_button_with_icon`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |
 | 文本、敏感信息、搜索 | `field`、`masked_field`、`search_field` | [订阅](src/ui/pages/library.rs) |
 | 弹窗与底部操作 | `modal_shell`、`dialog_footer` | [更新弹窗](src/ui/pages/update.rs) |
@@ -24,7 +25,7 @@
 | 通用控件、按钮和导航 SVG | [assets/ui/](assets/ui/) | 在 [components.rs](src/ui/components.rs) 定义常量或加入 `glyph_markup` |
 | 固定测试站点和厂商标识 | [assets/marks/](assets/marks/) | 在 [site_icons.rs](src/ui/site_icons.rs) 的 `MARKS` 注册，补充[来源和许可](assets/marks/README.md) |
 | 应用 Logo、安装图标、托盘图标 | [icons/](icons/) | 核对 [icons.rs](src/ui/icons.rs)、[构建入口](build.rs) 和[打包脚本](scripts/installer.py) |
-| 页面专属插画 | [assets/](assets/) | 由所属页面引入，参考首页的 `horizon.svg` |
+| 页面专属插画 | [assets/](assets/) | 由所属页面引入，如设置页的 `assets/settings/` |
 | 通用控件、主题和尺寸 | [src/ui/components.rs](src/ui/components.rs) | 简单控件直接写成函数，复杂控件可拆到 `src/ui/components/<名称>.rs`，由父模块统一导出 |
 | 页面专属组件或弹窗 | `src/ui/pages/<页面>.rs` | 复杂内容拆到 `src/ui/pages/<页面>/<名称>.rs`，在所属页面声明，参考[订阅编辑器](src/ui/pages/library/editor.rs) |
 | 新页面 | [src/ui/pages/](src/ui/pages/) | 在 [pages.rs](src/ui/pages.rs) 声明模块和导出入口，按下方清单接入导航 |
@@ -38,7 +39,7 @@
 2. 文件名用小写英文和连字符，如 `arrow-right.svg`。通用线框图标采用 `viewBox="0 0 24 24"`、`stroke="currentColor"`、圆角端点与连接，描边粗细与同组图标一致。尺寸和状态色由调用方传入。品牌图保留原比例、配色和授权要求。
 3. SVG 只保留渲染所需内容，去掉编辑器元数据、脚本、外部引用和嵌入位图。第三方素材记录来源、版本和许可，按授权要求补齐许可文件和声明。
 4. 通用图标在 `components.rs` 用 `include_str!` 引入一次。常量用大写下划线命名，按需使用 `pub(super)`。页面调用 `symbol`，避免重复写文件路径或用文本字符模拟图标。
-5. 导航图标通过 `glyph_markup(Page)` 映射，调用 `glyph` 或 `icon_badge`。站点图标只用于固定测试目标，不根据用户访问记录查询图标。托盘按停止、默认、系统代理、TUN 四种状态核对。
+5. 导航图标通过 `glyph_markup(Page)` 映射，调用 `glyph`。站点图标只用于固定测试目标，不根据用户访问记录查询图标。托盘按停止、默认、系统代理、TUN 四种状态核对。
 6. 新增通用 SVG 后在 `components.rs` 的测试区调用 `check_svg`，确认 NSH 可解析且渲染结果可见。检查亮暗主题下的正常、选中与禁用状态。纯图标按钮应有可识别的操作名称。
 
 以下是规则页右箭头的实际用法。
@@ -61,9 +62,33 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 
 ## 布局与样式
 
-- 使用 `surface()`、`surface_alt()`、`edge()`、`ink()`、`muted()` 和 `accent()` 适配亮暗主题。主操作与选中态用蓝色，成功、低延迟和危险状态沿用各自语义色，并辅以文字或图标。
-- 使用 `TEXT_PAGE`、`TEXT_TITLE`、`TEXT_BODY`、`TEXT_SMALL`、`TEXT_CAPTION`。按钮高度用 `BTN_H`，圆角按层级使用 `CARD_RADIUS`、`SUBCARD_RADIUS`、`CONTROL_RADIUS`、`CHIP_RADIUS` 和 `PILL_RADIUS`。
+桌面界面以 **macOS / GNOME HIG 的原生克制结构 + Radix Colors 中性灰阶 + GitHub Primer 信息密度**为基线，围绕 Logo 品牌色（Azure 蓝 `#1689fa`）构建高辨识度但低噪音的桌面工具视觉。
+
+### 色彩与表面层级
+
+- **中性灰底色**：窗口、侧栏、卡片、输入控件和边框全部使用低饱和中性灰（`rail()`、`backdrop()`、`surface()`、`surface_alt()`、`control()`、`edge()`），避免偏紫/偏蓝的深蓝灰网页仪表盘底色。
+- **品牌蓝出场预算**：`accent()` 与 `primary_fill()` 锚定 Logo 的 Azure 蓝（暗色略提亮、亮色略压深），仅用于 **4 类高价值位置**：
+  1. 当前选中态（侧栏当前页、当前激活节点/模式）；
+  2. 主操作按钮与开启态开关轨道；
+  3. 品牌标识与关键焦点；
+  4. 流量图主曲线（下载）。
+  普通列表文本、协议标签、中性属性标签与常驻辅助数值一律退回 `ink()` / `muted()`，不泛用强调色。
+- **语义色克制**：成功/低延迟（`mint()`）、警告（`warn_color()`）和危险（`danger_color()`）优先以文字或小圆点呈现，非高危警示不铺大面积高饱和色块。
+- **表面层级 ≤ 2 层**：窗口背景 → 内容卡片/分组。卡片内部优先使用留白与 `divider()` 分区，避免卡片内再套带边框的子卡片或多重 `inset` 盒子。
+
+### 排版与尺寸
+
+- 使用 `TEXT_PAGE`（20）、`TEXT_TITLE`（15）、`TEXT_BODY`（13.5）、`TEXT_SMALL`（12.5）、`TEXT_CAPTION`（11.5）。按钮高度用 `BTN_H`，圆角按层级使用 `CARD_RADIUS`、`SUBCARD_RADIUS`、`CONTROL_RADIUS`、`CHIP_RADIUS` 和 `PILL_RADIUS`。
+- 关键数值（延迟、网速、运行时间、IP）使用清晰字重和对齐，辅助文字保持克制；默认标签 `tag()` 使用中性底色与低对比文字，仅在强语义区分时传入语义色。
 - 页面滚动条靠内容区右侧。窄窗减少列数或换行，优先保证按钮和数值完整。表头分割线横贯卡片，设置项间距一致。长弹窗只滚动正文，底部操作保持可见。
+
+## 视觉红线（禁止项）
+
+1. **禁止盒套盒**：不在 `card` 内嵌套带 `border_1` 的子卡片或无意义的灰色容器，优先用留白、字重和 `divider()` 划分信息。
+2. **禁止多重视觉编码**：延迟、速率、连接状态等同一指标只用一种主编码（如数字 + 语义色），不同时叠加进度条、信号格和彩色底块。
+3. **禁止纯装饰插画**：业务卡片内不放置无信息量的背景插画或与整体几何语言割裂的拟物大按钮（空状态与首次引导页除外）。
+4. **禁止同屏重复强调**：已在主内容区展示的状态与速率，不在侧栏用高饱和色彩重复抢夺焦点。
+5. **禁止满屏彩色胶囊**：表格、节点卡和属性行中的常规元信息（协议、类型、端口、地区）采用中性文本或淡灰标签，保留单屏最多 1–2 处高饱和焦点。
 
 ## 交互与验收
 
@@ -71,5 +96,6 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 - 耗时操作显示忙碌态并阻止重复点击，成功和失败都恢复操作。开关保存失败时回显真实状态。动效沿用 `MOTION_FAST` 和 `MOTION_ENTER`。
 - 文案使用 [locales](locales/) 和 `t()`，同步检查中英文。敏感信息默认隐藏，截图使用合成数据。
 - 变更涉及的页面检查亮暗主题、窄宽窗口、高缩放、键盘焦点和取消操作。覆盖适用的空数据、加载、成功、失败与重试路径。区分离屏验证和真机结果，未测项在 PR 中注明。
+- **视觉自检（去模板化）**：每次改动界面后在亮/暗主题下核对：整页是否有唯一清晰的视觉焦点；去掉一半边框和彩色标签后信息是否反而更清楚；同一状态是否在同屏重复抢戏；是否有无信息量的装饰图形。
 
 [贡献指南](CONTRIBUTING.md) · [架构说明](docs/ARCHITECTURE.md) · [路线图](docs/ROADMAP.md)

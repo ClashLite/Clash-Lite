@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "revision": 9,
+  "stage": "review",
+  "startup": "fresh",
+  "recovery": null,
+  "auto_present": false,
+  "source": "generic_yaml",
+  "candidate_name": "Synthetic fixture profile",
+  "candidate_revision": 7,
+  "candidate_diagnostics": [
+    {"code":"snapshot_limit","path":"snapshot","severity":"warning","message":"Only the current snapshot can be imported.","retryable":false,"needs_user":false,"redacted":true}
+  ],
+  "snapshot_only": true,
+  "takeover_available": false,
+  "choices": [
+    {"id":"profile","label":"Profile","detail":"Synthetic detail","category":"subscription","selected":true,"enabled":true,"danger":false,"requires":[]},
+    {"id":"routing","label":"Group","detail":"Depends on profile","category":"group","selected":true,"enabled":true,"danger":false,"requires":["profile"]}
+  ],
+  "rows": [{"category":"subscription","selected":1,"total":1},{"category":"group","selected":1,"total":1}],
+  "selected": 2,
+  "review": {
+    "digest": "9f4a09f30e7f29a75cf1e6f27891c24f65e57f9108c48a6d39a3ec98f50fa7af",
+    "blockers": [],
+    "warnings": [{"code":"snapshot_update_limits","path":"snapshot","severity":"warning","message":"A snapshot does not follow later subscription updates.","retryable":false,"needs_user":false,"redacted":true}],
+    "rows": [{"category":"subscription","selected":1,"total":1},{"category":"group","selected":1,"total":1}],
+    "ready": true
+  },
+  "validation": null,
+  "tx_id": null,
+  "tx_status": null,
+  "busy": false,
+  "result": null,
+  "error": null,
+  "notice": "choose_selection",
+  "completion_version": 0,
+  "skipped": false
+}
