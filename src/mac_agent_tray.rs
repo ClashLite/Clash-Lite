@@ -3,11 +3,10 @@
 //! The agent owns the service and kernel but no window. Running the NSH
 //! runtime just to hold a tray menu cost a fixed footprint on every launch,
 //! so this module runs a bare `NSApplication` with an `NSStatusItem`. The
-//! menu is rebuilt from a fresh service snapshot each time it opens (same
-//! actions as the former NSH `agent_menu`), and a 250ms timer drives the
-//! two-line speed readout and quit forwarding. The speed icon still goes
-//! through `macos.m`'s `lite_set_tray_speed`, which captures whichever
-//! status item this process creates.
+//! menu is rebuilt from a fresh service snapshot each time it opens, and a
+//! 250ms timer drives the two-line speed readout and quit forwarding. The
+//! status icon is rendered natively from raw SVG bytes via AppKit so the
+//! standalone agent binary needs no Rust image/SVG crates.
 
 use crate::commands::{self, can_start};
 use crate::i18n::t;
@@ -15,7 +14,137 @@ use crate::preferences::Page;
 use crate::service::{Action, Message, Phase, Status};
 use crate::session;
 use std::cell::RefCell;
+use std::ffi::{CString, c_char};
 use std::sync::atomic::Ordering;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum TrayIcon {
+    Stopped = 0,
+    Default = 1,
+    System = 2,
+    Tun = 3,
+}
+
+impl TrayIcon {
+    fn for_status(status: &Status) -> Self {
+        use crate::network::Mode;
+        if status.phase != Phase::Running {
+            return Self::Stopped;
+        }
+        match status.network {
+            Mode::Local => Self::Default,
+            Mode::System => Self::System,
+            Mode::Tun | Mode::Both => Self::Tun,
+        }
+    }
+}
+
+/// Monochrome cat silhouette derived from `icons/icon.svg`, passed directly
+/// to AppKit's native SVG decoder as a C string.
+const TRAY_GLYPH_SVG_C: &str = concat!(
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"48 64 304 282\">",
+    "<path fill=\"#000000\" fill-rule=\"evenodd\" d=\"",
+    "M 82 184 C 78 147 82 112 95 86 Q 100 74 111 82 ",
+    "Q 136 99 166 124 Q 200 114 234 124 ",
+    "Q 264 99 289 82 Q 300 74 305 86 ",
+    "C 318 112 322 147 318 184 ",
+    "C 332 204 340 219 340 238 ",
+    "C 340 287 275 334 200 334 ",
+    "C 125 334 60 287 60 238 ",
+    "C 60 219 68 204 82 184 Z ",
+    "M 124 232 a 18 24 0 1 0 36 0 a 18 24 0 1 0 -36 0 Z ",
+    "M 230 239 C 237 208 284 208 291 239 ",
+    "C 293 248 281 251 279 242 ",
+    "C 274 224 247 224 242 242 ",
+    "C 240 251 228 248 230 239 Z ",
+    "M 183 268 Q 179 261 188 260 ",
+    "Q 200 258 212 260 Q 221 261 217 268 ",
+    "L 205 280 Q 200 285 195 280 Z\"/>",
+    "</svg>\0"
+);
+
+unsafe extern "C" {
+    fn lite_set_tray_speed_svg(
+        icon_state: i32,
+        svg_utf8: *const c_char,
+        up_line: *const c_char,
+        down_line: *const c_char,
+    );
+}
+
+fn compact_speed(bytes_per_sec: u64, arrow: char) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let value = bytes_per_sec as f64;
+    if value < MIB {
+        let kb = value / KIB;
+        if kb < 100.0 {
+            format!("{kb:.1}K/s{arrow}")
+        } else {
+            format!("{kb:.0}K/s{arrow}")
+        }
+    } else if value < GIB {
+        let mb = value / MIB;
+        if mb < 100.0 {
+            format!("{mb:.1}M/s{arrow}")
+        } else {
+            format!("{mb:.0}M/s{arrow}")
+        }
+    } else {
+        let gb = value / GIB;
+        format!("{gb:.1}G/s{arrow}")
+    }
+}
+
+fn sync_speed(status: &Status, force: bool) {
+    thread_local! {
+        static LAST: RefCell<Option<(TrayIcon, bool, String, String)>> = const { RefCell::new(None) };
+    }
+    let icon = TrayIcon::for_status(status);
+    let enabled = session::TRAY_SPEED.load(Ordering::Relaxed);
+    let (up_line, down_line) = if enabled {
+        let (down, up) = if status.phase == Phase::Running {
+            status.rate.map_or((0, 0), |r| (r.down, r.up))
+        } else {
+            (0, 0)
+        };
+        (compact_speed(up, '↑'), compact_speed(down, '↓'))
+    } else {
+        (String::new(), String::new())
+    };
+    let unchanged = LAST.with_borrow_mut(|last| {
+        let same = !force
+            && last.as_ref().is_some_and(|(previous, p_en, p_up, p_down)| {
+                *previous == icon && *p_en == enabled && *p_up == up_line && *p_down == down_line
+            });
+        if !same {
+            *last = Some((icon, enabled, up_line.clone(), down_line.clone()));
+        }
+        same
+    });
+    if unchanged || cfg!(test) {
+        return;
+    }
+    let svg_ptr = TRAY_GLYPH_SVG_C.as_ptr().cast::<c_char>();
+    let state = icon as i32;
+    if enabled {
+        let Ok(up) = CString::new(up_line) else {
+            return;
+        };
+        let Ok(down) = CString::new(down_line) else {
+            return;
+        };
+        // SAFETY: all pointers are NUL-terminated and live for the synchronous FFI call.
+        unsafe { lite_set_tray_speed_svg(state, svg_ptr, up.as_ptr(), down.as_ptr()) };
+    } else {
+        // SAFETY: NULL strings restore the plain status bar icon.
+        unsafe {
+            lite_set_tray_speed_svg(state, svg_ptr, std::ptr::null(), std::ptr::null());
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum AgentAction {
@@ -126,7 +255,7 @@ fn execute(action: &AgentAction) {
             session::TRAY_SPEED.fetch_xor(true, Ordering::Relaxed);
             session::poke();
         }
-        AgentAction::Reveal(id) => super::reveal(id),
+        AgentAction::Reveal(id) => crate::mac_lite::reveal(id),
         AgentAction::Quit => {
             crate::mac_lite::close_helpers();
             session::send(Message::Quit);
@@ -162,7 +291,7 @@ fn node_spec(status: &Status) -> MenuSpec {
         && let Some(snapshot) = session::groups()
     {
         if status.mode != crate::proxy::ProxyMode::Direct
-            && let Some((_, name)) = super::dashboard::exit_node(&snapshot, status.mode)
+            && let Some((_, name)) = crate::mac_lite::exit_node(&snapshot, status.mode)
         {
             let mut short: String = name.chars().take(28).collect();
             if short.len() < name.len() {
@@ -306,13 +435,11 @@ mod tests {
             ..Default::default()
         };
         let spec = build_spec(&status);
-        // Open, label, import (no profile yet), separator, toggles, ...
         assert_eq!(spec[2].action, Some(AgentAction::Show(Page::Files)));
         assert!(spec[3].separator);
         assert_eq!(spec[14].action, Some(AgentAction::Quit));
         status.yaml = "x".into();
         let spec = build_spec(&status);
-        // Start is gated on can_start (available defaults false).
         assert_eq!(spec[2].action, Some(AgentAction::Start));
         assert!(spec[2].disabled);
     }
@@ -381,7 +508,7 @@ define_class!(
             }
             let status = session::status();
             sync_language(&status);
-            super::tray::sync_speed(&status, false);
+            sync_speed(&status, false);
         }
     }
 );
@@ -408,7 +535,7 @@ define_class!(
 define_class!(
     /// Routes a system termination request through the service teardown:
     /// sending Quit first lets the service restore the network before
-    /// `run_agent_process` returns and the process exits.
+    /// the agent exits.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = ()]
@@ -548,7 +675,7 @@ pub(crate) fn run() {
 
     let status = session::status();
     sync_language(&status);
-    super::tray::sync_speed(&status, true);
+    sync_speed(&status, true);
     app.run();
 
     // Keep the delegate and menu delegate alive until the loop ends; the

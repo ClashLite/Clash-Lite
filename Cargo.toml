@@ -6,16 +6,16 @@ license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/ClashLite/Clash-Lite"
 
 [dependencies]
-image = { version="0.25", default-features=false, features=["png","ico","jpeg","bmp"] }
-arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
-qrcode = { version = "0.15", default-features = false }
-rqrr = { version = "0.11", default-features = false }
-resvg = { version="0.48", default-features=false }
+image = { version="0.25", default-features=false, features=["png","ico","jpeg","bmp"], optional = true }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
+qrcode = { version = "0.15", default-features = false, optional = true }
+rqrr = { version = "0.11", default-features = false, optional = true }
+resvg = { version="0.48", default-features=false, optional = true }
 semver = "1"
 url = "2"
 dirs = "7"
-nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", features = ["svg"] }
-nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, features = ["editor"] }
+nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", features = ["svg"], optional = true }
+nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, features = ["editor"], optional = true }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,27 +28,49 @@ percent-encoding = "2"
 crc32fast = "1.5"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
+[[bin]]
+name = "clashlite"
+path = "src/main.rs"
+required-features = ["ui"]
+
+[[bin]]
+name = "clashlite-agent"
+path = "src/agent_main.rs"
+
 [features]
-default = []
+default = ["ui"]
+ui = [
+    "dep:image",
+    "dep:arboard",
+    "dep:qrcode",
+    "dep:rqrr",
+    "dep:resvg",
+    "dep:nsh-core",
+    "dep:nsh-base",
+    "dep:nsh-platform-linux",
+    "dep:gtk4",
+    "dep:nsh-platform-macos",
+    "dep:nsh-platform-windows",
+]
 
 [target.'cfg(unix)'.dependencies]
 ring = "0.17"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
-gtk4 = "0.11"
+nsh-platform-linux = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, optional = true }
+gtk4 = { version = "0.11", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
 hmac = "0.13"
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, optional = true }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSControl", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["block2", "NSArray", "NSDate", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSString", "NSTimer", "std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibilityProtocols", "NSApplication", "NSButton", "NSCell", "NSControl", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["block2", "NSArray", "NSDate", "NSEnumerator", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSString", "NSTimer", "std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, optional = true }
 windows = { version = "0.101", features = ["Win32_Graphics_Imaging","Win32_UI_WindowsAndMessaging","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_Shell"] }
 windows-sys = { version = "0.101", features = ["Win32_Graphics_Dwm","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time","Win32_System_Registry", "Win32_Security","Win32_Security_Cryptography"] }
 

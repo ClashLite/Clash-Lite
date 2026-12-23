@@ -1534,6 +1534,6 @@ fn remote_rate_updates_only_live_fields() {
     assert_eq!(status().yaml, yaml_before);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ui"))]
 #[path = "alloc_probe.rs"]
 pub(crate) mod alloc_probe;
