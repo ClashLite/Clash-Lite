@@ -70,7 +70,7 @@ All packages include Concord and geo data. Verify downloads against <code>SHA256
 
 Choose Quit from the tray before upgrading. Profiles, rules and settings are kept in a separate directory and carry over.
 
-[Preview builds](https://github.com/ClashLite/Clash-Lite/releases) carry an `-alpha` or `-beta` suffix and may be unstable. Choose the Preview update channel to receive them in the app.
+[Preview builds](https://github.com/ClashLite/Clash-Lite/releases) carry an `-alpha`, `-beta`, or `-rc` suffix and may be unstable. Choose the Preview update channel to receive them in the app.
 
 </details>
 

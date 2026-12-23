@@ -457,6 +457,7 @@ class InstallerBuilderTests(unittest.TestCase):
             ("0.4.2", "0.4.2", "0.4.2.0"),
             ("0.5.0-alpha.1", "0.5.0~alpha.1", "0.5.0.0"),
             ("0.5.0-beta.2+build.7", "0.5.0~beta.2+build.7", "0.5.0.0"),
+            ("0.6.0-rc.1", "0.6.0~rc.1", "0.6.0.0"),
         ]:
             with self.subTest(version):
                 self.assertEqual(installer.package_version(version), package_version)

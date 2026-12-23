@@ -68,7 +68,7 @@ macOS 下载 DMG，退出旧版后将新版应用拖入「应用程序」替换�
 
 本地打包先运行 `python scripts/package.py` 生成并校验 ZIP（可用 `--verify` 单独校验已有 ZIP，`--skip-build` 复用已编译二进制，`--output-dir` 指定输出目录），再运行 `python scripts/installer.py` 生成当前平台的全部安装包（可用 `--formats` 选择子集，如 `deb,tar.gz` 或 `dmg`）。产物默认都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 `sips`、`iconutil`、`hdiutil`、`pkgbuild` 和 `productbuild`，Linux 需要 `dpkg-deb`（DEB）、`rpmbuild`（RPM）和 `appimagetool`（AppImage），`TAR.GZ` 仅需 Python 标准库。运行 `python3 -m unittest scripts/test_packaging.py -v` 可离线验证打包与发布校验脚本。
 
-维护者通过 [Desktop release](../.github/workflows/release.yml) 手动发版，流程见[贡献指南](../CONTRIBUTING.md#手动发布)。三端一起发布。Alpha、Beta 可从其他分支发布，使用本次增量说明。正式版只从 main 发布，汇总上个正式版以来已合入的更新。详见[更新日志](../ChangeLog.md)。
+维护者通过 [Desktop release](../.github/workflows/release.yml) 手动发版，流程见[贡献指南](../CONTRIBUTING.md#手动发布)。三端一起发布。Alpha、Beta、RC 可从其他分支发布，使用本次增量说明；RC 用于代码冻结后的候选发布验收。正式版只从 main 发布，汇总上个正式版以来已合入的更新。详见[更新日志](../ChangeLog.md)。
 
 ## 实时开发
 

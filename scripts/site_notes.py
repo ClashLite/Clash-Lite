@@ -2,7 +2,7 @@
 
 The site reads data/notes.json before GitHub Releases and relies on it when the
 API is rate limited or unreachable. Stable releases append or refresh their
-entry here; alpha and beta releases never touch the file.
+entry here; alpha, beta, and rc releases never touch the file.
 """
 import argparse
 import json

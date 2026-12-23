@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta)\.([1-9]\d*))?")
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.([1-9]\d*))?")
 ENTRY = re.compile(r"(?:-|\d+\.) \*\*(撤销·)?([^*]+)\*\*：(\S.*)")
 COMMIT_TYPE = re.compile(r"^([a-z]+)(?:\([^)]*\))?: ")
 LOG = Path("ChangeLog.md")
@@ -24,7 +24,7 @@ def version_key(version):
     if not match:
         raise ValueError(f"Invalid release version: {version}")
     major, minor, patch, channel, number = match.groups()
-    return (int(major), int(minor), int(patch), ("alpha", "beta", None).index(channel), int(number or 0))
+    return (int(major), int(minor), int(patch), ("alpha", "beta", "rc", None).index(channel), int(number or 0))
 
 
 def read_log(path=LOG):

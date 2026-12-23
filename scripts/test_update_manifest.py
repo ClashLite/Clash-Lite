@@ -93,6 +93,10 @@ class ManifestTests(unittest.TestCase):
     def test_numeric_preview_order(self):
         self.assertGreater(update_manifest.version_key({"version": "1.0.0-beta.10"}),
                            update_manifest.version_key({"version": "1.0.0-beta.9"}))
+        self.assertGreater(update_manifest.version_key({"version": "1.0.0-rc.1"}),
+                           update_manifest.version_key({"version": "1.0.0-beta.10"}))
+        self.assertGreater(update_manifest.version_key({"version": "1.0.0"}),
+                           update_manifest.version_key({"version": "1.0.0-rc.1"}))
 
     def test_missing_checksum_is_an_error(self):
         self.release("v1.2.0")
@@ -107,6 +111,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(preview[0]["version_channel"], ["beta"])
         merged = update_manifest.merge(stable, preview)
         self.assertEqual({e["version"] for e in merged}, {"1.2.0", "1.3.0-beta.1"})
+        rc = self.release("v1.3.0-rc.1")
+        self.assertEqual(rc[0]["version_channel"], ["beta"])
+        merged = update_manifest.merge(merged, rc)
+        self.assertEqual({e["version"] for e in merged}, {"1.2.0", "1.3.0-rc.1"})
         newer = self.release("v1.3.0")
         merged = update_manifest.merge(merged, newer)
         self.assertEqual({e["version"] for e in merged}, {"1.3.0"})
