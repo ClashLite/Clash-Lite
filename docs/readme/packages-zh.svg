@@ -1,34 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="262" viewBox="0 0 840 262" role="img">
-<title>各平台安装包</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="220" viewBox="0 0 840 220" role="img">
+<title>安装包</title>
 <style>
-text{font-family:system-ui,"PingFang SC","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
-.bg{fill:#f6f8fc}.ink{fill:#192938}.sub{fill:#4c6078}.line{fill:#dce5ef}.accent{fill:#0963cc}.tint{fill:#e1efff}.ok{fill:#007c67}.warn{fill:#975300}.bar{fill:#1779ec}.other{fill:#849bb8}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;fill:#1f2328}
+.panel{fill:#fff;stroke:#d1d9e0}.head{fill:#f6f8fa}.rule{fill:#d8dee4}
+.muted{fill:#59636e}.accent{fill:#0969da}.track{fill:#eaeef2}.bar{fill:#218bff}.other{fill:#8c9bab}
 @media(prefers-color-scheme:dark){
-.bg{fill:#151d29}.ink{fill:#eff6ff}.sub{fill:#aabed7}.line{fill:#2b394c}.accent{fill:#77baff}.tint{fill:#19365a}.ok{fill:#5de0ba}.warn{fill:#ffcb75}.bar{fill:#55a7ff}.other{fill:#819ab9}}
+text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fill:#30363d}
+.muted{fill:#9da7b3}.accent{fill:#58a6ff}.track{fill:#212830}.bar{fill:#4493f8}.other{fill:#768390}}
 </style>
-<rect x="0" y="0" width="840" height="262" rx="16" class="bg"/>
-<text x="24" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">系统</text>
-<text x="210" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">架构</text>
-<text x="457" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">安装包</text>
-<text x="594" y="32" class="sub" font-size="16" font-weight="600" text-anchor="start">便携版</text>
-<rect x="24" y="50" width="792" height="1" rx="0" class="line"/>
-<text x="24" y="82" class="accent" font-size="17" font-weight="650" text-anchor="start">Windows 10 / 11</text>
-<text x="210" y="82" class="ink" font-size="17" font-weight="450" text-anchor="start">x64</text>
-<text x="457" y="82" class="ink" font-size="17" font-weight="450" text-anchor="start">EXE</text>
-<text x="594" y="82" class="ink" font-size="17" font-weight="450" text-anchor="start">ZIP</text>
-<rect x="24" y="101" width="792" height="1" rx="0" class="line"/>
-<text x="24" y="133" class="accent" font-size="17" font-weight="650" text-anchor="start">Windows 11</text>
-<text x="210" y="133" class="ink" font-size="17" font-weight="450" text-anchor="start">ARM64</text>
-<text x="457" y="133" class="ink" font-size="17" font-weight="450" text-anchor="start">EXE</text>
-<text x="594" y="133" class="ink" font-size="17" font-weight="450" text-anchor="start">ZIP</text>
-<rect x="24" y="152" width="792" height="1" rx="0" class="line"/>
-<text x="24" y="184" class="accent" font-size="17" font-weight="650" text-anchor="start">macOS 13+</text>
-<text x="210" y="184" class="ink" font-size="17" font-weight="450" text-anchor="start">Apple 芯片 / Intel</text>
-<text x="457" y="184" class="ink" font-size="17" font-weight="450" text-anchor="start">DMG · PKG</text>
-<text x="594" y="184" class="ink" font-size="17" font-weight="450" text-anchor="start">ZIP</text>
-<rect x="24" y="203" width="792" height="1" rx="0" class="line"/>
-<text x="24" y="235" class="accent" font-size="17" font-weight="650" text-anchor="start">Linux</text>
-<text x="210" y="235" class="ink" font-size="17" font-weight="450" text-anchor="start">x64 / ARM64</text>
-<text x="457" y="235" class="ink" font-size="17" font-weight="450" text-anchor="start">DEB · RPM</text>
-<text x="594" y="235" class="ink" font-size="17" font-weight="450" text-anchor="start">AppImage · TAR.GZ · ZIP</text>
+<rect x="0.5" y="0.5" width="839" height="219" rx="9" class="panel"/>
+<rect x="1" y="1" width="838" height="44" rx="8" class="head"/>
+<rect x="1" y="36" width="838" height="9" rx="0" class="head"/>
+<rect x="1" y="44" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">系统</text>
+<text x="217" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">架构</text>
+<text x="432" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">安装包</text>
+<text x="610" y="28" font-size="15" font-weight="600" text-anchor="start" class="muted">便携版</text>
+<text x="20" y="72" font-size="15" font-weight="600" text-anchor="start" class="">Windows 10 / 11</text>
+<text x="217" y="72" font-size="15" font-weight="400" text-anchor="start" class="">x64</text>
+<text x="432" y="72" font-size="15" font-weight="400" text-anchor="start" class="">EXE</text>
+<text x="610" y="72" font-size="15" font-weight="400" text-anchor="start" class="">ZIP</text>
+<rect x="1" y="88" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="116" font-size="15" font-weight="600" text-anchor="start" class="">Windows 11</text>
+<text x="217" y="116" font-size="15" font-weight="400" text-anchor="start" class="">ARM64</text>
+<text x="432" y="116" font-size="15" font-weight="400" text-anchor="start" class="">EXE</text>
+<text x="610" y="116" font-size="15" font-weight="400" text-anchor="start" class="">ZIP</text>
+<rect x="1" y="132" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="160" font-size="15" font-weight="600" text-anchor="start" class="">macOS 13+</text>
+<text x="217" y="160" font-size="15" font-weight="400" text-anchor="start" class="">Apple 芯片 / Intel</text>
+<text x="432" y="160" font-size="15" font-weight="400" text-anchor="start" class="">DMG</text>
+<text x="610" y="160" font-size="15" font-weight="400" text-anchor="start" class="">—</text>
+<rect x="1" y="176" width="838" height="1" rx="0" class="rule"/>
+<text x="20" y="204" font-size="15" font-weight="600" text-anchor="start" class="">Linux</text>
+<text x="217" y="204" font-size="15" font-weight="400" text-anchor="start" class="">x64 / ARM64</text>
+<text x="432" y="204" font-size="15" font-weight="400" text-anchor="start" class="">DEB · RPM</text>
+<text x="610" y="204" font-size="15" font-weight="400" text-anchor="start" class="">AppImage · TAR.GZ · ZIP</text>
 </svg>

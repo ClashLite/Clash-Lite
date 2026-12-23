@@ -56,7 +56,7 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 ## 下载与更新
 
-从 [GitHub Releases](https://github.com/ClashLite/Clash-Lite/releases/latest) 下载与本机架构对应的包。Windows x64 和 ARM64 提供安装程序（EXE）和便携 ZIP。macOS Apple 芯片和 Intel 提供磁盘映像（DMG）、安装器（PKG）和便携 ZIP，从 v0.5.0 起提供，应用未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。Linux x64 和 ARM64 提供 DEB、RPM、AppImage、TAR.GZ 和便携 ZIP，不按发行版命名。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
+从 [GitHub Releases](https://github.com/ClashLite/Clash-Lite/releases/latest) 下载与本机架构对应的包。Windows x64 和 ARM64 提供安装程序（EXE）和便携 ZIP。macOS 的 Apple 芯片和 Intel 版本均只提供 DMG。打开磁盘映像，将 Clash Lite 拖入「应用程序」。应用未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。Linux x64 和 ARM64 提供 DEB、RPM、AppImage、TAR.GZ 和便携 ZIP，不按发行版命名。升级前先从托盘退出旧版（Windows 安装程序也会在检测到旧版运行时提醒退出）。Windows 安装程序未签名。
 
 使用便携版时，将 ZIP 或 Linux TAR.GZ 完整解压到新目录，或直接运行对应架构的 AppImage。Windows 启动 `clashlite.exe`，macOS 打开 `Clash Lite.app`，Linux 运行 `./clashlite`（TAR.GZ 附带 `install-desktop.sh` / `uninstall-desktop.sh` 可选注册用户级桌面菜单图标）。macOS 仅做临时签名，未经 Apple 公证。Linux 包需要 GTK 4.14 和 glibc 2.38。GitHub 自动提供的 Source code 仅含源码。
 
@@ -64,7 +64,7 @@ Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust �
 
 Windows 优先下载同架构的 EXE 安装包。下载完成后可选「稍后安装」或「安装新版」。选择安装时会再次校验 SHA-256，通过后打开安装向导并退出当前程序，代理会暂时中断。安装版用户沿用原安装目录即可覆盖升级，无需先卸载。便携版用户运行安装包会另行安装，原便携目录仍会保留。安装完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，可分别取消。静默安装不会自动启动。安装程序不会自动备份设置。
 
-macOS 优先下载 DMG，退出旧版后将新版应用拖入「应用程序」替换。Linux 和缺少对应安装程序的版本使用 ZIP，校验后退出旧版并解压到新目录。
+macOS 下载 DMG，退出旧版后将新版应用拖入「应用程序」替换。Linux 和缺少对应安装程序的版本使用 ZIP，校验后退出旧版并解压到新目录。
 
 本地打包先运行 `python scripts/package.py` 生成并校验 ZIP（可用 `--verify` 单独校验已有 ZIP，`--skip-build` 复用已编译二进制，`--output-dir` 指定输出目录），再运行 `python scripts/installer.py` 生成当前平台的全部安装包（可用 `--formats` 选择子集，如 `deb,tar.gz` 或 `dmg`）。产物默认都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 `sips`、`iconutil`、`hdiutil`、`pkgbuild` 和 `productbuild`，Linux 需要 `dpkg-deb`（DEB）、`rpmbuild`（RPM）和 `appimagetool`（AppImage），`TAR.GZ` 仅需 Python 标准库。运行 `python3 -m unittest scripts/test_packaging.py -v` 可离线验证打包与发布校验脚本。
 

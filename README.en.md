@@ -36,24 +36,41 @@
 The proxy keeps running when you close the window. Right-click the tray icon to switch profiles or modes. Choose **Quit** to stop the service.
 
 <details>
-<summary>Packages, requirements and upgrades</summary>
+<summary><strong>Packages and system requirements</strong></summary>
 
-<img src="docs/readme/packages-en.svg" width="100%" alt="Windows EXE and ZIP, macOS DMG, PKG and ZIP, Linux DEB, RPM, AppImage, TAR.GZ and ZIP">
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/packages-en-mobile.svg">
+    <img src="docs/readme/packages-en.svg" width="100%" alt="Windows EXE and ZIP, macOS DMG only, Linux DEB, RPM, AppImage, TAR.GZ and ZIP">
+  </picture>
+</p>
 
-- Packages include the Concord core and geo rule data. Extract a ZIP completely before running it. Check files against `SHA256SUMS.txt` on the release page.
-- Linux needs GTK 4.14+ and glibc 2.38+.
-- The Windows installer is unsigned, so SmartScreen may warn on first run.
-- macOS builds are ad-hoc signed and not notarized by Apple, so allow the app under System Settings → Privacy & Security the first time you open it.
-- Before upgrading, choose Quit from the tray. Subscriptions, rules and settings live in a separate data directory and carry over.
+- **Windows** — The installer is unsigned. SmartScreen may show a warning on first launch.
+- **macOS** — The app is ad-hoc signed and not notarized. You may need to allow it in System Settings → Privacy & Security.
+- **Linux** — Requires GTK 4.14+ and glibc 2.38+.
 
-[Preview builds](https://github.com/ClashLite/Clash-Lite/releases) carry an `-alpha` or `-beta` suffix and may be unstable. Choose the Preview update channel to receive them in the app.
+All packages include Concord and geo data. Verify downloads against <code>SHA256SUMS.txt</code> on the release page.
 
 </details>
 
 <details>
-<summary>Platform support</summary>
+<summary><strong>Platform support</strong></summary>
 
-<img src="docs/readme/support-en.svg" width="100%" alt="System proxy, TUN, LAN, shortcuts and tray support by platform">
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/support-en-mobile.svg">
+    <img src="docs/readme/support-en.svg" width="100%" alt="System proxy, TUN, LAN, shortcuts and tray support by platform">
+  </picture>
+</p>
+
+</details>
+
+<details>
+<summary><strong>Upgrades and previews</strong></summary>
+
+Choose Quit from the tray before upgrading. Profiles, rules and settings are kept in a separate directory and carry over.
+
+[Preview builds](https://github.com/ClashLite/Clash-Lite/releases) carry an `-alpha` or `-beta` suffix and may be unstable. Choose the Preview update channel to receive them in the app.
 
 </details>
 
@@ -75,13 +92,18 @@ Expand a group to filter nodes by region, test latency and hide timeouts. Create
 
 ## Memory usage
 
-<img src="docs/readme/macos-en.svg" width="100%" alt="Clash Lite physical footprint with the window open and in the menu bar">
-
-Measured on an Apple M4 with 12 synthetic nodes and an idle proxy. Each figure is the median of 12 one-second process totals. [Method and raw samples](docs/benchmarks/2026-12-23/README.md)
-
-<img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
-
-The [Windows measurements](https://clashlite.github.io/ClashLite-web/#memory) used different workloads and settings across clients. Windows private working set and macOS physical footprint are not directly comparable.
+<p>
+  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/macos-en-mobile.svg">
+    <img src="docs/readme/macos-en.svg" width="100%" alt="macOS physical footprint, 55.2 MiB open and 20.2 MiB in the menu bar">
+  </picture></a>
+</p>
+<p>
+  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/windows-en-mobile.svg">
+    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
+  </picture></a>
+</p>
 
 ## Development
 

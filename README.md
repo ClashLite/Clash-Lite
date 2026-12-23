@@ -36,24 +36,41 @@
 关掉窗口后，代理继续运行。右键托盘图标可切换订阅和出站模式，选择「退出」才会停止服务。
 
 <details>
-<summary>安装包、系统要求与升级说明</summary>
+<summary><strong>安装包与系统要求</strong></summary>
 
-<img src="docs/readme/packages-zh.svg" width="100%" alt="Windows 提供 EXE 和 ZIP，macOS 提供 DMG、PKG 和 ZIP，Linux 提供 DEB、RPM、AppImage、TAR.GZ 和 ZIP">
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/packages-zh-mobile.svg">
+    <img src="docs/readme/packages-zh.svg" width="100%" alt="Windows 提供 EXE 和 ZIP，macOS 仅提供 DMG，Linux 提供 DEB、RPM、AppImage、TAR.GZ 和 ZIP">
+  </picture>
+</p>
 
-- 安装包内含 Concord 内核和地理规则数据，ZIP 请完整解压后运行。可用发布页的 `SHA256SUMS.txt` 校验文件。
-- Linux 需要 GTK 4.14+ 和 glibc 2.38+。
-- Windows 安装包未签名，首次运行可能出现 SmartScreen 提示。
-- macOS 版应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
-- 升级前先从托盘「退出」旧版。订阅、规则和设置保存在独立的数据目录，升级后继续使用。
+- **Windows**　安装包未签名，首次运行可能出现 SmartScreen 提示。
+- **macOS**　应用采用临时签名，未经 Apple 公证。首次打开可能需要在「系统设置 → 隐私与安全性」中允许。
+- **Linux**　需要 GTK 4.14+ 和 glibc 2.38+。
 
-[预览版](https://github.com/ClashLite/Clash-Lite/releases)带有 `-alpha` 或 `-beta` 标记，可能不稳定。要在应用内接收预览版，请将更新通道切换为「预览版」。
+所有安装包均含 Concord 和地理规则数据。可用发布页的 <code>SHA256SUMS.txt</code> 校验文件。
 
 </details>
 
 <details>
-<summary>各平台功能支持情况</summary>
+<summary><strong>各平台功能支持</strong></summary>
 
-<img src="docs/readme/support-zh.svg" width="100%" alt="Windows、macOS 和 Linux 的系统代理、TUN、局域网、快捷键和托盘支持情况">
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/support-zh-mobile.svg">
+    <img src="docs/readme/support-zh.svg" width="100%" alt="Windows、macOS 和 Linux 的系统代理、TUN、局域网、快捷键和托盘支持情况">
+  </picture>
+</p>
+
+</details>
+
+<details>
+<summary><strong>升级与预览版</strong></summary>
+
+升级前先从托盘退出旧版。订阅、规则和设置保存在独立的数据目录中，升级后会保留。
+
+[预览版](https://github.com/ClashLite/Clash-Lite/releases)带有 `-alpha` 或 `-beta` 标记，可能不稳定。要在应用内接收预览版，请将更新通道切换为「预览版」。
 
 </details>
 
@@ -75,13 +92,18 @@
 
 ## 内存占用
 
-<img src="docs/readme/macos-zh.svg" width="100%" alt="Clash Lite 在 macOS 上打开窗口与仅保留菜单栏时的物理内存占用">
-
-在 Apple M4 上运行 12 个模拟节点，代理服务空闲。每秒采样一次，取 12 次进程合计的中位数。 [测试方法与原始数据](docs/benchmarks/2026-12-23/README.md)
-
-<img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据，开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
-
-Windows 数据来自[官网历史测试](https://clashlite.github.io/ClashLite-web/#memory)，各客户端的流量和设置不同。Windows 专用工作集与 macOS 物理内存占用不能直接比较。
+<p>
+  <a href="docs/benchmarks/2026-12-23/README.md"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/macos-zh-mobile.svg">
+    <img src="docs/readme/macos-zh.svg" width="100%" alt="macOS 物理内存占用，打开界面 55.2 MiB，仅菜单栏 20.2 MiB">
+  </picture></a>
+</p>
+<p>
+  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/windows-zh-mobile.svg">
+    <img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据，开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
+  </picture></a>
+</p>
 
 ## 开发与贡献
 
