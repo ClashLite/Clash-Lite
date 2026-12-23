@@ -11,6 +11,23 @@ use std::{
     },
 };
 
+#[derive(Default)]
+pub(crate) struct RuleList {
+    pub items: Vec<crate::routing::Rule>,
+    pub processes: std::collections::HashSet<String>,
+}
+
+impl RuleList {
+    pub fn new(items: Vec<crate::routing::Rule>) -> Self {
+        let processes = items
+            .iter()
+            .filter_map(|rule| rule.process())
+            .map(str::to_lowercase)
+            .collect();
+        Self { items, processes }
+    }
+}
+
 struct State {
     page: crate::preferences::Page,
     tx: Option<Sender<Message>>,
@@ -26,7 +43,7 @@ struct State {
     providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     providers_requested: bool,
     provider_busy: Option<String>,
-    rules: Arc<Vec<crate::routing::Rule>>,
+    rules: Arc<RuleList>,
     route_targets: Arc<Vec<(String, bool)>>,
     error: Option<String>,
     events: Arc<std::collections::VecDeque<(u64, String, String)>>,
@@ -577,7 +594,7 @@ pub(crate) fn core_logs() -> Arc<std::collections::VecDeque<crate::logs::Entry>>
 pub(crate) fn route_targets() -> Arc<Vec<(String, bool)>> {
     Arc::clone(&state().lock().unwrap().route_targets)
 }
-pub(crate) fn rules() -> Arc<Vec<crate::routing::Rule>> {
+pub(crate) fn rules() -> Arc<RuleList> {
     Arc::clone(&state().lock().unwrap().rules)
 }
 pub(crate) fn error() -> Option<String> {
@@ -596,23 +613,6 @@ impl State {
                     self.providers = Some(Arc::new(providers));
                     self.provider_busy = None;
                     bump(&CH_PROVIDERS);
-                } else if let Some(rules) = snap.rules.take() {
-                    self.rules = Arc::new(rules);
-                    // Only names declared in the profile pass routing::check_target.
-                    let groups: std::collections::HashSet<_> =
-                        snap.groups.into_iter().map(|g| g.name).collect();
-                    let mut targets: Vec<_> = snap
-                        .nodes
-                        .into_keys()
-                        .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
-                        .map(|n| {
-                            let group = groups.contains(&n);
-                            (n, group)
-                        })
-                        .collect();
-                    targets.sort_by_key(|(_, group)| !group);
-                    self.route_targets = Arc::new(targets);
-                    bump(&CH_RULES);
                 } else {
                     if let Some(active_id) = self
                         .status
@@ -640,7 +640,36 @@ impl State {
 }
 
 pub(crate) fn note_groups(reply: crate::proxy::Reply) {
-    state().lock().unwrap().apply_groups(reply);
+    // Build the index before taking the session lock shared with UI readers.
+    match reply {
+        Ok(Snapshot {
+            providers: None,
+            rules: Some(items),
+            groups,
+            nodes,
+            ..
+        }) => {
+            let rules = Arc::new(RuleList::new(items));
+            // Only names declared in the profile pass routing::check_target.
+            let groups: std::collections::HashSet<_> = groups.into_iter().map(|g| g.name).collect();
+            let mut targets: Vec<_> = nodes
+                .into_keys()
+                .filter(|n| n != "DIRECT" && crate::routing::valid_field(n))
+                .map(|n| {
+                    let group = groups.contains(&n);
+                    (n, group)
+                })
+                .collect();
+            targets.sort_by_key(|(_, group)| !group);
+
+            let mut state = state().lock().unwrap();
+            state.error = None;
+            state.rules = rules;
+            state.route_targets = Arc::new(targets);
+            bump(&CH_RULES);
+        }
+        reply => state().lock().unwrap().apply_groups(reply),
+    }
     poke();
 }
 /// The list is read once per running core; returns `None` until it arrives.
@@ -971,12 +1000,12 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
         }])),
         providers_requested: true,
         provider_busy: None,
-        rules: Arc::new(vec![crate::routing::Rule {
+        rules: Arc::new(RuleList::new(vec![crate::routing::Rule {
             scope: String::new(),
             index: 1,
             line: "DOMAIN,example.com,DIRECT".into(),
             category: 0,
-        }]),
+        }])),
         route_targets: Arc::new(vec![("Auto".into(), true)]),
         error: None,
         events: Arc::new(std::collections::VecDeque::from([(
@@ -1003,7 +1032,7 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     assert!(s.flow_error.is_none());
     assert!(s.last.is_none());
     assert_eq!(s.quiet, 0);
-    assert!(s.rules.is_empty());
+    assert!(s.rules.items.is_empty());
     assert!(s.route_targets.is_empty());
     assert!(s.providers.is_none());
     assert!(!s.providers_requested);
@@ -1389,7 +1418,7 @@ pub(crate) fn providers_channel() -> ProvidersMsg {
 pub(crate) fn rules_channel() -> RulesMsg {
     let state = state().lock().expect("session");
     RulesMsg {
-        rules: (*state.rules).clone(),
+        rules: state.rules.items.clone(),
         targets: (*state.route_targets).clone(),
     }
 }
@@ -1482,8 +1511,9 @@ pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_remote_rules(msg: RulesMsg) {
+    let rules = Arc::new(RuleList::new(msg.rules));
     let mut state = state().lock().expect("session");
-    state.rules = Arc::new(msg.rules);
+    state.rules = rules;
     state.route_targets = Arc::new(msg.targets);
     drop(state);
     wake_ui();

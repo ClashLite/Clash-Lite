@@ -199,7 +199,7 @@ fn seed() {
     s.status = std::sync::Arc::new(status);
     s.groups = Some(std::sync::Arc::new(snapshot));
     s.providers = Some(std::sync::Arc::new(providers));
-    s.rules = std::sync::Arc::new(rules);
+    s.rules = std::sync::Arc::new(super::RuleList::new(rules));
     s.route_targets = std::sync::Arc::new(targets);
     s.events = std::sync::Arc::new(events);
     s.core_logs = std::sync::Arc::new(core_logs);
@@ -238,7 +238,7 @@ fn legacy_rules() -> Vec<Rule> {
         .lock()
         .expect("synthetic state")
         .rules
-        .as_ref()
+        .items
         .clone()
 }
 
@@ -373,7 +373,7 @@ fn synthetic_alloc_probe() {
         "rules",
         200,
         || legacy_rules().len(),
-        || super::rules().len(),
+        || super::rules().items.len(),
     );
     compare(
         "route_targets",

@@ -15,11 +15,11 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
-#[cfg(test)]
-pub(crate) use pages::logs::visible_rows as visible_log_rows;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use crate::mac_agent_tray as agent_tray;
+#[cfg(test)]
+pub(crate) use pages::logs::visible_rows as visible_log_rows;
 mod motion;
 mod region_map;
 pub(crate) mod regions;
@@ -1004,9 +1004,7 @@ fn navigate(page: Signal<Page>, id: Page) {
 fn refresh(id: Page) {
     match id {
         Page::Links => session::send(Message::Connections(0)),
-        Page::Proxy | Page::Rules | Page::Test => {
-            session::send(Message::Proxy(crate::proxy::Request::Refresh))
-        }
+        Page::Proxy | Page::Test => session::send(Message::Proxy(crate::proxy::Request::Refresh)),
         _ => {}
     }
     if id == Page::Rules {
