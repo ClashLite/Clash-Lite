@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **界面·统一生物运动动效引擎**：新增基于 `request_animation_frame` 与 `generation` 取消的轻量合成层动效系统，提供先快后慢曲线、分层时长（120–650ms）、单次 6% 轻弹、40ms 错峰与跟随延迟，并尊重系统减弱动态效果。适用于 Windows、macOS 和 Linux。
+- **界面·接入 Toast、弹层与页面动效**：为顶部 Toast、弹窗、开关、分段按钮、页面切换、侧栏折叠与节点分组展开接入合成层过渡动画，静止时零常驻帧循环。适用于 Windows、macOS 和 Linux。
+
 - **macOS·独立轻量托盘常驻进程**：新增不链接 NSH、image、resvg、qrcode 等图形依赖的 `clashlite-agent` 二进制（Release 体积 2.9 MB，仅链接 6 个系统框架），静默启动时优先拉起独立常驻进程并支持同目录回退。仅适用于 macOS。
 - **macOS·收紧代理 IPC 权限**：创建 `lite-agent/` 目录与 `agent.sock` 套接字时显式设为 `0700` 与 `0600`，避免同机其他用户接入控制。仅适用于 macOS。
 

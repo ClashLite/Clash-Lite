@@ -18,7 +18,9 @@ mod pages;
 #[cfg(test)]
 pub(crate) use pages::logs::visible_rows as visible_log_rows;
 #[cfg(target_os = "macos")]
+#[allow(unused_imports)]
 pub(crate) use crate::mac_agent_tray as agent_tray;
+mod motion;
 mod region_map;
 pub(crate) mod regions;
 mod shell;

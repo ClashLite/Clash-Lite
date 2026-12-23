@@ -41,11 +41,15 @@ pub(super) const CARD_RADIUS: f32 = 12.;
 pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
+pub(super) use super::motion::{
+    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_SHEET, MOTION_TAP, MOTION_TOAST,
+    MotionTrack, PRESSED_SCALE, STAGGER_STEP, ease_out_expo, follow_progress, spring_once,
+    stagger_progress,
+};
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
-pub(super) const MOTION_FAST: f32 = 140.;
+pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.
-pub(super) const MOTION_ENTER: f32 = 180.;
-const PRESSED_SCALE: f32 = 0.98;
+pub(super) const MOTION_ENTER: f32 = MOTION_PAGE;
 
 // Type scale. Five steps tuned for compact desktop hierarchy.
 /// Tags, hints and secondary lines under a label.
@@ -379,7 +383,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
             tone(0x383b42, 0xcad0da)
         })
         .transition_colors()
-        .duration(MOTION_FAST)
+        .duration(MOTION_CONTROL)
         .child(
             view()
                 .h(px(16.))
@@ -387,7 +391,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
                 .rounded(px(PILL_RADIUS))
                 .bg(rgb(0xffffff))
                 .transition_transform()
-                .duration(MOTION_FAST)
+                .duration(MOTION_CONTROL)
                 .ease_out()
                 .translate_x(px(if active { 16. } else { 0. })),
         )
@@ -663,7 +667,7 @@ pub(super) fn segment_button_with_icon(
         .rounded(px(CONTROL_RADIUS - 2.))
         .text_size(px(TEXT_SMALL))
         .transition()
-        .duration(MOTION_FAST)
+        .duration(MOTION_CONTROL)
         .flex_row()
         .gap(px(if has_icon { 6. } else { 8. }))
         .when_some(icon, |b, icon| b.child(icon))
@@ -678,13 +682,16 @@ pub(super) fn segment_button_with_icon(
             .text_color(if active { accent() } else { muted() });
     }
     if active {
-        b.cursor_pointer().bg(selected_fill()).text_color(accent())
+        b.cursor_pointer()
+            .bg(selected_fill())
+            .text_color(accent())
+            .active(|s| s.scale(PRESSED_SCALE))
     } else {
         let hover = hover_fill();
         b.cursor_pointer()
             .text_color(muted())
             .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY))
+            .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
     }
 }
 
@@ -1327,6 +1334,13 @@ pub(super) fn modal_shell(
     on_close: impl Fn() + Copy + 'static,
     panel_content: impl IntoElement,
 ) -> impl IntoElement {
+    let total_ms = if max_width >= 600. || height.is_some() {
+        MOTION_SHEET
+    } else {
+        MOTION_PANEL
+    };
+    let track = MotionTrack::new(0.);
+    track.trigger(total_ms);
     nsh_core::element::modal()
         .animation(if reduce_motion() {
             nsh_core::ModalAnimation::None
@@ -1362,6 +1376,18 @@ pub(super) fn modal_shell(
                         .rounded(px(CARD_RADIUS))
                         .p_5()
                         .gap_3()
+                        .opacity(move || {
+                            let p = (track.elapsed() / (total_ms * 0.45).max(1.)).clamp(0., 1.);
+                            p.powf(0.75)
+                        })
+                        .scale(move || {
+                            let p = (track.elapsed() / total_ms.max(1.)).clamp(0., 1.);
+                            0.94 + 0.06 * spring_once(p)
+                        })
+                        .translate_y(move || {
+                            let p = (track.elapsed() / total_ms.max(1.)).clamp(0., 1.);
+                            px(14. * (1. - ease_out_expo(p)))
+                        })
                         .child(panel_content),
                 ),
         )

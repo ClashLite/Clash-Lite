@@ -936,6 +936,8 @@ fn group_card(
         if !is_open() {
             return view().into_element();
         }
+        let expand_track = MotionTrack::new(0.);
+        expand_track.trigger(MOTION_PAGE + STAGGER_STEP * 6.);
         let g = g.clone();
         let snapshot = Arc::clone(&snapshot);
         let status = Arc::clone(&status);
@@ -1160,8 +1162,28 @@ fn group_card(
             if members.is_empty() {
                 body = body.child(subtle(if any_filter { gt.no_match } else { gt.no_nodes }));
             }
-            for chunk in members.chunks(cols) {
-                let mut row = view().flex_row().gap_2();
+            for (row_idx, chunk) in members.chunks(cols).enumerate() {
+                let mut row = view()
+                    .flex_row()
+                    .gap_2()
+                    .opacity(move || {
+                        let p = stagger_progress(
+                            expand_track.elapsed(),
+                            row_idx,
+                            STAGGER_STEP,
+                            MOTION_PAGE,
+                        );
+                        p.powf(0.75)
+                    })
+                    .translate_y(move || {
+                        let p = stagger_progress(
+                            expand_track.elapsed(),
+                            row_idx,
+                            STAGGER_STEP,
+                            MOTION_PAGE,
+                        );
+                        px(10. * (1. - ease_out_expo(p)))
+                    });
                 for n in chunk {
                     row = row.child(node(
                         i,

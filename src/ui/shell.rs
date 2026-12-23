@@ -65,7 +65,7 @@ impl SidebarAnim {
             target,
             small,
             start: std::time::Instant::now(),
-            duration_ms: MOTION_ENTER,
+            duration_ms: MOTION_PANEL,
         });
     }
 
@@ -88,7 +88,7 @@ impl SidebarAnim {
         let t = (now.saturating_duration_since(motion.start).as_secs_f32() * 1000.
             / motion.duration_ms)
             .min(1.);
-        let eased = 1. - (1. - t).powi(3);
+        let eased = ease_out_expo(t);
         self.width
             .set(motion.from + (motion.target - motion.from) * eased);
         if t < 1. {
@@ -312,6 +312,8 @@ pub(super) fn shell(
     let sections = [signal(None), signal(None)];
     let laid_out = signal(false);
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
+    let page_track = MotionTrack::new(MOTION_PAGE + 60.);
+    let last_page = signal(page.get_untracked());
     let make_body_frame = move || {
         view().flex_1().child(
             view()
@@ -351,6 +353,10 @@ pub(super) fn shell(
                 })
                 .child(dynamic(move || {
                     let current = page.get();
+                    if current != last_page.get_untracked() {
+                        last_page.set(current);
+                        page_track.trigger(MOTION_PAGE + 60.);
+                    }
                     // Settings has its own per-section revisions and keeps its
                     // mounted controls across service updates; rebuilding the
                     // whole page here would make every label flicker.
@@ -364,7 +370,18 @@ pub(super) fn shell(
                     } else {
                         page_body(page, inputs, sections, rev)
                     };
-                    page_content(current, content, save_failed)
+                    let body = page_content(current, content, save_failed);
+                    view()
+                        .flex_1()
+                        .opacity(move || {
+                            let p = follow_progress(page_track.elapsed(), 55., MOTION_PAGE);
+                            p.powf(0.75)
+                        })
+                        .translate_y(move || {
+                            let p = follow_progress(page_track.elapsed(), 55., MOTION_PAGE);
+                            px(10. * (1. - ease_out_expo(p)))
+                        })
+                        .child(body)
                 })),
         )
     };
@@ -572,6 +589,8 @@ pub(super) fn shell(
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
+    let toast_track = MotionTrack::new(MOTION_TOAST);
+    let last_toast_seq = signal(0u64);
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -591,7 +610,11 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
             })
     }))
     .child(dynamic(move || {
-        let (_, msg) = inputs.toast.get();
+        let (seq, msg) = inputs.toast.get();
+        if !msg.is_empty() && seq != last_toast_seq.get_untracked() {
+            last_toast_seq.set(seq);
+            toast_track.trigger(MOTION_TOAST);
+        }
         view().when(!msg.is_empty(), |v| {
             v.child(
                 view()
@@ -608,7 +631,26 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
                             .border_color(edge())
                             .px_4()
                             .py_2()
-                            .child(text(msg).text_color(ink()).text_size(px(TEXT_SMALL))),
+                            .opacity(move || {
+                                let p = (toast_track.elapsed() / (MOTION_TOAST * 0.5)).clamp(0., 1.);
+                                p.powf(0.75)
+                            })
+                            .scale(move || {
+                                let p = (toast_track.elapsed() / MOTION_TOAST).clamp(0., 1.);
+                                0.94 + 0.06 * spring_once(p)
+                            })
+                            .translate_y(move || {
+                                let p = (toast_track.elapsed() / MOTION_TOAST).clamp(0., 1.);
+                                px(-14. * (1. - ease_out_expo(p)))
+                            })
+                            .child(
+                                text(msg)
+                                    .text_color(ink())
+                                    .text_size(px(TEXT_SMALL))
+                                    .opacity(move || {
+                                        follow_progress(toast_track.elapsed(), 55., MOTION_TOAST - 55.)
+                                    }),
+                            ),
                     ),
             )
         })
