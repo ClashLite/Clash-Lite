@@ -136,10 +136,13 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     };
     match shown {
         1 => {
-            return out
+            return view()
+                .gap_4()
                 .child(tabs)
-                .child(custom::match_tester_card(i, &profile.routes))
-                .child(custom::rules_card(i, ready));
+                .child(
+                    out.child(custom::match_tester_card(i, &profile.routes))
+                        .child(custom::rules_card(i, ready)),
+                );
         }
         2 => return out.child(back()).child(custom::sets_card(i, ready)),
         3 => return out.child(back()).child(smart::panel(i, profile, ready)),
@@ -448,9 +451,16 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 }
             }
         }
+        let limit = (f.page.get() + 1) * 20;
+        let query_empty = q.is_empty();
         for rule in rules.iter() {
             let dest = routes.target(rule);
             if tab == 2 || (tab == 3 && dest.is_none()) {
+                continue;
+            }
+            if query_empty && rows.len() >= limit {
+                // Keep total count accurate without formatting thousands of hidden lines.
+                rows.push((String::new(), Some(rule), None));
                 continue;
             }
             let label = format!(
@@ -459,7 +469,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 rule.line,
                 dest.map_or(String::new(), |d| format!("  →  {d}"))
             );
-            if label.to_lowercase().contains(&q)
+            if query_empty
+                || label.to_lowercase().contains(&q)
                 || rule.process().is_some_and(|p| {
                     aliases
                         .get(&p.to_lowercase())
@@ -478,7 +489,6 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
             .collect();
         let total = rows.len() + apps.len();
-        let limit = (f.page.get() + 1) * 20;
         for (_, rule, custom) in rows.iter().take(limit) {
             let key = custom.as_ref().map_or_else(
                 || {
@@ -632,6 +642,10 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 }
             }
             list = list.child(divider()).child(row);
+        }
+        let loading_rules = rules.is_empty() && i.scanning.get() && tab != 2;
+        if loading_rules {
+            return view();
         }
         for app in apps.into_iter().take(limit.saturating_sub(rows.len())) {
             list = list.child(divider()).child(app_row(i, app));

@@ -311,7 +311,7 @@ pub fn App() -> impl IntoElement {
             }
             refresh(page.get());
             if page.get() == Page::Rules {
-                inputs.scan_apps();
+                inputs.scan_apps_if_stale();
             }
         } else {
             // Reopening after close or lightweight mode reuses the same window ID.
@@ -958,6 +958,17 @@ impl Inputs {
         }
     }
 
+    fn scan_apps_if_stale(self) {
+        let fresh = !self.catalog.get_untracked().is_empty()
+            && LAST_APP_SCAN.with_borrow(|slot| {
+                slot.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60))
+            });
+        if fresh {
+            return;
+        }
+        self.scan_apps();
+    }
+
     fn scan_apps(self) {
         if self.scanning.get_untracked() {
             return;
@@ -972,10 +983,18 @@ impl Inputs {
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
             {
                 self.catalog.set(std::rc::Rc::new(items));
+                LAST_APP_SCAN.with_borrow_mut(|slot| {
+                    *slot = Some(std::time::Instant::now());
+                });
             }
             self.scanning.set(false);
         });
     }
+}
+
+thread_local! {
+    static LAST_APP_SCAN: std::cell::RefCell<Option<std::time::Instant>> =
+        const { std::cell::RefCell::new(None) };
 }
 fn navigate(page: Signal<Page>, id: Page) {
     // Avoid a global layout fade-in on page switches; otherwise rebuilt header
