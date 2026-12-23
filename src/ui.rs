@@ -75,6 +75,9 @@ struct Inputs {
     group_queries: Signal<std::collections::HashMap<String, String>>,
     group_regions: Signal<std::collections::HashMap<String, String>>,
     node_detail: Signal<Option<(String, String)>>,
+    /// Which Nodes page secondary management modal is open: `Some(0)` = Chains,
+    /// `Some(1)` = Custom Groups.
+    proxy_modal: Signal<Option<u8>>,
     traffic_window: Signal<usize>,
     dns_main: Signal<String>,
     dns_fallback: Signal<String>,
@@ -292,6 +295,7 @@ pub fn App() -> impl IntoElement {
         }
         if !visible || page.get() != Page::Proxy {
             inputs.node_detail.set(None);
+            inputs.proxy_modal.set(None);
         }
         if !visible || page.get() != Page::Files {
             inputs.files.conceal();
@@ -881,6 +885,7 @@ impl Inputs {
             group_queries: signal(Default::default()),
             group_regions: signal(Default::default()),
             node_detail: signal(None),
+            proxy_modal: signal(None),
             traffic_window: signal(60),
             dns_main: signal(String::new()),
             dns_fallback: signal(String::new()),

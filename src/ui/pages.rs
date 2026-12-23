@@ -109,9 +109,9 @@ pub(super) fn bytes(n: u64) -> String {
         _ => format!("{:.2} GiB", n as f64 / 1073741824.),
     }
 }
-mod groups;
+pub(in crate::ui) mod groups;
 use groups::options_bar;
-pub(super) use groups::{mode_bar_wide, mode_tabs, node_columns, proxies};
+pub(super) use groups::{mode_bar_wide, node_columns, proxies};
 
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
     modal_shell(

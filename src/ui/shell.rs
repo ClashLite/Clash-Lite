@@ -108,16 +108,7 @@ fn header_actions(
     inputs: Inputs,
 ) -> AnyElement {
     match current {
-        Page::Proxy => dynamic(move || {
-            let _ = rev.get();
-            let _ = inputs.locale_rev.get();
-            let status = session::status();
-            let running = status.phase == Phase::Running;
-            let snapshot = session::groups().unwrap_or_default();
-            let mode = if running { status.mode } else { snapshot.mode };
-            mode_tabs(mode, running)
-        })
-        .into_element(),
+        Page::Proxy => pages::groups::header_controls(inputs, rev).into_element(),
         Page::Settings => view()
             .flex_row()
             .items_center()
@@ -246,6 +237,18 @@ pub(super) fn shell(
     });
     effect(move || {
         if page.get() == Page::Proxy {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    if inputs.proxy_modal.get_untracked().is_some() {
+                        inputs.proxy_modal.set(None);
+                    }
+                },
+            );
             on_key_with(
                 "mod+f",
                 KeyOptions {

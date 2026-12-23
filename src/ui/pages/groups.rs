@@ -542,6 +542,71 @@ fn node_detail_dialog(
     })
 }
 
+pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    dynamic(move || {
+        let _ = rev.get();
+        let _ = i.locale_rev.get();
+        let status = session::status();
+        let running = status.phase == Phase::Running;
+        let snapshot = session::groups().unwrap_or_default();
+        let mode = if running { status.mode } else { snapshot.mode };
+        let chain_count = custom::chain_names().len();
+        let group_count = custom::group_names().len();
+        let chains_label = if chain_count > 0 {
+            format!("{} {chain_count}", t().custom.chains_title)
+        } else {
+            t().custom.chains_title.to_owned()
+        };
+        let groups_label = if group_count > 0 {
+            format!("{} {group_count}", t().custom.groups_title)
+        } else {
+            t().custom.groups_title.to_owned()
+        };
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                ghost_action(&chains_label, !status.yaml.is_empty(), move || {
+                    i.proxy_modal.set(Some(0));
+                })
+                .test_id("proxy-chains-btn"),
+            )
+            .child(
+                ghost_action(&groups_label, !status.yaml.is_empty(), move || {
+                    i.proxy_modal.set(Some(1));
+                })
+                .test_id("proxy-custom-groups-btn"),
+            )
+            .child(mode_tabs(mode, running))
+    })
+}
+
+fn proxy_management_modal(i: Inputs) -> impl IntoElement {
+    dynamic(move || {
+        let Some(kind) = i.proxy_modal.get() else {
+            return view().into_element();
+        };
+        let close = move || i.proxy_modal.set(None);
+        let content = if kind == 0 {
+            custom::chains_card(i).into_element()
+        } else {
+            custom::groups_card(i).into_element()
+        };
+        modal_shell(
+            620.,
+            None,
+            true,
+            close,
+            view().gap_3().child(content).child(dialog_footer(vec![
+                action(t().common.close, true, close).into_element(),
+            ])),
+        )
+        .into_element()
+    })
+}
+
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
@@ -635,8 +700,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 })),
         )
         .when_some(sources, |v, c| v.child(c))
-        .child(custom::chains_card(i))
-        .child(custom::groups_card(i))
+        .child(proxy_management_modal(i))
         .child(detail),
     )
 }
@@ -853,13 +917,16 @@ fn group_card(
                 }))
             })
             .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                i.proxy_modal.set(Some(1));
                 custom::new_group(i, None)
             }))
             .child(ctx_menu_item(t().custom.new_chain, can_custom, move || {
+                i.proxy_modal.set(Some(0));
                 custom::new_chain(i)
             }))
             .when(is_custom, |m| {
                 m.child(ctx_menu_item(t().common.edit, can_custom, move || {
+                    i.proxy_modal.set(Some(1));
                     custom::edit_group(i, &edit_id)
                 }))
             })
@@ -1523,6 +1590,7 @@ fn node(
             }))
             .child(ctx_separator())
             .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                i.proxy_modal.set(Some(1));
                 custom::new_group(i, Some(ctx_custom_id.clone()))
             })),
     )
