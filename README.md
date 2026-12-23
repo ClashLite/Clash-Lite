@@ -5,14 +5,16 @@
 <p align="center">适用于 Windows、macOS 和 Linux 的轻量桌面代理客户端</p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="docs/readme/download-zh.svg" height="29" alt="下载稳定版"></a>
-  <a href="docs/GUIDE.md"><img src="docs/readme/guide-zh.svg" height="29" alt="使用手册"></a>
-  <a href="https://clashlite.github.io/ClashLite-web/"><img src="docs/readme/site-zh.svg" height="29" alt="官网"></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="https://img.shields.io/github/v/release/ClashLite/Clash-Lite?logo=github&amp;color=0969da" alt="最新稳定版"></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases"><img src="https://img.shields.io/github/downloads/ClashLite/Clash-Lite/total?color=16875d" alt="总下载量"></a>
+  <a href="https://t.me/+aDylVteIMMJhZGU1"><img src="https://img.shields.io/badge/Telegram-Join-26A5E4?logo=telegram&amp;logoColor=white" alt="Telegram"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a> &nbsp;·&nbsp;
-  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a> &nbsp;·&nbsp;
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">下载稳定版</a> ·
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a> ·
+  <a href="docs/GUIDE.md">手册</a> ·
+  <a href="https://clashlite.github.io/ClashLite-web/">官网</a> ·
   <a href="README.en.md">English</a>
 </p>
 

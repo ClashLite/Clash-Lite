@@ -5,15 +5,17 @@
 <p align="center">A lightweight desktop proxy client for Windows, macOS and Linux</p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="docs/readme/download-en.svg" height="29" alt="Download stable"></a>
-  <a href="docs/GUIDE.md"><img src="docs/readme/guide-en.svg" height="29" alt="Guide (Chinese)"></a>
-  <a href="https://clashlite.github.io/ClashLite-web/"><img src="docs/readme/site-en.svg" height="29" alt="Website"></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="https://img.shields.io/github/v/release/ClashLite/Clash-Lite?logo=github&amp;color=0969da" alt="Latest release"></a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases"><img src="https://img.shields.io/github/downloads/ClashLite/Clash-Lite/total?color=16875d" alt="Total downloads"></a>
+  <a href="https://t.me/+aDylVteIMMJhZGU1"><img src="https://img.shields.io/badge/Telegram-Join-26A5E4?logo=telegram&amp;logoColor=white" alt="Telegram"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases">Previews</a> &nbsp;·&nbsp;
-  <a href="https://t.me/+aDylVteIMMJhZGU1">Telegram</a> &nbsp;·&nbsp;
-  <a href="README.md">简体中文</a>
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">Download</a> ·
+  <a href="https://github.com/ClashLite/Clash-Lite/releases">Previews</a> ·
+  <a href="docs/GUIDE.md">Guide</a> ·
+  <a href="https://clashlite.github.io/ClashLite-web/">Site</a> ·
+  <a href="README.md">中文</a>
 </p>
 
 <p align="center">
