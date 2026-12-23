@@ -16,24 +16,29 @@ use nsh_core::prelude::*;
 
 /// Immediate press/hover micro-feedback.
 pub(super) const MOTION_TAP: f32 = 120.;
-/// Toggles and segmented controls.
-pub(super) const MOTION_CONTROL: f32 = 240.;
+/// Toggles and segmented controls (snappy color sync with spring slide).
+pub(super) const MOTION_CONTROL: f32 = 140.;
 /// Lightweight transient feedback such as toast pills.
 pub(super) const MOTION_TOAST: f32 = 300.;
 /// Page switch and accordion/group expansions.
 pub(super) const MOTION_PAGE: f32 = 340.;
 /// Mid-sized panels, sidebars, and standard dialogs.
 pub(super) const MOTION_PANEL: f32 = 420.;
-/// Large sheets and full-feature modals.
-pub(super) const MOTION_SHEET: f32 = 650.;
-
-/// Default stagger gap between adjacent siblings.
-pub(super) const STAGGER_STEP: f32 = 40.;
-/// Cap stagger index so long lists never feel sluggish.
-pub(super) const STAGGER_MAX: usize = 8;
 
 /// Subtle anticipation scale for pressed interactive controls.
 pub(super) const PRESSED_SCALE: f32 = 0.96;
+
+/// Native GPU-driven spring for sliding pills and toggle thumbs:
+/// stiffness 900, mass 1.0, damping 40.0 => ζ ≈ 0.67 (snappy ~6% single overshoot).
+pub(super) fn pill_spring() -> nsh_core::element::Spring {
+    nsh_core::element::Spring {
+        stiffness: 900.,
+        damping: 40.,
+        mass: 1.,
+        velocity: None,
+        frame_rate: None,
+    }
+}
 
 /// Smooth fast-start, slow-stop deceleration curve (quintic ease-out).
 #[inline]
@@ -45,25 +50,18 @@ pub(super) fn ease_out_expo(t: f32) -> f32 {
     1. - (1. - t).powi(4)
 }
 
-/// Single restrained overshoot (~6% peak around t≈0.62) settling cleanly at 1.0.
+/// Single restrained overshoot (~9% peak around t≈0.48) settling cleanly at 1.0.
 #[inline]
 pub(super) fn spring_once(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     if t >= 1. {
         return 1.;
     }
-    let decay = (-4.0 * t).exp();
-    let wave = (1.18 * std::f32::consts::PI * t).cos();
+    let decay = (-3.4 * t).exp();
+    let wave = (1.35 * std::f32::consts::PI * t).cos();
     let raw = 1. - decay * wave;
-    // Clamp overshoot strictly within a calm 7% band.
-    raw.min(1.07)
-}
-
-/// Compute normalized [0, 1] progress for a staggered sibling `index`.
-#[inline]
-pub(super) fn stagger_progress(elapsed_ms: f32, index: usize, step_ms: f32, duration_ms: f32) -> f32 {
-    let delay = (index.min(STAGGER_MAX) as f32) * step_ms;
-    ((elapsed_ms - delay) / duration_ms.max(1.)).clamp(0., 1.)
+    // Keep bounce restrained inside the 5%-10% target band.
+    raw.min(1.09)
 }
 
 /// Compute normalized [0, 1] progress for a secondary element that trails its host.
@@ -150,17 +148,11 @@ mod tests {
         let peak = (0..=100)
             .map(|i| spring_once(i as f32 / 100.))
             .fold(0.0_f32, f32::max);
-        assert!((1.02..=1.08).contains(&peak), "unexpected peak {peak}");
+        assert!((1.05..=1.10).contains(&peak), "unexpected peak {peak}");
     }
 
     #[test]
-    fn stagger_and_follow_respect_caps_and_bounds() {
-        assert_eq!(stagger_progress(0., 0, 40., 300.), 0.);
-        assert!(stagger_progress(40., 0, 40., 300.) > stagger_progress(40., 1, 40., 300.));
-        assert_eq!(
-            stagger_progress(200., 8, 40., 300.),
-            stagger_progress(200., 50, 40., 300.)
-        );
+    fn follow_respects_bounds() {
         assert_eq!(follow_progress(50., 60., 240.), 0.);
         assert_eq!(follow_progress(400., 60., 240.), 1.);
     }

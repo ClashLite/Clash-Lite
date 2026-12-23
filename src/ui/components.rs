@@ -42,9 +42,8 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_SHEET, MOTION_TAP, MOTION_TOAST,
-    MotionTrack, PRESSED_SCALE, STAGGER_STEP, ease_out_expo, follow_progress, spring_once,
-    stagger_progress,
+    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, MOTION_TOAST, MotionTrack,
+    PRESSED_SCALE, ease_out_expo, follow_progress, pill_spring, spring_once,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
@@ -391,8 +390,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
                 .rounded(px(PILL_RADIUS))
                 .bg(rgb(0xffffff))
                 .transition_transform()
-                .duration(MOTION_CONTROL)
-                .ease_out()
+                .ease_spring(pill_spring())
                 .translate_x(px(if active { 16. } else { 0. })),
         )
 }
@@ -621,6 +619,7 @@ pub(super) fn ghost_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
+#[allow(dead_code)]
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     let mut bar = view()
         .flex_row()
@@ -640,32 +639,9 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     bar
 }
 
-/// Shared sliding pill geometry tracker keyed by control ID so the indicator
-/// glides and springs from the previous selection even when a dynamic closure
-/// rebuilds the segmented bar.
-pub(super) fn recall_pill_slot(key: &str) -> Option<(f32, f32)> {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    thread_local! {
-        static SLOTS: RefCell<HashMap<String, (f32, f32)>> = RefCell::new(HashMap::new());
-    }
-    SLOTS.with_borrow(|m| m.get(key).copied())
-}
-
-pub(super) fn store_pill_slot(key: &str, left: f32, width: f32) {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    thread_local! {
-        static SLOTS: RefCell<HashMap<String, (f32, f32)>> = RefCell::new(HashMap::new());
-    }
-    SLOTS.with_borrow_mut(|m| {
-        m.insert(key.to_owned(), (left, width));
-    });
-}
-
-/// One-line sliding segmented bar: measures each button's own width via
-/// `on_layout` and animates a single shared accent pill underneath with a
-/// restrained spring overshoot. Zero extra timers when settled.
+/// One-line sliding segmented bar: computes exact button & pill geometry
+/// `on_layout` and animates a single shared accent pill underneath using
+/// GPU compositor `translate_x` + restrained single spring overshoot.
 pub(super) struct SegmentSpec {
     pub label: String,
     pub icon: Option<AnyElement>,
@@ -696,63 +672,42 @@ impl SegmentSpec {
     }
 }
 
+fn segment_width(label: &str, has_icon: bool) -> f32 {
+    let text_w: f32 = label
+        .chars()
+        .map(|c| if c.is_ascii() { 7.6 } else { 13.4 })
+        .sum();
+    let pad = if has_icon { 42. } else { 24. };
+    (text_w + pad).ceil()
+}
+
 pub(super) fn sliding_segmented(
     key: &'static str,
     items: Vec<SegmentSpec>,
 ) -> impl IntoElement {
-    let count = items.len();
     let active_idx = items.iter().position(|it| it.active);
-    let widths = signal(vec![0.0_f32; count]);
-    let prev = recall_pill_slot(key);
-    let track = MotionTrack::new(MOTION_CONTROL);
-    let from_slot = signal(prev);
-    let target_slot = signal(prev);
-    let pill_started = signal(false);
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|it| segment_width(&it.label, it.icon.is_some()))
+        .collect();
+    let (pill_left, pill_w, pill_visible) = match active_idx {
+        Some(idx) => {
+            let left: f32 = 2. + widths[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
+            (left, widths[idx], 1_f32)
+        }
+        None => (2., 0., 0_f32),
+    };
 
     let mut row = view().flex_row().items_center().gap(px(2.));
     for (idx, item) in items.into_iter().enumerate() {
         let has_icon = item.icon.is_some();
         let active = item.active;
         let enabled = item.enabled;
+        let w = widths[idx];
         let b = button()
             .disabled(!enabled)
             .on_press(item.press)
-            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                let w = frame.size.width.0;
-                if w <= 0. {
-                    return;
-                }
-                let mut cur = widths.get_untracked();
-                if idx < cur.len() && (cur[idx] - w).abs() > 0.5 {
-                    cur[idx] = w;
-                    widths.set(cur.clone());
-                }
-                if active && cur.iter().all(|&x| x > 0.) {
-                    let left: f32 = 2. + cur[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
-                    let next = (left, w);
-                    let last = target_slot.get_untracked();
-                    if last.is_none_or(|(lx, lw)| (lx - left).abs() > 0.5 || (lw - w).abs() > 0.5) {
-                        if let Some(old) = recall_pill_slot(key) {
-                            if (old.0 - left).abs() > 0.5 || (old.1 - w).abs() > 0.5 {
-                                from_slot.set(Some(old));
-                                target_slot.set(Some(next));
-                                if !pill_started.get_untracked() {
-                                    pill_started.set(true);
-                                    track.trigger(MOTION_CONTROL);
-                                }
-                            } else {
-                                from_slot.set(Some(next));
-                                target_slot.set(Some(next));
-                            }
-                        } else {
-                            from_slot.set(Some(next));
-                            target_slot.set(Some(next));
-                        }
-                        store_pill_slot(key, left, w);
-                    }
-                }
-            })
-            .px(px(if has_icon { 10. } else { 12. }))
+            .w(px(w))
             .h(px(BTN_H - 6.))
             .items_center()
             .justify_center()
@@ -763,11 +718,15 @@ pub(super) fn sliding_segmented(
             .flex_row()
             .gap(px(if has_icon { 6. } else { 8. }))
             .when_some(item.icon, |b, icon| b.child(icon))
-            .child(text(item.label).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
+            .child(
+                text(item.label)
+                    .number_of_lines(1)
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    }),
+            );
         let b = if !enabled {
             b.opacity(DISABLED_OPACITY)
                 .text_color(if active { accent() } else { muted() })
@@ -785,36 +744,22 @@ pub(super) fn sliding_segmented(
         row = row.child(b);
     }
 
+    // Zero on_layout / Signal feedback loops: button widths and pill geometry
+    // share the exact deterministic formula, driven solely by GPU spring transform.
     let pill = view()
+        .key(key)
         .absolute()
         .top(px(2.))
+        .left(px(0.))
         .h(px(BTN_H - 6.))
+        .w(px(pill_w))
         .rounded(px(CONTROL_RADIUS - 2.))
         .bg(selected_fill())
         .pointer_events(PointerEvents::None)
-        .opacity(move || {
-            if active_idx.is_some() && target_slot.get().is_some() {
-                1.
-            } else {
-                0.
-            }
-        })
-        .left(move || {
-            let Some((tx, _)) = target_slot.get() else {
-                return px(2.);
-            };
-            let (fx, _) = from_slot.get().unwrap_or((tx, 0.));
-            let p = (track.elapsed() / MOTION_CONTROL).clamp(0., 1.);
-            px(fx + (tx - fx) * spring_once(p))
-        })
-        .w(move || {
-            let Some((_, tw)) = target_slot.get() else {
-                return px(0.);
-            };
-            let (_, fw) = from_slot.get().unwrap_or((0., tw));
-            let p = (track.elapsed() / MOTION_CONTROL).clamp(0., 1.);
-            px((fw + (tw - fw) * ease_out_expo(p)).max(0.))
-        });
+        .opacity(pill_visible)
+        .transition_transform()
+        .ease_spring(pill_spring())
+        .translate_x(px(pill_left));
 
     view()
         .flex_row()
@@ -1524,19 +1469,8 @@ pub(super) fn modal_shell(
     on_close: impl Fn() + Copy + 'static,
     panel_content: impl IntoElement,
 ) -> impl IntoElement {
-    let total_ms = if max_width >= 600. || height.is_some() {
-        MOTION_SHEET
-    } else {
-        MOTION_PANEL
-    };
-    let track = MotionTrack::new(0.);
-    track.trigger(total_ms);
     nsh_core::element::modal()
-        .animation(if reduce_motion() {
-            nsh_core::ModalAnimation::None
-        } else {
-            nsh_core::ModalAnimation::Fade
-        })
+        .animation(nsh_core::ModalAnimation::None)
         .on_close(on_close)
         .close_on_escape(escape_close)
         .child(
@@ -1566,18 +1500,6 @@ pub(super) fn modal_shell(
                         .rounded(px(CARD_RADIUS))
                         .p_5()
                         .gap_3()
-                        .opacity(move || {
-                            let p = (track.elapsed() / (total_ms * 0.45).max(1.)).clamp(0., 1.);
-                            p.powf(0.75)
-                        })
-                        .scale(move || {
-                            let p = (track.elapsed() / total_ms.max(1.)).clamp(0., 1.);
-                            0.94 + 0.06 * spring_once(p)
-                        })
-                        .translate_y(move || {
-                            let p = (track.elapsed() / total_ms.max(1.)).clamp(0., 1.);
-                            px(14. * (1. - ease_out_expo(p)))
-                        })
                         .child(panel_content),
                 ),
         )

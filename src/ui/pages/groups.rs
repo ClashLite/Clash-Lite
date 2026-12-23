@@ -203,8 +203,7 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
         .bg(accent())
         .when(!running, |v| v.opacity(DISABLED_OPACITY))
         .transition_transform()
-        .duration(MOTION_FAST)
-        .ease_out()
+        .ease_spring(pill_spring())
         .translate_x(px(offset));
     view().gap(px(2.)).child(row).child(indicator)
 }
@@ -216,26 +215,20 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
         .position(|&m| m == mode)
         .unwrap_or(0);
     let target_x = 2. + (idx as f32) * (MODE_BAR_SEGMENT_W + 2.);
-    let prev = recall_pill_slot("home-mode-bar").map(|(x, _)| x).unwrap_or(target_x);
-    let track = MotionTrack::new(MOTION_CONTROL);
-    if (prev - target_x).abs() > 0.5 {
-        track.trigger(MOTION_CONTROL);
-    }
-    store_pill_slot("home-mode-bar", target_x, MODE_BAR_SEGMENT_W);
-
     let fill = primary_fill();
     let pill = view()
+        .key("home-mode-pill")
         .absolute()
         .top(px(2.))
+        .left(px(0.))
         .w(px(MODE_BAR_SEGMENT_W))
         .h(px(MODE_BAR_SEGMENT_H))
         .rounded(px(PILL_RADIUS))
         .bg(if running { fill } else { selected_fill() })
         .pointer_events(PointerEvents::None)
-        .left(move || {
-            let p = (track.elapsed() / MOTION_CONTROL).clamp(0., 1.);
-            px(prev + (target_x - prev) * spring_once(p))
-        });
+        .transition_transform()
+        .ease_spring(pill_spring())
+        .translate_x(px(target_x));
 
     let mut row = view().flex_row().items_center().gap(px(2.));
     for m in ProxyMode::ALL {
@@ -956,8 +949,6 @@ fn group_card(
         if !is_open() {
             return view().into_element();
         }
-        let expand_track = MotionTrack::new(0.);
-        expand_track.trigger(MOTION_PAGE + STAGGER_STEP * 6.);
         let g = g.clone();
         let snapshot = Arc::clone(&snapshot);
         let status = Arc::clone(&status);
@@ -1182,28 +1173,8 @@ fn group_card(
             if members.is_empty() {
                 body = body.child(subtle(if any_filter { gt.no_match } else { gt.no_nodes }));
             }
-            for (row_idx, chunk) in members.chunks(cols).enumerate() {
-                let mut row = view()
-                    .flex_row()
-                    .gap_2()
-                    .opacity(move || {
-                        let p = stagger_progress(
-                            expand_track.elapsed(),
-                            row_idx,
-                            STAGGER_STEP,
-                            MOTION_PAGE,
-                        );
-                        p.powf(0.75)
-                    })
-                    .translate_y(move || {
-                        let p = stagger_progress(
-                            expand_track.elapsed(),
-                            row_idx,
-                            STAGGER_STEP,
-                            MOTION_PAGE,
-                        );
-                        px(10. * (1. - ease_out_expo(p)))
-                    });
+            for chunk in members.chunks(cols) {
+                let mut row = view().flex_row().gap_2();
                 for n in chunk {
                     row = row.child(node(
                         i,

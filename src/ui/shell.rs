@@ -313,8 +313,6 @@ pub(super) fn shell(
     let sections = [signal(None), signal(None)];
     let laid_out = signal(false);
     let sidebar_anim = SidebarAnim::new(collapsed.get_untracked() || inputs.narrow.get_untracked());
-    let page_track = MotionTrack::new(MOTION_PAGE + 60.);
-    let last_page = signal(page.get_untracked());
     let make_body_frame = move || {
         view().flex_1().child(
             view()
@@ -354,10 +352,6 @@ pub(super) fn shell(
                 })
                 .child(dynamic(move || {
                     let current = page.get();
-                    if current != last_page.get_untracked() {
-                        last_page.set(current);
-                        page_track.trigger(MOTION_PAGE + 60.);
-                    }
                     // Settings has its own per-section revisions and keeps its
                     // mounted controls across service updates; rebuilding the
                     // whole page here would make every label flicker.
@@ -371,18 +365,7 @@ pub(super) fn shell(
                     } else {
                         page_body(page, inputs, sections, rev)
                     };
-                    let body = page_content(current, content, save_failed);
-                    view()
-                        .flex_1()
-                        .opacity(move || {
-                            let p = follow_progress(page_track.elapsed(), 55., MOTION_PAGE);
-                            p.powf(0.75)
-                        })
-                        .translate_y(move || {
-                            let p = follow_progress(page_track.elapsed(), 55., MOTION_PAGE);
-                            px(10. * (1. - ease_out_expo(p)))
-                        })
-                        .child(body)
+                    page_content(current, content, save_failed)
                 })),
         )
     };

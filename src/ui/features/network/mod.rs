@@ -7,8 +7,7 @@ use crate::service::Message;
 use crate::ui::components::{
     CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, accent, action, card, compact, control,
     danger_action, danger_color, divider, edge, ink, mint, muted, primary_action, section_header,
-    segment_button, segmented_bar, setting_row, setting_toggle, sliding_segmented, status_badge,
-    surface_alt, warn_color,
+    setting_row, setting_toggle, sliding_segmented, status_badge, surface_alt, warn_color,
 };
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
