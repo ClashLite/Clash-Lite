@@ -70,7 +70,7 @@
 
 升级前先从托盘退出旧版。订阅、规则和设置保存在独立的数据目录中，升级后会保留。
 
-[预览版](https://github.com/ClashLite/Clash-Lite/releases)带有 `-alpha` 或 `-beta` 标记，可能不稳定。要在应用内接收预览版，请将更新通道切换为「预览版」。
+[预览版](https://github.com/ClashLite/Clash-Lite/releases)带有 `-alpha`、`-beta` 或 `-rc` 标记，可能不稳定。要在应用内接收预览版，请将更新通道切换为「预览版」。
 
 </details>
 

@@ -20,19 +20,19 @@ def next_version(current, bump, channel):
     key = version_key(current)
     core = list(key[:3])
     if bump == "continue":
-        if key[3] == 2:
+        if key[3] == 3:
             raise ValueError("Continue requires an existing preview")
     else:
         index = ("major", "minor", "patch").index(bump)
         core[index] += 1
         core[index + 1:] = [0] * (2 - index)
     version = ".".join(map(str, core))
-    rank = ("alpha", "beta", "stable").index(channel)
+    rank = ("alpha", "beta", "rc", "stable").index(channel)
     if channel != "stable":
         number = key[4] + 1 if bump == "continue" and rank == key[3] else 1
         version += f"-{channel}.{number}"
     if version_key(version) <= key:
-        raise ValueError("Cannot move backwards from beta to alpha")
+        raise ValueError("Cannot move backwards to an earlier release channel")
     return version
 
 

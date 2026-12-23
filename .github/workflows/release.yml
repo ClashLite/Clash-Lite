@@ -11,7 +11,7 @@ on:
       channel:
         description: 发布渠道（stable 仅限 main 发布）
         type: choice
-        options: [alpha, beta, stable]
+        options: [alpha, beta, rc, stable]
         default: alpha
       platforms:
         description: 构建平台（发布必须选 all）
