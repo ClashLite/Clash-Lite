@@ -251,6 +251,9 @@ pub(crate) fn send(msg: Message) {
     let mut state = state().lock().expect("session");
     if HELPER.load(Ordering::Acquire) {
         drop(state);
+        // HELPER is only set by the macOS helper process; the module does
+        // not exist on other platforms.
+        #[cfg(target_os = "macos")]
         crate::mac_lite::client_message(msg);
         return;
     }
@@ -510,6 +513,7 @@ pub(crate) fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>>
     Arc::clone(&state().lock().unwrap().events)
 }
 pub(crate) fn clear() {
+    #[cfg(target_os = "macos")]
     if HELPER.load(Ordering::Acquire) {
         crate::mac_lite::client_clear_logs();
     }
