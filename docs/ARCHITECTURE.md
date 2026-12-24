@@ -20,6 +20,29 @@
 
 应用流量由 Concord 直接转发。Windows 通过 Job Object 约束内核生命周期。运行中的转发子进程会尝试使用 HighQoS，保留显式调度策略。申请失败仍可正常启动。校验进程、托盘和面板不申请此策略。
 
+## 三层职责
+
+修改系统代理、TUN 或接管恢复时看 [network.rs](../src/network.rs) 和 [network/](../src/network/)。网络配置的业务校验、编辑和合成测试放在 [features/network/](../src/features/network/)。页面输入、布局和交互反馈放在 [ui/features/network/](../src/ui/features/network/)。业务层不得引用 UI。
+
+| 层 | 入口 | 职责与边界 |
+| --- | --- | --- |
+| 界面层 (NSH) | [ui.rs](../src/ui.rs)、[ui/](../src/ui/)、[shell.rs](../src/ui/shell.rs)、[pages/](../src/ui/pages/) | 窗口、托盘、页面与控件；只维护输入草稿并发出 `Message`，不在界面线程等待内核、写配置或读大文件 |
+| 服务层 (Rust 服务线程) | [service.rs](../src/service.rs)、[session.rs](../src/session.rs)、[commands.rs](../src/commands.rs)、[subscriptions.rs](../src/subscriptions.rs)、[routing.rs](../src/routing.rs)、[preferences.rs](../src/preferences.rs) | 串行执行启停与配置变更，生成运行配置，发布 `Status`；失败保留错误与恢复路径 |
+| 内核与平台层 | [core.rs](../src/core.rs)、[network.rs](../src/network.rs)、[platform/](../src/platform/)、[geo.rs](../src/geo.rs) | 校验并启动 Concord、准备运行目录、回收进程；管理系统代理/TUN 与状态备份恢复，实际流量由 Concord 转发 |
+
+## 控件索引
+
+详规见 [design.md](../design.md#如何选择组件)，实现以 [components.rs](../src/ui/components.rs) 为准；先复用下表控件，页面私有视图才放 `src/ui/pages/<页面>.rs`。
+
+| 需求 | 优先控件 | 参考页面 |
+| --- | --- | --- |
+| 卡片、标题、工具栏、分隔 | `card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [dashboard.rs](../src/ui/dashboard.rs) |
+| 主/次/无框/危险/耗时操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`task_action`、`compact` | [library.rs](../src/ui/pages/library.rs)、[home.rs](../src/ui/pages/home.rs) |
+| 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav`、`switch`、`switch_tile`、`proxy_switch` | [settings.rs](../src/ui/pages/settings.rs)、[home.rs](../src/ui/pages/home.rs) |
+| 选项切换、文本与搜索 | `segmented_bar`、`segment_button`、`dropdown`、`field`、`masked_field`、`search_field` | [settings.rs](../src/ui/pages/settings.rs)、[library.rs](../src/ui/pages/library.rs) |
+| 弹窗与底部操作 | `modal_shell`、`dialog_footer` | [update.rs](../src/ui/pages/update.rs) |
+| 状态、标签与一次性提示 | `status_dot`、`status_badge`、`tag`、`info_row`、`Inputs::notify` | [settings.rs](../src/ui/pages/settings.rs)、[logs.rs](../src/ui/pages/logs.rs) |
+
 ## 从一次点击到一次状态更新
 
 以修改混合端口为例。正在使用代理时更换端口会重启内核，请在隔离环境验证。
