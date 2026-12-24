@@ -11,6 +11,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const LOG_PAGE: usize = 200;
+pub(crate) type LogRow = (u64, String, String);
+
+/// Counts every matching record in source order, but owns messages only for rows on screen.
+pub(crate) fn visible_rows<'a>(
+    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
+    level: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> (usize, Vec<LogRow>) {
+    let capacity = limit.min(LOG_PAGE);
+    let mut rows = Vec::with_capacity(capacity);
+    let mut total = 0;
+    for (time, entry_level, msg) in entries {
+        if level.is_some_and(|level| level != entry_level) {
+            continue;
+        }
+        if !query.is_empty() && !msg.to_lowercase().contains(query) {
+            continue;
+        }
+        total += 1;
+        if rows.len() < limit {
+            rows.push((time, entry_level.to_owned(), msg.to_owned()));
+        }
+    }
+    (total, rows)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {

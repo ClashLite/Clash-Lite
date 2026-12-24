@@ -1,6 +1,5 @@
 use super::*;
-const LOG_PAGE: usize = 200;
-type LogRow = (u64, String, String);
+use crate::logs::{LOG_PAGE, LogRow, visible_rows};
 
 #[cfg(target_os = "macos")]
 const MONO_FONT: &str = "SF Mono";
@@ -56,31 +55,6 @@ fn copy_log_line(i: Inputs, line: String) {
             },
         );
     });
-}
-
-/// Counts every matching record in source order, but owns messages only for rows on screen.
-pub(crate) fn visible_rows<'a>(
-    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
-    level: Option<&str>,
-    query: &str,
-    limit: usize,
-) -> (usize, Vec<LogRow>) {
-    let capacity = limit.min(LOG_PAGE);
-    let mut rows = Vec::with_capacity(capacity);
-    let mut total = 0;
-    for (time, entry_level, msg) in entries {
-        if level.is_some_and(|level| level != entry_level) {
-            continue;
-        }
-        if !query.is_empty() && !msg.to_lowercase().contains(query) {
-            continue;
-        }
-        total += 1;
-        if rows.len() < limit {
-            rows.push((time, entry_level.to_owned(), msg.to_owned()));
-        }
-    }
-    (total, rows)
 }
 
 fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str]) -> Vec<usize> {

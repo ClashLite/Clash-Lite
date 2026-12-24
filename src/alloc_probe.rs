@@ -312,7 +312,7 @@ fn legacy_events_screen(level: Option<&str>, query: &str, limit: usize) -> (usiz
 
 fn shared_core_screen(level: Option<&str>, query: &str, limit: usize) -> (usize, usize) {
     let logs = super::core_logs();
-    let (total, rows) = crate::ui::visible_log_rows(
+    let (total, rows) = crate::logs::visible_rows(
         logs.iter()
             .map(|entry| (entry.time, entry.level.badge(), entry.text.as_str())),
         level,
@@ -324,7 +324,7 @@ fn shared_core_screen(level: Option<&str>, query: &str, limit: usize) -> (usize,
 
 fn shared_events_screen(level: Option<&str>, query: &str, limit: usize) -> (usize, usize) {
     let events = super::events();
-    let (total, rows) = crate::ui::visible_log_rows(
+    let (total, rows) = crate::logs::visible_rows(
         events
             .iter()
             .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
