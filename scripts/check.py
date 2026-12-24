@@ -15,12 +15,26 @@ listing can never be mistaken for a passed gate.
 ``--scripts-only`` runs only the offline script tests listed in
 ``OFFLINE_SCRIPT_TESTS`` (the same suite CI runs). It is an independent
 suite: success exits 0 without reporting the overall PASS result above.
+
+``--changed`` runs only tests safely mapped from changed paths (see
+``check_changes.py``); anything unknown/shared/empty falls back to the
+full gate. Targeted success reports ``TARGETED-OK``, never overall PASS.
+``--json`` prints exactly one JSON object to stdout (steps, durations,
+test counts, error locations, redacted log paths).
 """
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import time
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import check_changes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -49,7 +63,7 @@ def count_executed_tests(step_name, output):
     may legitimately run zero tests, so only the summed total decides
     emptiness. Returns ``None`` for steps that run no tests.
     """
-    if step_name == "cargo-test":
+    if step_name.startswith("cargo-test"):
         return sum(int(passed) + int(failed) for passed, failed in _RUST_RESULT_RE.findall(output))
     if step_name.startswith("script:"):
         match = _SCRIPT_RAN_RE.search(output)
@@ -146,11 +160,12 @@ def find_ui_layer_violations(root=None):
     return violations
 
 
-def _script_steps(py):
-    if not OFFLINE_SCRIPT_TESTS:
+def _script_steps(py, names=None):
+    names = OFFLINE_SCRIPT_TESTS if names is None else tuple(names)
+    if not names:
         raise OSError("no offline script tests found")
     steps = []
-    for name in OFFLINE_SCRIPT_TESTS:
+    for name in names:
         test_file = ROOT / "scripts" / name
         # Membership comes from the explicit list above, never from file
         # content. Reading only proves the suite is present and decodable;
@@ -162,6 +177,8 @@ def _script_steps(py):
 
 
 def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts_only=False):
+    if scripts_only and (skip_clippy or skip_tests or skip_scripts):
+        raise ValueError("--scripts-only cannot be combined with --skip-* flags")
     py = sys.executable or "python3"
     if scripts_only:
         return _script_steps(py)
@@ -192,6 +209,49 @@ def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts
     return steps
 
 
+def _step_record(name, cmd, duration_s, tests, exit_code, error, status, log_path=None):
+    return {
+        "name": name,
+        "command": [check_changes.redact_output(str(part)) for part in cmd],
+        "duration_s": round(duration_s, 6) if duration_s is not None else None,
+        "tests": tests,
+        "exit_code": exit_code,
+        "error_location": check_changes.redact_output(error)[:200] if error else None,
+        "status": status,
+        "log_path": check_changes.redact_output(log_path) if log_path else None,
+    }
+
+
+def _write_redacted_log(name, text):
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-") or "step"
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", prefix=f"clashlite-check-{safe}-", suffix=".log", delete=False
+        ) as handle:
+            handle.write(check_changes.redact_output(text))
+            return handle.name
+    except OSError:
+        return None
+
+
+def _targeted_steps(plan):
+    py = sys.executable or "python3"
+    steps = _script_steps(py, plan.script_tests) if plan.script_tests else []
+    for target in plan.cargo_targets:
+        if target.test_target:
+            steps.append(
+                (
+                    f"cargo-test:test:{target.test_target}",
+                    ["cargo", "test", "--locked", "--test", target.test_target],
+                )
+            )
+        else:
+            steps.append(
+                (f"cargo-test:{target.filter}", ["cargo", "test", "--locked", target.filter])
+            )
+    return steps
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run Clash Lite pre-commit checks.")
     parser.add_argument("--skip-clippy", action="store_true", help="Skip cargo clippy")
@@ -203,66 +263,196 @@ def main(argv=None):
         help="Run only the offline Python script tests; success does not report overall PASS",
     )
     parser.add_argument("--list", action="store_true", help="Print planned steps without running")
+    parser.add_argument(
+        "--changed",
+        action="store_true",
+        help="Run only tests safely mapped from changed paths; else full gate. Never overall PASS",
+    )
+    parser.add_argument("--base", metavar="REF", help="With --changed, also diff against REF")
+    parser.add_argument("--json", action="store_true", help="Print exactly one JSON object to stdout")
     args = parser.parse_args(argv)
+    if args.base is not None and not args.changed:
+        parser.error("--base requires --changed")
+    if args.base is not None:
+        try:
+            check_changes.validate_base_ref(args.base)
+        except check_changes.ChangeError as exc:
+            parser.error(f"invalid --base: {exc}")
+    if args.scripts_only and (args.skip_clippy or args.skip_tests or args.skip_scripts):
+        parser.error("--scripts-only cannot be combined with --skip-* flags")
+    if args.changed and args.scripts_only:
+        parser.error("--changed cannot be combined with --scripts-only")
+    if args.changed and (args.skip_clippy or args.skip_tests or args.skip_scripts):
+        parser.error("--changed cannot be combined with --skip-* flags")
 
     skipped = not args.scripts_only and (
         args.skip_clippy or args.skip_tests or args.skip_scripts
     )
+    mode, reasons, changes, records = "full", (), (), []
+
+    def finish(result, code):
+        if args.json:
+            payload = {
+                "result": result,
+                "overall_pass": result == "PASS",
+                "mode": mode,
+                "reasons": [check_changes.redact_output(r) for r in reasons],
+                "base": check_changes.redact_output(args.base) if args.base else args.base,
+                "changes": [
+                    {
+                        "status": c.status,
+                        "path": check_changes.redact_output(c.path),
+                        "old_path": check_changes.redact_output(c.old_path) if c.old_path else c.old_path,
+                    }
+                    for c in changes
+                ],
+                "steps": records,
+                "tests": sum(r["tests"] or 0 for r in records),
+            }
+            print(json.dumps(payload, ensure_ascii=False))
+        elif result == "PASS":
+            print("ALL CHECKS PASSED.")
+            print("RESULT: PASS")
+        elif result == "SCRIPTS-OK":
+            print("SCRIPTS-ONLY: OK")
+        elif result != "LIST":
+            print(f"RESULT: {result}")
+        return code
+
     try:
-        steps = build_steps(
-            skip_clippy=args.skip_clippy,
-            skip_tests=args.skip_tests,
-            skip_scripts=args.skip_scripts,
-            scripts_only=args.scripts_only,
-        )
+        if args.changed:
+            try:
+                changes = tuple(check_changes.collect_changes(base=args.base))
+            except Exception as exc:  # unknown diff -> safe full fallback
+                reasons = (f"git-error:{check_changes.redact_output(str(exc))}",)
+                steps = build_steps()
+            else:
+                plan = check_changes.plan_changes(
+                    changes, script_tests=OFFLINE_SCRIPT_TESTS
+                )
+                mode, reasons = plan.mode, plan.reasons
+                steps = _targeted_steps(plan) if plan.mode == "targeted" else build_steps()
+        else:
+            steps = build_steps(
+                skip_clippy=args.skip_clippy,
+                skip_tests=args.skip_tests,
+                skip_scripts=args.skip_scripts,
+                scripts_only=args.scripts_only,
+            )
     except (OSError, UnicodeError) as exc:
-        print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
-        print("RESULT: BLOCKED")
-        return _EXIT_BLOCKED
+        if not args.json:
+            print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
+        return finish("BLOCKED", _EXIT_BLOCKED)
 
     if args.list:
+        if args.json:
+            records.extend(
+                _step_record(name, cmd, None, None, None, None, "planned") for name, cmd in steps
+            )
+            return finish("LIST", 0)
+        if args.changed:
+            suffix = f" ({'; '.join(reasons)})" if reasons else ""
+            print(f"mode: {mode}{suffix}")
         for name, cmd in steps:
             print(f"{name}: {' '.join(cmd)}")
         return 0
 
-    for name, cmd in steps:
-        print(f"==> [{name}] {' '.join(cmd)}", flush=True)
+    if args.changed and not args.json:
+        suffix = f" ({'; '.join(reasons)})" if reasons else ""
+        print(f"==> changed: mode={mode}{suffix}", flush=True)
+
+    fallback_done = False
+    step_index = 0
+    while step_index < len(steps):
+        name, cmd = steps[step_index]
+        step_index += 1
+        if not args.json:
+            print(f"==> [{name}] {' '.join(cmd)}", flush=True)
         # Capture test steps so their executed-test count can be checked;
-        # other steps keep streaming to the terminal.
-        is_test_step = name == "cargo-test" or name.startswith("script:")
+        # other steps keep streaming to the terminal. JSON/changed steps are
+        # captured too, for durations, counts, and a redacted temp log.
+        is_test_step = name.startswith("cargo-test") or name.startswith("script:")
+        want_log = args.json or args.changed
         kwargs = {"cwd": str(ROOT)}
-        if is_test_step:
+        if is_test_step or want_log:
             kwargs.update(capture_output=True, text=True)
+        started = time.perf_counter()
         try:
             result = subprocess.run(cmd, **kwargs)
         except (OSError, UnicodeError) as exc:
-            print(f"BLOCKED: {name} ({exc})", file=sys.stderr)
-            print("RESULT: BLOCKED")
-            return _EXIT_BLOCKED
+            records.append(
+                _step_record(name, cmd, time.perf_counter() - started, None, None, str(exc), "blocked")
+            )
+            if not args.json:
+                print(f"BLOCKED: {name} ({exc})", file=sys.stderr)
+            return finish("BLOCKED", _EXIT_BLOCKED)
+        duration = time.perf_counter() - started
         stdout = getattr(result, "stdout", None) or ""
         stderr = getattr(result, "stderr", None) or ""
-        if stdout:
-            print(stdout, end="")
-        if stderr:
-            print(stderr, end="", file=sys.stderr)
+        combined = stdout + "\n" + stderr
+        tests = count_executed_tests(name, combined) if is_test_step else None
+        log_path = _write_redacted_log(name, combined) if want_log else None
+        if not args.json:
+            if stdout:
+                print(stdout, end="")
+            if stderr:
+                print(stderr, end="", file=sys.stderr)
+            if args.changed:
+                print(f"step {name}: duration={duration:.3f}s tests={tests} log={log_path}")
         if result.returncode != 0:
-            print(f"FAILED: {name} (exit {result.returncode})", file=sys.stderr)
-            print("RESULT: FAIL")
-            return result.returncode
-        if is_test_step and count_executed_tests(name, stdout + "\n" + stderr) == 0:
-            print(f"FAILED: {name} (no tests executed)", file=sys.stderr)
-            print("RESULT: FAIL")
-            return _EXIT_EMPTY_TESTS
+            records.append(
+                _step_record(
+                    name, cmd, duration, tests, result.returncode,
+                    check_changes.find_error_location(combined) or f"{name} exit {result.returncode}",
+                    "failed", log_path,
+                )
+            )
+            if not args.json:
+                print(f"FAILED: {name} (exit {result.returncode})", file=sys.stderr)
+            return finish("FAIL", result.returncode)
+        if is_test_step and tests == 0:
+            if args.changed and mode == "targeted" and not fallback_done:
+                # A targeted filter that matched nothing proves nothing:
+                # restart once as the full gate instead of failing. The
+                # mode switch (and fallback_done) keeps this from looping;
+                # a zero-test step inside the full gate still fails below.
+                fallback_done = True
+                mode = "full"
+                reasons = (*reasons, "zero-tests-fallback")
+                records.clear()
+                try:
+                    steps = build_steps()
+                except (OSError, UnicodeError) as exc:
+                    if not args.json:
+                        print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
+                    return finish("BLOCKED", _EXIT_BLOCKED)
+                step_index = 0
+                if not args.json:
+                    print(
+                        f"FAILED: {name} (no tests executed); falling back to full gate",
+                        file=sys.stderr,
+                    )
+                continue
+            records.append(
+                _step_record(
+                    name, cmd, duration, tests, result.returncode,
+                    f"{name}: no tests executed", "failed", log_path,
+                )
+            )
+            if not args.json:
+                print(f"FAILED: {name} (no tests executed)", file=sys.stderr)
+            return finish("FAIL", _EXIT_EMPTY_TESTS)
+        records.append(
+            _step_record(name, cmd, duration, tests, result.returncode, None, "ok", log_path)
+        )
 
     if args.scripts_only:
-        print("SCRIPTS-ONLY: OK")
-        return 0
+        return finish("SCRIPTS-OK", 0)
     if skipped:
-        print("RESULT: PARTIAL")
-        return _EXIT_PARTIAL
-    print("ALL CHECKS PASSED.")
-    print("RESULT: PASS")
-    return 0
+        return finish("PARTIAL", _EXIT_PARTIAL)
+    if args.changed and mode == "targeted":
+        return finish("TARGETED-OK", 0)
+    return finish("PASS", 0)
 
 
 if __name__ == "__main__":

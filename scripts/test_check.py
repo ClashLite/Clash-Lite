@@ -1,6 +1,7 @@
 """Offline unit tests for scripts/check.py."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -12,6 +13,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import check
+import check_changes
 
 
 def _result(returncode=0, stdout="", stderr=""):
@@ -84,6 +86,15 @@ class CheckScriptTests(unittest.TestCase):
         for _name, cmd in steps:
             self.assertEqual(cmd[1:3], ["-m", "unittest"])
             self.assertTrue(cmd[-1].endswith(tuple(check.OFFLINE_SCRIPT_TESTS)))
+
+    def test_scripts_only_rejects_any_skip_flag(self):
+        with self.assertRaises(ValueError):
+            check.build_steps(scripts_only=True, skip_tests=True)
+        for flag in ("--skip-clippy", "--skip-tests", "--skip-scripts"):
+            with self.subTest(flag=flag):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        check.main(["--scripts-only", flag])
 
     def test_script_membership_does_not_depend_on_file_content(self):
         with patch.object(Path, "read_text", return_value=""):
@@ -304,6 +315,305 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn("diff-check-staged:", stdout)
         self.assertNotIn("RESULT: PASS", stdout)
         self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+
+class CheckChangesTests(unittest.TestCase):
+    def test_parse_name_status_z_handles_rename_delete_and_odd_paths(self):
+        data = b"M\x00src/a b.rs\x00D\x00old.rs\x00R100\x00old name.rs\x00new\nname.rs\x00"
+        self.assertEqual(
+            check_changes.parse_name_status_z(data),
+            [
+                check_changes.Change("M", "src/a b.rs"),
+                check_changes.Change("D", "old.rs"),
+                check_changes.Change("R", "new\nname.rs", "old name.rs"),
+            ],
+        )
+
+    def test_parse_untracked_z_and_merge_dedupes(self):
+        changes = check_changes.merge_changes(
+            check_changes.parse_untracked_z(b"a\nb.rs\x00c.rs\x00"),
+            [check_changes.Change("U", "c.rs"), check_changes.Change("M", "c.rs")],
+        )
+        self.assertEqual([c.path for c in changes], ["a\nb.rs", "c.rs", "c.rs"])
+
+    def test_collect_changes_merges_four_git_sources_with_z(self):
+        payloads = {
+            "unstaged": b"M\x00scripts/check.py\x00",
+            "staged": b"R100\x00old.py\x00scripts/new.py\x00",
+            "untracked": b"notes\nfile.txt\x00",
+            "base": b"A\x00src/features/nodes/regions.rs\x00",
+        }
+
+        def fake_run(cmd, cwd=None, **_kw):
+            if "rev-parse" in cmd:
+                return SimpleNamespace(returncode=0, stdout=b"0" * 40 + b"\n", stderr=b"")
+            if "ls-files" in cmd:
+                body = payloads["untracked"]
+            elif "--cached" in cmd:
+                body = payloads["staged"]
+            elif "HEAD~1" in cmd:
+                body = payloads["base"]
+            else:
+                body = payloads["unstaged"]
+            return SimpleNamespace(returncode=0, stdout=body, stderr=b"")
+
+        with patch.object(check_changes.subprocess, "run", side_effect=fake_run) as run:
+            changes = check_changes.collect_changes(base="HEAD~1")
+        self.assertEqual(run.call_count, 5)
+        self.assertTrue(
+            any(call.args[0][-2:] == ["HEAD~1", "HEAD"] for call in run.call_args_list)
+        )
+        self.assertTrue(any("rev-parse" in call.args[0] for call in run.call_args_list))
+        for call in run.call_args_list[1:]:
+            self.assertIn("-z", call.args[0])
+        self.assertIn(check_changes.Change("M", "scripts/check.py"), changes)
+        self.assertIn(check_changes.Change("R", "scripts/new.py", "old.py"), changes)
+        self.assertIn(check_changes.Change("U", "notes\nfile.txt"), changes)
+        self.assertIn(check_changes.Change("A", "src/features/nodes/regions.rs"), changes)
+
+    def test_collect_rejects_injected_base_without_running_git(self):
+        with patch.object(check_changes.subprocess, "run") as run:
+            for bad in ("--upload-pack=x", "-h", "HEAD..main", "HEAD main", "", "main:evil"):
+                with self.subTest(base=bad):
+                    with self.assertRaises(check_changes.ChangeError):
+                        check_changes.collect_changes(base=bad)
+        run.assert_not_called()
+
+    def test_collect_rejects_unknown_commit_base(self):
+        seen = []
+
+        def fake_run(cmd, cwd=None, **_kw):
+            seen.append(cmd)
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"unknown\n")
+
+        with patch.object(check_changes.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(check_changes.ChangeError):
+                check_changes.collect_changes(base="no-such-ref")
+        self.assertTrue(all("rev-parse" in cmd for cmd in seen))
+
+    def _plan(self, changes):
+        return check_changes.plan_changes(
+            changes,
+            script_tests=check.OFFLINE_SCRIPT_TESTS,
+            has_rust_tests=lambda p: p == "src/features/nodes/regions.rs",
+        )
+
+    def test_plan_targets_only_safely_mapped_scripts(self):
+        plan = self._plan([check_changes.Change("M", "scripts/check.py")])
+        self.assertEqual(plan.mode, "targeted")
+        self.assertEqual(plan.script_tests, ("test_check.py",))
+        plan = self._plan([check_changes.Change("U", "scripts/check_changes.py")])
+        self.assertEqual(plan.script_tests, ("test_check.py",))
+        plan = self._plan([check_changes.Change("M", "scripts/test_changelog.py")])
+        self.assertEqual(plan.script_tests, ("test_changelog.py",))
+
+    def test_plan_targets_rust_leaf_with_tests_and_integration_file(self):
+        plan = self._plan([check_changes.Change("M", "src/features/nodes/regions.rs")])
+        self.assertEqual(plan.mode, "targeted")
+        self.assertEqual(plan.cargo_targets[0].filter, "features::nodes::regions")
+        plan = self._plan([check_changes.Change("A", "tests/it_foo.rs")])
+        self.assertEqual(plan.cargo_targets[0].test_target, "it_foo")
+
+    def test_plan_falls_back_for_shared_unknown_empty_delete_rename_and_zero_match(self):
+        cases = [
+            [],
+            [check_changes.Change("M", "src/session.rs")],  # shared top-level module
+            [check_changes.Change("M", "src/features/nodes/mod.rs")],  # wiring
+            [check_changes.Change("M", "docs/GUIDE.md")],  # unknown
+            [check_changes.Change("M", "scripts/installer.py")],  # zero-match
+            [check_changes.Change("D", "scripts/check.py")],  # deletion
+            [check_changes.Change("R", "src/features/nodes/regions.rs", "src/features/nodes/old.rs")],
+            [check_changes.Change("M", "src/features/nodes/other.rs")],  # no tests found
+            [check_changes.Change("M", "tests/support/helper.rs")],  # not a direct child
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.assertEqual(self._plan(changes).mode, "full")
+
+    def test_redact_and_error_location(self):
+        out = check_changes.redact_output(
+            "at /Users/alice/repo/x.py token=supersecret Bearer abc123 C:\\Users\\alice\\y"
+        )
+        self.assertNotIn("alice", out)
+        self.assertNotIn("supersecret", out)
+        self.assertNotIn("abc123", out)
+        loc = check_changes.find_error_location('File "/Users/alice/x.py", line 7, in f')
+        self.assertIn("x.py:7", loc)
+
+    def test_redact_authorization_bearer_and_url_credentials(self):
+        out = check_changes.redact_output(
+            "Authorization: Bearer abc123 https://user:pw123@example.com/x"
+            " git@x token=tokengone https://onlyuser@host/y"
+        )
+        for leaked in ("abc123", "pw123", "user:pw123", "tokengone", "onlyuser"):
+            self.assertNotIn(leaked, out)
+        self.assertIn("Authorization: Bearer <redacted>", out)
+        self.assertIn("https://<redacted>@example.com/x", out)
+
+    def test_rust_arrow_error_location_wins_and_is_redacted(self):
+        out = 'File "/Users/alice/x.py", line 7, in f\nerror: boom\n --> src/main.rs:42:9\n'
+        loc = check_changes.find_error_location(out)
+        self.assertEqual(loc, "src/main.rs:42")
+        loc = check_changes.find_error_location(" --> /Users/alice/src/main.rs:42:9\n")
+        self.assertNotIn("alice", loc)
+        self.assertTrue(loc.endswith("src/main.rs:42"))
+
+    def test_count_executed_tests_accepts_targeted_cargo_names(self):
+        out = "test result: ok. 3 passed; 1 failed; 0 ignored\n"
+        self.assertEqual(check.count_executed_tests("cargo-test:features::x", out), 4)
+
+
+class ChangedMainTests(unittest.TestCase):
+    def _run_changed(self, argv, changes, fake_run):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(check.check_changes, "collect_changes", return_value=changes):
+            with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = check.main(argv)
+        return code, stdout.getvalue(), run
+
+    def test_changed_targeted_script_never_reports_overall_pass(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("unittest", run.call_args.args[0])
+        self.assertTrue(run.call_args.args[0][-1].endswith("test_check.py"))
+        self.assertIn("TARGETED-OK", out)
+        self.assertNotIn("ALL CHECKS PASSED.", out)
+        self.assertNotIn("RESULT: PASS", out)
+
+    def test_changed_unknown_path_falls_back_to_full_gate(self):
+        changes = [check_changes.Change("M", "unknown/file.txt")]
+        code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, len(check.build_steps()))
+        self.assertIn("ALL CHECKS PASSED.", out)
+
+    def test_changed_list_is_targeted_and_runs_nothing(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed", "--list"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertIn("mode: targeted", out)
+        self.assertIn("script:test_check.py:", out)
+        self.assertNotIn("clippy:", out)
+
+    def test_changed_json_single_object_with_redacted_log(self):
+        def fake_run(cmd, **_kw):
+            return _result(
+                stderr="Ran 2 tests\nOK token=supersecret /Users/alice/repo/x\n"
+            )
+
+        changes = [check_changes.Change("M", "scripts/check_changes.py")]
+        code, out, run = self._run_changed(["--changed", "--json"], changes, fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip().count("\n"), 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "TARGETED-OK")
+        self.assertFalse(payload["overall_pass"])
+        self.assertEqual(payload["mode"], "targeted")
+        self.assertEqual(len(payload["steps"]), 1)
+        step = payload["steps"][0]
+        self.assertEqual(step["tests"], 2)
+        self.assertGreaterEqual(step["duration_s"], 0)
+        self.assertEqual(step["status"], "ok")
+        log = Path(step["log_path"])
+        try:
+            content = log.read_text(encoding="utf-8")
+        finally:
+            log.unlink(missing_ok=True)
+        self.assertNotIn("supersecret", content)
+        self.assertNotIn("alice", content)
+
+    def test_json_failure_reports_error_location(self):
+        def fake_run(cmd, **_kw):
+            return _result(
+                returncode=1,
+                stderr='File "/Users/alice/x.py", line 7, in <module>\nAssertionError\n',
+            )
+
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, _run = self._run_changed(["--changed", "--json"], changes, fake_run)
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "FAIL")
+        self.assertEqual(payload["steps"][0]["status"], "failed")
+        self.assertIn("x.py:7", payload["steps"][0]["error_location"])
+
+    def test_json_full_pass_is_single_json(self):
+        stdout = io.StringIO()
+        with patch.object(check.subprocess, "run", side_effect=_ok_runner()):
+            with contextlib.redirect_stdout(stdout):
+                code = check.main(["--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout.getvalue().strip().count("\n"), 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["result"], "PASS")
+        self.assertTrue(payload["overall_pass"])
+        self.assertEqual(len(payload["steps"]), len(check.build_steps()))
+
+    def test_changed_zero_tests_falls_back_once_to_full_gate(self):
+        ok = _ok_runner()
+        calls = {"n": 0}
+
+        def fake_run(cmd, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _result(stderr="Ran 0 tests\nOK\n")
+            return ok(cmd)
+
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed"], changes, fake_run)
+        self.assertEqual(code, 0)
+        self.assertIn("ALL CHECKS PASSED.", out)
+        self.assertEqual(run.call_count, 1 + len(check.build_steps()))
+
+    def test_changed_zero_tests_in_full_gate_does_not_loop(self):
+        def fake_run(cmd, **_kw):
+            if cmd[:2] == ["cargo", "test"]:
+                return _result(stdout="test result: ok. 0 passed; 0 failed; 0 ignored\n")
+            if "unittest" in cmd:
+                return _result(stderr="Ran 0 tests\nOK\n")
+            return _result()
+
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed"], changes, fake_run)
+        self.assertEqual(code, check._EXIT_EMPTY_TESTS)
+        self.assertNotIn("ALL CHECKS PASSED.", out)
+        self.assertLessEqual(run.call_count, 1 + len(check.build_steps()))
+
+    def test_base_option_injection_rejected_by_parser(self):
+        for bad in ("--upload-pack=x", "HEAD..main", "", "HEAD main"):
+            with self.subTest(base=bad):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        check.main(["--changed", f"--base={bad}"])
+
+    def test_json_command_redacts_user_paths(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, _run = self._run_changed(
+            ["--changed", "--json"], changes, _ok_runner()
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        for part in payload["steps"][0]["command"]:
+            self.assertNotIn(str(check.ROOT), part)
+            self.assertNotIn("/Users/", part)
+            self.assertNotIn(str(Path.home()), part)
+
+    def test_json_list_writes_no_log_and_runs_nothing(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(
+            ["--changed", "--json", "--list"], changes, _ok_runner()
+        )
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "LIST")
+        self.assertFalse(payload["overall_pass"])
+        self.assertTrue(payload["steps"])
+        self.assertTrue(all(s["log_path"] is None for s in payload["steps"]))
 
 
 if __name__ == "__main__":

@@ -103,6 +103,8 @@ cargo dev
 
 ## 3. 提交前检查
 
+迭代时可用 `python3 scripts/check.py --changed --json`，加 `--base HEAD~1` 同时比较指定提交与 HEAD。先加 `--list` 可查看计划。无法定位测试、出现未知文件或定向匹配为零时回退完整检查。`TARGETED-OK` 仅表示定向测试通过。临时日志会遮盖常见凭据及主目录，分享前仍须核查。
+
 在装有 Pillow 的 Python 环境中运行 `python3 scripts/check.py`。完整检查包括下列 Rust 和差异检查、离线脚本单测、更新日志校验与预览、暂存区差异检查。仅 `RESULT: PASS` 表示全部通过。使用 `--skip-*` 跳过步骤时返回 `PARTIAL`，环境阻塞时返回 `BLOCKED`，步骤失败或测试数为零时返回 `FAIL`，三者退出码均非零。`--list` 只列计划，不执行检查。
 
 ```sh
