@@ -10,6 +10,103 @@ pub enum UpdateChannel {
     Beta,
 }
 
+/// Download acceleration channel for GitHub Release update packages.
+/// Downloaded installers are still verified against the official SHA-256 digest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateMirror {
+    Direct,
+    #[default]
+    GhProxyOrg,
+    HkGhProxyOrg,
+    CdnGhProxyOrg,
+    EdgeOneGhProxyOrg,
+    V6GhProxyOrg,
+    GhProxyCom,
+    WgetLa,
+    GhProxyNet,
+}
+
+impl UpdateMirror {
+    pub const ALL: [Self; 9] = [
+        Self::GhProxyOrg,
+        Self::HkGhProxyOrg,
+        Self::CdnGhProxyOrg,
+        Self::EdgeOneGhProxyOrg,
+        Self::V6GhProxyOrg,
+        Self::GhProxyCom,
+        Self::WgetLa,
+        Self::GhProxyNet,
+        Self::Direct,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::GhProxyOrg => "gh-proxy-org",
+            Self::HkGhProxyOrg => "hk-gh-proxy-org",
+            Self::CdnGhProxyOrg => "cdn-gh-proxy-org",
+            Self::EdgeOneGhProxyOrg => "edgeone-gh-proxy-org",
+            Self::V6GhProxyOrg => "v6-gh-proxy-org",
+            Self::GhProxyCom => "gh-proxy-com",
+            Self::WgetLa => "wget-la",
+            Self::GhProxyNet => "ghproxy-net",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "direct" => Self::Direct,
+            "gh-proxy-org" => Self::GhProxyOrg,
+            "hk-gh-proxy-org" => Self::HkGhProxyOrg,
+            "cdn-gh-proxy-org" => Self::CdnGhProxyOrg,
+            "edgeone-gh-proxy-org" => Self::EdgeOneGhProxyOrg,
+            "v6-gh-proxy-org" => Self::V6GhProxyOrg,
+            "gh-proxy-com" => Self::GhProxyCom,
+            "wget-la" => Self::WgetLa,
+            "ghproxy-net" => Self::GhProxyNet,
+            _ => Self::default(),
+        }
+    }
+
+    pub const fn host(self) -> Option<&'static str> {
+        match self {
+            Self::Direct => None,
+            Self::GhProxyOrg => Some("gh-proxy.org"),
+            Self::HkGhProxyOrg => Some("hk.gh-proxy.org"),
+            Self::CdnGhProxyOrg => Some("cdn.gh-proxy.org"),
+            Self::EdgeOneGhProxyOrg => Some("edgeone.gh-proxy.org"),
+            Self::V6GhProxyOrg => Some("v6.gh-proxy.org"),
+            Self::GhProxyCom => Some("gh-proxy.com"),
+            Self::WgetLa => Some("wget.la"),
+            Self::GhProxyNet => Some("ghproxy.net"),
+        }
+    }
+
+    pub const fn prefix(self) -> Option<&'static str> {
+        match self {
+            Self::Direct => None,
+            Self::GhProxyOrg => Some("https://gh-proxy.org/"),
+            Self::HkGhProxyOrg => Some("https://hk.gh-proxy.org/"),
+            Self::CdnGhProxyOrg => Some("https://cdn.gh-proxy.org/"),
+            Self::EdgeOneGhProxyOrg => Some("https://edgeone.gh-proxy.org/"),
+            Self::V6GhProxyOrg => Some("https://v6.gh-proxy.org/"),
+            Self::GhProxyCom => Some("https://gh-proxy.com/"),
+            Self::WgetLa => Some("https://wget.la/"),
+            Self::GhProxyNet => Some("https://ghproxy.net/"),
+        }
+    }
+
+    /// Rewrites an official GitHub HTTPS URL through the selected mirror.
+    /// Non-GitHub URLs (such as loopback test servers) are left untouched.
+    pub fn rewrite(self, url: &str) -> String {
+        match self.prefix() {
+            Some(prefix) if url.starts_with("https://github.com/") => format!("{prefix}{url}"),
+            _ => url.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
@@ -88,6 +185,7 @@ pub struct Preferences {
     pub startup_running: bool,
     pub auto_update_check: bool,
     pub update_channel: UpdateChannel,
+    pub update_mirror: UpdateMirror,
     pub core_log: crate::logs::Level,
     pub probe_target: crate::proxy::ProbeTarget,
     pub probe_timeout_ms: u16,
@@ -169,6 +267,7 @@ impl Default for Preferences {
             startup_running: true,
             auto_update_check: true,
             update_channel: UpdateChannel::Stable,
+            update_mirror: UpdateMirror::default(),
             core_log: crate::logs::Level::default(),
             probe_target: crate::proxy::ProbeTarget::default(),
             probe_timeout_ms: 3500,
@@ -206,6 +305,7 @@ pub enum Change {
     StartupProxy(bool),
     AutoUpdateCheck(bool),
     UpdateChannel(UpdateChannel),
+    UpdateMirror(UpdateMirror),
     CoreLog(crate::logs::Level),
     Probe(crate::proxy::ProbeTarget, u16),
     AllowLan(bool),
@@ -241,6 +341,7 @@ impl Preferences {
             Change::StartupProxy(v) => self.startup_proxy = v,
             Change::AutoUpdateCheck(v) => self.auto_update_check = v,
             Change::UpdateChannel(v) => self.update_channel = v,
+            Change::UpdateMirror(v) => self.update_mirror = v,
             Change::CoreLog(v) => self.core_log = v,
             Change::AllowLan(v) => self.allow_lan = v,
             Change::Language(v) => self.language = v,
@@ -403,4 +504,34 @@ fn accent_hex_parse_and_roundtrip() {
     assert_eq!(loaded.accent, Some(0x138AE6));
     prefs.apply(Change::Reset);
     assert_eq!(prefs.accent, None);
+}
+
+#[cfg(test)]
+#[test]
+fn update_mirror_defaults_roundtrips_and_rewrites_github_only() {
+    assert_eq!(UpdateMirror::default(), UpdateMirror::GhProxyOrg);
+    let release = "https://github.com/ClashLite/Clash-Lite/releases/download/v0.6.0/pkg.zip";
+    let loopback = "http://127.0.0.1:8080/releases/download/v0.6.0/pkg.zip";
+    for mirror in UpdateMirror::ALL {
+        assert_eq!(UpdateMirror::from_id(mirror.id()), mirror);
+        assert_eq!(mirror.rewrite(loopback), loopback);
+        if let Some(prefix) = mirror.prefix() {
+            assert_eq!(mirror.rewrite(release), format!("{prefix}{release}"));
+            assert!(mirror.host().is_some());
+        } else {
+            assert_eq!(mirror.rewrite(release), release);
+            assert_eq!(mirror.host(), None);
+        }
+    }
+    assert_eq!(UpdateMirror::from_id("unknown"), UpdateMirror::GhProxyOrg);
+
+    let legacy: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.update_mirror, UpdateMirror::GhProxyOrg);
+
+    let mut prefs = Preferences::default();
+    prefs.apply(Change::UpdateMirror(UpdateMirror::WgetLa));
+    let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(loaded.update_mirror, UpdateMirror::WgetLa);
+    prefs.apply(Change::Reset);
+    assert_eq!(prefs.update_mirror, UpdateMirror::GhProxyOrg);
 }

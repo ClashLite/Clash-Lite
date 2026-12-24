@@ -8,6 +8,8 @@
 
 - **打包·下载瞬时故障自动重试**：`scripts/package.py` 下载 Concord 与 GeoData 时遇到 503 等瞬时网络或服务端错误自动退避重试，避免构建与 CI 偶发中断。适用于 Windows、macOS 和 Linux。
 
+- **更新·下载加速渠道**：版本与更新页及更新弹窗新增下载加速渠道，默认使用 `gh-proxy.org`，提供 8 个 ghproxy 与镜像节点及直连 GitHub 可选，下载后仍按官方 SHA-256 摘要校验。适用于 Windows、macOS 和 Linux。
+
 ## v0.6.0-rc.2 - 2026-12-24
 
 1. **macOS·补签独立托盘进程**：修复 Intel macOS 打包时未对 `clashlite-agent` 进行 ad-hoc 签名导致 `.app` 签名失败的问题，并自动补签 `Contents/MacOS/` 下未签名的辅助二进制。仅适用于 macOS。
