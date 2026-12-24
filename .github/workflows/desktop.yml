@@ -128,7 +128,7 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           export XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
-          cargo test --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
+          cargo test --bin clashlite --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
       - name: Test macOS title bar, proxy detection and recovery
         if: runner.os == 'macOS'
         run: |
