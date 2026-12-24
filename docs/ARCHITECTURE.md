@@ -4,12 +4,13 @@
 
 ## 为什么关闭窗口后仍能代理？
 
-窗口、托盘和服务在同一个进程里。界面由 NSH 绘制。关掉窗口只隐藏界面，托盘、配置管理和代理内核仍然运行。再次从托盘打开时，窗口读到当前状态。只有托盘里的「退出」会停掉内核并结束进程。
+窗口、托盘和服务默认在同一个进程里（macOS 静默启动时优先拉起独立无 UI 常驻进程 `clashlite-agent`）。界面由 NSH 绘制。关掉窗口只隐藏界面，托盘、配置管理和代理内核仍然运行。再次从托盘打开时，窗口读到当前状态。只有托盘里的「退出」会停掉内核并结束进程。
 
 | 组件 | 入口 | 生命周期与职责 |
 | --- | --- | --- |
 | 桌面界面 | [main.rs](../src/main.rs)、[ui.rs](../src/ui.rs)、[ui/](../src/ui/) | NSH 窗口和托盘。关窗隐藏，退出才结束进程 |
-| 服务线程 | [service.rs](../src/service.rs)、[revive.rs](../src/service/revive.rs) | 串行执行启停和配置变更，协调异步工作，发布状态。内核意外退出时按退避自动重启 |
+| 独立后台（macOS） | [agent_main.rs](../src/agent_main.rs) | 无 UI 依赖的 `clashlite-agent` 轻量托盘与常驻进程，通过本地域套接字与窗口通信 |
+| 服务线程 | [service.rs](../src/service.rs)、[queries.rs](../src/service/queries.rs)、[catalog.rs](../src/service/catalog.rs)、[revive.rs](../src/service/revive.rs) | 串行执行启停和配置变更，协调异步工作，发布状态。内核意外退出时按退避自动重启 |
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
 | 内核管理 | [core.rs](../src/core.rs)、[geo.rs](../src/geo.rs)、[platform/](../src/platform/) | 校验文件、准备独立运行目录、启动 Concord、读取流量并回收进程。Geo 数据优先用内核试加载过的更新，否则回退随包数据 |
 | 网络接入 | [network.rs](../src/network.rs)、[Windows 实现](../src/network/windows.rs) | 管理系统代理、TUN、状态备份和恢复。macOS TUN 的授权和嵌入式会话见 [macos_tun.rs](../src/platform/macos_tun.rs)，Linux TUN 的 pkexec 授权和能力校验见 [linux_tun.rs](../src/platform/linux_tun.rs) |
@@ -22,7 +23,7 @@
 
 ## 三层职责
 
-修改系统代理、TUN 或接管恢复时看 [network.rs](../src/network.rs) 和 [network/](../src/network/)。网络配置的业务校验、编辑和合成测试放在 [features/network/](../src/features/network/)。页面输入、布局和交互反馈放在 [ui/features/network/](../src/ui/features/network/)。业务层不得引用 UI。
+修改系统代理、TUN 或接管恢复时看 [network.rs](../src/network.rs) 和 [network/](../src/network/)。网络配置的业务校验、编辑和合成测试放在 [features/network/](../src/features/network/)，共享地区匹配放在 [regions.rs](../src/regions.rs)。页面输入、布局和交互反馈放在 [ui/features/network/](../src/ui/features/network/)。业务层不得引用 UI。
 
 | 层 | 入口 | 职责与边界 |
 | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md)
 
-Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.0+3](https://github.com/concord-net/concord/releases/tag/v0.1.0%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
+Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.1+3](https://github.com/concord-net/concord/releases/tag/v0.1.1%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
 
 [构建与启动](#构建与启动) · [架构与 UI 实现](ARCHITECTURE.md) · [贡献指南](../CONTRIBUTING.md) · [非商业许可](../LICENSE)
 
@@ -80,7 +80,7 @@ macOS 下载 DMG，退出旧版后将新版应用拖入「应用程序」替换�
 cargo dev
 ```
 
-保存 `src/`、`assets/`、`icons/`、`build.rs`、`Cargo.toml` 或 `Cargo.lock` 后，编译成功会重启开发实例，并停止开发内核。编译失败时正在运行的实例继续工作，修复并保存后会重试。开发版使用独立的 `app.clashlite.nsh.dev/core` 数据目录和单实例标识。用 Ctrl+C 或托盘「退出」结束开发模式。修改开发启动器本身后需重新运行命令。
+保存 `src/`、`assets/`、`icons/`、`locales/`、`build/`、`build.rs`、`Cargo.toml`、`Cargo.lock` 或 `scripts/concord.lock` 后，编译成功会重启开发实例（内核锁变化时会重新准备并校验内核；macOS 独立后台模式下开发重载仅退出可见窗口进程并保留后台）。编译失败时正在运行的实例继续工作，修复并保存后会重试。开发版使用独立的 `app.clashlite.nsh.dev/core` 数据目录和单实例标识。用 Ctrl+C 或托盘「退出」结束开发模式。修改开发启动器本身后需重新运行命令。
 
 ## 构建与启动
 
@@ -155,7 +155,7 @@ flowchart LR
 
 - `src/main.rs` 启动服务线程，并用 NSH 打开窗口和托盘。关闭窗口只隐藏界面。托盘和窗口把 `Message` 送进服务线程，服务线程把 `Status`、代理组和连接明细送回界面。控制密钥留在服务线程。
 - [ui.rs](../src/ui.rs) 声明窗口，[shell.rs](../src/ui/shell.rs) 负责侧栏和页面外框，[tray.rs](../src/ui/tray.rs) 负责托盘菜单。各页面在 [ui/pages/](../src/ui/pages/) 下按页面分文件，首页卡片见 [dashboard.rs](../src/ui/dashboard.rs)。
-- `src/service.rs` 在后台线程串行执行操作，状态与消息类型在 `src/service/status.rs`，设置文件读写在 `src/service/store.rs`。只有该线程拥有 Concord 子进程。`src/core.rs` 负责校验、回环流量读取、退出检测和超时处理。
+- `src/service.rs` 在后台线程串行执行操作，状态与消息类型在 `src/service/status.rs`，设置文件读写在 `src/service/store.rs`，只读查询与订阅任务分别拆在 `src/service/queries.rs` 与 `src/service/catalog.rs`。macOS 静默常驻时可由独立无 UI 的 `src/agent_main.rs`（`clashlite-agent`）托管后台与托盘。只有服务线程拥有 Concord 子进程。`src/core.rs` 负责校验、回环流量读取、退出检测和超时处理。
 - `src/platform/` 使用 Windows 会话事件或 Unix 文件锁及本地域套接字实现单实例。Windows 额外使用 Job Object 处理异常退出。Linux 通过父进程退出信号在客户端被强制结束时一并结束内核（带能力的 TUN 内核由普通权限守护进程看护），macOS 的内核通过 IPC 会话运行，客户端被强制结束时连接断开，内核随之退出。图标来自 CrewPier-legacy。
 
 ## 配置边界
@@ -171,7 +171,7 @@ flowchart LR
 - 按发布标签和 SHA-256 固定 Concord，设置中只读显示版本。校验执行 concord -t -c，遇到会改变行为的 warning 时拒绝应用，保留旧配置。info 级提示允许通过。普通运行使用 concord run 和回环 REST API。macOS 的内核均使用嵌入式会话及回环 REST API，TUN 开关经会话切换；Linux TUN 使用带 `cap_net_admin` 的内核副本及回环 REST API。未捆绑可选 Tailscale 动态库。
 
 - 远程订阅在「订阅 → 管理」中可单独开启自动更新，默认关闭，开启后默认每 60 分钟更新，可填 1 至 10080 分钟。关闭面板后托盘仍会更新。到期后若应用未运行，下次启动会补查。内容相同时保留现有连接。更新失败后，本次运行内等待一个周期再试。
-- 支持内嵌节点和规则，以及 HTTP(S) 和 inline 类型的 proxy-providers、rule-providers。外部源由 Concord 按配置获取，缓存路径由应用指定，不读取订阅引用的本地 file 源。请只导入可信来源。保留 mode、port、socks-port、mixed-port、ipv6、proxies、proxy-groups、rules、sub-rules、hosts、authentication、unified-delay、tcp-concurrent、find-process-mode 和 global-client-fingerprint。当订阅启用 DNS 且包含非空的 nameserver-policy 时，内核按域名使用指定的解析服务器，其他域名使用系统 DNS。设置 → DNS 可开启自定义 DNS：主 DNS 和备用 DNS 支持 IP、IP:端口、system 及 udp、tcp、tls、https、quic 地址，每组最多 8 个；域名策略写作「+.corp.example=192.0.2.1; geosite:cn=223.5.5.5」，与订阅中未覆盖的策略合并。自定义 DNS 优先于「加密 DNS」，修改会重启服务。Windows 可额外开启 Fake-IP，仅在 TUN 模式下生效。运行中可清除内核 DNS 缓存。这些设置只影响 Concord 内部解析，不修改系统 DNS。不会打开订阅中的 DNS 监听端口。其余 DNS 配置、TUN、额外监听器、原控制接口和密钥不透传。依赖这些设置的配置可能行为不同。打包时下载固定版本的 GeoSite.dat 和 Country.mmdb，启动前校验并修复工作目录内缺失或不完整的数据文件。用户配置中的节点测速仍可能触发 Concord 自身的联网行为。
+- 支持内嵌节点和规则，以及 HTTP(S) 和 inline 类型的 proxy-providers、rule-providers。外部源由 Concord 按配置获取，缓存路径由应用指定，不读取订阅引用的本地 file 源。请只导入可信来源。保留 mode、port、socks-port、mixed-port、ipv6、proxies、proxy-groups、rules、sub-rules、hosts、authentication、unified-delay、tcp-concurrent、find-process-mode 和 global-client-fingerprint。当订阅启用 DNS 且包含非空的 nameserver-policy 时，内核按域名使用指定的解析服务器，其他域名使用系统 DNS。设置 → DNS 可开启自定义 DNS：主 DNS 和备用 DNS 支持 IP、IP:端口、system 及 udp、tcp、tls、https、quic 地址，每组最多 8 个；域名策略写作「+.corp.example=192.0.2.1; geosite:cn=223.5.5.5」，与订阅中未覆盖的策略合并。自定义 DNS 优先于「加密 DNS」，修改会重启服务。Windows、macOS 与 Linux 的 TUN 统一采用 Fake-IP 架构。运行中可清除内核 DNS 缓存。这些设置只影响 Concord 内部解析，不修改系统 DNS。不会打开订阅中的 DNS 监听端口。其余 DNS 配置、TUN、额外监听器、原控制接口和密钥不透传。依赖这些设置的配置可能行为不同。打包时下载固定版本的 GeoSite.dat 和 Country.mmdb，启动前校验并修复工作目录内缺失或不完整的数据文件。用户配置中的节点测速仍可能触发 Concord 自身的联网行为。
 - 仅在回环地址监听。默认跟随配置中的端口，没有启用任何端口时使用混合端口 7890。设置中的自定义混合端口优先于 YAML。端口被占用时默认向后尝试最多 255 个端口，不超过 65535，并避开其他已配置端口。设置页显示实际地址。运行中保存不同的混合端口或切回跟随配置时，自动重启本应用管理的内核，连接会短暂中断。新配置失败时尝试恢复旧设置并显示结果。每次启动使用独立控制端口和 256 位随机密钥。原 YAML 不修改。
 - 应用在平台本地数据目录的 `app.clashlite.desktop/core/files.json` 保存订阅地址、配置路径和偏好。Windows 写入远程链接时使用当前用户的 DPAPI 加密。macOS（钥匙串）和 Linux（secret-tool）可在「系统设置 → 保护订阅链接」开启 AES-GCM 加密，关闭时按明文保存。此保护不覆盖配置快照。已导入的 YAML 快照存放在同级 profiles 目录。链接可能包含令牌，配置可能包含节点密码。Windows 根目录为 `%LOCALAPPDATA%`，macOS 为 `~/Library/Application Support`，Linux 为 `$XDG_DATA_HOME` 或 `~/.local/share`。内核工作目录在同一位置。Concord 使用隔离的 run-* 目录存放配置和临时控制密钥，正常停止时清理，强制终止可能留下文件。不要分享该目录。内核的标准输出和错误输出不转发，日志页通过控制接口读取。
 
