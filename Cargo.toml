@@ -5,7 +5,11 @@ edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/ClashLite/Clash-Lite"
 
+[workspace]
+members = [".", "crates/clashlite-regions"]
+
 [dependencies]
+clashlite-regions = { path = "crates/clashlite-regions" }
 image = { version="0.25", default-features=false, features=["png","ico","jpeg","bmp"], optional = true }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }

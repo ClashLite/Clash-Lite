@@ -346,6 +346,7 @@ version = "0.6.0-rc.1"
 dependencies = [
  "arboard",
  "async-channel",
+ "clashlite-regions",
  "crc32fast",
  "dirs",
  "flate2",
@@ -382,6 +383,10 @@ dependencies = [
  "windows-sys 0.101.0",
  "winresource",
 ]
+
+[[package]]
+name = "clashlite-regions"
+version = "0.6.0-rc.1"
 
 [[package]]
 name = "clipboard-win"
