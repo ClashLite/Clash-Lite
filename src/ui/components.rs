@@ -41,11 +41,14 @@ pub(super) const CARD_RADIUS: f32 = 12.;
 pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
+pub(super) use super::motion::{
+    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, ease_out_expo,
+    pill_spring, toast_enter_spec, toast_text_enter_spec,
+};
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
-pub(super) const MOTION_FAST: f32 = 140.;
+pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.
-pub(super) const MOTION_ENTER: f32 = 180.;
-const PRESSED_SCALE: f32 = 0.98;
+pub(super) const MOTION_ENTER: f32 = MOTION_PAGE;
 
 // Type scale. Five steps tuned for compact desktop hierarchy.
 /// Tags, hints and secondary lines under a label.
@@ -182,13 +185,17 @@ pub(super) fn warn_soft() -> AdaptiveColor {
     tone(0x342f25, 0xfff7e5)
 }
 
-pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
+/// Shared press feedback (pointer cursor, fast transition, opacity + subtle scale).
+pub(super) fn pressable(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     b.cursor_pointer()
         .transition()
         .duration(MOTION_FAST)
-        .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    pressable(b).hover(move |s| s.bg(hover))
 }
 
 /// The next commit fades in what it inserts and, with `moves`, eases frames to their new
@@ -379,7 +386,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
             tone(0x383b42, 0xcad0da)
         })
         .transition_colors()
-        .duration(MOTION_FAST)
+        .duration(MOTION_CONTROL)
         .child(
             view()
                 .h(px(16.))
@@ -387,8 +394,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
                 .rounded(px(PILL_RADIUS))
                 .bg(rgb(0xffffff))
                 .transition_transform()
-                .duration(MOTION_FAST)
-                .ease_out()
+                .ease_spring(pill_spring())
                 .translate_x(px(if active { 16. } else { 0. })),
         )
 }
@@ -617,6 +623,7 @@ pub(super) fn ghost_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
+#[allow(dead_code)]
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     let mut bar = view()
         .flex_row()
@@ -634,6 +641,135 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
         bar = bar.child(child);
     }
     bar
+}
+
+/// One-line sliding segmented bar: computes exact button & pill geometry
+/// `on_layout` and animates a single shared accent pill underneath using
+/// GPU compositor `translate_x` + restrained single spring overshoot.
+pub(super) struct SegmentSpec {
+    pub label: String,
+    pub icon: Option<AnyElement>,
+    pub active: bool,
+    pub enabled: bool,
+    pub press: Box<dyn Fn()>,
+}
+
+impl SegmentSpec {
+    pub(super) fn new(
+        label: impl Into<String>,
+        active: bool,
+        enabled: bool,
+        press: impl Fn() + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            active,
+            enabled,
+            press: Box::new(press),
+        }
+    }
+
+    pub(super) fn icon(mut self, icon: Option<AnyElement>) -> Self {
+        self.icon = icon;
+        self
+    }
+}
+
+fn segment_width(label: &str, has_icon: bool) -> f32 {
+    let text_w: f32 = label
+        .chars()
+        .map(|c| if c.is_ascii() { 6.7 } else { 12.6 })
+        .sum();
+    let pad = if has_icon { 36. } else { 20. };
+    (text_w + pad).ceil()
+}
+
+pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> impl IntoElement {
+    let active_idx = items.iter().position(|it| it.active);
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|it| segment_width(&it.label, it.icon.is_some()))
+        .collect();
+    let (pill_left, pill_w, pill_visible) = match active_idx {
+        Some(idx) => {
+            let left: f32 = 2. + widths[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
+            (left, widths[idx], 1_f32)
+        }
+        None => (2., 0., 0_f32),
+    };
+
+    let mut row = view().flex_row().items_center().gap(px(2.));
+    for (idx, item) in items.into_iter().enumerate() {
+        let has_icon = item.icon.is_some();
+        let active = item.active;
+        let enabled = item.enabled;
+        let w = widths[idx];
+        let b = button()
+            .disabled(!enabled)
+            .on_press(item.press)
+            .w(px(w))
+            .h(px(BTN_H - 6.))
+            .items_center()
+            .justify_center()
+            .rounded(px(CONTROL_RADIUS - 2.))
+            .text_size(px(TEXT_SMALL))
+            .transition_colors()
+            .duration(MOTION_CONTROL)
+            .flex_row()
+            .gap(px(if has_icon { 6. } else { 8. }))
+            .when_some(item.icon, |b, icon| b.child(icon))
+            .child(text(item.label).number_of_lines(1).font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }));
+        let b = if !enabled {
+            b.opacity(DISABLED_OPACITY)
+                .text_color(if active { accent() } else { muted() })
+        } else if active {
+            b.cursor_pointer()
+                .text_color(accent())
+                .active(|s| s.scale(PRESSED_SCALE))
+        } else {
+            let hover = hover_fill();
+            b.cursor_pointer()
+                .text_color(muted())
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+        };
+        row = row.child(b);
+    }
+
+    // Zero on_layout / Signal feedback loops: button widths and pill geometry
+    // share the exact deterministic formula, driven solely by GPU spring transform.
+    let pill = view()
+        .key(key)
+        .absolute()
+        .top(px(2.))
+        .left(px(0.))
+        .h(px(BTN_H - 6.))
+        .w(px(pill_w))
+        .rounded(px(CONTROL_RADIUS - 2.))
+        .bg(selected_fill())
+        .pointer_events(PointerEvents::None)
+        .opacity(pill_visible)
+        .transition_transform()
+        .ease_spring(pill_spring())
+        .translate_x(px(pill_left));
+
+    view()
+        .flex_row()
+        .max_w_full()
+        .min_w(px(0.))
+        .items_center()
+        .p(px(2.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .child(pill)
+        .child(row)
 }
 
 pub(super) fn segment_button(
@@ -663,7 +799,7 @@ pub(super) fn segment_button_with_icon(
         .rounded(px(CONTROL_RADIUS - 2.))
         .text_size(px(TEXT_SMALL))
         .transition()
-        .duration(MOTION_FAST)
+        .duration(MOTION_CONTROL)
         .flex_row()
         .gap(px(if has_icon { 6. } else { 8. }))
         .when_some(icon, |b, icon| b.child(icon))
@@ -678,13 +814,16 @@ pub(super) fn segment_button_with_icon(
             .text_color(if active { accent() } else { muted() });
     }
     if active {
-        b.cursor_pointer().bg(selected_fill()).text_color(accent())
+        b.cursor_pointer()
+            .bg(selected_fill())
+            .text_color(accent())
+            .active(|s| s.scale(PRESSED_SCALE))
     } else {
         let hover = hover_fill();
         b.cursor_pointer()
             .text_color(muted())
             .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY))
+            .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
     }
 }
 
@@ -726,14 +865,13 @@ pub(super) fn top_sidebar_toggle(
     }
 }
 
-pub(super) fn nav_button(
+pub(super) fn nav_button_bare(
     id: Page,
     label: &'static str,
     selected: bool,
     small: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let base = if selected { selected_fill() } else { rail() };
     let hover = rail_hover();
     button()
         .when(id == Page::Settings, |b| b.test_id("nav-settings"))
@@ -747,13 +885,12 @@ pub(super) fn nav_button(
         .when(!small, |v| v.px_3())
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
-        .bg(base)
-        .transition()
-        .duration(MOTION_FAST)
+        .transition_colors()
+        .duration(MOTION_CONTROL)
         .text_color(if selected { ink() } else { muted() })
         .when(!selected, |b| {
             b.hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
         })
         .child(
             view()
@@ -1328,11 +1465,7 @@ pub(super) fn modal_shell(
     panel_content: impl IntoElement,
 ) -> impl IntoElement {
     nsh_core::element::modal()
-        .animation(if reduce_motion() {
-            nsh_core::ModalAnimation::None
-        } else {
-            nsh_core::ModalAnimation::Fade
-        })
+        .animation(nsh_core::ModalAnimation::None)
         .on_close(on_close)
         .close_on_escape(escape_close)
         .child(

@@ -1134,11 +1134,7 @@ pub(in crate::ui) fn files(
                         button()
                             .test_id(&format!("library-switch-{id}"))
                             .disabled(!ready)
-                            .when(ready, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |s| s.bg(card_hover))
-                                    .active(|s| s.opacity(PRESSED_OPACITY))
-                            })
+                            .when(ready, |b| pressable(b).hover(move |s| s.bg(card_hover)))
                             .when(!ready, |b| b.opacity(DISABLED_OPACITY))
                             .h(px(30.))
                             .px(px(10.))
@@ -1158,11 +1154,7 @@ pub(in crate::ui) fn files(
                     button()
                         .test_id(&format!("library-update-{id}"))
                         .disabled(!ready)
-                        .when(ready, |b| {
-                            b.cursor_pointer()
-                                .hover(move |s| s.bg(card_hover))
-                                .active(|s| s.opacity(PRESSED_OPACITY))
-                        })
+                        .when(ready, |b| pressable(b).hover(move |s| s.bg(card_hover)))
                         .when(!ready, |b| b.opacity(DISABLED_OPACITY))
                         .h(px(30.))
                         .px(px(10.))
@@ -1309,7 +1301,8 @@ pub(in crate::ui) fn files(
                             .items_center()
                             .gap_2()
                             .child(subtle(f.fetch_via))
-                            .child(segmented_bar(
+                            .child(sliding_segmented(
+                                "library-fetch-via",
                                 [
                                     (crate::subscriptions::FetchVia::Auto, f.fetch_auto),
                                     (crate::subscriptions::FetchVia::Direct, f.fetch_direct),
@@ -1317,10 +1310,9 @@ pub(in crate::ui) fn files(
                                 ]
                                 .into_iter()
                                 .map(|(mode, label)| {
-                                    segment_button(label, e.via.get() == mode, ready, move || {
+                                    SegmentSpec::new(label, e.via.get() == mode, ready, move || {
                                         e.via.set(mode)
                                     })
-                                    .into_element()
                                 })
                                 .collect(),
                             )),
@@ -1556,11 +1548,7 @@ pub(in crate::ui) fn files(
                             button()
                                 .test_id(&format!("library-manage-{id}"))
                                 .disabled(!ready)
-                                .when(ready, |b| {
-                                    b.cursor_pointer()
-                                        .hover(move |s| s.bg(card_hover))
-                                        .active(|s| s.opacity(PRESSED_OPACITY))
-                                })
+                                .when(ready, |b| pressable(b).hover(move |s| s.bg(card_hover)))
                                 .when(!ready, |b| b.opacity(DISABLED_OPACITY))
                                 .h(px(30.))
                                 .px(px(8.))

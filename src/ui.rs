@@ -15,10 +15,10 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
-#[cfg(test)]
-pub(crate) use pages::logs::visible_rows as visible_log_rows;
 #[cfg(target_os = "macos")]
-pub(crate) mod agent_tray;
+#[allow(unused_imports)]
+pub(crate) use crate::mac_agent_tray as agent_tray;
+mod motion;
 mod region_map;
 pub(crate) mod regions;
 mod shell;
@@ -66,6 +66,9 @@ struct Inputs {
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
+    log_snapshot: Signal<Option<pages::logs::Snapshot>>,
+    log_ascending: Signal<bool>,
+    log_expanded: Signal<Option<(u64, String, String)>>,
     proxy_search_open: Signal<bool>,
     proxy_search_focus: Signal<u64>,
     group_open: Signal<std::collections::HashSet<String>>,
@@ -309,7 +312,7 @@ pub fn App() -> impl IntoElement {
             }
             refresh(page.get());
             if page.get() == Page::Rules {
-                inputs.scan_apps();
+                inputs.scan_apps_if_stale();
             }
         } else {
             // Reopening after close or lightweight mode reuses the same window ID.
@@ -319,9 +322,7 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
-            if !session::is_helper() {
-                session::release_ui_caches();
-            }
+            session::release_ui_caches();
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
                 set_timeout(std::time::Duration::from_millis(400), move || {
@@ -876,6 +877,9 @@ impl Inputs {
             custom: CustomForm::new(),
             logs: Filter::new(),
             log_core: signal(false),
+            log_snapshot: signal(None),
+            log_ascending: signal(false),
+            log_expanded: signal(None),
             proxy_search_open: signal(false),
             proxy_search_focus: signal(0),
             group_open: signal(Default::default()),
@@ -956,6 +960,17 @@ impl Inputs {
         }
     }
 
+    fn scan_apps_if_stale(self) {
+        let fresh = !self.catalog.get_untracked().is_empty()
+            && LAST_APP_SCAN.with_borrow(|slot| {
+                slot.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60))
+            });
+        if fresh {
+            return;
+        }
+        self.scan_apps();
+    }
+
     fn scan_apps(self) {
         if self.scanning.get_untracked() {
             return;
@@ -970,10 +985,18 @@ impl Inputs {
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
             {
                 self.catalog.set(std::rc::Rc::new(items));
+                LAST_APP_SCAN.with_borrow_mut(|slot| {
+                    *slot = Some(std::time::Instant::now());
+                });
             }
             self.scanning.set(false);
         });
     }
+}
+
+thread_local! {
+    static LAST_APP_SCAN: std::cell::RefCell<Option<std::time::Instant>> =
+        const { std::cell::RefCell::new(None) };
 }
 fn navigate(page: Signal<Page>, id: Page) {
     // Avoid a global layout fade-in on page switches; otherwise rebuilt header
@@ -983,12 +1006,10 @@ fn navigate(page: Signal<Page>, id: Page) {
 fn refresh(id: Page) {
     match id {
         Page::Links => session::send(Message::Connections(0)),
-        Page::Proxy | Page::Rules | Page::Test => {
-            session::send(Message::Proxy(crate::proxy::Request::Refresh))
-        }
+        Page::Proxy | Page::Test => session::send(Message::Proxy(crate::proxy::Request::Refresh)),
         _ => {}
     }
-    if id == Page::Rules {
+    if id == Page::Rules && session::rules().items.is_empty() {
         session::send(Message::ReadRules);
     }
 }

@@ -72,6 +72,53 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
 fn save(op: Operation) {
     session::send(Message::Subscription(op));
 }
+fn profile_page<'a>(
+    rules: &'a [crate::routing::Rule],
+    routes: &crate::routing::Routes,
+    tab: usize,
+    query: &str,
+    aliases: &std::collections::HashMap<String, &String>,
+    limit: usize,
+) -> (Vec<&'a crate::routing::Rule>, usize) {
+    if tab == 2 {
+        return (Vec::new(), 0);
+    }
+    // Unfiltered counts come from the snapshot, including rows beyond this page.
+    if query.is_empty() && tab != 3 {
+        return (rules.iter().take(limit).collect(), rules.len());
+    }
+    let mut visible = Vec::new();
+    let mut count = 0;
+    for rule in rules {
+        let dest = routes.target(rule);
+        if tab == 3 && dest.is_none() {
+            continue;
+        }
+        if !query.is_empty() {
+            let label = format!(
+                "{}  {}{}",
+                rule.index,
+                rule.line,
+                dest.map_or(String::new(), |d| format!("  →  {d}"))
+            );
+            if !label.to_lowercase().contains(query)
+                && !rule.process().is_some_and(|p| {
+                    aliases
+                        .get(&p.to_lowercase())
+                        .is_some_and(|v| v.contains(query))
+                })
+            {
+                continue;
+            }
+        }
+        count += 1;
+        if visible.len() < limit {
+            visible.push(rule);
+        }
+    }
+    (visible, count)
+}
+
 pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let f = i.rules;
@@ -111,12 +158,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(segmented_bar(
+        .child(sliding_segmented(
+            "rules-tabs",
             [(0, t().rules.title), (1, t().custom.rules_title)]
                 .into_iter()
                 .map(|(k, label)| {
-                    segment_button(label, k == shown, true, move || i.rules_view.set(k))
-                        .into_element()
+                    SegmentSpec::new(label, k == shown, true, move || i.rules_view.set(k))
                 })
                 .collect(),
         ))
@@ -136,10 +183,10 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     };
     match shown {
         1 => {
-            return out
-                .child(tabs)
-                .child(custom::match_tester_card(i, &profile.routes))
-                .child(custom::rules_card(i, ready));
+            return view().gap_4().child(tabs).child(
+                out.child(custom::match_tester_card(i, &profile.routes))
+                    .child(custom::rules_card(i, ready)),
+            );
         }
         2 => return out.child(back()).child(custom::sets_card(i, ready)),
         3 => return out.child(back()).child(smart::panel(i, profile, ready)),
@@ -312,8 +359,6 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let rules = session::rules();
     let tab = f.tab.get();
     let labels = [t().common.all, r.from_profile, r.unset, r.custom];
-    let count =
-        routes.apps.len() + routes.sites.len() + routes.overrides.len() + routes.custom.len();
     let header = view()
         .flex_row()
         .items_center()
@@ -327,13 +372,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
             .test_id("add-route")
             .accessibility_label(r.add),
-        )
-        .child(view().flex_1())
-        .child(status_badge(
-            r.summary(&profile.name, count, rules.len()),
-            muted(),
-            false,
-        ));
+        );
     let filters = view()
         .flex_row()
         .items_center()
@@ -366,7 +405,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             !i.scanning.get(),
             move || {
                 i.scan_apps();
-                refresh(Page::Rules);
+                session::send(Message::ReadRules);
             },
         ))
         .child(compact(r.pick_app, ready, move || {
@@ -415,71 +454,61 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let q = f.query.get().trim().to_lowercase();
         let mut list = view();
         let catalog = i.catalog.get();
-        let known: std::collections::HashSet<_> = rules
-            .iter()
-            .filter_map(|r| r.process())
-            .chain(routes.apps.keys().map(String::as_str))
-            .map(str::to_lowercase)
-            .collect();
+        let known: std::collections::HashSet<_> =
+            routes.apps.keys().map(|name| name.to_lowercase()).collect();
         let paths: std::collections::HashMap<_, _> = catalog
             .iter()
             .map(|a| (a.exe.to_lowercase(), a.shortcut.as_str()))
             .collect();
-        let aliases: std::collections::HashMap<_, _> = catalog
-            .iter()
-            .map(|a| (a.exe.to_lowercase(), &a.search))
-            .collect();
+        let aliases: std::collections::HashMap<_, _> = if q.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            catalog
+                .iter()
+                .map(|a| (a.exe.to_lowercase(), &a.search))
+                .collect()
+        };
+        let limit = (f.page.get() + 1) * 20;
         let mut rows = Vec::new();
-        for (site, map) in [(false, &routes.apps), (true, &routes.sites)] {
-            for (name, dest) in map {
-                let label = format!(
-                    "{}   {}  →  {dest}",
-                    if site { r.kind_site } else { r.kind_app },
-                    name
-                );
-                if matches!(tab, 0 | 3)
-                    && (label.to_lowercase().contains(&q)
-                        || (!site
-                            && aliases
-                                .get(&name.to_lowercase())
-                                .is_some_and(|v| v.contains(&q))))
-                {
-                    rows.push((label, None, Some((site, name.clone()))));
+        let mut total = 0;
+        if matches!(tab, 0 | 3) {
+            for (site, map) in [(false, &routes.apps), (true, &routes.sites)] {
+                for (name, dest) in map {
+                    if !q.is_empty() {
+                        let kind = if site { r.kind_site } else { r.kind_app };
+                        if !format!("{kind}   {name}  →  {dest}")
+                            .to_lowercase()
+                            .contains(&q)
+                            && (site
+                                || !aliases
+                                    .get(&name.to_lowercase())
+                                    .is_some_and(|v| v.contains(&q)))
+                        {
+                            continue;
+                        }
+                    }
+                    total += 1;
+                    if rows.len() < limit {
+                        rows.push((None, Some((site, name.clone()))));
+                    }
                 }
             }
         }
-        for rule in rules.iter() {
-            let dest = routes.target(rule);
-            if tab == 2 || (tab == 3 && dest.is_none()) {
-                continue;
-            }
-            let label = format!(
-                "{}  {}{}",
-                rule.index,
-                rule.line,
-                dest.map_or(String::new(), |d| format!("  →  {d}"))
-            );
-            if label.to_lowercase().contains(&q)
-                || rule.process().is_some_and(|p| {
-                    aliases
-                        .get(&p.to_lowercase())
-                        .is_some_and(|v| v.contains(&q))
-                })
-            {
-                rows.push((label, Some(rule), None));
-            }
-        }
+        let (visible, count) =
+            profile_page(&rules.items, &routes, tab, &q, &aliases, limit - rows.len());
+        total += count;
+        rows.extend(visible.into_iter().map(|rule| (Some(rule), None)));
         let apps: Vec<_> = catalog
             .iter()
             .filter(|a| {
-                matches!(tab, 0 | 2)
-                    && a.search.contains(&q)
-                    && !known.contains(&a.exe.to_lowercase())
+                matches!(tab, 0 | 2) && a.search.contains(&q) && {
+                    let exe = a.exe.to_lowercase();
+                    !known.contains(&exe) && !rules.processes.contains(&exe)
+                }
             })
             .collect();
-        let total = rows.len() + apps.len();
-        let limit = (f.page.get() + 1) * 20;
-        for (_, rule, custom) in rows.iter().take(limit) {
+        total += apps.len();
+        for (rule, custom) in &rows {
             let key = custom.as_ref().map_or_else(
                 || {
                     rule.map(|r| r.line.split(',').nth(1).unwrap_or_default().trim())
@@ -633,6 +662,9 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             }
             list = list.child(divider()).child(row);
         }
+        if rules.items.is_empty() && rows.is_empty() && tab != 2 {
+            return view();
+        }
         for app in apps.into_iter().take(limit.saturating_sub(rows.len())) {
             list = list.child(divider()).child(app_row(i, app));
         }
@@ -687,4 +719,66 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(list.flex_1())
             .child(view().w(px(340.)).child(side)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile_page;
+    use crate::routing::{Routes, Rule};
+    use crate::session::RuleList;
+
+    fn sample(index: usize, line: &str) -> Rule {
+        Rule {
+            scope: String::new(),
+            index,
+            line: line.into(),
+            category: 0,
+        }
+    }
+
+    #[test]
+    fn pages_count_hidden_matches_and_respect_space_taken_by_custom_rows() {
+        let rules: Vec<_> = (1..=10_000)
+            .map(|n| sample(n, "DOMAIN,example.test,DIRECT"))
+            .collect();
+        let routes = Routes::default();
+        for (tab, query, limit) in [
+            (0, "", 17),
+            (1, "", 40),
+            (0, "example", 0),
+            (1, "direct", 20),
+        ] {
+            let (rows, total) =
+                profile_page(&rules, &routes, tab, query, &Default::default(), limit);
+            assert_eq!(total, rules.len());
+            assert!(rows.into_iter().eq(&rules[..limit]));
+        }
+    }
+
+    #[test]
+    fn process_index_and_filtered_pages_follow_the_snapshot() {
+        let rules = RuleList::new(vec![
+            sample(1, "PROCESS-NAME,App.exe,DIRECT"),
+            sample(2, "MATCH,DIRECT"),
+        ]);
+        assert!(rules.processes.contains("app.exe"));
+        assert_eq!(rules.processes.len(), 1);
+        let mut routes = Routes::default();
+        routes
+            .overrides
+            .push((rules.items[1].clone(), "Selected".into()));
+        let alias = String::from("player");
+        let aliases = [("app.exe".into(), &alias)].into();
+        for (tab, query, expected) in [
+            (0, "player", vec![1]),
+            (1, "selected", vec![2]),
+            (2, "", vec![]),
+            (3, "", vec![2]),
+            (3, "player", vec![]),
+        ] {
+            let (rows, total) = profile_page(&rules.items, &routes, tab, query, &aliases, 20);
+            assert_eq!(total, expected.len());
+            assert_eq!(rows.iter().map(|r| r.index).collect::<Vec<_>>(), expected);
+        }
+    }
 }

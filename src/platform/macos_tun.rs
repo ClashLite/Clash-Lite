@@ -259,7 +259,17 @@ fn open_session(
     )?;
     session.rpc(
         "config.apply",
-        json!({"host":{"externalController":api.to_string(),"secret":secret}}),
+        json!({
+            "source": {
+                "whole": {
+                    "path": home.join("config.yaml").to_str().ok_or(ipc())?,
+                    "host": {
+                        "externalController": api.to_string(),
+                        "secret": secret
+                    }
+                }
+            }
+        }),
         Duration::from_secs(30),
     )?;
     session.rpc("engine.start", json!({}), Duration::from_secs(30))?;

@@ -830,14 +830,16 @@ fn tabs(u: Ui) -> AnyElement {
     ];
     let mut bar = Vec::new();
     for (i, key) in labels.iter().enumerate() {
-        bar.push(
-            segment_button(&tr(key), u.tab.get() == i, true, move || {
+        bar.push(SegmentSpec::new(
+            tr(key),
+            u.tab.get() == i,
+            true,
+            move || {
                 u.tab.set(i);
-            })
-            .into_element(),
-        );
+            },
+        ));
     }
-    segmented_bar(bar).into_element()
+    sliding_segmented("nodes-feature-tabs", bar).into_element()
 }
 
 fn protocol_fields_view(u: Ui, snap: &Value) -> (AnyElement, Vec<ProtocolBinding>) {

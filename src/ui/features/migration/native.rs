@@ -154,19 +154,20 @@ fn content(remote: Signal<bool>) -> AnyElement {
         }
     });
 
-    let mut root = view().flex_col().gap_4().w_full().child(segmented_bar(vec![
-        segment_button(tr_static("ui.heading"), !remote.get(), true, move || {
-            remote.set(false)
-        })
-        .into_element(),
-        segment_button(
-            tr_static("ui.webdav_title"),
-            remote.get(),
-            true,
-            move || remote.set(true),
-        )
-        .into_element(),
-    ]));
+    let mut root = view().flex_col().gap_4().w_full().child(sliding_segmented(
+        "migration-tabs",
+        vec![
+            SegmentSpec::new(tr_static("ui.heading"), !remote.get(), true, move || {
+                remote.set(false)
+            }),
+            SegmentSpec::new(
+                tr_static("ui.webdav_title"),
+                remote.get(),
+                true,
+                move || remote.set(true),
+            ),
+        ],
+    ));
 
     // Feedback banner (notice / error)
     if let Some(err) = snap["error"].as_str().filter(|s| !s.is_empty()) {

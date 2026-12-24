@@ -115,12 +115,12 @@ pub(super) fn options_bar<T: Copy + PartialEq + 'static>(
     enabled: bool,
     pick: impl Fn(T) + Copy + 'static,
 ) -> impl IntoElement {
-    segmented_bar(
+    sliding_segmented(
+        "groups-options-bar",
         items
             .into_iter()
             .map(|(label, value)| {
-                segment_button(&label, value == current, enabled, move || pick(value))
-                    .into_element()
+                SegmentSpec::new(label, value == current, enabled, move || pick(value))
             })
             .collect(),
     )
@@ -187,10 +187,9 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
         } else if active {
             b.cursor_pointer().text_color(accent())
         } else {
-            b.cursor_pointer()
+            pressable(b)
                 .text_color(muted())
                 .hover(|s| s.text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
         };
         row = row.child(b);
     }
@@ -203,28 +202,33 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
         .bg(accent())
         .when(!running, |v| v.opacity(DISABLED_OPACITY))
         .transition_transform()
-        .duration(MOTION_FAST)
-        .ease_out()
+        .ease_spring(pill_spring())
         .translate_x(px(offset));
     view().gap(px(2.)).child(row).child(indicator)
 }
 /// The outbound mode as one shared pill: the selected segment carries the
 /// accent fill and its icon, the rest stay quiet until hovered.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let mut bar = view()
-        .flex_row()
-        .flex_shrink(0.)
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
+    let idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
+    let target_x = 2. + (idx as f32) * (MODE_BAR_SEGMENT_W + 2.);
+    let fill = primary_fill();
+    let pill = view()
+        .key("home-mode-pill")
+        .absolute()
+        .top(px(2.))
+        .left(px(0.))
+        .w(px(MODE_BAR_SEGMENT_W))
+        .h(px(MODE_BAR_SEGMENT_H))
         .rounded(px(PILL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge())
-        .test_id("home-mode-bar");
+        .bg(if running { fill } else { selected_fill() })
+        .pointer_events(PointerEvents::None)
+        .transition_transform()
+        .ease_spring(pill_spring())
+        .translate_x(px(target_x));
+
+    let mut row = view().flex_row().items_center().gap(px(2.));
     for m in ProxyMode::ALL {
         let active = m == mode;
-        let fill = primary_fill();
         let icon: AnyElement = match m {
             ProxyMode::Rule => glyph(Page::Rules).into_element(),
             ProxyMode::Global => glyph(Page::Proxy).into_element(),
@@ -251,6 +255,8 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
             .w(px(MODE_BAR_SEGMENT_W))
             .h(px(MODE_BAR_SEGMENT_H))
             .rounded(px(PILL_RADIUS))
+            .transition_colors()
+            .duration(MOTION_CONTROL)
             .test_id(match m {
                 ProxyMode::Rule => "home-mode-rule",
                 ProxyMode::Global => "home-mode-global",
@@ -263,13 +269,6 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
             } else {
                 muted()
             })
-            .bg(if active && running {
-                fill
-            } else if active {
-                selected_fill()
-            } else {
-                control()
-            })
             .child(icon)
             .child(text(m.label()).font_weight(if active {
                 FontWeight::SEMIBOLD
@@ -279,18 +278,25 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
         let b = if !running {
             b.opacity(DISABLED_OPACITY)
         } else if active {
-            b.cursor_pointer()
-                .hover(move |s| s.bg(fill))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+            pressable(b)
         } else {
             let hover = hover_fill();
-            b.cursor_pointer()
-                .hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
         };
-        bar = bar.child(b);
+        row = row.child(b);
     }
-    bar
+    view()
+        .flex_row()
+        .flex_shrink(0.)
+        .items_center()
+        .p(px(2.))
+        .rounded(px(PILL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .test_id("home-mode-bar")
+        .child(pill)
+        .child(row)
 }
 
 fn icon_tooltip(label: &'static str) -> View {
@@ -345,11 +351,9 @@ fn group_icon_button(
             b.opacity(DISABLED_OPACITY)
         }
     } else if active {
-        b.cursor_pointer().active(|s| s.opacity(PRESSED_OPACITY))
+        pressable(b)
     } else {
-        b.cursor_pointer()
-            .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY))
+        pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
     }
 }
 
@@ -364,11 +368,8 @@ fn close_icon_button(label: &'static str, press: impl Fn() + 'static) -> nsh_bas
         .accessibility_label(label)
         .tooltip(icon_tooltip(label))
         .text_color(muted())
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
+        .when(true, pressable)
         .hover(move |s| s.bg(hover).text_color(ink()))
-        .active(|s| s.opacity(PRESSED_OPACITY))
         .on_press(press)
         .child(
             svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
@@ -1426,11 +1427,7 @@ fn node(
         .tooltip(icon_tooltip(gt.test_delay))
         .disabled(!can_test)
         .when(can_test, move |b| {
-            b.cursor_pointer()
-                .transition()
-                .duration(MOTION_FAST)
-                .hover(move |s| s.bg(badge_hover))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+            pressable(b).hover(move |s| s.bg(badge_hover))
         })
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
         .when(pending_probe, |b| {
@@ -1507,9 +1504,7 @@ fn node(
                                 .w_full()
                                 .text_color(ink())
                                 .disabled(!enabled)
-                                .when(enabled, |b| {
-                                    b.cursor_pointer().active(|s| s.opacity(PRESSED_OPACITY))
-                                })
+                                .when(enabled, pressable)
                                 .on_press(move || {
                                     session::send(Message::Proxy(Request::Select(
                                         select_top_group.clone(),
@@ -1529,10 +1524,7 @@ fn node(
                                         .min_w(px(0.))
                                         .text_color(ink())
                                         .disabled(!enabled)
-                                        .when(enabled, |b| {
-                                            b.cursor_pointer()
-                                                .active(|s| s.opacity(PRESSED_OPACITY))
-                                        })
+                                        .when(enabled, pressable)
                                         .on_press(move || {
                                             session::send(Message::Proxy(Request::Select(
                                                 select_bottom_group.clone(),

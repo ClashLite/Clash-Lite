@@ -32,13 +32,13 @@
 <p>
   <a href="docs/benchmarks/2026-12-23/README.md"><picture>
     <source media="(max-width: 600px)" srcset="docs/readme/macos-zh-mobile.svg">
-    <img src="docs/readme/macos-zh.svg" width="100%" alt="macOS 物理内存占用，打开界面 55.2 MiB，仅菜单栏 20.2 MiB">
+    <img src="docs/readme/macos-zh.svg" width="100%" alt="macOS 物理内存占用（含内核），打开界面 55.2 MiB，仅菜单栏 20.2 MiB">
   </picture></a>
 </p>
 <p>
   <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
     <source media="(max-width: 600px)" srcset="docs/readme/windows-zh-mobile.svg">
-    <img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据，开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
+    <img src="docs/readme/windows-zh.svg" width="100%" alt="官网 Windows 历史数据（含内核），开窗时 Clash Lite 59.9 MB、Clash Verge 317.1 MB、FlClash 465.5 MB">
   </picture></a>
 </p>
 

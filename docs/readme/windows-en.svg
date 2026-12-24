@@ -12,7 +12,7 @@ text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fi
 <rect x="1" y="1" width="838" height="46" rx="8" class="head"/>
 <rect x="1" y="38" width="838" height="9" rx="0" class="head"/>
 <rect x="1" y="46" width="838" height="1" rx="0" class="rule"/>
-<text x="20" y="30" font-size="18" font-weight="600" text-anchor="start" class="">Windows</text>
+<text x="20" y="30" font-size="18" font-weight="600" text-anchor="start" class="">Windows (incl. core)</text>
 <text x="820" y="29" font-size="14" font-weight="400" text-anchor="end" class="muted">Historical data  ·  2026-12-22  ·  MB</text>
 <text x="20" y="76" font-size="14" font-weight="500" text-anchor="start" class="muted">Client</text>
 <text x="217" y="76" font-size="14" font-weight="500" text-anchor="start" class="muted">Window open</text>

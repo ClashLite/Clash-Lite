@@ -65,7 +65,7 @@ impl SidebarAnim {
             target,
             small,
             start: std::time::Instant::now(),
-            duration_ms: MOTION_ENTER,
+            duration_ms: MOTION_PANEL,
         });
     }
 
@@ -88,7 +88,7 @@ impl SidebarAnim {
         let t = (now.saturating_duration_since(motion.start).as_secs_f32() * 1000.
             / motion.duration_ms)
             .min(1.);
-        let eased = 1. - (1. - t).powi(3);
+        let eased = ease_out_expo(t);
         self.width
             .set(motion.from + (motion.target - motion.from) * eased);
         if t < 1. {
@@ -116,16 +116,17 @@ fn header_actions(
             .child(dynamic(move || {
                 let _ = inputs.locale_rev.get();
                 let cards = inputs.settings_cards.get();
-                segmented_bar(vec![
-                    segment_button(t().settings.view_cards, cards, true, move || {
-                        inputs.set_settings_cards(true);
-                    })
-                    .into_element(),
-                    segment_button(t().settings.view_fold, !cards, true, move || {
-                        inputs.set_settings_cards(false);
-                    })
-                    .into_element(),
-                ])
+                sliding_segmented(
+                    "settings-view-mode",
+                    vec![
+                        SegmentSpec::new(t().settings.view_cards, cards, true, move || {
+                            inputs.set_settings_cards(true);
+                        }),
+                        SegmentSpec::new(t().settings.view_fold, !cards, true, move || {
+                            inputs.set_settings_cards(false);
+                        }),
+                    ],
+                )
             }))
             .child(
                 view()
@@ -183,6 +184,9 @@ fn full_page_header(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(TEXT_PAGE)),
             )
+            .when(current == Page::Logs, |v| {
+                v.child(pages::logs::live_status(inputs, rev))
+            })
             .child(view().flex_1().min_w(px(0.)))
             .when(
                 matches!(current, Page::Home | Page::Proxy | Page::Logs)
@@ -458,32 +462,12 @@ pub(super) fn shell(
                 ),
             )
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
-        let frame = view().flex_1();
-        #[cfg(not(windows))]
-        let frame = frame.bg(rail());
-        // NSH on Windows clips disjoint damage (sidebar speed and plot) through
-        // a Direct2D layer spanning both. Repaint one opaque background instead.
-        // Only this leaf changes identity; the controls and scroll view stay mounted.
-        #[cfg(windows)]
-        let frame = frame.child(dynamic(move || {
-            let revision = if page.get() == Page::Home {
-                rev.get().wrapping_add(inputs.home_tick.get())
-            } else {
-                0
-            };
-            let key = if revision.is_multiple_of(2) {
-                "rail-a"
-            } else {
-                "rail-b"
-            };
-            view()
-                .key(key)
-                .absolute()
-                .inset_0()
-                .pointer_events(PointerEvents::None)
-                .bg(rail())
-        }));
-        frame
+        // Keep the background independent of traffic samples. Replacing a
+        // window-sized leaf forces Direct2D to invalidate the entire window.
+        view()
+            .flex_1()
+            .bg(rail())
+            .test_id("shell-frame")
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -508,17 +492,26 @@ pub(super) fn shell(
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(dynamic(move || {
-                        if page.get() == Page::Welcome {
-                            view().into_element()
-                        } else {
-                            view()
-                                .flex_row()
-                                .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                                .child(sidebar_overlay(page, sidebar_anim, inputs))
-                                .into_element()
-                        }
-                    }))
+                    .child({
+                        let is_welcome = signal(page.get_untracked() == Page::Welcome);
+                        effect(move || {
+                            let w = page.get() == Page::Welcome;
+                            if w != is_welcome.get_untracked() {
+                                is_welcome.set(w);
+                            }
+                        });
+                        dynamic(move || {
+                            if is_welcome.get() {
+                                view().into_element()
+                            } else {
+                                view()
+                                    .flex_row()
+                                    .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
+                                    .child(sidebar_overlay(page, sidebar_anim, inputs))
+                                    .into_element()
+                            }
+                        })
+                    })
                     .child(pane),
             )
     };
@@ -530,6 +523,9 @@ pub(super) fn shell(
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
+    let toast_motion = motion();
+    let toast_text_motion = motion();
+    let last_toast_seq = signal(0u64);
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -549,7 +545,12 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
             })
     }))
     .child(dynamic(move || {
-        let (_, msg) = inputs.toast.get();
+        let (seq, msg) = inputs.toast.get();
+        if !msg.is_empty() && seq != last_toast_seq.get_untracked() {
+            last_toast_seq.set(seq);
+            toast_motion.entering(toast_enter_spec());
+            toast_text_motion.entering(toast_text_enter_spec());
+        }
         view().when(!msg.is_empty(), |v| {
             v.child(
                 view()
@@ -566,7 +567,13 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
                             .border_color(edge())
                             .px_4()
                             .py_2()
-                            .child(text(msg).text_color(ink()).text_size(px(TEXT_SMALL))),
+                            .bind_motion(&toast_motion)
+                            .child(
+                                text(msg)
+                                    .text_color(ink())
+                                    .text_size(px(TEXT_SMALL))
+                                    .bind_motion(&toast_text_motion),
+                            ),
                     ),
             )
         })
@@ -693,10 +700,8 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
         )
     };
     let hover = rail_hover();
-    button()
-        .cursor_pointer()
+    pressable(button())
         .hover(move |s| s.bg(hover))
-        .active(|s| s.opacity(PRESSED_OPACITY))
         .accessibility_label(commands::phase_label(&status))
         .on_press(move || navigate(page, Page::Home))
         .flex_row()
@@ -727,15 +732,62 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
             )
         })
 }
+fn sidebar_pill_y(current: Page) -> Option<f32> {
+    let mut y = 0.0_f32;
+    let mut prev = false;
+    for (id, _) in pages() {
+        if id == Page::Settings {
+            continue;
+        }
+        if prev {
+            y += 2.;
+        }
+        if id == Page::Links {
+            // my_2 (8 + 8) + 1px divider + 2px flex gap
+            y += 19.;
+        }
+        if id == current {
+            return Some(y);
+        }
+        y += 38.;
+        prev = true;
+    }
+    None
+}
+
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
+    let last_pill_y = signal(sidebar_pill_y(page.get_untracked()).unwrap_or(0.));
     let nav_items = move |small: bool| {
-        dynamic(move || {
-            let _ = inputs.locale_rev.get();
-            let nav = move |id, label: &'static str| {
-                nav_button(id, label, page.get() == id, small, move || {
-                    navigate(page, id)
-                })
+        let pill = dynamic(move || {
+            let current = page.get();
+            let (ty, visible) = match sidebar_pill_y(current) {
+                Some(y) => {
+                    last_pill_y.set(y);
+                    (y, 1_f32)
+                }
+                None => (last_pill_y.get_untracked(), 0_f32),
             };
+            view()
+                .key("sidebar-nav-pill")
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .right(px(0.))
+                .h(px(38.))
+                .rounded(px(SUBCARD_RADIUS))
+                .bg(tone(0x1f3654, 0xd8e8ff))
+                .border_1()
+                .border_color(with_alpha(accent(), 36))
+                .pointer_events(PointerEvents::None)
+                .opacity(visible)
+                .scale(if visible > 0. { 1. } else { 0.96 })
+                .transition()
+                .ease_spring(pill_spring())
+                .translate_y(px(ty))
+        });
+        let rows = dynamic(move || {
+            let _ = inputs.locale_rev.get();
+            let current = page.get();
             let mut items = view().gap(px(2.));
             for (id, label) in pages() {
                 if id == Page::Settings {
@@ -744,10 +796,17 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 if id == Page::Links {
                     items = items.child(view().my_2().child(divider()));
                 }
-                items = items.child(nav(id, label));
+                items = items.child(nav_button_bare(
+                    id,
+                    label,
+                    current == id,
+                    small,
+                    move || navigate(page, id),
+                ));
             }
             items
-        })
+        });
+        view().child(pill).child(rows)
     };
     let footer_status = move |small: bool| {
         dynamic(move || {
@@ -757,16 +816,36 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         })
     };
     let settings_item = move |small: bool| {
-        dynamic(move || {
+        let pill = dynamic(move || {
+            let active = page.get() == Page::Settings;
+            view()
+                .key("sidebar-settings-pill")
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .right(px(0.))
+                .h(px(38.))
+                .rounded(px(SUBCARD_RADIUS))
+                .bg(tone(0x1f3654, 0xd8e8ff))
+                .border_1()
+                .border_color(with_alpha(accent(), 36))
+                .pointer_events(PointerEvents::None)
+                .opacity(if active { 1_f32 } else { 0_f32 })
+                .scale(if active { 1. } else { 0.96 })
+                .transition()
+                .ease_spring(pill_spring())
+        });
+        let row = dynamic(move || {
             let _ = inputs.locale_rev.get();
-            nav_button(
+            nav_button_bare(
                 Page::Settings,
                 t().pages.settings,
                 page.get() == Page::Settings,
                 small,
                 move || navigate(page, Page::Settings),
             )
-        })
+        });
+        view().child(pill).child(row)
     };
     // Rendered behind `pane` with `position: absolute` so `pane` smoothly
     // curtains over/away from the sidebar labels as the empty spacer glides.

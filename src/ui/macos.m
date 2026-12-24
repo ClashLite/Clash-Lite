@@ -287,6 +287,61 @@ static void lite_apply_tray_speed(void) {
     }
 }
 
+// Render the status bar icon from raw SVG bytes via AppKit so the standalone
+// macOS agent process needs no Rust SVG/image crates.
+void lite_set_tray_speed_svg(
+    int32_t icon_state,
+    const char *svg_utf8,
+    const char *up_line,
+    const char *down_line
+) {
+    if (icon_state < 0 || icon_state >= LiteTrayIconCount || !svg_utf8) return;
+    static NSImage *g_svg_glyph = nil;
+    NSData *svgData = [NSData dataWithBytes:svg_utf8 length:strlen(svg_utf8)];
+    BOOL isLit = (icon_state == 2 || icon_state == 3);
+    CGFloat glyphAlpha = isLit ? 1.0 : 0.40;
+    NSString *up = up_line ? [NSString stringWithUTF8String:up_line] : nil;
+    NSString *down = down_line ? [NSString stringWithUTF8String:down_line] : nil;
+
+    dispatch_block_t apply = ^{
+        @autoreleasepool {
+            if (!g_svg_glyph && svgData) {
+                g_svg_glyph = [[NSImage alloc] initWithData:svgData];
+            }
+            BOOL showSpeed = (up != nil && down != nil);
+            NSSize canvas = showSpeed ? NSMakeSize(74.0, 22.0) : NSMakeSize(18.0, 18.0);
+            NSImage *img = [NSImage imageWithSize:canvas
+                                          flipped:NO
+                                   drawingHandler:^BOOL(NSRect dstRect) {
+                (void)dstRect;
+                if (g_svg_glyph) {
+                    NSRect iconRect = showSpeed
+                        ? NSMakeRect(0.0, 2.0, 18.0, 18.0)
+                        : NSMakeRect(0.0, 0.0, 18.0, 18.0);
+                    [g_svg_glyph drawInRect:iconRect
+                                   fromRect:NSZeroRect
+                                  operation:NSCompositingOperationSourceOver
+                                   fraction:glyphAlpha];
+                }
+                if (showSpeed) {
+                    NSDictionary *attrs = lite_tray_speed_attrs();
+                    [up drawInRect:NSMakeRect(22.0, 10.5, 50.0, 11.0) withAttributes:attrs];
+                    [down drawInRect:NSMakeRect(22.0, 0.5, 50.0, 11.0) withAttributes:attrs];
+                }
+                return YES;
+            }];
+            img.template = YES;
+            g_tray_speed_image = img;
+            lite_apply_tray_speed();
+        }
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
+}
+
 // Render the status bar icon, optionally paired with a Shadowrocket-style
 // two-line monospaced speed readout ("0.0K/s↑" / "0.6K/s↓") on the right.
 void lite_set_tray_speed(

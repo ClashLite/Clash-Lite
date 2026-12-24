@@ -1695,7 +1695,36 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::ReadRules => {
-                    groups(crate::proxy::read_profile(&files.yaml, true));
+                    use std::path::PathBuf;
+                    use std::sync::{Mutex, OnceLock};
+                    use std::time::SystemTime;
+                    type CacheEntry = (PathBuf, u64, Option<SystemTime>, crate::proxy::Snapshot);
+                    static RULES_CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
+                    let meta = std::fs::metadata(&files.yaml).ok();
+                    let key_len = meta.as_ref().map_or(0, |m| m.len());
+                    let key_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+                    let cache = RULES_CACHE.get_or_init(|| Mutex::new(None));
+                    let cached = {
+                        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .as_ref()
+                            .filter(|(path, len, mtime, _)| {
+                                *path == files.yaml && *len == key_len && *mtime == key_mtime
+                            })
+                            .map(|(_, _, _, snap)| snap.clone())
+                    };
+                    let result = match cached {
+                        Some(snap) => Ok(snap),
+                        None => {
+                            let parsed = crate::proxy::read_profile(&files.yaml, true);
+                            if let Ok(snap) = &parsed {
+                                *cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((files.yaml.clone(), key_len, key_mtime, snap.clone()));
+                            }
+                            parsed
+                        }
+                    };
+                    groups(result);
                     continue;
                 }
                 Message::Bandwidth(Some((name, auto))) => {

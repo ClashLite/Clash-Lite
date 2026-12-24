@@ -201,7 +201,11 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     contents = app / "Contents"
     binaries = contents / "MacOS"
     binaries.mkdir(parents=True)
-    for file in [folder / "clashlite", core]:
+    agent_bin = folder / "clashlite-agent"
+    bundle_bins = [folder / "clashlite", core]
+    if agent_bin.is_file():
+        bundle_bins.insert(1, agent_bin)
+    for file in bundle_bins:
         dest = binaries / file.name
         shutil.copy2(file, dest)
         dest.chmod(0o755)

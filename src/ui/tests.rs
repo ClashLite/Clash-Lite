@@ -150,6 +150,53 @@ fn loading_button_blocks_reentry_and_recovers() {
     app.press("测试延迟").unwrap();
 }
 
+#[component]
+fn LogPreview() -> impl IntoElement {
+    let inputs = Inputs::new();
+    let rev = signal(0);
+    view()
+        .flex_1()
+        .child(pages::logs::live_status(inputs, rev))
+        .child(pages::logs::header_controls(inputs))
+        .child(dynamic(move || pages::logs::logs(inputs)))
+}
+
+#[test]
+fn log_repeats_expand_and_pause_preserves_the_display() {
+    let _session = preview_session();
+    session::clear();
+    let tr = t();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(tr.logs.updating).unwrap();
+    let entry = |time, message: &str| crate::logs::Entry {
+        time,
+        level: crate::logs::Level::Info,
+        text: message.to_owned(),
+    };
+    session::note_core_logs(vec![entry(10, "repeat"), entry(11, "repeat")]);
+    app.press(tr.logs.core_logs).unwrap();
+    app.wait_for("×2").unwrap();
+    app.press("×2").unwrap();
+    app.wait_for(&crate::traffic::clock(10)).unwrap();
+    app.press(tr.links.pause).unwrap();
+    app.wait_for(tr.logs.paused).unwrap();
+    session::note_core_logs(vec![entry(12, "after pause")]);
+    app.press(tr.logs.col_time).unwrap();
+    app.wait_for(tr.logs.oldest).unwrap();
+    assert!(!app.shows("after pause"));
+    app.press(tr.links.resume).unwrap();
+    app.wait_for("after pause").unwrap();
+    app.press(tr.links.pause).unwrap();
+    app.wait_for(tr.logs.paused).unwrap();
+    app.press(tr.logs.clear).unwrap();
+    app.wait_for(tr.common.no_records).unwrap();
+    app.press(tr.logs.app_events).unwrap();
+}
+
 #[test]
 fn edit_local_and_navigate() {
     let _session = preview_session();
@@ -513,6 +560,20 @@ fn edit_local_and_navigate() {
                 pages::bytes(amounts.1.0),
                 pages::bytes(amounts.1.1),
             ];
+            // Include anonymous full-size background children. The Windows
+            // workaround kept the frame mounted but replaced such a child.
+            let full_size_nodes = |app: &nsh_testing::Headless| {
+                let screen = app.screen();
+                let frame = screen.layout("id:shell-frame").unwrap().unwrap().bounds;
+                screen
+                    .layout_nodes()
+                    .into_iter()
+                    .filter(|node| node.bounds == frame)
+                    .map(|node| node.id)
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            let mounted = full_size_nodes(&app);
+            assert!(!mounted.is_empty());
             for n in 1..=2 {
                 let down = n * 101;
                 sample.samples.push_back((down, 0));
@@ -521,6 +582,7 @@ fn edit_local_and_navigate() {
                 app.wait_for(&dashboard::rate(down)).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
+                assert_eq!(full_size_nodes(&app), mounted);
             }
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen()

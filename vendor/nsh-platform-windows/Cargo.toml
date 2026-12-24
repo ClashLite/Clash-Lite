@@ -1,7 +1,7 @@
 [package]
 name = "nsh-platform-windows"
 description = "Windows backend (Win32, Direct2D, DirectWrite): view mounting, text engine, input, standalone app."
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
@@ -56,7 +56,7 @@ crypto = ["js", "nsh-engine/crypto"]
 # `connect` of `websocket` rejects with ERR_FEATURE_UNAVAILABLE_ON_PLATFORM.
 websocket = ["nsh-engine/websocket"]
 # App self-updates (`nsh/updater`). Without it a check finds no update.
-updater = ["nsh-core/updater"]
+updater = ["nsh-core/updater", "nsh-engine/updater"]
 
 # SVG images (resvg). Without it an SVG is recognized and shows nothing,
 # its load failing with a message naming the feature.
@@ -70,13 +70,16 @@ net = ["nsh-core/loader", "nsh-engine/net"]
 # message naming the feature.
 webp = ["nsh-core/animation", "image/webp"]
 
+[build-dependencies]
+cc = "1.8"
+
 [dependencies]
 log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", features = ["animation-gif"] }
-nsh-engine = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
-nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
+nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", features = ["animation-gif"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false }
+nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false }
 windows = { version = "0.62", default-features = false, features = [
   "std",
   "Data_Xml_Dom",
@@ -84,6 +87,7 @@ windows = { version = "0.62", default-features = false, features = [
   "Foundation_Numerics",
   "Graphics",
   "Media",
+  "Networking_Connectivity",
   "System",
   "UI_Composition",
   "UI_Composition_Desktop",
@@ -141,14 +145,16 @@ webview2-com = { version = "0.39", optional = true }
 image = { version = "0.25", default-features = false, features = ["gif"] }
 rustc-hash = "2.1"
 serde_json = "1"
+unicode-bidi = "0.3.18"
+unicode-properties = { version = "0.1.3", default-features = false, features = ["emoji"] }
 url = "2.5"
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 crossbeam-channel = "0.5"
-nsh-dev = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", features = ["client"], optional = true }
-nsh-testing = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, features = ["agent"], optional = true }
+nsh-dev = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", features = ["client"], optional = true }
+nsh-testing = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["agent"], optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
-nsh-gpu = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e" }
+nsh-gpu = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208" }
 
 # Standalone because this is a patched copy of one upstream workspace member.
 [workspace]

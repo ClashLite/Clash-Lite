@@ -345,7 +345,7 @@ pub(in crate::ui) fn match_tester_card(
     let current = query.get();
     let profile_rules = session::rules();
     let hit = (!current.trim().is_empty())
-        .then(|| crate::routing::match_rule(&current, routes, &profile_rules));
+        .then(|| crate::routing::match_rule(&current, routes, &profile_rules.items));
     card(
         view()
             .gap_2()

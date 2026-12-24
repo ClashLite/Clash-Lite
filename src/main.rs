@@ -15,6 +15,8 @@ mod ipinfo;
 mod legacy_store;
 mod logs;
 #[cfg(target_os = "macos")]
+mod mac_agent_tray;
+#[cfg(target_os = "macos")]
 mod mac_lite;
 #[cfg(test)]
 #[global_allocator]
@@ -103,6 +105,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         if mac_lite::is_agent_process() {
+            if mac_lite::standalone_agent_exe().is_some() {
+                mac_lite::spawn_agent(&dir);
+                return;
+            }
             run_agent_process(dir.clone(), local_once);
             return;
         }
@@ -111,6 +117,10 @@ fn main() {
         // old process opened its window in that case, so attach a helper now.
         let open_window = visible || (!silent && mac_lite::agent_available(&dir));
         if !open_window {
+            if mac_lite::standalone_agent_exe().is_some() {
+                mac_lite::spawn_agent(&dir);
+                return;
+            }
             run_agent_process(dir.clone(), local_once);
             return;
         }
@@ -220,7 +230,7 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
     );
     session::bind_commands(tx.clone());
     mac_lite::start_agent_server(dir.clone(), tx);
-    ui::agent_tray::run();
+    mac_agent_tray::run();
     mac_lite::close_helpers();
     if !session::quit_requested() {
         session::send(service::Message::Quit);

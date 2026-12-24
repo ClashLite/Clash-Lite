@@ -352,17 +352,19 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let l = &t().links;
             let current = route_filter.get();
             let item = |label: &'static str, route: usize| {
-                segment_button(label, current == route, true, move || {
+                SegmentSpec::new(label, current == route, true, move || {
                     route_filter.set(route);
                     table_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
                 })
-                .into_element()
             };
-            segmented_bar(vec![
-                item(l.filter_all, 0),
-                item(l.filter_proxy, 1),
-                item(l.filter_direct, 2),
-            ])
+            sliding_segmented(
+                "links-route-filter",
+                vec![
+                    item(l.filter_all, 0),
+                    item(l.filter_proxy, 1),
+                    item(l.filter_direct, 2),
+                ],
+            )
         }));
     let details = i.flow_detail.get().map(|flow| {
         let close = move || i.flow_detail.set(None);

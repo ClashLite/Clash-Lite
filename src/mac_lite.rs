@@ -79,10 +79,7 @@ fn write_line<T: serde::Serialize>(writer: &Writer, value: &T) -> std::io::Resul
     stream.flush()
 }
 
-fn spawn_process(dir: &Path, role: &str, page: Option<Page>, checks: bool) {
-    let Ok(executable) = std::env::current_exe() else {
-        return;
-    };
+fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>, checks: bool) {
     let mut command = Command::new(executable);
     command
         .env("CLASH_LITE_ROLE", role)
@@ -102,25 +99,81 @@ fn spawn_process(dir: &Path, role: &str, page: Option<Page>, checks: bool) {
     let _ = command.spawn();
 }
 
+/// Returns the sibling standalone agent executable when packaged beside the UI binary.
+pub(crate) fn standalone_agent_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let candidate = exe.parent()?.join("clashlite-agent");
+    candidate.is_file().then_some(candidate)
+}
+
+fn helper_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let candidate = exe.parent()?.join("clashlite");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        Some(exe)
+    }
+}
+
 pub(crate) fn spawn_agent(dir: &Path) {
-    spawn_process(dir, "agent", None, false);
+    let exe = standalone_agent_exe().or_else(|| std::env::current_exe().ok());
+    if let Some(exe) = exe {
+        spawn_process(exe, dir, "agent", None, false);
+    }
 }
 
 fn spawn_helper(dir: &Path, page: Option<Page>, checks: bool) {
-    spawn_process(dir, "helper", page, checks);
+    if let Some(exe) = helper_exe() {
+        spawn_process(exe, dir, "helper", page, checks);
+    }
+}
+
+/// Follows the selection from the first visible group down to the server that carries traffic.
+pub(crate) fn exit_node(
+    snapshot: &crate::proxy::Snapshot,
+    mode: crate::proxy::ProxyMode,
+) -> Option<(Vec<String>, String)> {
+    let first = snapshot.groups.iter().find(|g| g.shown(mode))?;
+    let mut path = vec![first.name.clone()];
+    let mut now = first.now.clone();
+    while let Some(next) = snapshot.groups.iter().find(|g| g.name == now) {
+        if path.len() > 8 || path.contains(&next.name) {
+            break;
+        }
+        path.push(next.name.clone());
+        now = next.now.clone();
+    }
+    (!now.is_empty()).then_some((path, now))
+}
+
+pub(crate) fn reveal(id: &str) {
+    let dir = crate::session::data_dir();
+    let folder = match id {
+        "bin" => std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(|path| path.to_owned()))
+            .unwrap_or(dir),
+        "profiles" => dir.join("profiles"),
+        _ => dir,
+    };
+    crate::commands::reveal_folder(&folder);
 }
 
 pub(crate) fn start_agent_server(dir: PathBuf, tx: Sender<Message>) {
+    use std::os::unix::fs::PermissionsExt;
     let _ = SERVICE_TX.set(tx);
     let path = socket_path(&dir);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
         Err(_) => return,
     };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     std::thread::spawn(move || {
         accept_in_threads(listener, move |stream| serve_connection(&dir, stream));
     });

@@ -5,10 +5,9 @@
 use crate::features::common::{FeatureCommand, RequestEnvelope};
 use crate::service::Message;
 use crate::ui::components::{
-    CONTROL_RADIUS, TEXT_CAPTION, TEXT_SMALL, accent, action, card, compact, control,
+    CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, accent, action, card, compact, control,
     danger_action, danger_color, divider, edge, ink, mint, muted, primary_action, section_header,
-    segment_button, segmented_bar, setting_row, setting_toggle, status_badge, surface_alt,
-    warn_color,
+    setting_row, setting_toggle, sliding_segmented, status_badge, surface_alt, warn_color,
 };
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -281,7 +280,8 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         "custom" => loc("source_desc_custom"),
         _ => loc("source_desc_recommended"),
     };
-    let source_bar = segmented_bar(
+    let source_bar = sliding_segmented(
+        "network-source-bar",
         [
             ("recommended", "source_recommended"),
             ("inherit", "source_inherit"),
@@ -290,10 +290,9 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         .into_iter()
         .map(|(id, label_key)| {
             let ctx2 = ctx.clone();
-            segment_button(loc(label_key), current == id, true, move || {
+            SegmentSpec::new(loc(label_key), current == id, true, move || {
                 send(&ctx2, "source", json!({ "source": id }));
             })
-            .into_element()
         })
         .collect(),
     );
@@ -683,7 +682,8 @@ fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
 fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
     let mut rows: Vec<AnyElement> = Vec::new();
     let current_mode = draft["dns"]["enhanced_mode"].as_str().unwrap_or("inherit");
-    let mode_bar = segmented_bar(
+    let mode_bar = sliding_segmented(
+        "network-dns-mode",
         ["inherit", "redir-host", "fake-ip"]
             .into_iter()
             .map(|mode| {
@@ -695,12 +695,11 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
                     _ => loc("mode_redir_host"),
                 };
                 let enabled = mode != "fake-ip" || crate::dns::FAKE_IP_SUPPORTED;
-                segment_button(label, current_mode == mode, enabled, move || {
+                SegmentSpec::new(label, current_mode == mode, enabled, move || {
                     let mut d = d2.clone();
                     d["dns"]["enhanced_mode"] = json!(mode);
                     c2.edit(d);
                 })
-                .into_element()
             })
             .collect(),
     );
@@ -1120,7 +1119,8 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
 fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
     let mut rows: Vec<AnyElement> = Vec::new();
     let current_stack = draft["tun"]["stack"].as_str().unwrap_or("");
-    let stack_bar = segmented_bar(
+    let stack_bar = sliding_segmented(
+        "network-tun-stack",
         ["system", "gvisor", "mixed"]
             .into_iter()
             .map(|stack| {
@@ -1131,12 +1131,11 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
                     "gvisor" => loc("stack_gvisor"),
                     _ => loc("stack_mixed"),
                 };
-                segment_button(label, current_stack == stack, true, move || {
+                SegmentSpec::new(label, current_stack == stack, true, move || {
                     let mut d = d2.clone();
                     d["tun"]["stack"] = json!(stack);
                     c2.edit(d);
                 })
-                .into_element()
             })
             .collect(),
     );
@@ -1228,15 +1227,12 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             let c2 = ctx.clone();
             let d2 = draft.clone();
             let active = draft["tun"]["interface"].as_str() == Some("auto");
-            buttons.push(
-                segment_button("auto", active, true, move || {
-                    let mut d = d2.clone();
-                    d["tun"]["interface"] = json!("auto");
-                    d["tun"]["auto_detect_interface"] = json!(true);
-                    c2.edit(d);
-                })
-                .into_element(),
-            );
+            buttons.push(SegmentSpec::new("auto", active, true, move || {
+                let mut d = d2.clone();
+                d["tun"]["interface"] = json!("auto");
+                d["tun"]["auto_detect_interface"] = json!(true);
+                c2.edit(d);
+            }));
         }
         for iface in iface_list {
             let name = scalar_text(&iface);
@@ -1247,21 +1243,18 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             let d2 = draft.clone();
             let n2 = name.clone();
             let active = draft["tun"]["interface"].as_str() == Some(name.as_str());
-            buttons.push(
-                segment_button(&name, active, true, move || {
-                    let mut d = d2.clone();
-                    d["tun"]["interface"] = Value::String(n2.clone());
-                    d["tun"]["auto_detect_interface"] = json!(false);
-                    c2.edit(d);
-                })
-                .into_element(),
-            );
+            buttons.push(SegmentSpec::new(name, active, true, move || {
+                let mut d = d2.clone();
+                d["tun"]["interface"] = Value::String(n2.clone());
+                d["tun"]["auto_detect_interface"] = json!(false);
+                c2.edit(d);
+            }));
         }
         rows.push(
             setting_row(
                 loc("interfaces_title"),
                 Some(loc("interfaces_hint").to_owned()),
-                segmented_bar(buttons),
+                sliding_segmented("network-tun-interface", buttons),
             )
             .into_element(),
         );

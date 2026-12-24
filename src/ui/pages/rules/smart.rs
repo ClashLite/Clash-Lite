@@ -55,12 +55,13 @@ pub(super) fn panel(
         (Some(Preset::Mainland), tr.mainland, tr.cn_hint),
         (Some(Preset::Overseas), tr.overseas, tr.abroad_hint),
     ];
-    let modes = segmented_bar(
+    let modes = sliding_segmented(
+        "smart-rules-modes",
         choices
             .into_iter()
             .map(|(mode, label, _)| {
                 let current = current.clone();
-                segment_button(label, selected == mode, ready, move || {
+                SegmentSpec::new(label, selected == mode, ready, move || {
                     if mode != selected {
                         let settings = mode.map(|preset| Settings {
                             preset,
@@ -73,7 +74,6 @@ pub(super) fn panel(
                         draft.set(Some((id, settings)));
                     }
                 })
-                .into_element()
             })
             .collect(),
     );

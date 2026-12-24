@@ -47,7 +47,10 @@ static BOOL verify_parent_client(uid_t ruid) {
 
     NSString *path = [NSString stringWithUTF8String:pathbuf];
     if (!path) return NO;
-    if (![path.lastPathComponent isEqualToString:@"clashlite"]) return NO;
+    NSString *name = path.lastPathComponent;
+    BOOL isMain = [name isEqualToString:@"clashlite"];
+    BOOL isAgent = [name isEqualToString:@"clashlite-agent"];
+    if (!isMain && !isAgent) return NO;
 
     // If the caller is inside an app bundle or carries an Info.plist bundle
     // identifier, require it to be Clash Lite's exact bundle identifier.
@@ -67,9 +70,27 @@ static BOOL verify_parent_client(uid_t ruid) {
                 return NO;
             }
             NSString *ident = dict[(__bridge id)kSecCodeInfoIdentifier];
-            if ([path containsString:@".app/Contents/MacOS/"] &&
-                ![ident isEqualToString:@"app.clashlite.desktop"]) {
-                return NO;
+            if ([path containsString:@".app/Contents/MacOS/"]) {
+                if (isMain && ![ident isEqualToString:@"app.clashlite.desktop"]) {
+                    return NO;
+                }
+                if (isAgent) {
+                    BOOL validAgentIdent =
+                        [ident isEqualToString:@"clashlite_agent"] ||
+                        [ident isEqualToString:@"clashlite-agent"] ||
+                        [ident isEqualToString:@"app.clashlite.desktop"];
+                    if (!validAgentIdent) {
+                        return NO;
+                    }
+                    NSString *contentsDir = path.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+                    NSString *plistPath = [contentsDir stringByAppendingPathComponent:@"Info.plist"];
+                    NSDictionary *appPlist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+                    NSString *appBundleId = [appPlist isKindOfClass:NSDictionary.class]
+                        ? appPlist[@"CFBundleIdentifier"] : nil;
+                    if (![appBundleId isEqualToString:@"app.clashlite.desktop"]) {
+                        return NO;
+                    }
+                }
             }
         }
     }

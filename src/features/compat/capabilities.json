@@ -5,7 +5,7 @@
   "contract_version": 1,
   "kernel": {
     "name": "Concord",
-    "locked_version": "v0.1.0+3",
+    "locked_version": "v0.1.1+3",
     "lock_file": "scripts/concord.lock",
     "sha256_x86_64_pc_windows_msvc": "6ddccdbb94b4fb5de537ea2f649142a4fca306826711729fd099ef42cbb94d42"
   },

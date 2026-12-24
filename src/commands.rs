@@ -168,6 +168,7 @@ pub(crate) fn phase_label(s: &Status) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "ui")]
     #[test]
     fn shortcuts_parse_and_only_act_when_ready() {
         use crate::proxy::{ProxyMode, Request};

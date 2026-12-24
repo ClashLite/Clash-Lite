@@ -7,7 +7,7 @@ from statistics import median
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 MAC_DATE = "2026-12-23"
-MAC_VERSION = "0.6.0-beta.3"
+MAC_VERSION = "0.6.0-rc.1"
 # Windows observations from the website snapshot linked in the benchmark notes.
 WINDOWS = (
     ("Clash Lite", 59.9, 25.2, 26.1),
@@ -140,7 +140,7 @@ def graphics(lang, compact):
         yield from compact_memory(tr)
         return
 
-    mac = [label(20, 30, "macOS", 18, weight=600),
+    mac = [label(20, 30, tr("macOS（含内核）", "macOS (incl. core)"), 18, weight=600),
            label(820, 29, f"Clash Lite {MAC_VERSION}  ·  {MAC_DATE}  ·  MiB", 14, "muted", anchor="end")]
     names = tr(("打开界面", "仅菜单栏"), ("Window open", "Menu bar only"))
     for y, name, value in zip((80, 122), names, mac_totals()):
@@ -153,7 +153,7 @@ def graphics(lang, compact):
     ), 13, "muted")])
     yield "macos", panel("macOS · Physical footprint", 182, 46, mac)
 
-    win = [label(20, 30, "Windows", 18, weight=600),
+    win = [label(20, 30, tr("Windows（含内核）", "Windows (incl. core)"), 18, weight=600),
            label(820, 29, tr("历史数据", "Historical data") + "  ·  2026-12-22  ·  MB", 14, "muted", anchor="end")]
     columns = (20, 217, 432, 610)
     names = tr(("客户端", "打开界面", "普通托盘", "轻量模式"), ("Client", "Window open", "In tray", "Lightweight"))
@@ -178,7 +178,7 @@ def graphics(lang, compact):
 
 
 def compact_memory(tr):
-    mac = [label(14, 26, "macOS", 16, weight=600),
+    mac = [label(14, 26, tr("macOS（含内核）", "macOS (incl. core)"), 16, weight=600),
            label(346, 26, f"{MAC_DATE}  ·  MiB", 12, "muted", anchor="end")]
     names = tr(("打开界面", "仅菜单栏"), ("Window open", "Menu bar only"))
     for y, name, value in zip((70, 104), names, mac_totals()):
@@ -192,7 +192,7 @@ def compact_memory(tr):
                 label(14, 174, tr("物理内存占用，取 12 次合计的中位数。", "sampled at one-second intervals."), 11, "muted")])
     yield "macos", panel("macOS", 188, 40, mac, 360)
 
-    win = [label(14, 26, "Windows", 16, weight=600),
+    win = [label(14, 26, tr("Windows（含内核）", "Windows (incl. core)"), 16, weight=600),
            label(346, 26, "2026-12-22  ·  MB", 12, "muted", anchor="end")]
     names = tr(("打开界面", "普通托盘", "轻量模式"), ("Open", "In tray", "Lightweight"))
     for x, name in zip((14, 129, 244), names):

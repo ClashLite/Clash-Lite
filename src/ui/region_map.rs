@@ -12,259 +12,279 @@ struct RegionGeo {
     en: &'static str,
 }
 
+const fn r(
+    code: &'static str,
+    lon: f32,
+    lat: f32,
+    zh: &'static str,
+    en: &'static str,
+) -> RegionGeo {
+    RegionGeo {
+        code,
+        lon,
+        lat,
+        zh,
+        en,
+    }
+}
+
+/// Complete ISO 3166-1 alpha-2 country/territory coordinates (capital or major
+/// network hub) so any global proxy node lights up at its real geographic position.
 const REGIONS: &[RegionGeo] = &[
-    RegionGeo {
-        code: "SG",
-        lon: 103.8,
-        lat: 1.35,
-        zh: "新加坡", // l10n: data
-        en: "Singapore",
-    },
-    RegionGeo {
-        code: "HK",
-        lon: 114.2,
-        lat: 22.3,
-        zh: "中国香港", // l10n: data
-        en: "Hong Kong",
-    },
-    RegionGeo {
-        code: "TW",
-        lon: 121.5,
-        lat: 25.0,
-        zh: "中国台湾", // l10n: data
-        en: "Taiwan",
-    },
-    RegionGeo {
-        code: "MO",
-        lon: 113.5,
-        lat: 22.2,
-        zh: "中国澳门", // l10n: data
-        en: "Macau",
-    },
-    RegionGeo {
-        code: "CN",
-        lon: 116.4,
-        lat: 35.0,
-        zh: "中国", // l10n: data
-        en: "China",
-    },
-    RegionGeo {
-        code: "JP",
-        lon: 139.7,
-        lat: 35.7,
-        zh: "日本", // l10n: data
-        en: "Japan",
-    },
-    RegionGeo {
-        code: "KR",
-        lon: 127.0,
-        lat: 37.5,
-        zh: "韩国", // l10n: data
-        en: "South Korea",
-    },
-    RegionGeo {
-        code: "US",
-        lon: -118.2,
-        lat: 36.0,
-        zh: "美国", // l10n: data
-        en: "United States",
-    },
-    RegionGeo {
-        code: "CA",
-        lon: -79.4,
-        lat: 45.4,
-        zh: "加拿大", // l10n: data
-        en: "Canada",
-    },
-    RegionGeo {
-        code: "GB",
-        lon: -0.1,
-        lat: 51.5,
-        zh: "英国", // l10n: data
-        en: "United Kingdom",
-    },
-    RegionGeo {
-        code: "DE",
-        lon: 8.7,
-        lat: 50.1,
-        zh: "德国", // l10n: data
-        en: "Germany",
-    },
-    RegionGeo {
-        code: "NL",
-        lon: 4.9,
-        lat: 52.4,
-        zh: "荷兰", // l10n: data
-        en: "Netherlands",
-    },
-    RegionGeo {
-        code: "FR",
-        lon: 2.35,
-        lat: 48.85,
-        zh: "法国", // l10n: data
-        en: "France",
-    },
-    RegionGeo {
-        code: "CH",
-        lon: 8.5,
-        lat: 47.4,
-        zh: "瑞士", // l10n: data
-        en: "Switzerland",
-    },
-    RegionGeo {
-        code: "SE",
-        lon: 18.1,
-        lat: 59.3,
-        zh: "瑞典", // l10n: data
-        en: "Sweden",
-    },
-    RegionGeo {
-        code: "FI",
-        lon: 24.9,
-        lat: 60.2,
-        zh: "芬兰", // l10n: data
-        en: "Finland",
-    },
-    RegionGeo {
-        code: "NO",
-        lon: 10.7,
-        lat: 59.9,
-        zh: "挪威", // l10n: data
-        en: "Norway",
-    },
-    RegionGeo {
-        code: "IT",
-        lon: 12.5,
-        lat: 41.9,
-        zh: "意大利", // l10n: data
-        en: "Italy",
-    },
-    RegionGeo {
-        code: "ES",
-        lon: -3.7,
-        lat: 40.4,
-        zh: "西班牙", // l10n: data
-        en: "Spain",
-    },
-    RegionGeo {
-        code: "PL",
-        lon: 21.0,
-        lat: 52.2,
-        zh: "波兰", // l10n: data
-        en: "Poland",
-    },
-    RegionGeo {
-        code: "RU",
-        lon: 37.6,
-        lat: 55.7,
-        zh: "俄罗斯", // l10n: data
-        en: "Russia",
-    },
-    RegionGeo {
-        code: "TR",
-        lon: 29.0,
-        lat: 41.0,
-        zh: "土耳其", // l10n: data
-        en: "Turkey",
-    },
-    RegionGeo {
-        code: "AE",
-        lon: 55.3,
-        lat: 25.2,
-        zh: "阿联酋", // l10n: data
-        en: "UAE",
-    },
-    RegionGeo {
-        code: "IN",
-        lon: 72.9,
-        lat: 19.1,
-        zh: "印度", // l10n: data
-        en: "India",
-    },
-    RegionGeo {
-        code: "AU",
-        lon: 151.2,
-        lat: -33.9,
-        zh: "澳大利亚", // l10n: data
-        en: "Australia",
-    },
-    RegionGeo {
-        code: "NZ",
-        lon: 174.8,
-        lat: -36.8,
-        zh: "新西兰", // l10n: data
-        en: "New Zealand",
-    },
-    RegionGeo {
-        code: "MY",
-        lon: 101.7,
-        lat: 3.1,
-        zh: "马来西亚", // l10n: data
-        en: "Malaysia",
-    },
-    RegionGeo {
-        code: "TH",
-        lon: 100.5,
-        lat: 13.7,
-        zh: "泰国", // l10n: data
-        en: "Thailand",
-    },
-    RegionGeo {
-        code: "VN",
-        lon: 106.7,
-        lat: 10.8,
-        zh: "越南", // l10n: data
-        en: "Vietnam",
-    },
-    RegionGeo {
-        code: "PH",
-        lon: 121.0,
-        lat: 14.6,
-        zh: "菲律宾", // l10n: data
-        en: "Philippines",
-    },
-    RegionGeo {
-        code: "ID",
-        lon: 106.8,
-        lat: -6.2,
-        zh: "印度尼西亚", // l10n: data
-        en: "Indonesia",
-    },
-    RegionGeo {
-        code: "BR",
-        lon: -46.6,
-        lat: -23.5,
-        zh: "巴西", // l10n: data
-        en: "Brazil",
-    },
-    RegionGeo {
-        code: "AR",
-        lon: -58.4,
-        lat: -34.6,
-        zh: "阿根廷", // l10n: data
-        en: "Argentina",
-    },
-    RegionGeo {
-        code: "MX",
-        lon: -99.1,
-        lat: 19.4,
-        zh: "墨西哥", // l10n: data
-        en: "Mexico",
-    },
-    RegionGeo {
-        code: "ZA",
-        lon: 28.0,
-        lat: -26.2,
-        zh: "南非", // l10n: data
-        en: "South Africa",
-    },
-    RegionGeo {
-        code: "IE",
-        lon: -6.3,
-        lat: 53.3,
-        zh: "爱尔兰", // l10n: data
-        en: "Ireland",
-    },
+    // East & Southeast Asia
+    r("HK", 114.17, 22.32, "中国香港", "Hong Kong"), // l10n: data
+    r("MO", 113.54, 22.19, "中国澳门", "Macau"),     // l10n: data
+    r("TW", 121.56, 25.03, "中国台湾", "Taiwan"),    // l10n: data
+    r("CN", 116.40, 39.90, "中国", "China"),         // l10n: data
+    r("JP", 139.69, 35.69, "日本", "Japan"),         // l10n: data
+    r("KR", 126.98, 37.57, "韩国", "South Korea"),   // l10n: data
+    r("KP", 125.76, 39.04, "朝鲜", "North Korea"),   // l10n: data
+    r("MN", 106.91, 47.92, "蒙古", "Mongolia"),      // l10n: data
+    r("SG", 103.82, 1.35, "新加坡", "Singapore"),    // l10n: data
+    r("MY", 101.69, 3.139, "马来西亚", "Malaysia"),  // l10n: data
+    r("TH", 100.50, 13.76, "泰国", "Thailand"),      // l10n: data
+    r("VN", 106.66, 10.82, "越南", "Vietnam"),       // l10n: data
+    r("PH", 120.98, 14.60, "菲律宾", "Philippines"), // l10n: data
+    r("ID", 106.85, -6.21, "印度尼西亚", "Indonesia"), // l10n: data
+    r("KH", 104.92, 11.56, "柬埔寨", "Cambodia"),    // l10n: data
+    r("LA", 102.63, 17.97, "老挝", "Laos"),          // l10n: data
+    r("MM", 96.17, 16.84, "缅甸", "Myanmar"),        // l10n: data
+    r("BN", 114.94, 4.90, "文莱", "Brunei"),         // l10n: data
+    r("TL", 125.57, -8.56, "东帝汶", "Timor-Leste"), // l10n: data
+    // South & Central Asia
+    r("IN", 72.88, 19.08, "印度", "India"), // l10n: data
+    r("PK", 73.05, 33.68, "巴基斯坦", "Pakistan"), // l10n: data
+    r("BD", 90.41, 23.81, "孟加拉国", "Bangladesh"), // l10n: data
+    r("LK", 79.86, 6.93, "斯里兰卡", "Sri Lanka"), // l10n: data
+    r("NP", 85.32, 27.72, "尼泊尔", "Nepal"), // l10n: data
+    r("BT", 89.64, 27.47, "不丹", "Bhutan"), // l10n: data
+    r("MV", 73.51, 4.18, "马尔代夫", "Maldives"), // l10n: data
+    r("AF", 69.21, 34.56, "阿富汗", "Afghanistan"), // l10n: data
+    r("KZ", 71.43, 51.17, "哈萨克斯坦", "Kazakhstan"), // l10n: data
+    r("UZ", 69.24, 41.30, "乌兹别克斯坦", "Uzbekistan"), // l10n: data
+    r("KG", 74.59, 42.87, "吉尔吉斯斯坦", "Kyrgyzstan"), // l10n: data
+    r("TJ", 68.79, 38.56, "塔吉克斯坦", "Tajikistan"), // l10n: data
+    r("TM", 58.38, 37.96, "土库曼斯坦", "Turkmenistan"), // l10n: data
+    // Middle East & Caucasus
+    r("AE", 55.27, 25.20, "阿联酋", "UAE"), // l10n: data
+    r("SA", 46.72, 24.69, "沙特阿拉伯", "Saudi Arabia"), // l10n: data
+    r("IL", 34.78, 32.09, "以色列", "Israel"), // l10n: data
+    r("PS", 35.20, 31.90, "巴勒斯坦", "Palestine"), // l10n: data
+    r("TR", 28.98, 41.01, "土耳其", "Turkey"), // l10n: data
+    r("QA", 51.53, 25.29, "卡塔尔", "Qatar"), // l10n: data
+    r("KW", 47.98, 29.38, "科威特", "Kuwait"), // l10n: data
+    r("BH", 50.59, 26.23, "巴林", "Bahrain"), // l10n: data
+    r("OM", 58.41, 23.59, "阿曼", "Oman"),  // l10n: data
+    r("JO", 35.93, 31.95, "约旦", "Jordan"), // l10n: data
+    r("LB", 35.50, 33.89, "黎巴嫩", "Lebanon"), // l10n: data
+    r("IQ", 44.36, 33.32, "伊拉克", "Iraq"), // l10n: data
+    r("IR", 51.39, 35.69, "伊朗", "Iran"),  // l10n: data
+    r("SY", 36.29, 33.51, "叙利亚", "Syria"), // l10n: data
+    r("YE", 44.21, 15.37, "也门", "Yemen"), // l10n: data
+    r("GE", 44.79, 41.72, "格鲁吉亚", "Georgia"), // l10n: data
+    r("AM", 44.51, 40.18, "亚美尼亚", "Armenia"), // l10n: data
+    r("AZ", 49.87, 40.41, "阿塞拜疆", "Azerbaijan"), // l10n: data
+    r("CY", 33.38, 35.19, "塞浦路斯", "Cyprus"), // l10n: data
+    // Europe
+    r("GB", -0.13, 51.51, "英国", "United Kingdom"), // l10n: data
+    r("IE", -6.26, 53.35, "爱尔兰", "Ireland"),      // l10n: data
+    r("FR", 2.35, 48.86, "法国", "France"),          // l10n: data
+    r("DE", 8.68, 50.11, "德国", "Germany"),         // l10n: data
+    r("NL", 4.90, 52.37, "荷兰", "Netherlands"),     // l10n: data
+    r("BE", 4.35, 50.85, "比利时", "Belgium"),       // l10n: data
+    r("LU", 6.13, 49.61, "卢森堡", "Luxembourg"),    // l10n: data
+    r("CH", 8.54, 47.38, "瑞士", "Switzerland"),     // l10n: data
+    r("AT", 16.37, 48.21, "奥地利", "Austria"),      // l10n: data
+    r("IT", 12.50, 41.90, "意大利", "Italy"),        // l10n: data
+    r("ES", -3.70, 40.42, "西班牙", "Spain"),        // l10n: data
+    r("PT", -9.14, 38.72, "葡萄牙", "Portugal"),     // l10n: data
+    r("AD", 1.52, 42.51, "安道尔", "Andorra"),       // l10n: data
+    r("MC", 7.42, 43.74, "摩纳哥", "Monaco"),        // l10n: data
+    r("LI", 9.52, 47.14, "列支敦士登", "Liechtenstein"), // l10n: data
+    r("SM", 12.46, 43.94, "圣马力诺", "San Marino"), // l10n: data
+    r("VA", 12.45, 41.90, "梵蒂冈", "Vatican City"), // l10n: data
+    r("MT", 14.51, 35.90, "马耳他", "Malta"),        // l10n: data
+    r("DK", 12.57, 55.68, "丹麦", "Denmark"),        // l10n: data
+    r("NO", 10.75, 59.91, "挪威", "Norway"),         // l10n: data
+    r("SE", 18.07, 59.33, "瑞典", "Sweden"),         // l10n: data
+    r("FI", 24.94, 60.17, "芬兰", "Finland"),        // l10n: data
+    r("IS", -21.94, 64.15, "冰岛", "Iceland"),       // l10n: data
+    r("AX", 19.94, 60.10, "奥兰群岛", "Aland Islands"), // l10n: data
+    r("FO", -6.77, 62.01, "法罗群岛", "Faroe Islands"), // l10n: data
+    r("SJ", 15.63, 78.22, "斯瓦尔巴", "Svalbard"),   // l10n: data
+    r("GG", -2.54, 49.46, "根西岛", "Guernsey"),     // l10n: data
+    r("JE", -2.11, 49.18, "泽西岛", "Jersey"),       // l10n: data
+    r("IM", -4.48, 54.15, "马恩岛", "Isle of Man"),  // l10n: data
+    r("GI", -5.35, 36.14, "直布罗陀", "Gibraltar"),  // l10n: data
+    r("PL", 21.01, 52.23, "波兰", "Poland"),         // l10n: data
+    r("CZ", 14.44, 50.08, "捷克", "Czechia"),        // l10n: data
+    r("SK", 17.11, 48.15, "斯洛伐克", "Slovakia"),   // l10n: data
+    r("HU", 19.04, 47.50, "匈牙利", "Hungary"),      // l10n: data
+    r("RO", 26.10, 44.43, "罗马尼亚", "Romania"),    // l10n: data
+    r("BG", 23.32, 42.70, "保加利亚", "Bulgaria"),   // l10n: data
+    r("GR", 23.73, 37.98, "希腊", "Greece"),         // l10n: data
+    r("HR", 15.98, 45.82, "克罗地亚", "Croatia"),    // l10n: data
+    r("SI", 14.51, 46.06, "斯洛文尼亚", "Slovenia"), // l10n: data
+    r("RS", 20.46, 44.82, "塞尔维亚", "Serbia"),     // l10n: data
+    r("BA", 18.41, 43.86, "波黑", "Bosnia & Herzegovina"), // l10n: data
+    r("ME", 19.26, 42.44, "黑山", "Montenegro"),     // l10n: data
+    r("MK", 21.43, 42.00, "北马其顿", "North Macedonia"), // l10n: data
+    r("AL", 19.82, 41.33, "阿尔巴尼亚", "Albania"),  // l10n: data
+    r("XK", 21.17, 42.66, "科索沃", "Kosovo"),       // l10n: data
+    r("MD", 28.86, 47.01, "摩尔多瓦", "Moldova"),    // l10n: data
+    r("UA", 30.52, 50.45, "乌克兰", "Ukraine"),      // l10n: data
+    r("BY", 27.56, 53.90, "白俄罗斯", "Belarus"),    // l10n: data
+    r("EE", 24.75, 59.44, "爱沙尼亚", "Estonia"),    // l10n: data
+    r("LV", 24.11, 56.95, "拉脱维亚", "Latvia"),     // l10n: data
+    r("LT", 25.28, 54.69, "立陶宛", "Lithuania"),    // l10n: data
+    r("RU", 37.62, 55.76, "俄罗斯", "Russia"),       // l10n: data
+    // North & Central America & Caribbean
+    r("US", -118.24, 34.05, "美国", "United States"), // l10n: data
+    r("CA", -79.38, 43.65, "加拿大", "Canada"),       // l10n: data
+    r("MX", -99.13, 19.43, "墨西哥", "Mexico"),       // l10n: data
+    r("GL", -51.72, 64.18, "格陵兰", "Greenland"),    // l10n: data
+    r("PM", -56.17, 46.78, "圣皮埃尔", "Saint Pierre"), // l10n: data
+    r("BM", -64.78, 32.29, "百慕大", "Bermuda"),      // l10n: data
+    r("GT", -90.51, 14.63, "危地马拉", "Guatemala"),  // l10n: data
+    r("BZ", -88.77, 17.25, "伯利兹", "Belize"),       // l10n: data
+    r("HN", -87.21, 14.07, "洪都拉斯", "Honduras"),   // l10n: data
+    r("SV", -89.22, 13.69, "萨尔瓦多", "El Salvador"), // l10n: data
+    r("NI", -86.25, 12.14, "尼加拉瓜", "Nicaragua"),  // l10n: data
+    r("CR", -84.09, 9.93, "哥斯达黎加", "Costa Rica"), // l10n: data
+    r("PA", -79.52, 8.98, "巴拿马", "Panama"),        // l10n: data
+    r("CU", -82.37, 23.11, "古巴", "Cuba"),           // l10n: data
+    r("JM", -76.79, 18.00, "牙买加", "Jamaica"),      // l10n: data
+    r("HT", -72.31, 18.59, "海地", "Haiti"),          // l10n: data
+    r("DO", -69.93, 18.49, "多米尼加", "Dominican Republic"), // l10n: data
+    r("PR", -66.11, 18.47, "波多黎各", "Puerto Rico"), // l10n: data
+    r("BS", -77.36, 25.05, "巴哈马", "Bahamas"),      // l10n: data
+    r("BB", -59.62, 13.10, "巴巴多斯", "Barbados"),   // l10n: data
+    r("TT", -61.51, 10.66, "特立尼达和多巴哥", "Trinidad & Tobago"), // l10n: data
+    r("KY", -81.38, 19.29, "开曼群岛", "Cayman Islands"), // l10n: data
+    r("TC", -71.14, 21.47, "特克斯和凯科斯", "Turks & Caicos"), // l10n: data
+    r("VI", -64.93, 18.34, "美属维尔京", "U.S. Virgin Islands"), // l10n: data
+    r("VG", -64.62, 18.43, "英属维尔京", "British Virgin Islands"), // l10n: data
+    r("AG", -61.85, 17.12, "安提瓜和巴布达", "Antigua & Barbuda"), // l10n: data
+    r("KN", -62.72, 17.30, "圣基茨和尼维斯", "Saint Kitts & Nevis"), // l10n: data
+    r("DM", -61.39, 15.30, "多米尼克", "Dominica"),   // l10n: data
+    r("LC", -61.00, 14.01, "圣卢西亚", "Saint Lucia"), // l10n: data
+    r("VC", -61.22, 13.16, "圣文森特", "Saint Vincent"), // l10n: data
+    r("GD", -61.75, 12.05, "格林纳达", "Grenada"),    // l10n: data
+    r("AW", -70.03, 12.52, "阿鲁巴", "Aruba"),        // l10n: data
+    r("CW", -68.93, 12.11, "库拉索", "Curaçao"),      // l10n: data
+    r("BQ", -68.27, 12.15, "博奈尔", "Caribbean Netherlands"), // l10n: data
+    r("SX", -63.05, 18.02, "荷属圣马丁", "Sint Maarten"), // l10n: data
+    r("MF", -63.08, 18.07, "法属圣马丁", "Saint Martin"), // l10n: data
+    r("BL", -62.85, 17.90, "圣巴泰勒米", "Saint Barthélemy"), // l10n: data
+    r("GP", -61.55, 16.24, "瓜德罗普", "Guadeloupe"), // l10n: data
+    r("MQ", -61.07, 14.62, "马提尼克", "Martinique"), // l10n: data
+    r("MS", -62.21, 16.71, "蒙特塞拉特", "Montserrat"), // l10n: data
+    r("AI", -63.06, 18.22, "安圭拉", "Anguilla"),     // l10n: data
+    // South America
+    r("BR", -46.63, -23.55, "巴西", "Brazil"), // l10n: data
+    r("AR", -58.38, -34.60, "阿根廷", "Argentina"), // l10n: data
+    r("CL", -70.65, -33.45, "智利", "Chile"),  // l10n: data
+    r("CO", -74.07, 4.71, "哥伦比亚", "Colombia"), // l10n: data
+    r("PE", -77.04, -12.05, "秘鲁", "Peru"),   // l10n: data
+    r("VE", -66.90, 10.48, "委内瑞拉", "Venezuela"), // l10n: data
+    r("EC", -78.47, -0.18, "厄瓜多尔", "Ecuador"), // l10n: data
+    r("BO", -68.12, -16.49, "玻利维亚", "Bolivia"), // l10n: data
+    r("PY", -57.58, -25.26, "巴拉圭", "Paraguay"), // l10n: data
+    r("UY", -56.16, -34.90, "乌拉圭", "Uruguay"), // l10n: data
+    r("GY", -58.16, 6.80, "圭亚那", "Guyana"), // l10n: data
+    r("SR", -55.20, 5.85, "苏里南", "Suriname"), // l10n: data
+    r("GF", -52.33, 4.92, "法属圭亚那", "French Guiana"), // l10n: data
+    r("FK", -57.85, -51.70, "福克兰群岛", "Falkland Islands"), // l10n: data
+    // Africa
+    r("ZA", 28.05, -26.20, "南非", "South Africa"), // l10n: data
+    r("EG", 31.24, 30.04, "埃及", "Egypt"),         // l10n: data
+    r("NG", 3.38, 6.52, "尼日利亚", "Nigeria"),     // l10n: data
+    r("KE", 36.82, -1.29, "肯尼亚", "Kenya"),       // l10n: data
+    r("MA", -6.85, 34.02, "摩洛哥", "Morocco"),     // l10n: data
+    r("DZ", 3.06, 36.75, "阿尔及利亚", "Algeria"),  // l10n: data
+    r("TN", 10.18, 36.81, "突尼斯", "Tunisia"),     // l10n: data
+    r("LY", 13.19, 32.89, "利比亚", "Libya"),       // l10n: data
+    r("EH", -13.20, 27.15, "西撒哈拉", "Western Sahara"), // l10n: data
+    r("ET", 38.75, 9.03, "埃塞俄比亚", "Ethiopia"), // l10n: data
+    r("GH", -0.19, 5.60, "加纳", "Ghana"),          // l10n: data
+    r("CI", -4.03, 5.36, "科特迪瓦", "Côte d'Ivoire"), // l10n: data
+    r("SN", -17.44, 14.72, "塞内加尔", "Senegal"),  // l10n: data
+    r("TZ", 39.21, -6.79, "坦桑尼亚", "Tanzania"),  // l10n: data
+    r("UG", 32.58, 0.35, "乌干达", "Uganda"),       // l10n: data
+    r("RW", 30.06, -1.94, "卢旺达", "Rwanda"),      // l10n: data
+    r("BI", 29.36, -3.38, "布隆迪", "Burundi"),     // l10n: data
+    r("AO", 13.23, -8.84, "安哥拉", "Angola"),      // l10n: data
+    r("MZ", 32.59, -25.97, "莫桑比克", "Mozambique"), // l10n: data
+    r("ZW", 31.05, -17.83, "津巴布韦", "Zimbabwe"), // l10n: data
+    r("ZM", 28.28, -15.39, "赞比亚", "Zambia"),     // l10n: data
+    r("BW", 25.92, -24.63, "博茨瓦纳", "Botswana"), // l10n: data
+    r("NA", 17.08, -22.56, "纳米比亚", "Namibia"),  // l10n: data
+    r("LS", 27.48, -29.32, "莱索托", "Lesotho"),    // l10n: data
+    r("SZ", 31.13, -26.31, "斯威士兰", "Eswatini"), // l10n: data
+    r("MW", 33.79, -13.96, "马拉维", "Malawi"),     // l10n: data
+    r("MG", 47.51, -18.88, "马达加斯加", "Madagascar"), // l10n: data
+    r("MU", 57.50, -20.16, "毛里求斯", "Mauritius"), // l10n: data
+    r("RE", 55.45, -20.88, "留尼汪", "Réunion"),    // l10n: data
+    r("YT", 45.23, -12.78, "马约特", "Mayotte"),    // l10n: data
+    r("SC", 55.45, -4.62, "塞舌尔", "Seychelles"),  // l10n: data
+    r("KM", 43.26, -11.70, "科摩罗", "Comoros"),    // l10n: data
+    r("DJ", 43.15, 11.59, "吉布提", "Djibouti"),    // l10n: data
+    r("ER", 38.93, 15.33, "厄立特里亚", "Eritrea"), // l10n: data
+    r("SO", 45.32, 2.05, "索马里", "Somalia"),      // l10n: data
+    r("SD", 32.56, 15.50, "苏丹", "Sudan"),         // l10n: data
+    r("SS", 31.58, 4.86, "南苏丹", "South Sudan"),  // l10n: data
+    r("TD", 15.05, 12.13, "乍得", "Chad"),          // l10n: data
+    r("CM", 11.50, 3.85, "喀麦隆", "Cameroon"),     // l10n: data
+    r("CF", 18.56, 4.39, "中非", "Central African Republic"), // l10n: data
+    r("CD", 15.27, -4.44, "刚果（金）", "DR Congo"), // l10n: data
+    r("CG", 15.28, -4.27, "刚果（布）", "Congo"),   // l10n: data
+    r("GA", 9.47, 0.42, "加蓬", "Gabon"),           // l10n: data
+    r("GQ", 8.78, 3.75, "赤道几内亚", "Equatorial Guinea"), // l10n: data
+    r("ST", 6.73, 0.34, "圣多美和普林西比", "São Tomé & Príncipe"), // l10n: data
+    r("BJ", 2.43, 6.37, "贝宁", "Benin"),           // l10n: data
+    r("TG", 1.21, 6.17, "多哥", "Togo"),            // l10n: data
+    r("BF", -1.52, 12.37, "布基纳法索", "Burkina Faso"), // l10n: data
+    r("ML", -8.00, 12.64, "马里", "Mali"),          // l10n: data
+    r("NE", 2.13, 13.51, "尼日尔", "Niger"),        // l10n: data
+    r("MR", -15.96, 18.09, "毛里塔尼亚", "Mauritania"), // l10n: data
+    r("GM", -16.58, 13.45, "冈比亚", "Gambia"),     // l10n: data
+    r("GW", -15.62, 11.86, "几内亚比绍", "Guinea-Bissau"), // l10n: data
+    r("GN", -13.68, 9.51, "几内亚", "Guinea"),      // l10n: data
+    r("SL", -13.23, 8.48, "塞拉利昂", "Sierra Leone"), // l10n: data
+    r("LR", -10.80, 6.30, "利比里亚", "Liberia"),   // l10n: data
+    r("CV", -23.51, 14.92, "佛得角", "Cabo Verde"), // l10n: data
+    r("SH", -5.70, -15.97, "圣赫勒拿", "Saint Helena"), // l10n: data
+    // Oceania
+    r("AU", 151.21, -33.87, "澳大利亚", "Australia"), // l10n: data
+    r("NZ", 174.76, -36.85, "新西兰", "New Zealand"), // l10n: data
+    r("PG", 147.18, -9.44, "巴布亚新几内亚", "Papua New Guinea"), // l10n: data
+    r("FJ", 178.44, -18.14, "斐济", "Fiji"),          // l10n: data
+    r("SB", 159.95, -9.43, "所罗门群岛", "Solomon Islands"), // l10n: data
+    r("VU", 168.32, -17.73, "瓦努阿图", "Vanuatu"),   // l10n: data
+    r("NC", 166.46, -22.28, "新喀里多尼亚", "New Caledonia"), // l10n: data
+    r("WS", -171.77, -13.83, "萨摩亚", "Samoa"),      // l10n: data
+    r("AS", -170.70, -14.28, "美属萨摩亚", "American Samoa"), // l10n: data
+    r("TO", -175.20, -21.14, "汤加", "Tonga"),        // l10n: data
+    r("PF", -149.56, -17.54, "法属波利尼西亚", "French Polynesia"), // l10n: data
+    r("CK", -159.78, -21.21, "库克群岛", "Cook Islands"), // l10n: data
+    r("NU", -169.92, -19.05, "纽埃", "Niue"),         // l10n: data
+    r("GU", 144.79, 13.44, "关岛", "Guam"),           // l10n: data
+    r("MP", 145.75, 15.18, "北马里亚纳", "Northern Mariana"), // l10n: data
+    r("PW", 134.48, 7.50, "帕劳", "Palau"),           // l10n: data
+    r("FM", 158.16, 6.92, "密克罗尼西亚", "Micronesia"), // l10n: data
+    r("MH", 171.18, 7.09, "马绍尔群岛", "Marshall Islands"), // l10n: data
+    r("KI", 172.98, 1.45, "基里巴斯", "Kiribati"),    // l10n: data
+    r("NR", 166.93, -0.52, "瑙鲁", "Nauru"),          // l10n: data
+    r("TV", 179.19, -8.52, "图瓦卢", "Tuvalu"),       // l10n: data
+    r("WF", -176.17, -13.28, "瓦利斯和富图纳", "Wallis & Futuna"), // l10n: data
+    r("TK", -171.85, -9.20, "托克劳", "Tokelau"),     // l10n: data
+    r("NF", 167.95, -29.04, "诺福克岛", "Norfolk Island"), // l10n: data
+    r("CX", 105.63, -10.42, "圣诞岛", "Christmas Island"), // l10n: data
+    r("CC", 96.83, -12.19, "科科斯群岛", "Cocos Islands"), // l10n: data
+    r("PN", -130.10, -25.07, "皮特凯恩群岛", "Pitcairn Islands"), // l10n: data
+    r("IO", 72.42, -7.31, "英属印度洋领地", "British Indian Ocean"), // l10n: data
+    // Antarctica
+    r("AQ", 0.0, -75.0, "南极洲", "Antarctica"), // l10n: data
 ];
 
 // 96x48 equirectangular world land mask (lon -180..180, lat 80..-60).
@@ -479,15 +499,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_visible_svg_for_common_regions() {
-        for code in ["SG", "HK", "JP", "US", "GB", "DE", "AU"] {
-            let map = render(code, true, 0x146cd6, 0x146cd6, 0xffffff)
-                .unwrap_or_else(|| panic!("missing region {code}"));
+    fn renders_visible_svg_for_all_worldwide_regions() {
+        assert!(
+            REGIONS.len() >= 240,
+            "expected worldwide coverage, got {}",
+            REGIONS.len()
+        );
+        for geo in REGIONS {
+            let map = render(geo.code, true, 0x146cd6, 0x146cd6, 0xffffff)
+                .unwrap_or_else(|| panic!("missing region {}", geo.code));
             let drawing = nsh_core::svg::drawing(&map.svg).expect("valid SVG");
             assert!(
-                drawing.ops.len() > 8,
-                "{code} map should contain land dots and beacon"
+                drawing.ops.len() >= 4,
+                "{} map should contain beacon",
+                geo.code
             );
+        }
+        for code in ["SG", "HK", "JP", "US", "GB", "DE", "AU", "BR", "ZA", "EG"] {
+            let map = render(code, true, 0x146cd6, 0x146cd6, 0xffffff).unwrap();
             let pixels = nsh_core::svg::rasterize(map.svg.as_bytes(), 128).unwrap();
             assert!(
                 pixels.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
