@@ -141,6 +141,13 @@ fn main() {
         if mac_lite::connect(&dir).is_err() {
             return;
         }
+        if dev && watched {
+            // Dev watcher restart closes this pipe; exiting the local helper
+            // lets it relaunch us. The agent process is left running.
+            std::thread::spawn(|| {
+                wait_watch_pipe_eof(std::io::stdin(), session::request_local_quit);
+            });
+        }
         nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
         let _ = nsh_platform::run_app(
             nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
@@ -236,5 +243,66 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
     if !session::quit_requested() {
         session::send(service::Message::Quit);
         session::wait_quit(std::time::Duration::from_secs(30));
+    }
+}
+
+/// Blocks until the watch pipe reaches EOF, then runs `on_eof`. The watcher
+/// holds the pipe open without writing, so EOF means it exited or is about to
+/// restart this process. A read failure is treated like EOF: the pipe is gone
+/// either way and waiting longer cannot recover it.
+#[cfg(target_os = "macos")]
+fn wait_watch_pipe_eof<R: std::io::Read>(mut pipe: R, on_eof: impl FnOnce()) {
+    let mut buf = [0u8; 1];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    on_eof();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+
+    fn spawn_watcher() -> (
+        UnixStream,
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            wait_watch_pipe_eof(reader, move || {
+                let _ = tx.send(());
+            });
+        });
+        (writer, handle, rx)
+    }
+
+    #[test]
+    fn watch_pipe_eof_fires_when_watcher_closes_pipe() {
+        let (writer, handle, rx) = spawn_watcher();
+        drop(writer);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn watch_pipe_eof_fires_after_buffered_byte_then_close() {
+        let (mut writer, handle, rx) = spawn_watcher();
+        writer.write_all(&[7]).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(writer);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
     }
 }
