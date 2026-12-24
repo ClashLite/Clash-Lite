@@ -1,6 +1,7 @@
 """Prepare the pinned native core or assemble a portable release (Python 3.9+)."""
 import argparse
 import hashlib
+import http.client
 import os
 import platform
 import plistlib
@@ -9,6 +10,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -119,6 +122,26 @@ def matches(path, digest):
     return sha256_file(path) == digest
 
 
+RETRYABLE_HTTP_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+DOWNLOAD_ATTEMPTS = 4
+
+
+def download_file(url, dest, *, timeout, attempts=DOWNLOAD_ATTEMPTS, backoff=2.0):
+    """Download url to dest, retrying transient HTTP and network failures."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response, Path(dest).open("wb") as out:
+                shutil.copyfileobj(response, out)
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_STATUS or attempt == attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+            if attempt == attempts:
+                raise
+        time.sleep(backoff * attempt)
+
+
 def prepare_geo(folder):
     for name, sha in GEO:
         dest = folder / name
@@ -130,9 +153,7 @@ def prepare_geo(folder):
             if matches(cache, sha):
                 shutil.copyfile(cache, staged)
             else:
-                with urllib.request.urlopen(f"{GEO_SOURCE}/{name.lower()}", timeout=90) as response:
-                    with staged.open("wb") as out:
-                        shutil.copyfileobj(response, out)
+                download_file(f"{GEO_SOURCE}/{name.lower()}", staged, timeout=90)
                 if not matches(staged, sha):
                     raise ValueError(f"{name} SHA-256 mismatch")
                 shutil.copyfile(staged, cache)
@@ -154,8 +175,7 @@ def prepare(folder):
             shutil.copyfile(cache, staged)
         else:
             url = f"{UPSTREAM}/releases/download/{TAG}/{ASSET}"
-            with urllib.request.urlopen(url, timeout=120) as response, staged.open("wb") as out:
-                shutil.copyfileobj(response, out)
+            download_file(url, staged, timeout=120)
         if not matches(staged, BINARY_SHA):
             raise ValueError("Concord executable SHA-256 mismatch")
         if not matches(cache, BINARY_SHA):

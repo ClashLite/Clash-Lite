@@ -6,6 +6,8 @@
 
 - **界面·Windows 中文中间字重**：Windows 界面改用 Segoe UI 与内置 Noto Sans SC 可变字体，让中等和半粗中文使用真实字重而不是回退为粗体。仅适用于 Windows。
 
+- **打包·下载瞬时故障自动重试**：`scripts/package.py` 下载 Concord 与 GeoData 时遇到 503 等瞬时网络或服务端错误自动退避重试，避免构建与 CI 偶发中断。适用于 Windows、macOS 和 Linux。
+
 ## v0.6.0-rc.2 - 2026-12-24
 
 1. **macOS·补签独立托盘进程**：修复 Intel macOS 打包时未对 `clashlite-agent` 进行 ad-hoc 签名导致 `.app` 签名失败的问题，并自动补签 `Contents/MacOS/` 下未签名的辅助二进制。仅适用于 macOS。

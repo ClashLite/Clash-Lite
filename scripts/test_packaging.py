@@ -1,5 +1,6 @@
 """Offline unit tests for packaging, installer builders, and release verification."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 import zipfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -43,6 +45,41 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
 
 
 class PackageVerificationTests(unittest.TestCase):
+    def test_download_file_retries_transient_http_errors(self):
+        calls = []
+
+        def fake_urlopen(url, timeout):
+            calls.append((url, timeout))
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(
+                    url, 503, "Backend.max_conn reached", hdrs=None, fp=None
+                )
+            return io.BytesIO(b"geo-payload")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "geoip.dat"
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), mock.patch(
+                "package.time.sleep"
+            ) as sleep:
+                package.download_file("https://example/geoip.dat", dest, timeout=90, backoff=1.0)
+            self.assertEqual(dest.read_bytes(), b"geo-payload")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [1.0, 2.0])
+
+    def test_download_file_does_not_retry_client_errors(self):
+        def fake_urlopen(url, timeout):
+            raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "missing.dat"
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen) as opener, mock.patch(
+                "package.time.sleep"
+            ) as sleep:
+                with self.assertRaises(urllib.error.HTTPError):
+                    package.download_file("https://example/missing.dat", dest, timeout=90)
+            self.assertEqual(opener.call_count, 1)
+            sleep.assert_not_called()
+
     def test_verify_linux_zip_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "ClashLite-0.2.5-linux-x64.zip"
