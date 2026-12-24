@@ -103,6 +103,8 @@ cargo dev
 
 ## 3. 提交前检查
 
+在装有 Pillow 的 Python 环境中运行 `python3 scripts/check.py`。完整检查包括下列 Rust 和差异检查、离线脚本单测、更新日志校验与预览、暂存区差异检查。仅 `RESULT: PASS` 表示全部通过。使用 `--skip-*` 跳过步骤时返回 `PARTIAL`，环境阻塞时返回 `BLOCKED`，步骤失败或测试数为零时返回 `FAIL`，三者退出码均非零。`--list` 只列计划，不执行检查。
+
 ```sh
 cargo fmt --check
 cargo test --locked
