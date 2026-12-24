@@ -90,7 +90,9 @@ pub fn generate(dir: &Path, out: &Path) {
         code.push_str(";\n");
     }
     generate_features(&dir.join("features"), &mut code);
-    std::fs::write(out, code).unwrap();
+    if std::fs::read_to_string(out).ok().as_deref() != Some(&code) {
+        std::fs::write(out, code).unwrap();
+    }
 }
 
 fn flatten_feature_json(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
