@@ -56,6 +56,13 @@ LICENSE_FILES = [
     ("third_party/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
 ]
 
+# Windows-only runtime assets staged beside clashlite.exe so DirectWrite/GDI
+# map the large CJK variable font from disk instead of embedding it in the binary.
+WINDOWS_ASSET_FILES = [
+    ("assets/fonts/NotoSansSC-VF.ttf", "assets/fonts/NotoSansSC-VF.ttf"),
+    ("assets/fonts/LICENSE-NotoSansSC.txt", "assets/fonts/LICENSE-NotoSansSC.txt"),
+]
+
 
 def notice_texts(bundled_core_sha=None):
     if bundled_core_sha and bundled_core_sha != BINARY_SHA:
@@ -282,7 +289,15 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     return app, core_signed_sha
 
 
-def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GEO, check_hashes=True):
+def verify_archive(
+    archive_path,
+    *,
+    system=SYSTEM,
+    binary_sha=BINARY_SHA,
+    geo=GEO,
+    windows_assets=WINDOWS_ASSET_FILES,
+    check_hashes=True,
+):
     """Validate structure, permissions, license notices, and pinned hashes of a portable ZIP."""
     archive_path = Path(archive_path)
     if not archive_path.is_file():
@@ -317,6 +332,8 @@ def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GE
                 f"concord{exe}",
                 *(name for name, _ in geo),
             }
+            if system == "windows":
+                required.update(dest_name for _, dest_name in windows_assets)
             missing = sorted(required - names)
             if missing:
                 raise ValueError(f"Missing payload entries: {missing}")
@@ -382,6 +399,9 @@ def package(output_dir=None, skip_build=False):
         if SYSTEM != "darwin":
             for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
                 z.write(file, file.name)
+        if SYSTEM == "windows":
+            for rel, dest_name in WINDOWS_ASSET_FILES:
+                z.write(ROOT / rel, dest_name)
         for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
             z.writestr(name, text)
     verify_archive(output)

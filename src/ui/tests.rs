@@ -1225,6 +1225,39 @@ fn preview_update_dialog_long_notes() {
     );
 }
 #[test]
+fn windows_asset_dir_prefers_exe_dir_then_dev_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe_dir = dir.path().join("install");
+    let dev_dir = dir.path().join("repo");
+    let exe_path = exe_dir.join("clashlite.exe");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::create_dir_all(dev_dir.join("assets/fonts")).unwrap();
+    std::fs::write(dev_dir.join("assets/fonts/NotoSansSC-VF.ttf"), b"dev-font").unwrap();
+
+    assert_eq!(
+        resolve_windows_asset_dir(Some(&exe_path), Some(&dev_dir)),
+        Some(dev_dir.join("assets"))
+    );
+    assert_eq!(resolve_windows_asset_dir(Some(&exe_path), None), None);
+
+    std::fs::create_dir_all(exe_dir.join("assets/fonts")).unwrap();
+    std::fs::write(exe_dir.join("assets/fonts/NotoSansSC-VF.ttf"), b"pkg-font").unwrap();
+    assert_eq!(
+        resolve_windows_asset_dir(Some(&exe_path), Some(&dev_dir)),
+        Some(exe_dir.join("assets"))
+    );
+
+    let without = desktop_widget_registry(false);
+    assert_eq!(without.asset_files().count(), 0);
+    let with = desktop_widget_registry(true);
+    let fonts: Vec<_> = with.scoped_asset_files().collect();
+    assert_eq!(fonts.len(), 1);
+    assert_eq!(fonts[0].0, &[nsh_core::platform::Os::Windows]);
+    assert_eq!(fonts[0].1.uri, "asset:/fonts/NotoSansSC-VF.ttf");
+    assert_eq!(fonts[0].1.kind, nsh_core::element::AssetKind::Font);
+}
+
+#[test]
 fn history_bars_skip_empty_days_and_scale_to_peak() {
     let plot = history_plot(&[(1, 0, 0), (2, 100, 50), (3, 0, 25)], 1, 2, 3);
     assert_eq!(plot.matches("<rect").count(), 3);

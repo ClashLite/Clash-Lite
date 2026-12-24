@@ -27,6 +27,16 @@ mod tray;
 use components::*;
 use nsh_base::button;
 use nsh_base::title_bar;
+#[cfg(any(windows, test))]
+const WINDOWS_UI_FONT_REL: &str = "fonts/NotoSansSC-VF.ttf";
+
+#[cfg(any(windows, test))]
+const WINDOWS_UI_FONTS: [nsh_core::element::AssetFile; 1] = [nsh_core::element::AssetFile {
+    uri: "asset:/fonts/NotoSansSC-VF.ttf",
+    source: None,
+    kind: nsh_core::element::AssetKind::Font,
+}];
+
 pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
     nsh_base::registry_of([
@@ -35,6 +45,44 @@ pub(crate) fn widget_registry() -> nsh_core::element::Registry {
         parts::select,
         parts::editor,
     ])
+}
+
+/// Locates the `assets` directory containing the Windows CJK variable font so
+/// DirectWrite and GDI can map it from disk instead of copying ~18 MB into
+/// private process memory.
+#[cfg(any(windows, test))]
+pub(crate) fn resolve_windows_asset_dir(
+    exe: Option<&std::path::Path>,
+    dev_manifest: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let exe_assets = exe
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join("assets"));
+    let manifest_assets = dev_manifest.map(|root| root.join("assets"));
+    [exe_assets, manifest_assets]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join(WINDOWS_UI_FONT_REL).is_file())
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_asset_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let manifest = if cfg!(debug_assertions) {
+        Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+    } else {
+        None
+    };
+    resolve_windows_asset_dir(exe.as_deref(), manifest)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn desktop_widget_registry(with_windows_font: bool) -> nsh_core::element::Registry {
+    let mut registry = widget_registry();
+    if with_windows_font {
+        registry.assets_for(&[nsh_core::platform::Os::Windows], &WINDOWS_UI_FONTS);
+    }
+    registry
 }
 
 use pages::*;

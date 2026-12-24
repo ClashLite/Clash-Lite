@@ -80,6 +80,45 @@ class PackageVerificationTests(unittest.TestCase):
             self.assertEqual(opener.call_count, 1)
             sleep.assert_not_called()
 
+    def test_verify_windows_zip_requires_bundled_ui_font(self):
+        core_bytes = b"MZfake-concord"
+        core_sha = hashlib.sha256(core_bytes).hexdigest()
+        for include_font in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "ClashLite-0.6.0-windows-x64.zip"
+                geo_map = []
+                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("clashlite.exe", b"MZfake-clashlite")
+                    z.writestr("concord.exe", core_bytes)
+                    for geo_name, _ in package.GEO:
+                        payload = f"synthetic-{geo_name}".encode("utf-8")
+                        geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+                        z.writestr(geo_name, payload)
+                    for rel, dest_name in package.LICENSE_FILES:
+                        z.write(package.ROOT / rel, dest_name)
+                    for notice_name, text in package.notice_texts().items():
+                        z.writestr(notice_name, text)
+                    if include_font:
+                        for _, dest_name in package.WINDOWS_ASSET_FILES:
+                            z.writestr(dest_name, b"synthetic-font")
+                if include_font:
+                    package.verify_archive(
+                        archive,
+                        system="windows",
+                        binary_sha=core_sha,
+                        geo=geo_map,
+                        check_hashes=True,
+                    )
+                else:
+                    with self.assertRaisesRegex(ValueError, "NotoSansSC-VF.ttf"):
+                        package.verify_archive(
+                            archive,
+                            system="windows",
+                            binary_sha=core_sha,
+                            geo=geo_map,
+                            check_hashes=True,
+                        )
+
     def test_verify_linux_zip_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "ClashLite-0.2.5-linux-x64.zip"
@@ -637,6 +676,7 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("App Paths\\clashlite.exe", iss)
         self.assertIn("创建桌面快捷方式", iss)
         self.assertIn("VersionInfoVersion={#FileVersion}", iss)
+        self.assertIn("recursesubdirs createallsubdirs", iss)
 
 
 class ReleaseMatrixTests(unittest.TestCase):

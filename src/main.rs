@@ -183,23 +183,34 @@ fn main() {
         });
     }
     session::bind_commands(tx);
+    #[cfg(windows)]
+    let windows_assets = ui::windows_asset_dir();
+    #[cfg(windows)]
+    nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(windows_assets.is_some())]);
+    #[cfg(not(windows))]
     nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
     #[cfg(target_os = "linux")]
     platform::hint_ui_text();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut options = nsh_platform::AppOptions {
+        login_item: true,
+        title: "Clash Lite".to_owned(),
+        app_id: if dev {
+            "app.clashlite.nsh.dev"
+        } else {
+            "app.clashlite.desktop"
+        }
+        .to_owned(),
+        size: (1100, 720),
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    {
+        options.asset_base = windows_assets.map(nsh_platform::AssetBase::Directory);
+    }
     let _ = nsh_platform::run_app(
         nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
-        nsh_platform::AppOptions {
-            login_item: true,
-            title: "Clash Lite".to_owned(),
-            app_id: if dev {
-                "app.clashlite.nsh.dev"
-            } else {
-                "app.clashlite.desktop"
-            }
-            .to_owned(),
-            size: (1100, 720),
-            ..Default::default()
-        },
+        options,
     );
     // The UI loop can end without the tray's Quit, for example when the display
     // goes away. Let the service stop the core and restore the network first.

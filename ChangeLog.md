@@ -4,7 +4,7 @@
 
 - **侧栏·统一桌面品牌行**：Windows 与 Linux 将应用 Logo 和名称从顶部标题栏移到侧栏，改为与 macOS 一致的 28px 图标和粗体名称；折叠侧栏时仅保留图标。适用于 Windows、macOS 和 Linux。
 
-- **界面·Windows 中文中间字重**：Windows 界面改用 Segoe UI 与内置 Noto Sans SC 可变字体，让中等和半粗中文使用真实字重而不是回退为粗体。仅适用于 Windows。
+- **界面·Windows 中文中间字重**：Windows 界面改用 Segoe UI 与随包磁盘映射的 Noto Sans SC 可变字体，让中等和半粗中文使用真实字重而不是回退为粗体，同时避免将 18 MB 字体编入可执行文件或在内存中多份拷贝。仅适用于 Windows。
 
 - **打包·下载瞬时故障自动重试**：`scripts/package.py` 下载 Concord 与 GeoData 时遇到 503 等瞬时网络或服务端错误自动退避重试，避免构建与 CI 偶发中断。适用于 Windows、macOS 和 Linux。
 
