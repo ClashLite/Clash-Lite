@@ -57,6 +57,95 @@ def count_executed_tests(step_name, output):
     return None
 
 
+_UI_REF_RES = (
+    re.compile(r"\bcrate\s*::\s*ui\b"),
+    re.compile(r"(?m)^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+ui\b"),
+    re.compile(r"\bui\s*::\s*[A-Za-z_]"),
+)
+_CHAR_LITERAL_RE = re.compile(r"'(\\(?:[nrt\\'\"]|x[0-9a-fA-F]{2}|u\{[^}]*\})|[^'\\\n])'")
+_RAW_STR_RE = re.compile(r"(?:br|r)(#*)\"")
+
+
+def _strip_rust_noncode(source):
+    """Blank comments, strings and char literals, preserving line numbers."""
+    out = []
+    i, n = 0, len(source)
+    while i < n:
+        if source.startswith("//", i):
+            end = source.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        elif source.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if source.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif source.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append("".join("\n" if c == "\n" else " " for c in source[i:j]))
+            i = j
+        elif source[i] == '"' or (
+            _RAW_STR_RE.match(source, i)
+            and not (i and (source[i - 1].isalnum() or source[i - 1] == "_"))
+        ):
+            raw = _RAW_STR_RE.match(source, i)
+            start = raw.end() if raw else i + 1
+            if raw:
+                close = '"' + raw.group(1)
+                end = source.find(close, start)
+                j = n if end < 0 else end + len(close)
+            else:
+                j = start
+                while j < n:
+                    if source[j] == "\\":
+                        j += 2
+                    elif source[j] == '"':
+                        j += 1
+                        break
+                    else:
+                        j += 1
+            out.append("".join("\n" if c == "\n" else " " for c in source[i:j]))
+            i = j
+        elif source[i] == "'" and (m := _CHAR_LITERAL_RE.match(source, i)):
+            out.append(" " * (m.end() - i))
+            i = m.end()
+        else:
+            out.append(source[i])
+            i += 1
+    return "".join(out)
+
+
+def ui_layer_violations(source):
+    """1-based lines where Rust code (not comments/strings) references `ui`."""
+    code = _strip_rust_noncode(source)
+    lines = set()
+    for pattern in _UI_REF_RES:
+        for match in pattern.finditer(code):
+            lines.add(code.count("\n", 0, match.start()) + 1)
+    return sorted(lines)
+
+
+def find_ui_layer_violations(root=None):
+    """Business `.rs` files under `src/` that reference the UI layer.
+
+    `src/ui/**` and `src/ui.rs` are the UI itself and `src/main.rs` is the
+    desktop entry that legitimately declares it; everything else, including
+    the headless agent entry, must not reach into UI.
+    """
+    src = (ROOT if root is None else Path(root)) / "src"
+    violations = []
+    for path in sorted(src.rglob("*.rs")):
+        rel = path.relative_to(src)
+        if rel.parts[0] == "ui" or rel in (Path("main.rs"), Path("ui.rs")):
+            continue
+        for line in ui_layer_violations(path.read_text(encoding="utf-8")):
+            violations.append(f"{rel}:{line}: business code references UI")
+    return violations
+
+
 def _script_steps(py):
     if not OFFLINE_SCRIPT_TESTS:
         raise OSError("no offline script tests found")

@@ -1,7 +1,7 @@
-//! Reuses Clash Lite's bundled region matcher (`crate::ui::regions`).
+//! Region matching for node records, backed by the shared matcher.
 #[cfg(test)]
-use crate::ui::regions::region;
-pub(crate) use crate::ui::regions::{is_known_region_code, node_region};
+use crate::regions::region;
+pub(crate) use crate::regions::{is_known_region_code, node_region};
 
 #[cfg(test)]
 mod tests {

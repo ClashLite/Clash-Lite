@@ -26,6 +26,7 @@ mod platform;
 mod preferences;
 mod proxy;
 mod qr;
+mod regions;
 mod routing;
 mod service;
 mod session;

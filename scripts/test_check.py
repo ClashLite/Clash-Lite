@@ -117,6 +117,35 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn("diff-check", steps)
         self.assertIn("diff-check-staged", steps)
 
+    def test_ui_layer_violations_flag_business_references(self):
+        cases = {
+            "use crate::ui::regions::node_region;": [1],
+            "pub(crate) use crate::ui::components::*;": [1],
+            "pub(in crate::ui) fn f() {}": [1],
+            "mod ui { pub(crate) mod regions; }": [1],
+            "let f = ui::regions::node_flag;": [1],
+            "use crate::regions::node_region;\nuse crate::ui::x;": [2],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(check.ui_layer_violations(source), lines)
+
+    def test_ui_layer_violations_ignore_comments_strings_and_lifetimes(self):
+        source = (
+            "//! Reuses (`crate::ui::regions`) mention.\n"
+            "// crate::ui::x\n"
+            "/* crate::ui::y /* nested mod ui; */ still comment */\n"
+            "let s = \"crate::ui::regions\";\n"
+            "let raw = r#\"mod ui;\"#;\n"
+            "let quote = '\"';\n"
+            "fn f<'a>(x: &'a str) -> &'a str { x }\n"
+            "use crate::regions::node_region;\n"
+        )
+        self.assertEqual(check.ui_layer_violations(source), [])
+
+    def test_ui_layer_real_tree_is_clean(self):
+        self.assertEqual(check.find_ui_layer_violations(), [])
+
     def test_count_executed_tests_sums_rust_targets(self):
         output = (
             "test result: ok. 0 passed; 0 failed; 0 ignored\n"

@@ -49,6 +49,8 @@ mod preferences;
 #[cfg(target_os = "macos")]
 mod proxy;
 #[cfg(target_os = "macos")]
+mod regions;
+#[cfg(target_os = "macos")]
 mod routing;
 #[cfg(target_os = "macos")]
 mod service;
@@ -62,12 +64,6 @@ mod subscriptions;
 mod traffic;
 #[cfg(target_os = "macos")]
 mod updater;
-
-// Re-use the pure region matcher without compiling the UI crate tree.
-#[cfg(target_os = "macos")]
-mod ui {
-    pub(crate) mod regions;
-}
 
 #[cfg(target_os = "macos")]
 const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
