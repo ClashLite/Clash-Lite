@@ -184,6 +184,9 @@ fn full_page_header(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(TEXT_PAGE)),
             )
+            .when(current == Page::Logs, |v| {
+                v.child(pages::logs::live_status(inputs, rev))
+            })
             .child(view().flex_1().min_w(px(0.)))
             .when(
                 matches!(current, Page::Home | Page::Proxy | Page::Logs)
