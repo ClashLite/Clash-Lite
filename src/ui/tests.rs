@@ -87,6 +87,35 @@ fn the_app_draws_the_title_bar() {
     assert_eq!(bar.controls, TitleBarControls::App);
 }
 
+#[test]
+fn desktop_brand_sits_in_sidebar_and_collapses_to_logo() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+        .unwrap();
+    app.wait_for("id:sidebar-brand").unwrap();
+    app.wait_for("id:brand-logo").unwrap();
+    let bar = app
+        .screen()
+        .layout("id:content-title-bar")
+        .unwrap()
+        .unwrap();
+    let brand = app.screen().layout("id:sidebar-brand").unwrap().unwrap();
+    assert!(brand.bounds.origin.y.0 >= bar.bounds.origin.y.0 + bar.bounds.size.height.0 - 1.);
+    assert!(app.shows("Clash Lite"));
+
+    app.press("id:sidebar-toggle").unwrap();
+    app.wait_for_gone("Clash Lite", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.wait_for("id:brand-logo").unwrap();
+    let collapsed = app.screen().layout("id:brand-logo").unwrap().unwrap();
+    assert!(collapsed.bounds.size.width.0 >= 27. && collapsed.bounds.size.height.0 >= 27.);
+}
+
 #[component]
 fn ProxyStatusPreview() -> impl IntoElement {
     view()
