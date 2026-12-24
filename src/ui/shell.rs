@@ -776,12 +776,16 @@ fn sidebar_pill_y(current: Page) -> Option<f32> {
 }
 
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
+    let last_pill_y = signal(sidebar_pill_y(page.get_untracked()).unwrap_or(0.));
     let nav_items = move |small: bool| {
         let pill = dynamic(move || {
             let current = page.get();
             let (ty, visible) = match sidebar_pill_y(current) {
-                Some(y) => (y, 1_f32),
-                None => (0., 0_f32),
+                Some(y) => {
+                    last_pill_y.set(y);
+                    (y, 1_f32)
+                }
+                None => (last_pill_y.get_untracked(), 0_f32),
             };
             view()
                 .key("sidebar-nav-pill")
@@ -796,7 +800,8 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 .border_color(with_alpha(accent(), 36))
                 .pointer_events(PointerEvents::None)
                 .opacity(visible)
-                .transition_transform()
+                .scale(if visible > 0. { 1. } else { 0.96 })
+                .transition()
                 .ease_spring(pill_spring())
                 .translate_y(px(ty))
         });
@@ -831,16 +836,36 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         })
     };
     let settings_item = move |small: bool| {
-        dynamic(move || {
+        let pill = dynamic(move || {
+            let active = page.get() == Page::Settings;
+            view()
+                .key("sidebar-settings-pill")
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .right(px(0.))
+                .h(px(38.))
+                .rounded(px(SUBCARD_RADIUS))
+                .bg(tone(0x1f3654, 0xd8e8ff))
+                .border_1()
+                .border_color(with_alpha(accent(), 36))
+                .pointer_events(PointerEvents::None)
+                .opacity(if active { 1_f32 } else { 0_f32 })
+                .scale(if active { 1. } else { 0.96 })
+                .transition()
+                .ease_spring(pill_spring())
+        });
+        let row = dynamic(move || {
             let _ = inputs.locale_rev.get();
-            nav_button(
+            nav_button_bare(
                 Page::Settings,
                 t().pages.settings,
                 page.get() == Page::Settings,
                 small,
                 move || navigate(page, Page::Settings),
             )
-        })
+        });
+        view().child(pill).child(row)
     };
     // Rendered behind `pane` with `position: absolute` so `pane` smoothly
     // curtains over/away from the sidebar labels as the empty spacer glides.

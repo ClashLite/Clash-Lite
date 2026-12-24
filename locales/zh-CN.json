@@ -857,7 +857,6 @@
     "custom": "自定义",
     "title": "应用与网站分流",
     "add": "添加分流",
-    "summary": "{name}  ·  自定义 {custom} / 订阅 {rules}",
     "search": "搜索进程、规则或输入网站域名",
     "pick_app": "选择程序",
     "pick_app_title": "选择应用程序",

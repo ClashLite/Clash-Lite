@@ -872,32 +872,11 @@ pub(super) fn top_sidebar_toggle(
     }
 }
 
-pub(super) fn nav_button(
-    id: Page,
-    label: &'static str,
-    selected: bool,
-    small: bool,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    nav_button_with_bg(id, label, selected, small, true, press)
-}
-
 pub(super) fn nav_button_bare(
     id: Page,
     label: &'static str,
     selected: bool,
     small: bool,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    nav_button_with_bg(id, label, selected, small, false, press)
-}
-
-fn nav_button_with_bg(
-    id: Page,
-    label: &'static str,
-    selected: bool,
-    small: bool,
-    paint_selected_bg: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = rail_hover();
@@ -913,9 +892,6 @@ fn nav_button_with_bg(
         .when(!small, |v| v.px_3())
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
-        .when(paint_selected_bg, |b| {
-            b.bg(if selected { selected_fill() } else { rail() })
-        })
         .transition_colors()
         .duration(MOTION_CONTROL)
         .text_color(if selected { ink() } else { muted() })

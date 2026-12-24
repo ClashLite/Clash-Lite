@@ -1955,8 +1955,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-base"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "chrono",
  "html5ever",
@@ -1979,8 +1979,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2019,8 +2019,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-engine"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "crossbeam-channel",
  "env_filter",
@@ -2038,8 +2038,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-macros"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -2051,8 +2051,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-apple"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "block2",
  "cc",
@@ -2077,8 +2077,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-linux"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "crossbeam-channel",
  "gtk4",
@@ -2096,8 +2096,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-macos"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -2144,8 +2144,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-testing"
-version = "0.10.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=a443248337118f2f7171dad7afb7b0b232dccc8e#a443248337118f2f7171dad7afb7b0b232dccc8e"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=a0fceced4c3987b531b9d54a30fbf31881a02208#a0fceced4c3987b531b9d54a30fbf31881a02208"
 dependencies = [
  "crossbeam-channel",
  "log",

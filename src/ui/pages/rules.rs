@@ -359,8 +359,6 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let rules = session::rules();
     let tab = f.tab.get();
     let labels = [t().common.all, r.from_profile, r.unset, r.custom];
-    let count =
-        routes.apps.len() + routes.sites.len() + routes.overrides.len() + routes.custom.len();
     let header = view()
         .flex_row()
         .items_center()
@@ -374,13 +372,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             })
             .test_id("add-route")
             .accessibility_label(r.add),
-        )
-        .child(view().flex_1())
-        .child(status_badge(
-            r.summary(&profile.name, count, rules.items.len()),
-            muted(),
-            false,
-        ));
+        );
     let filters = view()
         .flex_row()
         .items_center()

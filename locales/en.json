@@ -857,7 +857,6 @@
     "custom": "Custom",
     "title": "App and website routing",
     "add": "Add route",
-    "summary": "{name}  ·  Custom {custom} / Subscription {rules}",
     "search": "Search processes or rules, or enter a website domain",
     "pick_app": "Choose app",
     "pick_app_title": "Choose an application",

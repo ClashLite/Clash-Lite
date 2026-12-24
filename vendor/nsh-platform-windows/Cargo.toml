@@ -74,9 +74,9 @@ webp = ["nsh-core/animation", "image/webp"]
 log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", features = ["animation-gif"] }
-nsh-engine = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
-nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false }
+nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", features = ["animation-gif"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false }
+nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false }
 windows = { version = "0.62", default-features = false, features = [
   "std",
   "Data_Xml_Dom",
@@ -144,11 +144,11 @@ serde_json = "1"
 url = "2.5"
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 crossbeam-channel = "0.5"
-nsh-dev = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", features = ["client"], optional = true }
-nsh-testing = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e", default-features = false, features = ["agent"], optional = true }
+nsh-dev = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", features = ["client"], optional = true }
+nsh-testing = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["agent"], optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
-nsh-gpu = { git = "https://github.com/longbridge/nsh.git", rev = "a443248337118f2f7171dad7afb7b0b232dccc8e" }
+nsh-gpu = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208" }
 
 # Standalone because this is a patched copy of one upstream workspace member.
 [workspace]
