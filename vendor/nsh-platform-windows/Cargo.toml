@@ -87,6 +87,7 @@ windows = { version = "0.62", default-features = false, features = [
   "Foundation_Numerics",
   "Graphics",
   "Media",
+  "Networking_Connectivity",
   "System",
   "UI_Composition",
   "UI_Composition_Desktop",

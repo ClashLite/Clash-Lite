@@ -41,7 +41,7 @@ const REGIONS: &[RegionGeo] = &[
     r("KP", 125.76, 39.04, "朝鲜", "North Korea"),   // l10n: data
     r("MN", 106.91, 47.92, "蒙古", "Mongolia"),      // l10n: data
     r("SG", 103.82, 1.35, "新加坡", "Singapore"),    // l10n: data
-    r("MY", 101.69, 3.14, "马来西亚", "Malaysia"),   // l10n: data
+    r("MY", 101.69, 3.139, "马来西亚", "Malaysia"),  // l10n: data
     r("TH", 100.50, 13.76, "泰国", "Thailand"),      // l10n: data
     r("VN", 106.66, 10.82, "越南", "Vietnam"),       // l10n: data
     r("PH", 120.98, 14.60, "菲律宾", "Philippines"), // l10n: data

@@ -873,7 +873,7 @@ pub(super) fn nav_button_bare(
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = rail_hover();
-    let b = button()
+    button()
         .when(id == Page::Settings, |b| b.test_id("nav-settings"))
         .on_press(press)
         .accessibility_label(label)
@@ -908,8 +908,7 @@ pub(super) fn nav_button_bare(
                         FontWeight::MEDIUM
                     }),
             )
-        });
-    b
+        })
 }
 
 pub(super) fn switch(
