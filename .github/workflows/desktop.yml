@@ -2,10 +2,13 @@ name: Desktop checks
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, Dev]
     paths: ['src/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
   pull_request:
     paths: ['src/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
