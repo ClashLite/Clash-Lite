@@ -679,9 +679,9 @@ impl SegmentSpec {
 fn segment_width(label: &str, has_icon: bool) -> f32 {
     let text_w: f32 = label
         .chars()
-        .map(|c| if c.is_ascii() { 7.6 } else { 13.4 })
+        .map(|c| if c.is_ascii() { 6.7 } else { 12.6 })
         .sum();
-    let pad = if has_icon { 42. } else { 24. };
+    let pad = if has_icon { 36. } else { 20. };
     (text_w + pad).ceil()
 }
 
