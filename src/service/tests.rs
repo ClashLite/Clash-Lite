@@ -478,6 +478,49 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
 }
 
 #[test]
+fn retire_drops_old_replies_and_worker_exit_is_reported() {
+    let mut tasks = CoreTasks::default();
+    let (_tx, rx) = mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tasks.delay = Some(DelayTask {
+        epoch: tasks.epoch,
+        rx,
+        cancel: cancel.clone(),
+        snapshot: None,
+    });
+    let (provider_tx, provider_rx) = mpsc::channel();
+    tasks.providers = Some((tasks.epoch, provider_rx));
+    tasks.retire();
+    assert!(tasks.delay.is_none() && tasks.providers.is_none());
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    // A reply stamped with the retired epoch is dropped, never delivered.
+    let (tx, rx) = mpsc::channel();
+    let mut slot: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)> = Some((0, rx));
+    tx.send(Ok(crate::proxy::Snapshot::default())).unwrap();
+    assert!(take_current(&mut slot, 1).is_none());
+    assert!(slot.is_none());
+    let _ = provider_tx.send(Ok(crate::proxy::Snapshot::default()));
+    drop(tx);
+    // Worker exited without replying.
+    let (tx, rx) = mpsc::channel();
+    let mut slot: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)> = Some((1, rx));
+    drop(tx);
+    assert!(matches!(take_current(&mut slot, 1), Some(None)));
+    let (tx, rx) = mpsc::channel();
+    let mut delay = Some(DelayTask {
+        epoch: 1,
+        rx,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        snapshot: None,
+    });
+    drop(tx);
+    assert!(matches!(
+        poll_delay_task(&mut delay, 1),
+        Some(DelayPoll::Done(Err(_)))
+    ));
+}
+
+#[test]
 fn old_settings_keep_only_yaml() {
     let files: Files = serde_json::from_str(r#"{"exe":"other.exe","yaml":"local.yaml"}"#).unwrap();
     assert!(files.exe.as_os_str().is_empty());

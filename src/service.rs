@@ -216,11 +216,15 @@ struct CoreTasks {
     bandwidth: Option<crate::bandwidth::Job>,
 }
 impl CoreTasks {
-    fn retire(&mut self) {
+    fn cancel_delay(&mut self) {
         if let Some(task) = self.delay.take() {
             task.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    fn retire(&mut self) {
+        self.cancel_delay();
         *self = Self {
             epoch: self.epoch.wrapping_add(1),
             ..Self::default()
@@ -1793,10 +1797,7 @@ pub(crate) fn serve(
                         continue;
                     }
                     if matches!(req, Request::CancelDelay) {
-                        if let Some(task) = tasks.delay.take() {
-                            task.cancel
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
+                        tasks.cancel_delay();
                         if view.delay_group.is_some() || view.delay_node.is_some() {
                             tasks.epoch = tasks.epoch.wrapping_add(1);
                             view.delay_group = None;
