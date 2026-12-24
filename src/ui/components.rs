@@ -42,8 +42,8 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, MOTION_TOAST, MotionTrack,
-    PRESSED_SCALE, ease_out_expo, follow_progress, pill_spring, spring_once,
+    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, ease_out_expo,
+    pill_spring, toast_enter_spec, toast_text_enter_spec,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
@@ -185,13 +185,17 @@ pub(super) fn warn_soft() -> AdaptiveColor {
     tone(0x342f25, 0xfff7e5)
 }
 
-pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
+/// Shared press feedback (pointer cursor, fast transition, opacity + subtle scale).
+pub(super) fn pressable(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     b.cursor_pointer()
         .transition()
         .duration(MOTION_FAST)
-        .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+pub(super) fn interactive(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    pressable(b).hover(move |s| s.bg(hover))
 }
 
 /// The next commit fades in what it inserts and, with `moves`, eases frames to their new
@@ -875,9 +879,29 @@ pub(super) fn nav_button(
     small: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let base = if selected { selected_fill() } else { rail() };
+    nav_button_with_bg(id, label, selected, small, true, press)
+}
+
+pub(super) fn nav_button_bare(
+    id: Page,
+    label: &'static str,
+    selected: bool,
+    small: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    nav_button_with_bg(id, label, selected, small, false, press)
+}
+
+fn nav_button_with_bg(
+    id: Page,
+    label: &'static str,
+    selected: bool,
+    small: bool,
+    paint_selected_bg: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
     let hover = rail_hover();
-    button()
+    let b = button()
         .when(id == Page::Settings, |b| b.test_id("nav-settings"))
         .on_press(press)
         .accessibility_label(label)
@@ -889,13 +913,15 @@ pub(super) fn nav_button(
         .when(!small, |v| v.px_3())
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
-        .bg(base)
-        .transition()
-        .duration(MOTION_FAST)
+        .when(paint_selected_bg, |b| {
+            b.bg(if selected { selected_fill() } else { rail() })
+        })
+        .transition_colors()
+        .duration(MOTION_CONTROL)
         .text_color(if selected { ink() } else { muted() })
         .when(!selected, |b| {
             b.hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
         })
         .child(
             view()
@@ -913,7 +939,8 @@ pub(super) fn nav_button(
                         FontWeight::MEDIUM
                     }),
             )
-        })
+        });
+    b
 }
 
 pub(super) fn switch(

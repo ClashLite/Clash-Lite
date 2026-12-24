@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+- **界面·统一按压缩放反馈组件**：新增共享 `pressable()` 控件辅助（统一手型指针、快速过渡、`PRESSED_OPACITY` 与 `PRESSED_SCALE = 0.96`），替换节点、订阅库、日志、首页、仪表盘、设置与侧栏等 18 处散落的 `.active()` 手写按压样式。适用于 Windows、macOS 和 Linux。
+
+- **界面·Toast 迁至 NSH 原生动画引擎**：顶部居中胶囊 Toast 改用 `nsh_core::element::motion()` 与 `MotionSpec` 在 UI 线程驱动淡入、缩放与位移（保留文字 55ms 跟随延迟及减弱动态效果支持），移除自建 `MotionTrack` 逐帧 `Signal` 驱动与冗余曲线函数。适用于 Windows、macOS 和 Linux。
+
+- **macOS·切页保留规则缓存**：双进程模式下切换离开规则页不再清空界面进程的规则缓存，仅在关闭窗口时释放；回到规则页或文件页也不再强制递增规则通道版本触发跨进程同步。仅适用于 macOS。
+- **规则·内容未变跳过同步与重建**：`note_groups` 仅在订阅规则或可选出站目标实际变化时替换快照并递增 `CH_RULES`，避免重复请求引发跨进程传输与进程索引重建。适用于 Windows、macOS 和 Linux。
+
 - **规则·首屏按页读取订阅规则**：Windows、macOS 和 Linux 在「全部」和「订阅已有」下未搜索时只读取当前页所需的规则，保留完整计数。
 - **规则·复用进程名索引**：Windows、macOS 和 Linux 随订阅规则快照建立进程名索引，刷新列表时无需重复扫描所有规则来排除已配置的应用。
 - **规则·减少切页刷新**：Windows、macOS 和 Linux 进入规则页时不再额外请求代理组，手动刷新仍会重新请求规则和扫描应用。
+
+- **侧栏·导航选中高亮改用弹簧滑块**：左侧导航栏主分组切换时，浅蓝选中底块改为原生 GPU `translate_y` 竖向弹簧滑动。适用于 Windows、macOS 和 Linux。
 
 - **规则·缓存 YAML 解析与 60 秒应用扫描**：`Message::ReadRules` 按配置路径、大小与修改时间缓存解析结果，进入规则页时 60 秒内复用已扫描的应用列表（手动刷新仍强制重扫），隐藏窗口时照常释放缓存。适用于 Windows、macOS 和 Linux。
 

@@ -468,10 +468,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .iter()
             .map(|a| (a.exe.to_lowercase(), a.shortcut.as_str()))
             .collect();
-        let aliases: std::collections::HashMap<_, _> = catalog
-            .iter()
-            .map(|a| (a.exe.to_lowercase(), &a.search))
-            .collect();
+        let aliases: std::collections::HashMap<_, _> = if q.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            catalog
+                .iter()
+                .map(|a| (a.exe.to_lowercase(), &a.search))
+                .collect()
+        };
         let limit = (f.page.get() + 1) * 20;
         let mut rows = Vec::new();
         let mut total = 0;
@@ -666,8 +670,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             }
             list = list.child(divider()).child(row);
         }
-        let loading_rules = rules.items.is_empty() && i.scanning.get() && tab != 2;
-        if loading_rules {
+        if rules.items.is_empty() && rows.is_empty() && tab != 2 {
             return view();
         }
         for app in apps.into_iter().take(limit.saturating_sub(rows.len())) {

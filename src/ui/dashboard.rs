@@ -108,13 +108,7 @@ fn link_action(
         .rounded(px(CHIP_RADIUS))
         .text_size(px(TEXT_SMALL))
         .text_color(if enabled { accent() } else { muted() })
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .transition()
-                .duration(MOTION_FAST)
-                .hover(|s| s.opacity(0.8))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-        })
+        .when(enabled, |b| pressable(b).hover(|s| s.opacity(0.8)))
         .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
         .child(
             text(label)

@@ -27,13 +27,10 @@ pub(in crate::ui) fn header_controls(i: Inputs) -> impl IntoElement {
             .h(px(BTN_H))
             .px(px(10.))
             .rounded(px(CONTROL_RADIUS))
-            .cursor_pointer()
             .text_size(px(TEXT_SMALL))
             .text_color(muted())
-            .transition()
-            .duration(MOTION_FAST)
+            .when(true, pressable)
             .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY))
             .on_press(press)
             .child(symbol(icon, 15., muted()))
             .child(text(label).font_weight(FontWeight::MEDIUM))
@@ -226,10 +223,8 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .px(px(10.))
                 .rounded(px(CONTROL_RADIUS))
                 .when(active, |b| b.bg(surface_alt()))
-                .transition()
-                .duration(MOTION_FAST)
+                .when(true, pressable)
                 .when(!active, move |b| b.hover(move |s| s.bg(hover)))
-                .active(|s| s.opacity(PRESSED_OPACITY))
                 .on_press(move || {
                     f.tab.set(idx);
                     f.page.set(0);
@@ -368,10 +363,8 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .cursor_pointer()
             .when_some(row_bg, |b, bg| b.bg(bg))
             .when_some(stripe_color, |b, c| b.border_l(px(3.)).border_color(c))
-            .transition()
-            .duration(MOTION_FAST)
+            .when(true, pressable)
             .hover(move |s| s.bg(hover))
-            .active(|s| s.opacity(PRESSED_OPACITY))
             .on_press(move || copy_log_line(i, copy_text.clone()))
             .child(
                 text(clock)

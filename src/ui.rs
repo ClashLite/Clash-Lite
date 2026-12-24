@@ -321,9 +321,7 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
-            if !session::is_helper() {
-                session::release_ui_caches();
-            }
+            session::release_ui_caches();
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
                 set_timeout(std::time::Duration::from_millis(400), move || {
@@ -1007,7 +1005,7 @@ fn refresh(id: Page) {
         Page::Proxy | Page::Test => session::send(Message::Proxy(crate::proxy::Request::Refresh)),
         _ => {}
     }
-    if id == Page::Rules {
+    if id == Page::Rules && session::rules().items.is_empty() {
         session::send(Message::ReadRules);
     }
 }

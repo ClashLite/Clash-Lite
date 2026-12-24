@@ -132,13 +132,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                             .flex_row()
                             .items_center()
                             .gap(px(5.))
-                            .when(!testing, |b| {
-                                b.cursor_pointer()
-                                    .transition()
-                                    .duration(MOTION_FAST)
-                                    .hover(|s| s.opacity(0.88))
-                                    .active(|s| s.opacity(PRESSED_OPACITY))
-                            })
+                            .when(!testing, |b| pressable(b).hover(|s| s.opacity(0.88)))
                             .when(testing, |b| b.opacity(DISABLED_OPACITY))
                             .on_press(move || {
                                 session::send(Message::Proxy(crate::proxy::Request::NodeDelay(

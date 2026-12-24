@@ -307,10 +307,9 @@ pub(crate) fn set_page(page: crate::preferences::Page) {
         state.events = Arc::default();
         state.core_logs = Arc::default();
     }
-    if !matches!(page, Page::Rules | Page::Files) {
-        state.rules = Arc::default();
-        state.route_targets = Arc::default();
-    }
+    // Only flows and logs are dropped on page switch; rules stay cached
+    // until the window closes (see release_ui_caches) so switching back
+    // to Rules or Files does not trigger a full IPC resync.
     if page != Page::Proxy {
         state.providers = None;
         state.providers_requested = false;
@@ -641,7 +640,7 @@ impl State {
 
 pub(crate) fn note_groups(reply: crate::proxy::Reply) {
     // Build the index before taking the session lock shared with UI readers.
-    match reply {
+    let notify = match reply {
         Ok(Snapshot {
             providers: None,
             rules: Some(items),
@@ -663,14 +662,23 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
             targets.sort_by_key(|(_, group)| !group);
 
             let mut state = state().lock().unwrap();
-            state.error = None;
-            state.rules = rules;
-            state.route_targets = Arc::new(targets);
-            bump(&CH_RULES);
+            let error_changed = state.error.take().is_some();
+            let rules_changed = state.rules.items != rules.items || *state.route_targets != targets;
+            if rules_changed {
+                state.rules = rules;
+                state.route_targets = Arc::new(targets);
+                bump(&CH_RULES);
+            }
+            error_changed || rules_changed
         }
-        reply => state().lock().unwrap().apply_groups(reply),
+        reply => {
+            state().lock().unwrap().apply_groups(reply);
+            true
+        }
+    };
+    if notify {
+        poke();
     }
-    poke();
 }
 /// The list is read once per running core; returns `None` until it arrives.
 pub(crate) fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
@@ -1085,6 +1093,60 @@ fn unchanged_connection_reuses_row_after_reordering() {
     );
     assert!(Arc::ptr_eq(&merged[1], &row));
 }
+
+#[test]
+fn note_groups_skips_rules_channel_bump_when_unchanged() {
+    let sample_rule = crate::routing::Rule {
+        scope: String::new(),
+        index: 1,
+        line: "DOMAIN,example.com,DIRECT".into(),
+        category: 0,
+    };
+    let make_snapshot = |line: &str| {
+        let mut nodes = std::collections::BTreeMap::new();
+        nodes.insert("Auto".to_owned(), crate::proxy::Node::default());
+        Ok(Snapshot {
+            providers: None,
+            rules: Some(vec![crate::routing::Rule {
+                line: line.into(),
+                ..sample_rule.clone()
+            }]),
+            groups: vec![crate::proxy::Group {
+                name: "Auto".into(),
+                ..Default::default()
+            }],
+            nodes,
+            ..Default::default()
+        })
+    };
+
+    note_groups(make_snapshot("DOMAIN,example.com,DIRECT"));
+    let rev_after_first = CH_RULES.load(Ordering::Acquire);
+    let ptr_after_first = rules();
+
+    note_groups(make_snapshot("DOMAIN,example.com,DIRECT"));
+    assert_eq!(CH_RULES.load(Ordering::Acquire), rev_after_first);
+    assert!(Arc::ptr_eq(&rules(), &ptr_after_first));
+
+    note_groups(make_snapshot("DOMAIN,changed.example.com,DIRECT"));
+    assert!(CH_RULES.load(Ordering::Acquire) > rev_after_first);
+    assert!(!Arc::ptr_eq(&rules(), &ptr_after_first));
+
+    release_ui_caches();
+    assert!(rules().items.is_empty());
+    assert!(route_targets().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn remote_visibility_keeps_rules_channel_revision() {
+    let rev_before = CH_RULES.load(Ordering::Acquire);
+    set_remote_visibility(true, Some(crate::preferences::Page::Rules));
+    assert_eq!(CH_RULES.load(Ordering::Acquire), rev_before);
+    set_remote_visibility(true, Some(crate::preferences::Page::Files));
+    assert_eq!(CH_RULES.load(Ordering::Acquire), rev_before);
+}
+
 pub(crate) fn note_quit() {
     QUIT.store(true, Ordering::Relaxed);
     poke();
@@ -1166,13 +1228,13 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
         state.release_ui_caches();
     }
     drop(state);
-    // The helper drops page-scoped caches when leaving a page; entering
-    // the page again must resync even if nothing changed meanwhile.
+    // Flows and logs are dropped on page switch, so re-entering them must
+    // resync. Rules remain cached until the window closes, so only real
+    // content changes bump CH_RULES.
     if visible {
         match page {
             Some(Page::Links) => bump(&CH_FLOWS),
             Some(Page::Logs | Page::Test) => bump(&CH_LOGS),
-            Some(Page::Rules | Page::Files) => bump(&CH_RULES),
             _ => {}
         }
     }

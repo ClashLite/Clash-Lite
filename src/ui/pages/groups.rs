@@ -187,10 +187,9 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
         } else if active {
             b.cursor_pointer().text_color(accent())
         } else {
-            b.cursor_pointer()
+            pressable(b)
                 .text_color(muted())
                 .hover(|s| s.text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY))
         };
         row = row.child(b);
     }
@@ -282,13 +281,10 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
         let b = if !running {
             b.opacity(DISABLED_OPACITY)
         } else if active {
-            b.cursor_pointer()
-                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+            pressable(b)
         } else {
             let hover = hover_fill();
-            b.cursor_pointer()
-                .hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
         };
         row = row.child(b);
     }
@@ -358,11 +354,9 @@ fn group_icon_button(
             b.opacity(DISABLED_OPACITY)
         }
     } else if active {
-        b.cursor_pointer().active(|s| s.opacity(PRESSED_OPACITY))
+        pressable(b)
     } else {
-        b.cursor_pointer()
-            .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY))
+        pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
     }
 }
 
@@ -377,11 +371,8 @@ fn close_icon_button(label: &'static str, press: impl Fn() + 'static) -> nsh_bas
         .accessibility_label(label)
         .tooltip(icon_tooltip(label))
         .text_color(muted())
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
+        .when(true, pressable)
         .hover(move |s| s.bg(hover).text_color(ink()))
-        .active(|s| s.opacity(PRESSED_OPACITY))
         .on_press(press)
         .child(
             svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
@@ -1439,11 +1430,7 @@ fn node(
         .tooltip(icon_tooltip(gt.test_delay))
         .disabled(!can_test)
         .when(can_test, move |b| {
-            b.cursor_pointer()
-                .transition()
-                .duration(MOTION_FAST)
-                .hover(move |s| s.bg(badge_hover))
-                .active(|s| s.opacity(PRESSED_OPACITY))
+            pressable(b).hover(move |s| s.bg(badge_hover))
         })
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
         .when(pending_probe, |b| {
@@ -1520,9 +1507,7 @@ fn node(
                                 .w_full()
                                 .text_color(ink())
                                 .disabled(!enabled)
-                                .when(enabled, |b| {
-                                    b.cursor_pointer().active(|s| s.opacity(PRESSED_OPACITY))
-                                })
+                                .when(enabled, pressable)
                                 .on_press(move || {
                                     session::send(Message::Proxy(Request::Select(
                                         select_top_group.clone(),
@@ -1542,10 +1527,7 @@ fn node(
                                         .min_w(px(0.))
                                         .text_color(ink())
                                         .disabled(!enabled)
-                                        .when(enabled, |b| {
-                                            b.cursor_pointer()
-                                                .active(|s| s.opacity(PRESSED_OPACITY))
-                                        })
+                                        .when(enabled, pressable)
                                         .on_press(move || {
                                             session::send(Message::Proxy(Request::Select(
                                                 select_bottom_group.clone(),

@@ -442,24 +442,6 @@ pub(super) fn shell(
                 let _ = inputs.locale_rev.get();
                 window_buttons()
             }));
-        #[cfg(target_os = "macos")]
-        let pane = view()
-            .test_id("content-pane")
-            .flex_1()
-            .bg(backdrop())
-            .border_l_1()
-            .border_color(edge())
-            .child(title_bar().h(px(16.)).w_full())
-            .child(
-                view().items_center().px_5().pb_2().child(
-                    view()
-                        .w_full()
-                        .max_w(px(CONTENT_MAX_WIDTH))
-                        .child(full_page_header(sections, page, rev, inputs)),
-                ),
-            )
-            .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
-        #[cfg(not(target_os = "macos"))]
         let pane = view()
             .test_id("content-pane")
             .flex_1()
@@ -502,7 +484,7 @@ pub(super) fn shell(
                 .pointer_events(PointerEvents::None)
                 .bg(rail())
         }));
-        let frame = frame
+        frame
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -521,49 +503,34 @@ pub(super) fn shell(
                     // cancel (causing the content pane and hero button to snap).
                     sidebar_anim.set_small(collapsed.get_untracked() || narrow, !first);
                 }
-            });
-        #[cfg(target_os = "macos")]
-        let frame = frame.flex_row().child(
-            view()
-                .flex_1()
-                .flex_row()
-                .child(
-                    view()
-                        .child(top_bar)
-                        .child(dynamic(move || {
-                            if page.get() == Page::Welcome {
+            })
+            .child(top_bar)
+            .child(
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .child({
+                        let is_welcome = signal(page.get_untracked() == Page::Welcome);
+                        effect(move || {
+                            let w = page.get() == Page::Welcome;
+                            if w != is_welcome.get_untracked() {
+                                is_welcome.set(w);
+                            }
+                        });
+                        dynamic(move || {
+                            if is_welcome.get() {
                                 view().into_element()
                             } else {
                                 view()
-                                    .flex_1()
                                     .flex_row()
                                     .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
                                     .child(sidebar_overlay(page, sidebar_anim, inputs))
                                     .into_element()
                             }
-                        })),
-                )
-                .child(pane),
-        );
-        #[cfg(not(target_os = "macos"))]
-        let frame = frame.child(top_bar).child(
-            view()
-                .flex_1()
-                .flex_row()
-                .child(dynamic(move || {
-                    if page.get() == Page::Welcome {
-                        view().into_element()
-                    } else {
-                        view()
-                            .flex_row()
-                            .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                            .child(sidebar_overlay(page, sidebar_anim, inputs))
-                            .into_element()
-                    }
-                }))
-                .child(pane),
-        );
-        frame
+                        })
+                    })
+                    .child(pane),
+            )
     };
     // Palette colors are adaptive, so flipping the theme patches styles in
     // place without rebuilding the frame or the mounted page.
@@ -573,7 +540,8 @@ pub(super) fn shell(
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
-    let toast_track = MotionTrack::new(MOTION_TOAST);
+    let toast_motion = motion();
+    let toast_text_motion = motion();
     let last_toast_seq = signal(0u64);
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
@@ -597,7 +565,8 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
         let (seq, msg) = inputs.toast.get();
         if !msg.is_empty() && seq != last_toast_seq.get_untracked() {
             last_toast_seq.set(seq);
-            toast_track.trigger(MOTION_TOAST);
+            toast_motion.entering(toast_enter_spec());
+            toast_text_motion.entering(toast_text_enter_spec());
         }
         view().when(!msg.is_empty(), |v| {
             v.child(
@@ -615,25 +584,12 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
                             .border_color(edge())
                             .px_4()
                             .py_2()
-                            .opacity(move || {
-                                let p = (toast_track.elapsed() / (MOTION_TOAST * 0.5)).clamp(0., 1.);
-                                p.powf(0.75)
-                            })
-                            .scale(move || {
-                                let p = (toast_track.elapsed() / MOTION_TOAST).clamp(0., 1.);
-                                0.94 + 0.06 * spring_once(p)
-                            })
-                            .translate_y(move || {
-                                let p = (toast_track.elapsed() / MOTION_TOAST).clamp(0., 1.);
-                                px(-14. * (1. - ease_out_expo(p)))
-                            })
+                            .bind_motion(&toast_motion)
                             .child(
                                 text(msg)
                                     .text_color(ink())
                                     .text_size(px(TEXT_SMALL))
-                                    .opacity(move || {
-                                        follow_progress(toast_track.elapsed(), 55., MOTION_TOAST - 55.)
-                                    }),
+                                    .bind_motion(&toast_text_motion),
                             ),
                     ),
             )
@@ -761,10 +717,8 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
         )
     };
     let hover = rail_hover();
-    button()
-        .cursor_pointer()
+    pressable(button())
         .hover(move |s| s.bg(hover))
-        .active(|s| s.opacity(PRESSED_OPACITY))
         .accessibility_label(commands::phase_label(&status))
         .on_press(move || navigate(page, Page::Home))
         .flex_row()
@@ -795,15 +749,57 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
             )
         })
 }
+fn sidebar_pill_y(current: Page) -> Option<f32> {
+    let mut y = 0.0_f32;
+    let mut prev = false;
+    for (id, _) in pages() {
+        if id == Page::Settings {
+            continue;
+        }
+        if prev {
+            y += 2.;
+        }
+        if id == Page::Links {
+            // my_2 (8 + 8) + 1px divider + 2px flex gap
+            y += 19.;
+        }
+        if id == current {
+            return Some(y);
+        }
+        y += 38.;
+        prev = true;
+    }
+    None
+}
+
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
     let nav_items = move |small: bool| {
-        dynamic(move || {
-            let _ = inputs.locale_rev.get();
-            let nav = move |id, label: &'static str| {
-                nav_button(id, label, page.get() == id, small, move || {
-                    navigate(page, id)
-                })
+        let pill = dynamic(move || {
+            let current = page.get();
+            let (ty, visible) = match sidebar_pill_y(current) {
+                Some(y) => (y, 1_f32),
+                None => (0., 0_f32),
             };
+            view()
+                .key("sidebar-nav-pill")
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .right(px(0.))
+                .h(px(38.))
+                .rounded(px(SUBCARD_RADIUS))
+                .bg(tone(0x1f3654, 0xd8e8ff))
+                .border_1()
+                .border_color(with_alpha(accent(), 36))
+                .pointer_events(PointerEvents::None)
+                .opacity(visible)
+                .transition_transform()
+                .ease_spring(pill_spring())
+                .translate_y(px(ty))
+        });
+        let rows = dynamic(move || {
+            let _ = inputs.locale_rev.get();
+            let current = page.get();
             let mut items = view().gap(px(2.));
             for (id, label) in pages() {
                 if id == Page::Settings {
@@ -812,10 +808,17 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 if id == Page::Links {
                     items = items.child(view().my_2().child(divider()));
                 }
-                items = items.child(nav(id, label));
+                items = items.child(nav_button_bare(
+                    id,
+                    label,
+                    current == id,
+                    small,
+                    move || navigate(page, id),
+                ));
             }
             items
-        })
+        });
+        view().child(pill).child(rows)
     };
     let footer_status = move |small: bool| {
         dynamic(move || {
