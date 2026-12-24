@@ -449,10 +449,13 @@ pub(super) fn shell(
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
-        view()
-            .flex_1()
-            .bg(rail())
-            .test_id("shell-frame")
+        let frame = view().flex_1().bg(rail()).test_id("shell-frame");
+        // Microsoft YaHei UI has no Medium or Semibold static face, so NSH snaps
+        // those styles to Bold. Segoe UI shapes Latin; the bundled variable
+        // Noto Sans SC covers CJK with the intermediate weights.
+        #[cfg(windows)]
+        let frame = frame.font_family("Segoe UI, Noto Sans SC");
+        frame
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {

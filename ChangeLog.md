@@ -4,6 +4,8 @@
 
 - **侧栏·统一桌面品牌行**：Windows 与 Linux 将应用 Logo 和名称从顶部标题栏移到侧栏，改为与 macOS 一致的 28px 图标和粗体名称；折叠侧栏时仅保留图标。适用于 Windows、macOS 和 Linux。
 
+- **界面·Windows 中文中间字重**：Windows 界面改用 Segoe UI 与内置 Noto Sans SC 可变字体，让中等和半粗中文使用真实字重而不是回退为粗体。仅适用于 Windows。
+
 ## v0.6.0-rc.2 - 2026-12-24
 
 1. **macOS·补签独立托盘进程**：修复 Intel macOS 打包时未对 `clashlite-agent` 进行 ad-hoc 签名导致 `.app` 签名失败的问题，并自动补签 `Contents/MacOS/` 下未签名的辅助二进制。仅适用于 macOS。

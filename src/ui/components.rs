@@ -301,12 +301,19 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
 
 const EMOJI_FONT: &str = "Clash Lite Emoji";
 
-/// Registers the bundled emoji font once. Text naming it before then is laid out again when it lands.
-pub(super) fn register_emoji_font() {
+/// Registers the bundled fonts once. Text naming them before then is laid out again when they land.
+pub(super) fn register_bundled_fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         drop(register_font(
             include_bytes!("../../assets/emoji/ClashLiteEmoji.ttf").to_vec(),
+        ));
+        // Windows' default CJK UI font has no Medium or Semibold face. NSH maps
+        // those styles to Bold there, so the variable face supplies the missing
+        // intermediate weights instead.
+        #[cfg(windows)]
+        drop(register_font(
+            include_bytes!("../../assets/fonts/NotoSansSC-VF.ttf").to_vec(),
         ));
     });
 }

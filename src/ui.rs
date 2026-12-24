@@ -592,7 +592,7 @@ pub fn App() -> impl IntoElement {
             }
         })
         .content(move || {
-            register_emoji_font();
+            register_bundled_fonts();
             panel.set(Some(desktop::current_window()));
             #[cfg(target_os = "macos")]
             {
