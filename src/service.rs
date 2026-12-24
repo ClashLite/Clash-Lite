@@ -8,10 +8,11 @@ use crate::subscriptions::{Card, Operation};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
+mod catalog;
 mod queries;
 mod repair;
 mod revive;
@@ -1936,28 +1937,21 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Subscription(Operation::UndoRemove) => {
-                    if pending.is_some() {
-                        continue;
+                    match catalog::start_undo(&mut pending, &files.profiles) {
+                        catalog::UndoStart::Busy => continue,
+                        catalog::UndoStart::Empty => {
+                            view.library.result =
+                                Some(Err(t().subscription.nothing_to_undo.into()));
+                            publish(&view, false, &updater);
+                            continue;
+                        }
+                        catalog::UndoStart::Started => {
+                            view.library.automatic = false;
+                            view.library.result = None;
+                        }
                     }
-                    let Some(kept) = files.profiles.removed_card() else {
-                        view.library.result = Some(Err(t().subscription.nothing_to_undo.into()));
-                        publish(&view, false, &updater);
-                        continue;
-                    };
-                    // The card only becomes the enabled configuration again when the
-                    // one enabled now is the one the removal fell back to, never one
-                    // the user chose in the meantime.
-                    let reclaim =
-                        kept.was_active() && files.profiles.active_id() == kept.fallback();
-                    let catalog = files.profiles.clone();
-                    view.library.automatic = false;
-                    view.library.result = None;
-                    spawn_catalog(&mut pending, move || Ok(catalog.undo_remove(reclaim)?));
                 }
                 Message::Pick(_) | Message::Subscription(_) => {
-                    if pending.is_some() {
-                        continue;
-                    }
                     let op = match msg {
                         Message::Pick(p) => {
                             Operation::Import(crate::subscriptions::Source::Local(p))
@@ -1965,35 +1959,27 @@ pub(crate) fn serve(
                         Message::Subscription(op) => op,
                         _ => unreachable!(),
                     };
-                    if let Operation::RefreshSmart(id) = &op {
-                        smart_retry = Some((*id, now.saturating_add(3600)));
+                    let cx = catalog::OperationCx {
+                        pending: &mut pending,
+                        update_cancel: &mut update_cancel,
+                        smart_retry: &mut smart_retry,
+                        now,
+                        files: &files,
+                        folder: &dir,
+                        port: core.as_ref().and_then(|c| c.http_port),
+                    };
+                    match catalog::start_operation(cx, op) {
+                        catalog::OperationStart::Busy => continue,
+                        catalog::OperationStart::Started(batch) => {
+                            view.library.automatic = automatic;
+                            view.library.result = None;
+                            view.library.updates = batch.then(crate::subscriptions::Batch::default);
+                            view.library.cancelling = false;
+                        }
                     }
-                    let batch = matches!(op, Operation::UpdateAll | Operation::UpdateMany(_));
-                    let (catalog, exe, folder) =
-                        (files.profiles.clone(), files.exe.clone(), dir.clone());
-                    let port = core.as_ref().and_then(|c| c.http_port);
-                    // Only one catalog job runs at a time, so one flag serves the batch.
-                    update_cancel = None;
-                    if batch {
-                        let cancel = std::sync::Arc::new(AtomicBool::new(false));
-                        update_cancel = Some(std::sync::Arc::clone(&cancel));
-                        spawn_catalog(&mut pending, move || {
-                            catalog.apply_via_cancellable(op, &folder, &exe, port, Some(&cancel))
-                        });
-                    } else {
-                        spawn_catalog(&mut pending, move || {
-                            catalog.apply_via(op, &folder, &exe, port)
-                        });
-                    }
-                    view.library.automatic = automatic;
-                    view.library.result = None;
-                    view.library.updates = batch.then(crate::subscriptions::Batch::default);
-                    view.library.cancelling = false;
                 }
                 Message::CancelUpdates => {
-                    if let Some(cancel) = &update_cancel
-                        && !cancel.swap(true, Ordering::SeqCst)
-                    {
+                    if catalog::cancel_updates(&update_cancel) {
                         view.library.cancelling = true;
                         publish(&view, pending.is_some(), &updater);
                     }
