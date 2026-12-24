@@ -101,6 +101,10 @@ cargo dev
 
 公开发布后运行 `python3 scripts/release_status.py` 核对最新稳定版，或加 `--tag vX.Y.Z` 指定官网清单中仍保留的版本。脚本只读 GitHub 公开接口和官网清单，无需登录或安装 `gh`。它检查全部包及校验和文件是否已上传，并核对可更新包的地址、大小、SHA-256 元数据、架构和通道，不下载包体。退出码 0 表示匹配，1 表示检查失败，2 表示限流，按提示稍后再查。公开接口看不到草稿。
 
+### 并行任务
+
+运行 `python3 scripts/task_tree.py --branch task/example --root ../task-example -- --list` 从 HEAD 创建新分支和独立目录。进入输出的 worktree 修改文件，用输出的 target 和 data 路径分别设置 `CARGO_TARGET_DIR` 和 `CLASH_LITE_DATA_DIR`。临时目录使用同级 tmp。入口只调用离线检查，不启动客户端。任务标识用于区分检查进程，不保证桌面实例隔离。未指定 root 时用 `--keep` 保留临时工作树。分支不会自动删除。公共接口、锁文件、路线图和日志由集成人串行合并。
+
 ## 3. 提交前检查
 
 迭代时可用 `python3 scripts/check.py --changed --json`，加 `--base HEAD~1` 同时比较指定提交与 HEAD。先加 `--list` 可查看计划。无法定位测试、出现未知文件或定向匹配为零时回退完整检查。`TARGETED-OK` 仅表示定向测试通过。临时日志会遮盖常见凭据及主目录，分享前仍须核查。

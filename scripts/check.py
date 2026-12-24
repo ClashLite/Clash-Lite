@@ -52,6 +52,7 @@ OFFLINE_SCRIPT_TESTS = (
     "test_check.py",
     "test_packaging.py",
     "test_site_notes.py",
+    "test_task_tree.py",
     "test_update_manifest.py",
 )
 
