@@ -223,6 +223,18 @@ impl CoreTasks {
         }
     }
 
+    fn cancel_active_delay(&mut self, view: &mut Status) -> bool {
+        self.cancel_delay();
+        if view.delay_group.is_none() && view.delay_node.is_none() {
+            return false;
+        }
+        // Dropping the delay receiver already isolates late replies. Advancing
+        // the core epoch would discard pending connection and provider queries.
+        view.delay_group = None;
+        view.delay_node = None;
+        true
+    }
+
     fn retire(&mut self) {
         self.cancel_delay();
         *self = Self {
@@ -1797,11 +1809,7 @@ pub(crate) fn serve(
                         continue;
                     }
                     if matches!(req, Request::CancelDelay) {
-                        tasks.cancel_delay();
-                        if view.delay_group.is_some() || view.delay_node.is_some() {
-                            tasks.epoch = tasks.epoch.wrapping_add(1);
-                            view.delay_group = None;
-                            view.delay_node = None;
+                        if tasks.cancel_active_delay(&mut view) {
                             publish(&view, pending.is_some(), &updater);
                         }
                         continue;

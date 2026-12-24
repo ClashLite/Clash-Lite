@@ -478,6 +478,69 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
 }
 
 #[test]
+fn cancel_delay_keeps_sibling_replies() {
+    let mut tasks = CoreTasks::default();
+    let epoch = tasks.epoch;
+    // Providers and connection fetching share the epoch with the delay task.
+    let (provider_tx, provider_rx) = mpsc::channel();
+    tasks.providers = Some((epoch, provider_rx));
+    let (fetch_tx, fetch_rx) = mpsc::channel();
+    tasks.fetching = Some((epoch, fetch_rx));
+    // Delay progress before cancellation is delivered.
+    let (delay_tx, delay_rx) = mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut snap = crate::proxy::Snapshot::default();
+    snap.nodes.insert(
+        "HK-01".into(),
+        crate::proxy::Node {
+            kind: "Trojan".into(),
+            delay: None,
+            udp: true,
+        },
+    );
+    tasks.delay = Some(DelayTask {
+        epoch,
+        rx: delay_rx,
+        cancel: cancel.clone(),
+        snapshot: Some(snap),
+    });
+    delay_tx
+        .send(DelayUpdate::Node {
+            name: "HK-01".into(),
+            delay: 88,
+        })
+        .unwrap();
+    assert!(matches!(
+        poll_delay_task(&mut tasks.delay, tasks.epoch),
+        Some(DelayPoll::Progress(_))
+    ));
+    // Cancel, then repeat it: the delay slot is gone, siblings stay current.
+    let mut view = Status {
+        delay_group: Some("group".into()),
+        ..Status::default()
+    };
+    assert!(tasks.cancel_active_delay(&mut view));
+    assert!(!tasks.cancel_active_delay(&mut view));
+    assert!(view.delay_group.is_none());
+    assert!(tasks.delay.is_none());
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    provider_tx
+        .send(Ok(crate::proxy::Snapshot::default()))
+        .unwrap();
+    assert!(matches!(
+        take_current(&mut tasks.providers, tasks.epoch),
+        Some(Some(Ok(_)))
+    ));
+    fetch_tx.send((7, Ok(Vec::new()))).unwrap();
+    assert!(matches!(
+        take_current(&mut tasks.fetching, tasks.epoch),
+        Some(Some((7, Ok(_))))
+    ));
+    // A late delay reply has no slot to land in and cannot revive the task.
+    assert!(delay_tx.send(DelayUpdate::Done(Ok(()))).is_err());
+}
+
+#[test]
 fn retire_drops_old_replies_and_worker_exit_is_reported() {
     let mut tasks = CoreTasks::default();
     let (_tx, rx) = mpsc::channel();
@@ -499,7 +562,11 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
     tx.send(Ok(crate::proxy::Snapshot::default())).unwrap();
     assert!(take_current(&mut slot, 1).is_none());
     assert!(slot.is_none());
-    let _ = provider_tx.send(Ok(crate::proxy::Snapshot::default()));
+    assert!(
+        provider_tx
+            .send(Ok(crate::proxy::Snapshot::default()))
+            .is_err()
+    );
     drop(tx);
     // Worker exited without replying.
     let (tx, rx) = mpsc::channel();
