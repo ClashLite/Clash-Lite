@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Windows·首页局部重绘**：实时流量和服务状态更新时保留窗口背景，避免为刷新曲线和侧栏网速而强制重绘整个窗口。
+
 - **内核·升级 Concord 至 v0.1.1+3**：更新 `scripts/concord.lock` 三端校验和与能力清单，并适配 `config.apply` 的新 `source.whole` 参数格式（macOS 内嵌启动控制接口）。适用于 Windows、macOS 和 Linux。
 
 - **日志·级别筛选与表格层次**：三端使用分段筛选、级别圆点、等宽时间和浅底表头，错误记录以淡红底提示。

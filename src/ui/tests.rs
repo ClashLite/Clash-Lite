@@ -560,6 +560,20 @@ fn edit_local_and_navigate() {
                 pages::bytes(amounts.1.0),
                 pages::bytes(amounts.1.1),
             ];
+            // Include anonymous full-size background children. The Windows
+            // workaround kept the frame mounted but replaced such a child.
+            let full_size_nodes = |app: &nsh_testing::Headless| {
+                let screen = app.screen();
+                let frame = screen.layout("id:shell-frame").unwrap().unwrap().bounds;
+                screen
+                    .layout_nodes()
+                    .into_iter()
+                    .filter(|node| node.bounds == frame)
+                    .map(|node| node.id)
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            let mounted = full_size_nodes(&app);
+            assert!(!mounted.is_empty());
             for n in 1..=2 {
                 let down = n * 101;
                 sample.samples.push_back((down, 0));
@@ -568,6 +582,7 @@ fn edit_local_and_navigate() {
                 app.wait_for(&dashboard::rate(down)).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
+                assert_eq!(full_size_nodes(&app), mounted);
             }
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen()

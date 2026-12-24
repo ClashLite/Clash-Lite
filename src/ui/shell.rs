@@ -462,32 +462,12 @@ pub(super) fn shell(
                 ),
             )
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
-        let frame = view().flex_1();
-        #[cfg(not(windows))]
-        let frame = frame.bg(rail());
-        // NSH on Windows clips disjoint damage (sidebar speed and plot) through
-        // a Direct2D layer spanning both. Repaint one opaque background instead.
-        // Only this leaf changes identity; the controls and scroll view stay mounted.
-        #[cfg(windows)]
-        let frame = frame.child(dynamic(move || {
-            let revision = if page.get() == Page::Home {
-                rev.get().wrapping_add(inputs.home_tick.get())
-            } else {
-                0
-            };
-            let key = if revision.is_multiple_of(2) {
-                "rail-a"
-            } else {
-                "rail-b"
-            };
-            view()
-                .key(key)
-                .absolute()
-                .inset_0()
-                .pointer_events(PointerEvents::None)
-                .bg(rail())
-        }));
-        frame
+        // Keep the background independent of traffic samples. Replacing a
+        // window-sized leaf forces Direct2D to invalidate the entire window.
+        view()
+            .flex_1()
+            .bg(rail())
+            .test_id("shell-frame")
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
