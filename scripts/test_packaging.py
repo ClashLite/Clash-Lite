@@ -268,6 +268,46 @@ class PackageVerificationTests(unittest.TestCase):
             self.assertIn(f"SHA-256: {upstream_sha}", notice)
             self.assertNotIn("Bundled SHA-256:", notice)
 
+    def test_mac_bundle_signs_unsigned_agent_before_signing_app(self):
+        signed_bytes = b"macho-concord-already-signed"
+        upstream_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            folder = tmp_path / "release"
+            folder.mkdir()
+            (folder / "clashlite").write_bytes(b"macho-app")
+            (folder / "clashlite-agent").write_bytes(b"macho-agent-unsigned")
+            core = folder / "concord"
+            core.write_bytes(signed_bytes)
+            for name, _ in package.GEO:
+                (folder / name).write_bytes(b"geo")
+            out = tmp_path / "bundle"
+            out.mkdir()
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[:3] == ["codesign", "--verify", "--strict"]:
+                    return mock.Mock(returncode=1 if cmd[3].endswith("clashlite-agent") else 0)
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "build_mac_icns"),
+                mock.patch.object(package.subprocess, "run", side_effect=fake_run),
+            ):
+                package.mac_bundle(folder, core, out)
+
+            self.assertEqual(calls[0][:3], ["codesign", "--verify", "--strict"])
+            self.assertTrue(calls[0][3].endswith("concord"))
+            self.assertEqual(calls[1][:3], ["codesign", "--verify", "--strict"])
+            self.assertTrue(calls[1][3].endswith("clashlite-agent"))
+            self.assertEqual(calls[2][:4], ["codesign", "--force", "--sign", "-"])
+            self.assertTrue(calls[2][4].endswith("clashlite-agent"))
+            self.assertEqual(calls[3][:4], ["codesign", "--force", "--sign", "-"])
+            self.assertTrue(calls[3][4].endswith("Clash Lite.app"))
+            self.assertEqual(calls[4][:4], ["codesign", "--verify", "--deep", "--strict"])
+
     def test_package_signs_unsigned_mac_core_before_cargo_build(self):
         unsigned_bytes = b"macho-concord-unsigned"
         signed_bytes = b"macho-concord-signed"

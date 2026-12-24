@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **macOS·补签独立托盘进程**：修复 Intel macOS 打包时未对 `clashlite-agent` 进行 ad-hoc 签名导致 `.app` 签名失败的问题，并自动补签 `Contents/MacOS/` 下未签名的辅助二进制。仅适用于 macOS。
 - **Windows·首页局部重绘**：实时流量和服务状态更新时保留窗口背景，避免为刷新曲线和侧栏网速而强制重绘整个窗口。
 
 - **内核·升级 Concord 至 v0.1.1+3**：更新 `scripts/concord.lock` 三端校验和与能力清单，并适配 `config.apply` 的新 `source.whole` 参数格式（macOS 内嵌启动控制接口）。适用于 Windows、macOS 和 Linux。

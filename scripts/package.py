@@ -217,6 +217,14 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     # ad-hoc sign the helper first. Keep signed upstream cores untouched.
     if core_signed_sha is None:
         core_signed_sha = sign_mac_core_if_needed(binaries / "concord")
+    # x86_64 Rust helpers (e.g. clashlite-agent) may also be unsigned; sign any
+    # unsigned helper in Contents/MacOS/ before signing the outer .app bundle.
+    for file in bundle_bins:
+        if file.name in ("clashlite", "concord"):
+            continue
+        helper = binaries / file.name
+        if not is_codesigned(helper):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(helper)], check=True)
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
