@@ -18,6 +18,7 @@
 
 - **macOS·独立轻量托盘常驻进程**：新增不链接 NSH、image、resvg、qrcode 等图形依赖的 `clashlite-agent` 二进制（Release 体积 2.9 MB，仅链接 6 个系统框架），静默启动时优先拉起独立常驻进程并支持同目录回退。仅适用于 macOS。
 - **macOS·收紧代理 IPC 权限**：创建 `lite-agent/` 目录与 `agent.sock` 套接字时显式设为 `0700` 与 `0600`，避免同机其他用户接入控制。仅适用于 macOS。
+- **macOS·允许代理助手被独立常驻进程调用**：系统代理助手 `verify_parent_client` 新增放行 `clashlite-agent` 并校验所属应用包的 `CFBundleIdentifier`，修复独立常驻模式下开启系统代理报权限校验未通过且不弹窗的问题。仅适用于 macOS。
 
 - **网络·默认关闭 IPv6 防泄漏**：将默认偏好中的 IPv6 开关改为关闭，避免双栈网络下在 IPv4 TUN 模式中通过 IPv6 直连暴露真实地区；仍可在「设置 → 代理与网络」按需开启。适用于 Windows、macOS 和 Linux。
 - **TUN·三端统一 Fake-IP 架构**：Windows、macOS 与 Linux 的 TUN 统一采用 Fake-IP、国内 DoH、`proxy-server-nameserver`、`direct-nameserver` 与 `mixed`/`strict-route`/`sniffer` 配置。适用于 Windows、macOS 和 Linux。
