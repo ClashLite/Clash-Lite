@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 mod catalog;
+mod net;
 mod queries;
 mod repair;
 mod revive;
@@ -1156,14 +1157,23 @@ pub(crate) fn serve(
                         continue;
                     }
                 }
-                Message::Network(next) if core.is_none() && next != Mode::Local => {
-                    if session.pending() {
-                        view.network_error = Some(t().service.recovery_pending.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
+                Message::Network(next) => {
+                    // Checking for a pending restore costs a filesystem probe, so it
+                    // only runs on the path that could start a core.
+                    let recovery_pending =
+                        core.is_none() && next != Mode::Local && session.pending();
+                    match net::network_route(core.is_some(), recovery_pending, next) {
+                        net::NetworkRoute::RefuseRecovery => {
+                            view.network_error = Some(t().service.recovery_pending.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        net::NetworkRoute::StartCore => {
+                            requested_network = Some(next);
+                            Message::Run(Action::Start)
+                        }
+                        net::NetworkRoute::Apply => Message::Network(next),
                     }
-                    requested_network = Some(next);
-                    Message::Run(Action::Start)
                 }
                 Message::Onboarding(request) => {
                     let OnboardingRequest { job, ack } = request;
@@ -1592,21 +1602,17 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Connections(token) => {
-                    if let Some(c) = &core
-                        && tasks.fetching.is_none()
-                    {
-                        let api = c.controller.clone();
-                        let (tx, rx) = mpsc::channel();
-                        tasks.fetching = Some((tasks.epoch, rx));
-                        std::thread::spawn(move || {
-                            let _ = tx.send((token, crate::connections::fetch(&api)));
-                        });
-                    }
+                    net::start_fetch(
+                        token,
+                        core.as_ref().map(|c| &c.controller),
+                        &mut tasks.fetching,
+                        tasks.epoch,
+                        crate::connections::fetch,
+                    );
                     continue;
                 }
                 Message::Bypass(list) => {
-                    let joined = list.join(",");
-                    if crate::network::parse_bypass(&joined).as_ref() != Ok(&list) {
+                    if !net::bypass_is_valid(&list) {
                         view.network_error = Some(t().settings.network.bypass_invalid.into());
                     } else {
                         view.network_error = session
@@ -1626,11 +1632,10 @@ pub(crate) fn serve(
                     let Some(c) = &core else {
                         continue;
                     };
-                    let flushed = c.controller.call("POST", "/cache/dns/flush", None).is_ok()
-                        && (!files.dns.effective().is_some_and(|d| d.fake_ip)
-                            || c.controller
-                                .call("POST", "/cache/fakeip/flush", None)
-                                .is_ok());
+                    let flushed = net::flush_dns(
+                        |path| c.controller.call("POST", path, None).is_ok(),
+                        net::needs_fake_ip(&files.dns),
+                    );
                     view.notice = Some(if flushed {
                         t().service.dns_flushed.into()
                     } else {
@@ -1641,11 +1646,12 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::CloseConnections(id) => {
-                    if let Some(c) = &core
-                        && let Err(e) = crate::connections::close(&c.controller, id.as_deref())
-                    {
-                        flows((0, Err(e)));
-                    }
+                    net::close_connections(
+                        core.as_ref().map(|c| &c.controller),
+                        id.as_deref(),
+                        crate::connections::close,
+                        &flows,
+                    );
                     continue;
                 }
                 Message::DismissRemoval => {
@@ -2069,8 +2075,8 @@ pub(crate) fn serve(
                     files.profiles.record_failure(e);
                     view.library.cards = files.profiles.cards();
                 }
-                Message::Dns(ref settings) if settings.validate().is_err() => {
-                    view.error = settings.validate().err().map(String::from);
+                Message::Dns(ref settings) if net::dns_validation_error(settings).is_some() => {
+                    view.error = net::dns_validation_error(settings);
                 }
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
                     let mut next = files.clone();
@@ -2137,9 +2143,8 @@ pub(crate) fn serve(
                             next.dns = Default::default();
                         }
                         Message::Set(change) => next.prefs.apply(change),
-                        Message::Dns(mut settings) => {
-                            settings.sync_advanced();
-                            next.dns = settings;
+                        Message::Dns(settings) => {
+                            next.dns = net::dns_change(settings);
                         }
                         _ => unreachable!(),
                     }
@@ -2454,7 +2459,7 @@ pub(crate) fn serve(
                 }
             }
             if let Some(next) = requested_network
-                && (core.is_some() || next == Mode::Local)
+                && net::applies_now(next, core.is_some())
             {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 let tun_changed = next.tun() != session.mode.tun();
