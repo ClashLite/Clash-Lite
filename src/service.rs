@@ -12,6 +12,7 @@ use std::{
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
+mod queries;
 mod repair;
 mod revive;
 mod status;
@@ -1243,11 +1244,20 @@ pub(crate) fn serve(
                 }
                 other => other,
             };
+            let Some(msg) = queries::handle(msg, &files, &dir, &groups) else {
+                continue;
+            };
             // Both restore variants share one arm; this says which one arrived.
             let restore_unverified = matches!(&msg, Message::RestoreBundleUnverified(_));
             match msg {
-                // Onboarding requests were answered or turned into migration commands above.
-                Message::Onboarding(_) => {}
+                // Onboarding requests were answered or turned into migration commands above,
+                // and read-only queries were answered by `queries::handle` above.
+                Message::Onboarding(_)
+                | Message::ReadLink(..)
+                | Message::ReadHistory(..)
+                | Message::ReadVersion { .. }
+                | Message::RenderConfig(_)
+                | Message::ReadRules => {}
                 Message::Feature(command)
                     if command.module == "nodes" && command.action == "load_native" =>
                 {
@@ -1637,37 +1647,12 @@ pub(crate) fn serve(
                     }
                     continue;
                 }
-                Message::ReadLink(id, tx) => {
-                    let _ = tx.try_send(files.profiles.link(id));
-                    continue;
-                }
-                Message::ReadHistory(id, tx) => {
-                    let _ = tx.try_send(files.profiles.history(&dir, id));
-                    continue;
-                }
-                Message::ReadVersion { id, version, tx } => {
-                    // A kept version is as large as the configuration it came from.
-                    let version_dir = dir.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send_blocking(
-                            crate::subscriptions::Catalog::version_text(&version_dir, id, &version)
-                                .map_err(String::from),
-                        );
-                    });
-                    continue;
-                }
                 Message::DismissRemoval => {
                     files.profiles.discard_removed(&dir);
                     // The saved catalog says the same as the strip: nothing to put back.
                     let _ = persist(&path, &files);
                     view.library.removed = None;
                     publish(&view, false, &updater);
-                    continue;
-                }
-                Message::RenderConfig(tx) => {
-                    let rendered =
-                        crate::core::render_redacted_config(&files, &dir).map_err(|e| e.to_owned());
-                    let _ = tx.try_send(rendered);
                     continue;
                 }
                 Message::QuickRepair => {
@@ -1708,39 +1693,6 @@ pub(crate) fn serve(
                     publish(&view, pending.is_some(), &updater);
                     // Left set, every later traffic tick would toast the result again.
                     view.notice = None;
-                    continue;
-                }
-                Message::ReadRules => {
-                    use std::path::PathBuf;
-                    use std::sync::{Mutex, OnceLock};
-                    use std::time::SystemTime;
-                    type CacheEntry = (PathBuf, u64, Option<SystemTime>, crate::proxy::Snapshot);
-                    static RULES_CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
-                    let meta = std::fs::metadata(&files.yaml).ok();
-                    let key_len = meta.as_ref().map_or(0, |m| m.len());
-                    let key_mtime = meta.as_ref().and_then(|m| m.modified().ok());
-                    let cache = RULES_CACHE.get_or_init(|| Mutex::new(None));
-                    let cached = {
-                        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-                        guard
-                            .as_ref()
-                            .filter(|(path, len, mtime, _)| {
-                                *path == files.yaml && *len == key_len && *mtime == key_mtime
-                            })
-                            .map(|(_, _, _, snap)| snap.clone())
-                    };
-                    let result = match cached {
-                        Some(snap) => Ok(snap),
-                        None => {
-                            let parsed = crate::proxy::read_profile(&files.yaml, true);
-                            if let Ok(snap) = &parsed {
-                                *cache.lock().unwrap_or_else(|e| e.into_inner()) =
-                                    Some((files.yaml.clone(), key_len, key_mtime, snap.clone()));
-                            }
-                            parsed
-                        }
-                    };
-                    groups(result);
                     continue;
                 }
                 Message::Bandwidth(Some((name, auto))) => {
