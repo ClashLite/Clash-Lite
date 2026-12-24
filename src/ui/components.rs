@@ -685,10 +685,7 @@ fn segment_width(label: &str, has_icon: bool) -> f32 {
     (text_w + pad).ceil()
 }
 
-pub(super) fn sliding_segmented(
-    key: &'static str,
-    items: Vec<SegmentSpec>,
-) -> impl IntoElement {
+pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> impl IntoElement {
     let active_idx = items.iter().position(|it| it.active);
     let widths: Vec<f32> = items
         .iter()
@@ -722,15 +719,11 @@ pub(super) fn sliding_segmented(
             .flex_row()
             .gap(px(if has_icon { 6. } else { 8. }))
             .when_some(item.icon, |b, icon| b.child(icon))
-            .child(
-                text(item.label)
-                    .number_of_lines(1)
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    }),
-            );
+            .child(text(item.label).number_of_lines(1).font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }));
         let b = if !enabled {
             b.opacity(DISABLED_OPACITY)
                 .text_color(if active { accent() } else { muted() })

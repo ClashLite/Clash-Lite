@@ -160,9 +160,12 @@ fn content(remote: Signal<bool>) -> AnyElement {
             SegmentSpec::new(tr_static("ui.heading"), !remote.get(), true, move || {
                 remote.set(false)
             }),
-            SegmentSpec::new(tr_static("ui.webdav_title"), remote.get(), true, move || {
-                remote.set(true)
-            }),
+            SegmentSpec::new(
+                tr_static("ui.webdav_title"),
+                remote.get(),
+                true,
+                move || remote.set(true),
+            ),
         ],
     ));
 

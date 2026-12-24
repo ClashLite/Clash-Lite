@@ -1718,12 +1718,8 @@ pub(crate) fn serve(
                         None => {
                             let parsed = crate::proxy::read_profile(&files.yaml, true);
                             if let Ok(snap) = &parsed {
-                                *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((
-                                    files.yaml.clone(),
-                                    key_len,
-                                    key_mtime,
-                                    snap.clone(),
-                                ));
+                                *cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((files.yaml.clone(), key_len, key_mtime, snap.clone()));
                             }
                             parsed
                         }

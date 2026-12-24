@@ -830,9 +830,14 @@ fn tabs(u: Ui) -> AnyElement {
     ];
     let mut bar = Vec::new();
     for (i, key) in labels.iter().enumerate() {
-        bar.push(SegmentSpec::new(tr(key), u.tab.get() == i, true, move || {
-            u.tab.set(i);
-        }));
+        bar.push(SegmentSpec::new(
+            tr(key),
+            u.tab.get() == i,
+            true,
+            move || {
+                u.tab.set(i);
+            },
+        ));
     }
     sliding_segmented("nodes-feature-tabs", bar).into_element()
 }

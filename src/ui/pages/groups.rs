@@ -209,10 +209,7 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
 /// The outbound mode as one shared pill: the selected segment carries the
 /// accent fill and its icon, the rest stay quiet until hovered.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let idx = ProxyMode::ALL
-        .iter()
-        .position(|&m| m == mode)
-        .unwrap_or(0);
+    let idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
     let target_x = 2. + (idx as f32) * (MODE_BAR_SEGMENT_W + 2.);
     let fill = primary_fill();
     let pill = view()

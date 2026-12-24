@@ -93,11 +93,13 @@ fn main() {
         .map(PathBuf::from)
         .or(opts.data_dir)
         .unwrap_or_else(|| {
-            dirs::data_local_dir().expect("local data").join(if opts.dev_host {
-                DEV_DIR
-            } else {
-                "app.clashlite.desktop/core"
-            })
+            dirs::data_local_dir()
+                .expect("local data")
+                .join(if opts.dev_host {
+                    DEV_DIR
+                } else {
+                    "app.clashlite.desktop/core"
+                })
         });
     if opts.proxy_guard {
         network::guard_main(&dir);
