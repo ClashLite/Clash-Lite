@@ -11,6 +11,10 @@ The final line reports exactly one result:
 
 ``--list`` only prints the plan: it runs nothing and reports no result, so a
 listing can never be mistaken for a passed gate.
+
+``--scripts-only`` runs only the offline script tests listed in
+``OFFLINE_SCRIPT_TESTS`` (the same suite CI runs). It is an independent
+suite: success exits 0 without reporting the overall PASS result above.
 """
 import argparse
 from pathlib import Path
@@ -26,6 +30,16 @@ _EXIT_EMPTY_TESTS = 1
 
 _RUST_RESULT_RE = re.compile(r"test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed")
 _SCRIPT_RAN_RE = re.compile(r"^Ran (\d+) tests?\b", re.MULTILINE)
+
+# Offline script suites shared by the full gate, ``--scripts-only`` and CI.
+# The Linux recovery/egress scripts need system isolation and stay out.
+OFFLINE_SCRIPT_TESTS = (
+    "test_changelog.py",
+    "test_check.py",
+    "test_packaging.py",
+    "test_site_notes.py",
+    "test_update_manifest.py",
+)
 
 
 def count_executed_tests(step_name, output):
@@ -43,8 +57,25 @@ def count_executed_tests(step_name, output):
     return None
 
 
-def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False):
+def _script_steps(py):
+    if not OFFLINE_SCRIPT_TESTS:
+        raise OSError("no offline script tests found")
+    steps = []
+    for name in OFFLINE_SCRIPT_TESTS:
+        test_file = ROOT / "scripts" / name
+        # Membership comes from the explicit list above, never from file
+        # content. Reading only proves the suite is present and decodable;
+        # a failure propagates so the caller reports BLOCKED before any
+        # step runs instead of silently dropping a suite from the gate.
+        test_file.read_text(encoding="utf-8")
+        steps.append((f"script:{name}", [py, "-m", "unittest", str(test_file)]))
+    return steps
+
+
+def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts_only=False):
     py = sys.executable or "python3"
+    if scripts_only:
+        return _script_steps(py)
     steps = [
         ("fmt", ["cargo", "fmt", "--check"]),
     ]
@@ -55,16 +86,7 @@ def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False):
     if not skip_tests:
         steps.append(("cargo-test", ["cargo", "test", "--locked"]))
     if not skip_scripts:
-        test_files = sorted((ROOT / "scripts").glob("test_*.py"))
-        for test_file in test_files:
-            # Skip standalone OS integration scripts that do not define unittest cases.
-            # A read failure propagates: the caller reports it as BLOCKED
-            # instead of silently dropping a step from the gate.
-            if "unittest.TestCase" not in test_file.read_text(encoding="utf-8"):
-                continue
-            steps.append((f"script:{test_file.name}", [py, "-m", "unittest", str(test_file)]))
-        if not any(name.startswith("script:") for name, _ in steps):
-            raise OSError("no offline script tests found")
+        steps.extend(_script_steps(py))
     steps.extend(
         [
             ("changelog-check", [py, str(ROOT / "scripts" / "changelog.py"), "check"]),
@@ -86,15 +108,23 @@ def main(argv=None):
     parser.add_argument("--skip-clippy", action="store_true", help="Skip cargo clippy")
     parser.add_argument("--skip-tests", action="store_true", help="Skip cargo test")
     parser.add_argument("--skip-scripts", action="store_true", help="Skip Python script unit tests")
+    parser.add_argument(
+        "--scripts-only",
+        action="store_true",
+        help="Run only the offline Python script tests; success does not report overall PASS",
+    )
     parser.add_argument("--list", action="store_true", help="Print planned steps without running")
     args = parser.parse_args(argv)
 
-    skipped = args.skip_clippy or args.skip_tests or args.skip_scripts
+    skipped = not args.scripts_only and (
+        args.skip_clippy or args.skip_tests or args.skip_scripts
+    )
     try:
         steps = build_steps(
             skip_clippy=args.skip_clippy,
             skip_tests=args.skip_tests,
             skip_scripts=args.skip_scripts,
+            scripts_only=args.scripts_only,
         )
     except (OSError, UnicodeError) as exc:
         print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
@@ -135,6 +165,9 @@ def main(argv=None):
             print("RESULT: FAIL")
             return _EXIT_EMPTY_TESTS
 
+    if args.scripts_only:
+        print("SCRIPTS-ONLY: OK")
+        return 0
     if skipped:
         print("RESULT: PARTIAL")
         return _EXIT_PARTIAL

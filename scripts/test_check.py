@@ -57,8 +57,39 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn("diff-check", steps)
         self.assertIn("diff-check-staged", steps)
         self.assertIn("script:test_changelog.py", steps)
+        self.assertIn("script:test_check.py", steps)
+        for name in check.OFFLINE_SCRIPT_TESTS:
+            self.assertIn(f"script:{name}", steps)
         self.assertNotIn("script:test_linux_egress.py", steps)
         self.assertNotIn("script:test_linux_recovery.py", steps)
+
+    def test_offline_script_list_is_explicit_and_excludes_system_scripts(self):
+        self.assertEqual(
+            check.OFFLINE_SCRIPT_TESTS,
+            (
+                "test_changelog.py",
+                "test_check.py",
+                "test_packaging.py",
+                "test_site_notes.py",
+                "test_update_manifest.py",
+            ),
+        )
+
+    def test_build_steps_scripts_only_returns_only_offline_script_steps(self):
+        steps = check.build_steps(scripts_only=True)
+        names = [name for name, _cmd in steps]
+        self.assertEqual(
+            names, [f"script:{name}" for name in check.OFFLINE_SCRIPT_TESTS]
+        )
+        for _name, cmd in steps:
+            self.assertEqual(cmd[1:3], ["-m", "unittest"])
+            self.assertTrue(cmd[-1].endswith(tuple(check.OFFLINE_SCRIPT_TESTS)))
+
+    def test_script_membership_does_not_depend_on_file_content(self):
+        with patch.object(Path, "read_text", return_value=""):
+            steps = dict(check.build_steps())
+        for name in check.OFFLINE_SCRIPT_TESTS:
+            self.assertIn(f"script:{name}", steps)
 
     def test_build_steps_preserves_relative_order_of_existing_steps(self):
         names = [name for name, _cmd in check.build_steps()]
@@ -166,7 +197,7 @@ class CheckScriptTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_missing_script_suite_blocks_before_execution(self):
-        with patch.object(Path, "glob", return_value=[]):
+        with patch.object(check, "OFFLINE_SCRIPT_TESTS", ("test_no_such_suite.py",)):
             code, output, _, run = self._run_main([], _ok_runner())
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: BLOCKED", output)
@@ -202,6 +233,38 @@ class CheckScriptTests(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: FAIL", stdout)
+
+    def test_scripts_only_returns_zero_without_overall_pass(self):
+        code, stdout, _stderr, run = self._run_main(["--scripts-only"], _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
+        self.assertEqual(run.call_count, len(check.OFFLINE_SCRIPT_TESTS))
+        for call in run.call_args_list:
+            cmd = call.args[0]
+            self.assertIn("unittest", cmd)
+            self.assertTrue(cmd[-1].endswith(tuple(check.OFFLINE_SCRIPT_TESTS)))
+
+    def test_scripts_only_empty_script_tests_fail(self):
+        code, stdout, _stderr, _run = self._run_main(
+            ["--scripts-only"], _ok_runner(script_stderr="Ran 0 tests in 0.000s\n\nOK\n")
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: FAIL", stdout)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+    def test_scripts_only_list_prints_only_script_steps(self):
+        code, stdout, _stderr, run = self._run_main(
+            ["--scripts-only", "--list"], _ok_runner()
+        )
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertIn("script:test_check.py:", stdout)
+        self.assertNotIn("clippy:", stdout)
+        self.assertNotIn("cargo-test:", stdout)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
 
     def test_list_has_no_side_effects_and_is_not_pass(self):
         code, stdout, _stderr, run = self._run_main(["--list"], _ok_runner())
