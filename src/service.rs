@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 mod catalog;
+mod lifecycle;
 mod net;
 mod queries;
 mod repair;
@@ -2324,139 +2325,148 @@ pub(crate) fn serve(
                         resolve_apply_waiters(&mut apply_waiters, result);
                     }
                 }
-                Message::Run(Action::Stop) => {
-                    // Quit and internal restarts must not overwrite the user's intent.
-                    files.prefs.startup_running = false;
-                    let issue = session.release(core.as_ref()).err().or(release_warning);
-                    session.stopped();
-                    tasks.retire();
-                    core = None;
-                    view = Status::idle(&files);
-                    view.network_error = issue.map(String::from);
-                    save_state(&path, &files, &mut view);
-                }
-                Message::Run(Action::Start) if core.is_some() => continue,
-                Message::Run(Action::Startup)
-                    if !files.prefs.startup_running
-                        || core.is_some()
-                        || !view.available
-                        || view.yaml.is_empty() =>
-                {
-                    continue;
-                }
-                Message::Run(action @ (Action::Start | Action::Restart | Action::Startup)) => {
-                    if core.is_none() && pending.is_some() && matches!(action, Action::Start) {
+                Message::Run(action) => match lifecycle::decide(
+                    action,
+                    &view,
+                    &files,
+                    core.is_some(),
+                    pending.is_some(),
+                ) {
+                    lifecycle::Decision::Stop => {
+                        // Quit and internal restarts must not overwrite the user's intent.
+                        files.prefs.startup_running = false;
+                        let issue = session.release(core.as_ref()).err().or(release_warning);
+                        session.stopped();
+                        tasks.retire();
+                        core = None;
+                        view = Status::idle(&files);
+                        view.network_error = issue.map(String::from);
+                        save_state(&path, &files, &mut view);
+                    }
+                    lifecycle::Decision::Skip => continue,
+                    lifecycle::Decision::Pending => {
                         publish(&view, true, &updater);
                         continue;
                     }
-                    if files.yaml.as_os_str().is_empty() {
-                        view.error = Some(t().service.no_profile.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    if !files.yaml.is_file() {
-                        view.error = Some(t().service.profile_missing.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    let active = session.mode;
-                    let protecting = core.is_none() && active.system() && files.prefs.fail_closed;
-                    if !protecting && let Err(e) = session.release(core.as_ref()) {
-                        view.network_error = Some(e.into());
-                        view.network = session.mode;
-                        view.recovery = session.pending();
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    let retry = view.restart_exhausted
-                        && matches!(action, Action::Start)
-                        && requested_network.is_none();
-                    let startup_error = view.network_error.take();
-                    resume = Some(active);
-                    tasks.retire();
-                    core = None;
-                    view = Status::idle(&files);
-                    view.phase = Phase::Starting;
-                    publish(&view, pending.is_some(), &updater);
-                    #[cfg(target_os = "macos")]
-                    let manual_resume = !files.prefs.startup_running
-                        && matches!(action, Action::Start)
-                        && requested_network.is_none();
-                    #[cfg(not(target_os = "macos"))]
-                    let manual_resume = false;
-                    // Linux keeps the capability-carrying core for sessions that want TUN, so
-                    // an ordinary start never runs with extra network privileges.
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    if files.prefs.tun_authorized
-                        && (cfg!(target_os = "macos") || files.prefs.startup_tun)
-                    {
-                        files.tun_grant = Grant::installed();
-                    }
-                    let started = verify_core(&files.exe).and_then(|_| {
-                        if protecting {
-                            session.preparing_restart();
+                    lifecycle::Decision::Start => {
+                        if files.yaml.as_os_str().is_empty() {
+                            view.error = Some(t().service.no_profile.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
                         }
-                        Core::start(&files, &dir)
-                    });
-                    // Missing privileges, a changed binary or a refused embedded
-                    // session must never prevent local service from starting.
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    let started = if started.is_err() && files.tun_grant.take().is_some() {
-                        verify_core(&files.exe).and_then(|_| Core::start(&files, &dir))
-                    } else {
-                        started
-                    };
-                    match started {
-                        Ok(c) => {
-                            view = Status::running(&files, &c);
-                            if !files.prefs.startup_running {
-                                files.prefs.startup_running = true;
-                                // Manual Start after Stop leaves the system proxy off. macOS retains TUN intent.
-                                files.prefs.startup_proxy = active.system();
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    files.prefs.startup_tun = active.tun();
-                                }
-                                save_state(&path, &files, &mut view);
-                            }
-                            if protecting && (matches!(action, Action::Startup) || retry) {
-                                // The proxy stayed claimed while the dead core lost its TUN device.
-                                resume = Some(active.with_tun(files.prefs.startup_tun));
-                            } else if matches!(action, Action::Startup) || manual_resume || retry {
-                                view.network_error = startup_error;
-                                let proxy =
-                                    crate::network::supported() && files.prefs.startup_proxy;
-                                let tun =
-                                    crate::network::tun_supported() && files.prefs.startup_tun;
-                                if (proxy || tun)
-                                    && !session.pending()
-                                    && view.network_error.is_none()
-                                {
-                                    view.network_error = session
-                                        .startup(&c, Mode::Local.with_system(proxy).with_tun(tun))
-                                        .err()
-                                        .map(String::from);
-                                }
-                            }
-                            if protecting && let Err(e) = session.reconcile_protected(c.http_port) {
-                                view.network_error = Some(e.into());
-                                resume = None;
-                            }
-                            core = Some(c)
+                        if !files.yaml.is_file() {
+                            view.error = Some(t().service.profile_missing.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
                         }
-                        Err(e) => {
+                        let active = session.mode;
+                        let protecting = lifecycle::protecting(&files, core.is_some(), active);
+                        if !protecting && let Err(e) = session.release(core.as_ref()) {
+                            view.network_error = Some(e.into());
+                            view.network = session.mode;
+                            view.recovery = session.pending();
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        let retry = view.restart_exhausted
+                            && matches!(action, Action::Start)
+                            && requested_network.is_none();
+                        let startup_error = view.network_error.take();
+                        resume = Some(active);
+                        tasks.retire();
+                        core = None;
+                        view = Status::idle(&files);
+                        view.phase = Phase::Starting;
+                        publish(&view, pending.is_some(), &updater);
+                        #[cfg(target_os = "macos")]
+                        let manual_resume = !files.prefs.startup_running
+                            && matches!(action, Action::Start)
+                            && requested_network.is_none();
+                        #[cfg(not(target_os = "macos"))]
+                        let manual_resume = false;
+                        // Linux keeps the capability-carrying core for sessions that want TUN, so
+                        // an ordinary start never runs with extra network privileges.
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if files.prefs.tun_authorized
+                            && (cfg!(target_os = "macos") || files.prefs.startup_tun)
+                        {
+                            files.tun_grant = Grant::installed();
+                        }
+                        let started = verify_core(&files.exe).and_then(|_| {
                             if protecting {
-                                view.network_error = session
-                                    .reserve_failed_port()
-                                    .err()
-                                    .map(String::from)
-                                    .or(startup_error);
+                                session.preparing_restart();
                             }
-                            view.phase = Phase::Idle;
-                            view.error = Some(e.into())
+                            Core::start(&files, &dir)
+                        });
+                        // Missing privileges, a changed binary or a refused embedded
+                        // session must never prevent local service from starting.
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        let started = if started.is_err() && files.tun_grant.take().is_some() {
+                            verify_core(&files.exe).and_then(|_| Core::start(&files, &dir))
+                        } else {
+                            started
+                        };
+                        match started {
+                            Ok(c) => {
+                                view = Status::running(&files, &c);
+                                if !files.prefs.startup_running {
+                                    files.prefs.startup_running = true;
+                                    // Manual Start after Stop leaves the system proxy off. macOS retains TUN intent.
+                                    files.prefs.startup_proxy = active.system();
+                                    #[cfg(not(target_os = "macos"))]
+                                    {
+                                        files.prefs.startup_tun = active.tun();
+                                    }
+                                    save_state(&path, &files, &mut view);
+                                }
+                                match lifecycle::restore(action, protecting, retry, manual_resume) {
+                                    lifecycle::Restore::Protecting => {
+                                        // The proxy stayed claimed while the dead core lost its TUN device.
+                                        resume = Some(active.with_tun(files.prefs.startup_tun));
+                                    }
+                                    lifecycle::Restore::Startup => {
+                                        view.network_error = startup_error;
+                                        let proxy = crate::network::supported()
+                                            && files.prefs.startup_proxy;
+                                        let tun = crate::network::tun_supported()
+                                            && files.prefs.startup_tun;
+                                        if (proxy || tun)
+                                            && !session.pending()
+                                            && view.network_error.is_none()
+                                        {
+                                            view.network_error = session
+                                                .startup(
+                                                    &c,
+                                                    Mode::Local.with_system(proxy).with_tun(tun),
+                                                )
+                                                .err()
+                                                .map(String::from);
+                                        }
+                                    }
+                                    lifecycle::Restore::None => {}
+                                }
+                                if protecting
+                                    && let Err(e) = session.reconcile_protected(c.http_port)
+                                {
+                                    view.network_error = Some(e.into());
+                                    resume = None;
+                                }
+                                core = Some(c)
+                            }
+                            Err(e) => {
+                                if protecting {
+                                    view.network_error = session
+                                        .reserve_failed_port()
+                                        .err()
+                                        .map(String::from)
+                                        .or(startup_error);
+                                }
+                                view.phase = Phase::Idle;
+                                view.error = Some(e.into())
+                            }
                         }
                     }
-                }
+                },
             }
             if let Some(next) = requested_network
                 && net::applies_now(next, core.is_some())
