@@ -50,6 +50,25 @@
 
 The proxy keeps running when you close the window. Right-click the tray icon to switch profiles or modes. Choose **Quit** to stop the service.
 
+<details>
+<summary><strong>Install the stable release with Scoop or Homebrew</strong></summary>
+
+**Windows · [Scoop](https://github.com/ClashLite/scoop-bucket)**
+
+```powershell
+scoop bucket add clashlite https://github.com/ClashLite/scoop-bucket
+scoop install clashlite/clashlite
+```
+
+**macOS · [Homebrew](https://github.com/ClashLite/homebrew-tap)**
+
+```sh
+brew tap clashlite/tap
+brew install --cask clashlite/tap/clashlite
+```
+
+</details>
+
 <details open>
 <summary><strong>Packages and system requirements</strong></summary>
 <br>
