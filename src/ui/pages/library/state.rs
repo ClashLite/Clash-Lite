@@ -1,0 +1,488 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Editor {
+    pub(super) owner: Owner,
+    pub(super) generation: Signal<u64>,
+    pub(super) crlf: Signal<bool>,
+    pub(super) id: Signal<Option<u64>>,
+    pub(super) name: Signal<String>,
+    pub(super) auto: Signal<bool>,
+    pub(super) interval: Signal<String>,
+    pub(super) via: Signal<crate::subscriptions::FetchVia>,
+    pub(super) user_agent: Signal<String>,
+    pub(super) timeout: Signal<String>,
+    pub(super) include: Signal<String>,
+    pub(super) exclude: Signal<String>,
+    pub(super) rename: Signal<String>,
+    pub(super) qr_confirm: Signal<Option<u64>>,
+    pub(super) qr_svg: Signal<Option<String>>,
+    pub(super) request: Signal<u64>,
+    pub(super) revealed: Signal<Option<String>>,
+    pub(super) link: Signal<String>,
+    pub(super) saving: Signal<bool>,
+    pub(super) loading: Signal<bool>,
+    pub(super) hash: Signal<Option<String>>,
+    pub(super) body: Signal<SharedString>,
+    pub(super) json: Signal<bool>,
+    pub(super) cursor: Signal<EditorPosition>,
+    pub(super) confirm: Signal<Option<u64>>,
+    pub(super) notice: Signal<String>,
+    pub(super) links: Signal<bool>,
+    pub(super) restore: Signal<Option<std::path::PathBuf>>,
+    pub(super) patch: Signal<SharedString>,
+    pub(super) patch_open: Signal<bool>,
+    pub(super) merge_open: Signal<bool>,
+    pub(super) merge_name: Signal<String>,
+    pub(super) merge_ids: Signal<Vec<u64>>,
+    pub(super) check: Check,
+    pub(super) history: History,
+    /// The import text sent to the service and how many operations had finished
+    /// then. The field is only cleared by the answer to that text.
+    pub(super) importing: Signal<Option<(String, u64)>>,
+    /// The question whether unsaved changes are dropped is showing.
+    pub(super) discard: Signal<bool>,
+    /// The last save was refused because the source changed since it was opened.
+    pub(super) conflict: Signal<bool>,
+    /// Where the open document was read from, to compare with what is there now.
+    pub(super) path: Signal<Option<std::path::PathBuf>>,
+    /// `Err` when the source and the document cannot be compared.
+    pub(super) compare: Signal<Option<std::result::Result<Vec<String>, ()>>>,
+}
+impl Editor {
+    pub(in crate::ui) fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            check: Check::new(),
+            history: History::new(),
+            importing: signal(None),
+            discard: signal(false),
+            conflict: signal(false),
+            path: signal(None),
+            compare: signal(None),
+            generation: signal(0),
+            crlf: signal(false),
+            id: signal(None),
+            name: signal(String::new()),
+            auto: signal(false),
+            interval: signal(String::new()),
+            via: signal(crate::subscriptions::FetchVia::Auto),
+            user_agent: signal(String::new()),
+            timeout: signal(String::new()),
+            include: signal(String::new()),
+            exclude: signal(String::new()),
+            rename: signal(String::new()),
+            qr_confirm: signal(None),
+            qr_svg: signal(None),
+            request: signal(0),
+            revealed: signal(None),
+            link: signal(String::new()),
+            saving: signal(false),
+            loading: signal(false),
+            hash: signal(None),
+            body: signal(SharedString::from("")),
+            json: signal(false),
+            cursor: signal(EditorPosition::default()),
+            confirm: signal(None),
+            notice: signal(String::new()),
+            links: signal(false),
+            restore: signal(None),
+            patch: signal(SharedString::from("")),
+            patch_open: signal(false),
+            merge_open: signal(false),
+            merge_name: signal(String::new()),
+            merge_ids: signal(Vec::new()),
+        }
+    }
+    /// `finished` is how many library operations the service has answered so far
+    /// (`session::library_results`), taken with the status.
+    pub(in crate::ui) fn complete(
+        self,
+        url: Signal<String>,
+        status: &crate::service::Status,
+        finished: u64,
+    ) {
+        if let Some((sent, results)) = self.importing.get_untracked()
+            && finished != results
+        {
+            self.importing.set(None);
+            // Only the text that was sent goes; anything typed since is the next import.
+            // A failed import keeps its text for correcting.
+            if status.library.result.as_ref().is_some_and(Result::is_ok)
+                && url.get_untracked().trim() == sent
+            {
+                url.set(String::new());
+            }
+        }
+        if self.saving.get_untracked()
+            && !status.library.busy
+            && let Some(result) = &status.library.result
+        {
+            self.saving.set(false);
+            if result.is_ok() {
+                self.close();
+            } else if result
+                .as_ref()
+                .is_err_and(|e| *e == t().subscription.file_changed)
+                && self.hash.get_untracked().is_some()
+            {
+                // The document stays open; it can be compared with the source or
+                // kept as another card.
+                self.conflict.set(true);
+            }
+        }
+    }
+    /// Whether the open document differs from what it was read from.
+    pub(super) fn dirty(self) -> bool {
+        let Some(original) = self.hash.get_untracked() else {
+            return false;
+        };
+        let mut text = self.body.get_untracked().to_string();
+        if self.crlf.get_untracked() {
+            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        crate::subscriptions::file_hash(&text) != original
+    }
+    /// Shows or hides where the open document differs from the source on disk. The
+    /// diff leaves secrets out itself, so the list can be read and copied safely.
+    pub(super) fn compare(self) {
+        if self.compare.get_untracked().is_some() {
+            self.compare.set(None);
+            return;
+        }
+        let Some(path) = self.path.get_untracked() else {
+            return;
+        };
+        let mut draft = self.body.get_untracked().to_string();
+        if self.crlf.get_untracked() {
+            draft = draft.replace("\r\n", "\n");
+        }
+        let generation = self.generation.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(compare_lines(&path, &draft));
+        });
+        run_task(self.owner, async move {
+            let Ok(lines) = rx.recv().await else {
+                return;
+            };
+            // Closed or another document was opened meanwhile.
+            if self.generation.get_untracked() == generation {
+                self.compare.set(Some(lines));
+            }
+        });
+    }
+    pub(in crate::ui) fn conceal(self) {
+        self.request
+            .set(self.request.get_untracked().wrapping_add(1));
+        self.revealed.set(None);
+        self.qr_confirm.set(None);
+        self.qr_svg.set(None);
+        // A check or a history shows the configuration's fields; neither survives hiding.
+        self.check.close();
+        self.history.close();
+    }
+    /// Drops an opened profile buffer when the window closes, preserving unsaved edits and manage forms.
+    pub(in crate::ui) fn release_if_clean(self) {
+        self.conceal();
+        if self.saving.get_untracked() {
+            return;
+        }
+        // Only the full document editor holds a large YAML buffer; keep an open
+        // subscription Manage form intact when the window is hidden and reopened.
+        if (!self.loading.get_untracked() && self.hash.get_untracked().is_none()) || self.dirty() {
+            return;
+        }
+        self.close();
+    }
+    pub(super) fn reveal(self, id: u64, i: Inputs, copy: bool) {
+        if !copy && self.revealed.get_untracked().is_some() {
+            self.conceal();
+            return;
+        }
+        let generation = self.request.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        session::send(Message::ReadLink(id, tx));
+        run_task(self.owner, async move {
+            let url = rx.recv().await.ok().flatten();
+            if self.request.get_untracked() != generation
+                || self.id.get_untracked() != Some(id)
+                || !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return;
+            }
+            let Some(url) = url else {
+                i.notify(t().files.link_unreadable);
+                return;
+            };
+            if copy {
+                let result = nsh_core::element::set_clipboard_text(url).await;
+                i.notify(
+                    if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                        t().files.copy_failed
+                    } else {
+                        t().files.copied
+                    },
+                );
+            } else {
+                self.revealed.set(Some(url));
+                set_timeout(std::time::Duration::from_secs(20), move || {
+                    if self.request.get_untracked() == generation {
+                        self.conceal();
+                    }
+                });
+            }
+        });
+    }
+    pub(super) fn manage(self, id: u64) {
+        // Both entry points must read the same revision, even after a background update.
+        let status = session::status();
+        let Some(card) = status.library.cards.iter().find(|card| card.id == id) else {
+            return;
+        };
+        self.manage_card(card);
+    }
+    pub(super) fn manage_card(self, card: &crate::subscriptions::Card) {
+        use crate::routing::NodeTransform;
+        let transform = &card.routes.transform;
+        self.close();
+        self.name.set(card.name.clone());
+        self.auto.set(card.interval.is_some());
+        self.interval.set(card.interval.unwrap_or(60).to_string());
+        self.via.set(card.via);
+        self.user_agent
+            .set(card.user_agent.clone().unwrap_or_default());
+        self.timeout
+            .set(card.timeout_secs.map(|n| n.to_string()).unwrap_or_default());
+        self.include
+            .set(NodeTransform::format_keywords(&transform.include));
+        self.exclude
+            .set(NodeTransform::format_keywords(&transform.exclude));
+        self.rename
+            .set(NodeTransform::format_renames(&transform.rename));
+        self.patch.set(SharedString::from(
+            card.routes.patch.clone().unwrap_or_default(),
+        ));
+        self.id.set(Some(card.id));
+    }
+    pub(super) fn close(self) {
+        self.conceal();
+        self.generation
+            .set(self.generation.get_untracked().wrapping_add(1));
+        self.saving.set(false);
+        self.id.set(None);
+        self.link.set(String::new());
+        self.hash.set(None);
+        self.body.set(SharedString::from(""));
+        self.cursor.set(EditorPosition::default());
+        self.notice.set(String::new());
+        self.confirm.set(None);
+        self.loading.set(false);
+        self.patch.set(SharedString::from(""));
+        self.patch_open.set(false);
+        self.discard.set(false);
+        self.conflict.set(false);
+        self.path.set(None);
+        self.compare.set(None);
+    }
+    pub(in crate::ui) fn is_dismissible(self) -> bool {
+        !self.saving.get()
+            && (self.qr_confirm.get().is_some()
+                || self.qr_svg.get().is_some()
+                || self.confirm.get().is_some()
+                || self.merge_open.get()
+                || self.history.is_open()
+                || (self.id.get().is_some() && self.hash.get().is_none() && !self.loading.get()))
+    }
+    pub(in crate::ui) fn dismiss(self) {
+        if self.saving.get_untracked() {
+            return;
+        }
+        if self.history.dismiss() {
+            return;
+        }
+        if self.qr_confirm.get_untracked().is_some() || self.qr_svg.get_untracked().is_some() {
+            self.conceal();
+        } else if self.confirm.get_untracked().is_some() {
+            self.confirm.set(None);
+        } else if self.merge_open.get_untracked() {
+            self.merge_open.set(false);
+            self.merge_ids.set(Vec::new());
+        } else if self.id.get_untracked().is_some()
+            && self.hash.get_untracked().is_none()
+            && !self.loading.get_untracked()
+        {
+            self.close();
+        }
+    }
+    pub(super) fn load(self, id: u64, path: std::path::PathBuf) {
+        self.close();
+        self.path.set(Some(path.clone()));
+        self.id.set(Some(id));
+        self.json.set(
+            path.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("json")),
+        );
+        self.loading.set(true);
+        let token = self.generation.get_untracked();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::subscriptions::read_snapshot(&path).map(|s| {
+                let crlf = s.contains("\r\n");
+                let hash = crate::subscriptions::file_hash(&s);
+                (hash, if crlf { s.replace("\r\n", "\n") } else { s }, crlf)
+            }));
+        });
+        run_task(self.owner, async move {
+            let deadline = rx.clone();
+            let timeout = set_timeout(std::time::Duration::from_secs(12), move || {
+                deadline.close();
+            });
+            let result = rx.recv().await.unwrap_or(Err(t().files.read_timeout));
+            timeout.cancel();
+            if self.generation.get_untracked() == token
+                && self.id.get_untracked() == Some(id)
+                && self.loading.get_untracked()
+            {
+                self.loading.set(false);
+                match result {
+                    Ok((hash, raw, crlf)) => {
+                        self.crlf.set(crlf);
+                        self.body.set(raw.into());
+                        self.hash.set(Some(hash));
+                    }
+                    Err(e) => {
+                        self.close();
+                        self.notice.set(e.into());
+                    }
+                }
+            }
+        });
+    }
+}
+pub(super) fn submit(op: Operation) {
+    session::send(Message::Subscription(op));
+}
+pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
+    run_task(owner, async move {
+        if let Ok(Some(path)) = file_dialog().title(t().files.pick_title).open_file().await {
+            let source = Source::Local(path);
+            submit(match replace {
+                Some((id, name)) => Operation::Edit {
+                    id,
+                    name,
+                    source: Some(source),
+                    interval: None,
+                    via: crate::subscriptions::FetchVia::Auto,
+                    user_agent: None,
+                    timeout_secs: None,
+                    transform: None,
+                },
+                None => Operation::Import(source),
+            });
+        }
+    });
+}
+pub(super) fn pick_qr(i: Inputs) {
+    run_task(i.owner, async move {
+        let Ok(Some(path)) = file_dialog()
+            .title(t().files.qr_pick_title)
+            .open_file()
+            .await
+        else {
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::qr::decode_file(&path));
+        });
+        match rx.recv().await {
+            Ok(Ok(crate::qr::Payload::Remote(url))) => {
+                submit(Operation::Import(Source::Remote(url)))
+            }
+            Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
+            Ok(Err(e)) => i.notify(e),
+            Err(_) => i.notify(t().files.qr_invalid_image),
+        }
+    });
+}
+pub(super) fn paste_qr(i: Inputs) {
+    run_task(i.owner, async move {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::qr::decode_clipboard());
+        });
+        match rx.recv().await {
+            Ok(Ok(crate::qr::Payload::Remote(url))) => {
+                submit(Operation::Import(Source::Remote(url)))
+            }
+            Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
+            Ok(Err(e)) => i.notify(e),
+            Err(_) => i.notify(t().files.qr_clipboard_empty),
+        }
+    });
+}
+#[test]
+fn conceal_clears_revealed_link_and_qr_state() {
+    #[component]
+    fn ConcealPreview() -> impl IntoElement {
+        let e = Editor::new();
+        e.revealed.set(Some("https://example.invalid/sub".into()));
+        e.qr_confirm.set(Some(7));
+        e.qr_svg.set(Some("<svg/>".into()));
+        let generation = e.request.get_untracked();
+        e.conceal();
+        assert!(e.revealed.get_untracked().is_none());
+        assert!(e.qr_confirm.get_untracked().is_none());
+        assert!(e.qr_svg.get_untracked().is_none());
+        assert_eq!(e.request.get_untracked(), generation.wrapping_add(1));
+        text("concealed")
+    }
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConcealPreview>());
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("concealed").unwrap();
+}
+#[test]
+fn release_if_clean_drops_only_a_clean_open_document() {
+    #[component]
+    fn ReleasePreview() -> impl IntoElement {
+        let e = Editor::new();
+        // A clean open document is dropped so its YAML buffer does not linger.
+        let clean = "mode: global\n";
+        e.id.set(Some(3));
+        e.hash.set(Some(crate::subscriptions::file_hash(clean)));
+        e.body.set(SharedString::from(clean));
+        e.release_if_clean();
+        assert!(e.id.get_untracked().is_none());
+        assert!(e.hash.get_untracked().is_none());
+        assert!(e.body.get_untracked().is_empty());
+        // Unsaved edits survive hiding the window, but the revealed link does not.
+        e.id.set(Some(3));
+        e.hash.set(Some(crate::subscriptions::file_hash(clean)));
+        e.body.set(SharedString::from("mode: rule\n"));
+        e.revealed.set(Some("https://example.invalid/sub".into()));
+        e.release_if_clean();
+        assert_eq!(e.id.get_untracked(), Some(3));
+        assert!(e.hash.get_untracked().is_some());
+        assert_eq!(e.body.get_untracked().as_str(), "mode: rule\n");
+        assert!(e.revealed.get_untracked().is_none());
+        // An open Manage form (no document) is kept intact.
+        e.close();
+        e.id.set(Some(4));
+        e.name.set("demo".into());
+        e.release_if_clean();
+        assert_eq!(e.id.get_untracked(), Some(4));
+        assert_eq!(e.name.get_untracked(), "demo");
+        // A save in flight keeps even a clean document open.
+        e.hash.set(Some(crate::subscriptions::file_hash(clean)));
+        e.body.set(SharedString::from(clean));
+        e.saving.set(true);
+        e.release_if_clean();
+        assert_eq!(e.id.get_untracked(), Some(4));
+        assert!(e.hash.get_untracked().is_some());
+        text("released")
+    }
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReleasePreview>());
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("released").unwrap();
+}

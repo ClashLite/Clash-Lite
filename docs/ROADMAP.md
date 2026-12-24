@@ -338,6 +338,7 @@
 - [x] **C4a　节点页。** 将 `ui/pages/groups.rs` 的纯数据筛选计算与节点卡片视图分别提取到 `groups/model.rs` 与 `groups/node_card.rs`。 新增 7 项离线单元测试，macOS 双目标 697 + 587 项，Python 100 项，完整门禁通过（纯代码等价拆分，未做视觉改动）。
 - [x] **C4b　订阅持久化。** 将 `subscriptions.rs` 的远程拉取与持久化/归档/恢复逻辑分别提取到 `subscriptions/fetch.rs` 与 `subscriptions/storage.rs`。 新增 6 项失败回滚、损坏恢复与重复操作测试，macOS 双目标 703 + 593 项，Python 100 项，完整门禁通过。
 - [x] **C4c　设置页。** 将 `ui/pages/settings.rs` 的网络/DNS/Geo 与通用/启动/系统设置视图分别提取到 `settings/network.rs` 与 `settings/system.rs`。 新增 3 项离线草稿与提示测试，macOS 双目标 706 + 593 项，Python 100 项，完整门禁通过（纯代码等价拆分，未做视觉改动）。
+- [x] **C4d　订阅库页。** 将 `ui/pages/library.rs` 的编辑器状态机与额度格式化/视图分别提取到 `library/state.rs` 与 `library/quota.rs`。 新增 5 项隐藏释放与额度边界测试，macOS 双目标 711 + 593 项，Python 100 项，完整门禁通过（纯代码等价拆分，未做视觉改动）。
 - [ ] **C4　拆页面与订阅。** 节点页先行，设置、订阅库、引导及订阅持久化分别提交。按视图、交互、数据所有权拆分。界面按贡献指南复核亮暗、多宽度、缩放、焦点及隐藏刷新。持久化测试覆盖失败回滚与重复恢复。
 - [ ] **C5　试拆共享库。** 先绘制两个入口的依赖图，选一个不依赖 NSH 的叶模块试点。验证独立测试、完整工作区、双入口和三端打包，对照 B1。收益明确后再推进原四 crate 计划。记录 Windows NSH 补丁与上游差异及升级验证步骤。
 
