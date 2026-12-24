@@ -50,6 +50,25 @@
 
 关掉窗口后，代理继续运行。右键托盘图标可切换订阅和出站模式，选择「退出」才会停止服务。
 
+<details>
+<summary><strong>通过 Scoop 或 Homebrew 安装稳定版</strong></summary>
+
+**Windows · [Scoop](https://github.com/ClashLite/scoop-bucket)**
+
+```powershell
+scoop bucket add clashlite https://github.com/ClashLite/scoop-bucket
+scoop install clashlite/clashlite
+```
+
+**macOS · [Homebrew](https://github.com/ClashLite/homebrew-tap)**
+
+```sh
+brew tap clashlite/tap
+brew install --cask clashlite/tap/clashlite
+```
+
+</details>
+
 <details open>
 <summary><strong>安装包与系统要求</strong></summary>
 <br>
