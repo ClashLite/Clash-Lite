@@ -202,8 +202,21 @@ enum DelayUpdate {
     Done(Result<(), String>),
 }
 
+/// Generation of one core instance. The payload stays private so only
+/// `Default` and `next` (on retire) can mint a generation inside this
+/// module; a connection token remains a plain `u64` and can never be
+/// passed where a generation is expected, or vice versa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CoreEpoch(u64);
+
+impl CoreEpoch {
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 struct DelayTask {
-    epoch: u64,
+    epoch: CoreEpoch,
     rx: mpsc::Receiver<DelayUpdate>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     snapshot: Option<crate::proxy::Snapshot>,
@@ -213,10 +226,10 @@ struct DelayTask {
 /// retires all of it, and late results from an older epoch are dropped.
 #[derive(Default)]
 struct CoreTasks {
-    epoch: u64,
-    fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)>,
+    epoch: CoreEpoch,
+    fetching: Option<(CoreEpoch, mpsc::Receiver<crate::connections::Response>)>,
     delay: Option<DelayTask>,
-    providers: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)>,
+    providers: Option<(CoreEpoch, mpsc::Receiver<crate::proxy::Reply>)>,
     bandwidth: Option<crate::bandwidth::Job>,
 }
 impl CoreTasks {
@@ -242,7 +255,7 @@ impl CoreTasks {
     fn retire(&mut self) {
         self.cancel_delay();
         *self = Self {
-            epoch: self.epoch.wrapping_add(1),
+            epoch: self.epoch.next(),
             ..Self::default()
         };
     }
@@ -251,8 +264,8 @@ impl CoreTasks {
 /// Takes a finished background result. Work started against an earlier core is
 /// dropped, and `Some(None)` means the worker exited without replying.
 fn take_current<T>(
-    slot: &mut Option<(u64, mpsc::Receiver<T>)>,
-    current_epoch: u64,
+    slot: &mut Option<(CoreEpoch, mpsc::Receiver<T>)>,
+    current_epoch: CoreEpoch,
 ) -> Option<Option<T>> {
     let (epoch, rx) = slot.as_ref()?;
     if *epoch != current_epoch {
@@ -418,7 +431,7 @@ enum DelayPoll {
     Done(Result<(), String>),
 }
 
-fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: u64) -> Option<DelayPoll> {
+fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Option<DelayPoll> {
     let task = slot.as_mut()?;
     if task.epoch != current_epoch {
         task.cancel

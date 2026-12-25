@@ -2,6 +2,7 @@
 //! keeps owning the session, core and status and publishes every result in
 //! order; these helpers only decide, validate and spawn the connection
 //! fetch, so the loop routes each message exactly once.
+use super::CoreEpoch;
 use crate::dns::Settings as DnsSettings;
 use crate::network::Mode;
 use std::sync::mpsc;
@@ -78,8 +79,8 @@ pub(super) enum FetchStart {
 pub(super) fn start_fetch<F>(
     token: u64,
     api: Option<&crate::proxy::Controller>,
-    fetching: &mut Option<(u64, mpsc::Receiver<crate::connections::Response>)>,
-    epoch: u64,
+    fetching: &mut Option<(CoreEpoch, mpsc::Receiver<crate::connections::Response>)>,
+    epoch: CoreEpoch,
     fetch: F,
 ) -> FetchStart
 where
@@ -122,6 +123,14 @@ pub(super) fn close_connections<F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn epoch(steps: u64) -> super::super::CoreEpoch {
+        let mut epoch = super::super::CoreEpoch::default();
+        for _ in 0..steps {
+            epoch = epoch.next();
+        }
+        epoch
+    }
     use std::{
         cell::RefCell,
         sync::{
@@ -351,7 +360,7 @@ mod tests {
         };
         let mut fetching = None;
         assert_eq!(
-            start_fetch(1, None, &mut fetching, 3, fetch),
+            start_fetch(1, None, &mut fetching, epoch(3), fetch),
             FetchStart::NoCore
         );
         assert!(fetching.is_none());
@@ -367,14 +376,14 @@ mod tests {
         };
         let api = dummy_api();
         let (tx, rx) = mpsc::channel();
-        let mut fetching = Some((7, rx));
+        let mut fetching = Some((epoch(7), rx));
         assert_eq!(
-            start_fetch(2, Some(&api), &mut fetching, 9, fetch),
+            start_fetch(2, Some(&api), &mut fetching, epoch(9), fetch),
             FetchStart::Busy
         );
         // The in-flight slot is untouched: same epoch, no reply claimed.
         let (_, rx) = fetching.as_ref().unwrap();
-        assert_eq!(fetching.as_ref().unwrap().0, 7);
+        assert_eq!(fetching.as_ref().unwrap().0, epoch(7));
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         assert!(!called.load(Ordering::SeqCst));
         drop(tx);
@@ -388,11 +397,11 @@ mod tests {
             42,
             Some(&api),
             &mut fetching,
-            3,
+            epoch(3),
             |_: &crate::proxy::Controller| Ok(vec![crate::connections::Flow::default()]),
         );
         assert_eq!(start, FetchStart::Started);
-        assert_eq!(fetching.as_ref().unwrap().0, 3);
+        assert_eq!(fetching.as_ref().unwrap().0, epoch(3));
 
         // A second request while the first is in flight is turned away and
         // does not claim the slot.
@@ -400,7 +409,7 @@ mod tests {
             43,
             Some(&api),
             &mut fetching,
-            3,
+            epoch(3),
             |_: &crate::proxy::Controller| Ok(Vec::new()),
         );
         assert_eq!(again, FetchStart::Busy);
@@ -418,7 +427,7 @@ mod tests {
                 44,
                 Some(&api),
                 &mut fetching,
-                4,
+                epoch(4),
                 |_: &crate::proxy::Controller| Err("synthetic".into()),
             ),
             FetchStart::Started

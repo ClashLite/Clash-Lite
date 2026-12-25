@@ -424,18 +424,20 @@ fn unreadable_settings_are_kept_aside() {
 
 #[test]
 fn stale_delay_results_are_discarded_after_kernel_switch() {
+    let epoch1 = CoreEpoch::default().next();
+    let epoch2 = epoch1.next();
     let (tx, rx) = mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut slot = Some(DelayTask {
-        epoch: 1,
+        epoch: epoch1,
         rx,
         cancel: cancel.clone(),
         snapshot: None,
     });
     tx.send(DelayUpdate::Done(Err("old-kernel-error".into())))
         .unwrap();
-    // Kernel switched to epoch 2 before the old delay worker completed.
-    assert!(poll_delay_task(&mut slot, 2).is_none());
+    // Kernel switched to the next epoch before the old delay worker completed.
+    assert!(poll_delay_task(&mut slot, epoch2).is_none());
     assert!(slot.is_none());
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
 
@@ -451,7 +453,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         },
     );
     let mut slot = Some(DelayTask {
-        epoch: 2,
+        epoch: epoch2,
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         snapshot: Some(snap),
@@ -461,7 +463,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         delay: 88,
     })
     .unwrap();
-    match poll_delay_task(&mut slot, 2) {
+    match poll_delay_task(&mut slot, epoch2) {
         Some(DelayPoll::Progress(updated)) => {
             assert_eq!(updated.nodes["HK-01"].delay, Some(88));
         }
@@ -471,7 +473,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
 
     tx.send(DelayUpdate::Done(Ok(()))).unwrap();
     assert!(matches!(
-        poll_delay_task(&mut slot, 2),
+        poll_delay_task(&mut slot, epoch2),
         Some(DelayPoll::Done(Ok(())))
     ));
     assert!(slot.is_none());
@@ -557,10 +559,12 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
     assert!(tasks.delay.is_none() && tasks.providers.is_none());
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     // A reply stamped with the retired epoch is dropped, never delivered.
+    let retired = CoreEpoch::default();
+    let current = retired.next();
     let (tx, rx) = mpsc::channel();
-    let mut slot: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)> = Some((0, rx));
+    let mut slot: Option<(CoreEpoch, mpsc::Receiver<crate::proxy::Reply>)> = Some((retired, rx));
     tx.send(Ok(crate::proxy::Snapshot::default())).unwrap();
-    assert!(take_current(&mut slot, 1).is_none());
+    assert!(take_current(&mut slot, current).is_none());
     assert!(slot.is_none());
     assert!(
         provider_tx
@@ -570,21 +574,498 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
     drop(tx);
     // Worker exited without replying.
     let (tx, rx) = mpsc::channel();
-    let mut slot: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)> = Some((1, rx));
+    let mut slot: Option<(CoreEpoch, mpsc::Receiver<crate::proxy::Reply>)> = Some((current, rx));
     drop(tx);
-    assert!(matches!(take_current(&mut slot, 1), Some(None)));
+    assert!(matches!(take_current(&mut slot, current), Some(None)));
     let (tx, rx) = mpsc::channel();
     let mut delay = Some(DelayTask {
-        epoch: 1,
+        epoch: current,
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         snapshot: None,
     });
     drop(tx);
     assert!(matches!(
-        poll_delay_task(&mut delay, 1),
+        poll_delay_task(&mut delay, current),
         Some(DelayPoll::Done(Err(_)))
     ));
+}
+
+#[test]
+fn deterministic_event_sequence_never_delivers_retired_results() {
+    // A fixed-seed LCG interleaves delay/provider/fetch starts and
+    // completions, same-epoch delay cancels (twice each time), kernel
+    // retires, and late or duplicate replies. Senders are driven by hand
+    // over real channels, so every step is reproducible offline.
+    let mut tasks = CoreTasks::default();
+    let mut view = Status::default();
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut seq = 0u64;
+    let mut pending_delay: Option<u64> = None;
+    let mut pending_provider: Option<u64> = None;
+    let mut pending_fetch: Option<(u64, u64)> = None;
+    let mut delay_tx: Option<mpsc::Sender<DelayUpdate>> = None;
+    let mut provider_tx: Option<mpsc::Sender<crate::proxy::Reply>> = None;
+    let mut fetch_tx: Option<mpsc::Sender<crate::connections::Response>> = None;
+    let mut stale_delay_tx: Option<mpsc::Sender<DelayUpdate>> = None;
+    let mut stale_provider_tx: Option<mpsc::Sender<crate::proxy::Reply>> = None;
+    let mut stale_fetch_tx: Option<mpsc::Sender<crate::connections::Response>> = None;
+    let mut delay_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
+    let mut delivered_ids: Vec<u64> = Vec::new();
+    let mut retired_ids: Vec<u64> = Vec::new();
+    let mut starts_delay = 0u64;
+    let mut starts_provider = 0u64;
+    let mut starts_fetch = 0u64;
+    let mut delay_done = 0u64;
+    let mut delivered_provider = 0u64;
+    let mut delivered_fetch = 0u64;
+    let mut duplicate_cancels = 0u64;
+    let mut sibling_preserving_cancels = 0u64;
+    let mut retires = 0u64;
+    let mut late_attempts = 0u64;
+    let mut stale_replies_dropped = 0u64;
+
+    for step in 0..800u32 {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let op = (rng >> 33) % 8;
+        match op {
+            0 => {
+                if pending_delay.is_none() {
+                    seq += 1;
+                    let id = seq;
+                    let (tx, rx) = mpsc::channel();
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let mut snap = crate::proxy::Snapshot::default();
+                    snap.nodes.insert(
+                        "N".into(),
+                        crate::proxy::Node {
+                            kind: "Trojan".into(),
+                            delay: None,
+                            udp: true,
+                        },
+                    );
+                    tasks.delay = Some(DelayTask {
+                        epoch: tasks.epoch,
+                        rx,
+                        cancel: cancel.clone(),
+                        snapshot: Some(snap),
+                    });
+                    delay_tx = Some(tx);
+                    delay_cancel = Some(cancel);
+                    pending_delay = Some(id);
+                    view.delay_group = Some("group".into());
+                    starts_delay += 1;
+                }
+            }
+            1 => {
+                let siblings_before = (
+                    pending_provider,
+                    pending_fetch,
+                    tasks.providers.is_some(),
+                    tasks.fetching.is_some(),
+                );
+                let had_delay = pending_delay;
+                let first = tasks.cancel_active_delay(&mut view);
+                if let Some(id) = had_delay {
+                    assert!(first, "step {step}: first cancel of a live delay");
+                    assert!(
+                        delay_cancel
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+                        "step {step}: cancel flag set"
+                    );
+                    if pending_provider.is_some() || pending_fetch.is_some() {
+                        sibling_preserving_cancels += 1;
+                    }
+                    retired_ids.push(id);
+                    stale_delay_tx = delay_tx.take();
+                    if let Some(tx) = &stale_delay_tx {
+                        assert!(
+                            tx.send(DelayUpdate::Done(Err("late".into()))).is_err(),
+                            "step {step}: late delay reply has no receiver"
+                        );
+                        late_attempts += 1;
+                    }
+                    pending_delay = None;
+                } else {
+                    assert!(!first, "step {step}: cancel with no delay is a no-op");
+                }
+                // Cancelling the delay must not disturb sibling queries.
+                assert_eq!(
+                    (
+                        pending_provider,
+                        pending_fetch,
+                        tasks.providers.is_some(),
+                        tasks.fetching.is_some(),
+                    ),
+                    siblings_before,
+                    "step {step}: cancel keeps provider and fetch queries"
+                );
+                assert!(tasks.delay.is_none(), "step {step}: delay slot gone");
+                // Duplicate cancel is idempotent.
+                assert!(!tasks.cancel_active_delay(&mut view), "step {step}");
+                duplicate_cancels += 1;
+                assert!(
+                    view.delay_group.is_none() && view.delay_node.is_none(),
+                    "step {step}: delay markers stay cleared"
+                );
+                assert_eq!(
+                    (
+                        pending_provider,
+                        pending_fetch,
+                        tasks.providers.is_some(),
+                        tasks.fetching.is_some(),
+                    ),
+                    siblings_before,
+                    "step {step}: duplicate cancel changes nothing"
+                );
+            }
+            2 => {
+                if pending_provider.is_none() {
+                    seq += 1;
+                    let id = seq;
+                    let (tx, rx) = mpsc::channel();
+                    tasks.providers = Some((tasks.epoch, rx));
+                    provider_tx = Some(tx);
+                    pending_provider = Some(id);
+                    starts_provider += 1;
+                }
+            }
+            3 => match pending_provider {
+                Some(id) => {
+                    let expected = format!("provider-{id}");
+                    provider_tx
+                        .as_ref()
+                        .unwrap()
+                        .send(Err(expected.clone()))
+                        .unwrap();
+                    match take_current(&mut tasks.providers, tasks.epoch) {
+                        Some(Some(Err(message))) => {
+                            assert_eq!(message, expected, "step {step}");
+                            assert!(
+                                !retired_ids.contains(&id),
+                                "step {step}: retired provider reply delivered"
+                            );
+                            delivered_ids.push(id);
+                        }
+                        _ => panic!("step {step}: expected provider reply"),
+                    }
+                    pending_provider = None;
+                    delivered_provider += 1;
+                    stale_provider_tx = provider_tx.take();
+                    if let Some(tx) = &stale_provider_tx {
+                        assert!(
+                            tx.send(Err("duplicate".into())).is_err(),
+                            "step {step}: duplicate completion has no receiver"
+                        );
+                        late_attempts += 1;
+                    }
+                    assert!(
+                        take_current(&mut tasks.providers, tasks.epoch).is_none(),
+                        "step {step}: duplicate completion is not redelivered"
+                    );
+                }
+                None => {
+                    if let Some(tx) = &stale_provider_tx {
+                        assert!(tx.send(Err("late".into())).is_err(), "step {step}");
+                        late_attempts += 1;
+                    }
+                    assert!(
+                        take_current(&mut tasks.providers, tasks.epoch).is_none(),
+                        "step {step}"
+                    );
+                }
+            },
+            4 => {
+                if pending_fetch.is_none() {
+                    seq += 1;
+                    let id = seq;
+                    let token = 1_000_000 + id;
+                    let (tx, rx) = mpsc::channel();
+                    tasks.fetching = Some((tasks.epoch, rx));
+                    fetch_tx = Some(tx);
+                    pending_fetch = Some((id, token));
+                    starts_fetch += 1;
+                }
+            }
+            5 => match pending_fetch {
+                Some((id, token)) => {
+                    fetch_tx
+                        .as_ref()
+                        .unwrap()
+                        .send((token, Ok(Vec::new())))
+                        .unwrap();
+                    match take_current(&mut tasks.fetching, tasks.epoch) {
+                        Some(Some((reply_token, Ok(_)))) => {
+                            assert_eq!(reply_token, token, "step {step}");
+                            assert!(
+                                !retired_ids.contains(&id),
+                                "step {step}: retired fetch reply delivered"
+                            );
+                            delivered_ids.push(id);
+                        }
+                        _ => panic!("step {step}: expected fetch reply"),
+                    }
+                    pending_fetch = None;
+                    delivered_fetch += 1;
+                    stale_fetch_tx = fetch_tx.take();
+                    if let Some(tx) = &stale_fetch_tx {
+                        assert!(
+                            tx.send((token, Ok(Vec::new()))).is_err(),
+                            "step {step}: duplicate fetch completion has no receiver"
+                        );
+                        late_attempts += 1;
+                    }
+                    assert!(
+                        take_current(&mut tasks.fetching, tasks.epoch).is_none(),
+                        "step {step}: duplicate fetch completion is not redelivered"
+                    );
+                }
+                None => {
+                    if let Some(tx) = &stale_fetch_tx {
+                        assert!(tx.send((0, Ok(Vec::new()))).is_err(), "step {step}");
+                        late_attempts += 1;
+                    }
+                    assert!(
+                        take_current(&mut tasks.fetching, tasks.epoch).is_none(),
+                        "step {step}"
+                    );
+                }
+            },
+            6 => match pending_delay {
+                Some(id) => {
+                    if rng.is_multiple_of(2) {
+                        delay_tx
+                            .as_ref()
+                            .unwrap()
+                            .send(DelayUpdate::Node {
+                                name: "N".into(),
+                                delay: id,
+                            })
+                            .unwrap();
+                        match poll_delay_task(&mut tasks.delay, tasks.epoch) {
+                            Some(DelayPoll::Progress(snap)) => {
+                                assert_eq!(snap.nodes["N"].delay, Some(id), "step {step}");
+                                // Progress may legitimately repeat for one
+                                // id before a later cancel/retire, so only
+                                // the at-this-step check applies here; the
+                                // final retired-id sweep covers completions.
+                                assert!(
+                                    !retired_ids.contains(&id),
+                                    "step {step}: retired delay progress delivered"
+                                );
+                            }
+                            _ => panic!("step {step}: expected delay progress"),
+                        }
+                    } else {
+                        let expected = format!("delay-{id}");
+                        delay_tx
+                            .as_ref()
+                            .unwrap()
+                            .send(DelayUpdate::Done(Err(expected.clone())))
+                            .unwrap();
+                        match poll_delay_task(&mut tasks.delay, tasks.epoch) {
+                            Some(DelayPoll::Done(Err(message))) => {
+                                assert_eq!(message, expected, "step {step}");
+                                assert!(
+                                    !retired_ids.contains(&id),
+                                    "step {step}: retired delay reply delivered"
+                                );
+                                delivered_ids.push(id);
+                            }
+                            _ => panic!("step {step}: expected delay completion"),
+                        }
+                        pending_delay = None;
+                        delay_done += 1;
+                        view.delay_group = None;
+                        view.delay_node = None;
+                        stale_delay_tx = delay_tx.take();
+                        if let Some(tx) = &stale_delay_tx {
+                            assert!(
+                                tx.send(DelayUpdate::Done(Ok(()))).is_err(),
+                                "step {step}: duplicate delay completion has no receiver"
+                            );
+                            late_attempts += 1;
+                        }
+                        assert!(
+                            poll_delay_task(&mut tasks.delay, tasks.epoch).is_none(),
+                            "step {step}: duplicate delay completion is not redelivered"
+                        );
+                    }
+                }
+                None => {
+                    if let Some(tx) = &stale_delay_tx {
+                        assert!(tx.send(DelayUpdate::Done(Ok(()))).is_err(), "step {step}");
+                        late_attempts += 1;
+                    }
+                    assert!(
+                        poll_delay_task(&mut tasks.delay, tasks.epoch).is_none(),
+                        "step {step}"
+                    );
+                }
+            },
+            _ => {
+                // Retire the kernel: every pending id becomes undeliverable.
+                let old_epoch = tasks.epoch;
+                if let Some(id) = pending_delay {
+                    retired_ids.push(id);
+                }
+                if let Some(id) = pending_provider {
+                    retired_ids.push(id);
+                }
+                if let Some((id, _)) = pending_fetch {
+                    retired_ids.push(id);
+                }
+                let had_delay = pending_delay.is_some();
+                let cancel_flag = delay_cancel.clone();
+                tasks.retire();
+                retires += 1;
+                assert_eq!(tasks.epoch, old_epoch.next(), "step {step}");
+                assert!(
+                    tasks.delay.is_none() && tasks.providers.is_none() && tasks.fetching.is_none(),
+                    "step {step}: retire clears every slot"
+                );
+                if had_delay {
+                    assert!(
+                        cancel_flag
+                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+                        "step {step}: retire cancels the delay worker"
+                    );
+                }
+                view.delay_group = None;
+                view.delay_node = None;
+                stale_delay_tx = delay_tx.take();
+                stale_provider_tx = provider_tx.take();
+                stale_fetch_tx = fetch_tx.take();
+                pending_delay = None;
+                pending_provider = None;
+                pending_fetch = None;
+                // Late replies from the retired senders have no receiver.
+                if let Some(tx) = &stale_delay_tx {
+                    assert!(
+                        tx.send(DelayUpdate::Done(Ok(()))).is_err(),
+                        "step {step}: retired delay reply undeliverable"
+                    );
+                    late_attempts += 1;
+                }
+                if let Some(tx) = &stale_provider_tx {
+                    assert!(
+                        tx.send(Err("retired".into())).is_err(),
+                        "step {step}: retired provider reply undeliverable"
+                    );
+                    late_attempts += 1;
+                }
+                if let Some(tx) = &stale_fetch_tx {
+                    assert!(
+                        tx.send((0, Ok(Vec::new()))).is_err(),
+                        "step {step}: retired fetch reply undeliverable"
+                    );
+                    late_attempts += 1;
+                }
+                // Replies still stamped with the retired epoch are dropped
+                // by the epoch check itself, even with a live receiver.
+                let (tx, rx) = mpsc::channel();
+                tx.send(Err("retired-provider".to_string())).unwrap();
+                let mut stale_slot: Option<(CoreEpoch, mpsc::Receiver<crate::proxy::Reply>)> =
+                    Some((old_epoch, rx));
+                assert!(
+                    take_current(&mut stale_slot, tasks.epoch).is_none() && stale_slot.is_none(),
+                    "step {step}: retired provider reply dropped"
+                );
+                stale_replies_dropped += 1;
+                let (tx, rx) = mpsc::channel();
+                tx.send((9_999_999, Ok(Vec::new()))).unwrap();
+                let mut stale_slot: Option<(
+                    CoreEpoch,
+                    mpsc::Receiver<crate::connections::Response>,
+                )> = Some((old_epoch, rx));
+                assert!(
+                    take_current(&mut stale_slot, tasks.epoch).is_none() && stale_slot.is_none(),
+                    "step {step}: retired fetch reply dropped"
+                );
+                stale_replies_dropped += 1;
+                let (tx, rx) = mpsc::channel();
+                tx.send(DelayUpdate::Done(Err("retired-delay".into())))
+                    .unwrap();
+                let stale_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let mut stale_delay = Some(DelayTask {
+                    epoch: old_epoch,
+                    rx,
+                    cancel: stale_cancel.clone(),
+                    snapshot: None,
+                });
+                assert!(
+                    poll_delay_task(&mut stale_delay, tasks.epoch).is_none()
+                        && stale_delay.is_none(),
+                    "step {step}: retired delay reply dropped"
+                );
+                assert!(
+                    stale_cancel.load(std::sync::atomic::Ordering::Relaxed),
+                    "step {step}: stale delay worker cancelled"
+                );
+                stale_replies_dropped += 1;
+            }
+        }
+        // Slot presence mirrors the model, and every live slot carries the
+        // current epoch.
+        assert_eq!(
+            tasks.delay.is_some(),
+            pending_delay.is_some(),
+            "step {step}"
+        );
+        assert_eq!(
+            tasks.providers.is_some(),
+            pending_provider.is_some(),
+            "step {step}"
+        );
+        assert_eq!(
+            tasks.fetching.is_some(),
+            pending_fetch.is_some(),
+            "step {step}"
+        );
+        if let Some(task) = &tasks.delay {
+            assert_eq!(task.epoch, tasks.epoch, "step {step}");
+        }
+        if let Some((epoch, _)) = &tasks.providers {
+            assert_eq!(*epoch, tasks.epoch, "step {step}");
+        }
+        if let Some((epoch, _)) = &tasks.fetching {
+            assert_eq!(*epoch, tasks.epoch, "step {step}");
+        }
+    }
+
+    assert!(
+        delivered_ids.iter().all(|id| !retired_ids.contains(id)),
+        "a retired or cancelled id was delivered"
+    );
+    assert!(starts_delay >= 20, "delay starts: {starts_delay}");
+    assert!(starts_provider >= 20, "provider starts: {starts_provider}");
+    assert!(starts_fetch >= 20, "fetch starts: {starts_fetch}");
+    assert!(delay_done >= 10, "delay completions: {delay_done}");
+    assert!(
+        delivered_provider >= 10,
+        "provider deliveries: {delivered_provider}"
+    );
+    assert!(delivered_fetch >= 10, "fetch deliveries: {delivered_fetch}");
+    assert!(
+        sibling_preserving_cancels >= 10,
+        "cancels beside live siblings: {sibling_preserving_cancels}"
+    );
+    assert!(
+        duplicate_cancels >= 30,
+        "duplicate cancels: {duplicate_cancels}"
+    );
+    assert!(retires >= 30, "retires: {retires}");
+    assert!(
+        late_attempts >= 50,
+        "late/duplicate attempts: {late_attempts}"
+    );
+    assert!(
+        stale_replies_dropped >= 90,
+        "stale-epoch replies dropped: {stale_replies_dropped}"
+    );
 }
 
 #[test]
