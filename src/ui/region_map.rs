@@ -505,6 +505,58 @@ pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
     )
 }
 
+/// Full-world dot-matrix backdrop reusing `WORLD_MASK`, plus the dashed flight
+/// trail for the Proxy Groups empty state.
+pub(super) fn world_empty_map_svg(is_dark: bool) -> String {
+    let (dots, trail, surface) = if is_dark {
+        ("#424d5e", "#739ac6", "#16171a")
+    } else {
+        ("#c7d2df", "#7d9fc8", "#f7f8fa")
+    };
+    let mut svg = String::with_capacity(24 * 1024);
+    svg.push_str(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 192" fill="none">"##);
+    for (row, line) in WORLD_MASK.iter().enumerate() {
+        let y = row * 4 + 2;
+        for (col, byte) in line.bytes().enumerate() {
+            if byte == b'#' {
+                let x = col * 4 + 2;
+                svg.push_str(&format!(
+                    r##"<circle cx="{x}" cy="{y}" r="1.15" fill="{dots}"/>"##
+                ));
+            }
+        }
+    }
+    svg.push_str(&format!(
+        r##"<path d="M74 104C105 78 169 74 172 106C175 137 122 129 145 97S222 64 237 70" fill="none" stroke="{trail}" stroke-dasharray="3 5" stroke-width="1.55" stroke-linecap="round"/>"##
+    ));
+    svg.push_str(&format!(
+        r##"<circle cx="74" cy="104" r="4" fill="{trail}" stroke="{surface}" stroke-width="2"/>"##
+    ));
+    svg.push_str("</svg>");
+    svg
+}
+
+/// Blue paper-plane overlay in the same `384x192` coordinate space as
+/// `world_empty_map_svg`, separated so hover can nudge the plane smoothly.
+pub(super) fn world_empty_plane_svg(is_dark: bool) -> String {
+    let (plane, fold, light, surface) = if is_dark {
+        ("#499fff", "#2371c6", "#c6e2ff", "#16171a")
+    } else {
+        ("#2286f3", "#084aa9", "#89c3ff", "#f7f8fa")
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 192" fill="none">
+<g stroke-linejoin="round">
+<path fill="{plane}" stroke="{surface}" stroke-width="5" d="M224 61L277 43 256 94 245 78 235 85 236 71Z"/>
+<path fill="{plane}" d="M224 61L277 43 256 94 240 74Z"/>
+<path fill="{light}" d="M224 61L277 43 237 71Z"/>
+<path fill="{fold}" d="M237 71L277 43 244 76 235 85Z"/>
+<path fill="{plane}" d="M235 85l9-9 3 4Z"/>
+</g>
+</svg>"##
+    )
+}
+
 /// Compact label-free dotted map used as a subtle corner backdrop on the IP card.
 pub(super) fn region_map_backdrop(code: &str, width: f32, height: f32) -> Option<AnyElement> {
     let accent_rgb = accent_hex();
@@ -551,5 +603,23 @@ mod tests {
         }
         assert_eq!(MAP_CACHE.with_borrow(Vec::len), 2);
         clear_cache();
+    }
+
+    #[test]
+    fn world_empty_map_and_plane_render_in_light_and_dark() {
+        for is_dark in [false, true] {
+            for (name, markup) in [
+                ("map", world_empty_map_svg(is_dark)),
+                ("plane", world_empty_plane_svg(is_dark)),
+            ] {
+                let drawing = nsh_core::svg::drawing(&markup).expect("valid SVG");
+                assert!(!drawing.ops.is_empty(), "{name} produced no ops");
+                let pixels = nsh_core::svg::rasterize(markup.as_bytes(), 128).unwrap();
+                assert!(
+                    pixels.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
+                    "{name} rasterized empty"
+                );
+            }
+        }
     }
 }

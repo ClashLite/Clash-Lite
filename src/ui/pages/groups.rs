@@ -245,6 +245,9 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
         let _ = rev.get();
         let _ = i.locale_rev.get();
         let status = session::status();
+        if status.yaml.is_empty() {
+            return view();
+        }
         let running = status.phase == Phase::Running;
         let snapshot = session::groups().unwrap_or_default();
         let mode = if running { status.mode } else { snapshot.mode };

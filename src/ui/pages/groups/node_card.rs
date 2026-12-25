@@ -144,27 +144,78 @@ pub(super) fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::Button
 
 pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
     let gt = &t().groups;
-    card(
+    let map_visual = dynamic(move || {
+        let is_dark = dark();
+        let drawing =
+            nsh_core::svg::drawing(&region_map::world_empty_map_svg(is_dark)).unwrap_or_default();
+        let plane = region_map::world_empty_plane_svg(is_dark);
         view()
-            .items_center()
-            .gap_3()
-            .py(px(48.))
-            .child(view().text_color(muted()).child(glyph(Page::Files)))
+            .w(px(384.))
+            .h(px(192.))
+            .child(canvas(drawing).w(px(384.)).h(px(192.)))
             .child(
-                text(gt.empty_title)
-                    .text_size(px(TEXT_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD),
+                view()
+                    .absolute()
+                    .inset_0()
+                    .transition_transform()
+                    .duration(MOTION_CONTROL)
+                    .group_hover(|s| s.translate_x(px(4.)).translate_y(px(-3.)))
+                    .child(
+                        svg(nsh_core::element::ImageSrc::svg_markup(&plane))
+                            .w(px(384.))
+                            .h(px(192.)),
+                    ),
             )
-            .child(
-                text(gt.empty)
-                    .text_center()
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(muted()),
-            )
-            .child(action(t().common.import_subscription, true, move || {
-                navigate(page, Page::Files)
-            })),
-    )
+    });
+    view()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .pt(px(72.))
+        .pb(px(48.))
+        .child(
+            view()
+                .group()
+                .items_center()
+                .child(map_visual)
+                .child(
+                    text(gt.empty_title)
+                        .mt(px(20.))
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink()),
+                )
+                .child(
+                    button()
+                        .test_id("proxy-empty-import")
+                        .mt(px(4.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(CONTROL_RADIUS))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .transition()
+                        .duration(MOTION_FAST)
+                        .hover(|s| s.bg(with_alpha(accent(), 16)))
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                        .on_press(move || navigate(page, Page::Files))
+                        .child(
+                            text(t().common.import_subscription)
+                                .text_size(px(TEXT_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(accent()),
+                        )
+                        .child(
+                            view()
+                                .transition_transform()
+                                .duration(MOTION_FAST)
+                                .group_hover(|s| s.translate_x(px(4.)))
+                                .child(symbol(CHEVRON_RIGHT, 15., accent())),
+                        ),
+                ),
+        )
 }
 
 pub(super) fn providers_card() -> Option<AnyElement> {

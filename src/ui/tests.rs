@@ -1568,6 +1568,32 @@ fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
 }
 
 #[test]
+fn empty_proxy_page_hides_controls_and_jumps_to_files() {
+    let _session = preview_session();
+    let original = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Idle,
+        available: true,
+        ..Default::default()
+    });
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().pages.proxy).unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-empty-import").unwrap();
+    app.wait_for(t().groups.empty_title).unwrap();
+    assert!(!app.shows("id:proxy-chains-btn"));
+    assert!(!app.shows("id:proxy-custom-groups-btn"));
+    assert!(!app.shows(t().groups.empty));
+    app.press("id:proxy-empty-import").unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    session::note_status(original.as_ref().clone());
+}
+
+#[test]
 fn settings_fold_toggle_keeps_other_sections_mounted() {
     let _session = preview_session();
     let config = nsh_engine::EngineConfig {

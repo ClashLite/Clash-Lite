@@ -214,7 +214,12 @@ fn full_page_header(
                 |v| v.child(header_actions(current, rev, active_section, inputs)),
             );
         let header = if current == Page::Proxy {
-            view().gap_3().child(row).child(divider()).into_element()
+            let _ = rev.get();
+            if session::status().yaml.is_empty() {
+                row.into_element()
+            } else {
+                view().gap_3().child(row).child(divider()).into_element()
+            }
         } else {
             row.into_element()
         };
