@@ -69,7 +69,7 @@
 
 ## 双入口依赖图与共享库边界
 
-当前 Cargo 工作区包含根包 `clashlite`（一个共享库目标加两个二进制目标）与七个独立 workspace crate：
+当前 Cargo 工作区包含根包 `clashlite`（一个共享库目标加两个二进制目标）与八个独立 workspace crate：
 
 ```mermaid
 flowchart TD
@@ -80,6 +80,7 @@ flowchart TD
     LIB --> COMPAT["crates/clashlite-compat (兼容筛查/差异/脱敏)"]
     LIB --> ENHANCE["crates/clashlite-enhance (配置增强运行期)"]
     LIB --> NODES["crates/clashlite-nodes (节点/分组编辑引擎)"]
+    LIB --> MIGRATION["crates/clashlite-migration (迁移来源/ZIP/SQLite 解析)"]
     LIB --> COMMON["crates/clashlite-common (共享契约与编解码原语)"]
     LIB --> REGIONS["crates/clashlite-regions (零外部依赖地区匹配)"]
     LIB --> YAML["crates/clashlite-yaml (受限 YAML 前端)"]
@@ -88,14 +89,15 @@ flowchart TD
     ENHANCE --> JS
     NODES --> COMMON
     NODES --> REGIONS
+    MIGRATION --> COMMON
 ```
 
 - 根包的库目标由 `src/lib.rs` 提供，声明全部非 UI 模块（`ui` 不在库内）；`clashlite` 二进制入口 `src/main.rs` 只在本地声明 `mod ui` 并引用库，故改 UI 代码不强制重编库。二进制目标显式声明为 `clashlite`（`src/main.rs`，需 `ui` 特性）与 `clashlite-agent`（`src/agent_main.rs`）。
 - `clashlite` 默认启用 `ui` 特性，链接 NSH、图片/二维码/SVG 渲染与各平台图形库；库内的 `qr` 模块同样只在该特性下编译。测试构建时库还装计数分配器（`session::alloc_probe`，见 `src/lib.rs` 的 `#[cfg(test)] #[global_allocator]`），发布二进制不装。
 - `clashlite-agent` 通过 `--no-default-features --bin clashlite-agent` 裁剪全部 UI 与图形依赖（macOS 专属入口），仅链接共享库并复用服务、网络、订阅与平台层。
-- 七个独立 crate 均为根包的路径依赖，不反向依赖根包，均可单独执行 `cargo test --locked -p <crate>`：
+- 八个独立 crate 均为根包的路径依赖，不反向依赖根包，均可单独执行 `cargo test --locked -p <crate>`：
   - 基础叶 crate：`clashlite-regions`（零外部依赖）、`clashlite-yaml`（受限 YAML 前端）、`clashlite-js`（JS 子集解释器）、`clashlite-common`（共享特征契约、摘要与 raw DEFLATE 解码）。
-  - 独立业务引擎 crate：`clashlite-compat`（兼容筛查、差异与脱敏）、`clashlite-enhance`（配置增强运行期与脚本执行）、`clashlite-nodes`（自定义节点与分组编辑引擎）。
+  - 独立业务引擎 crate：`clashlite-compat`（兼容筛查、差异与脱敏）、`clashlite-enhance`（配置增强运行期与脚本执行）、`clashlite-nodes`（自定义节点与分组编辑引擎）、`clashlite-migration`（迁移来源分类、ZIP 读取与纯 Rust SQLite 解析）。
 
 ## Windows NSH 本地补丁与升级步骤
 

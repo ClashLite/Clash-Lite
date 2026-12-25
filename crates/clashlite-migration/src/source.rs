@@ -975,7 +975,7 @@ mod tests {
 
     fn fixture(rel: &str) -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/migration")
+            .join("../../tests/fixtures/migration")
             .join(rel)
     }
 
