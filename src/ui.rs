@@ -27,7 +27,7 @@ mod tray;
 use components::*;
 use nsh_base::button;
 use nsh_base::title_bar;
-pub(crate) fn widget_registry() -> nsh_core::element::Registry {
+pub fn widget_registry() -> nsh_core::element::Registry {
     use nsh_base::parts;
     nsh_base::registry_of([
         parts::core as parts::Part,

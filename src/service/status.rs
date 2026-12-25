@@ -211,7 +211,7 @@ pub(crate) enum OnboardingJob {
     Select { id: u64 },
 }
 
-pub(crate) struct OnboardingRequest {
+pub struct OnboardingRequest {
     pub(crate) job: OnboardingJob,
     /// Only the serde default value has no channel to answer on.
     pub(crate) ack: Option<std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,

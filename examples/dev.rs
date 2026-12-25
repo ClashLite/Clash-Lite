@@ -11,8 +11,9 @@ use std::{
 type Snapshot = BTreeMap<PathBuf, (SystemTime, u64)>;
 type LockStamp = (SystemTime, u64);
 
-const WATCHED: [&str; 9] = [
+const WATCHED: [&str; 10] = [
     "src",
+    "crates",
     "assets",
     "icons",
     "locales",
@@ -215,6 +216,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let tree = Self(tempfile::Builder::new().prefix(name).tempdir().unwrap());
             tree.write("src/main.rs", "a");
+            tree.write("crates/clashlite-regions/src/lib.rs", "a");
             tree.write("locales/en.json", "a");
             tree.write("build/i18n.rs", "a");
             tree.write(LOCK_PATH, "v1");
@@ -238,7 +240,13 @@ mod tests {
     fn consecutive_saves_are_detected_until_settled() {
         let tree = TempTree::new("saves");
         let first = tree.snap();
-        for key in ["src/main.rs", "locales/en.json", "build/i18n.rs", LOCK_PATH] {
+        for key in [
+            "src/main.rs",
+            "crates/clashlite-regions/src/lib.rs",
+            "locales/en.json",
+            "build/i18n.rs",
+            LOCK_PATH,
+        ] {
             assert!(first.contains_key(Path::new(key)), "missing {key}");
         }
         thread::sleep(Duration::from_millis(20));

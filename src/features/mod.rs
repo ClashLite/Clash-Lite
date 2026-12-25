@@ -1,6 +1,6 @@
 //! Feature editors stage changes. The service alone publishes them to the live catalog.
 #[derive(Clone)]
-pub(crate) struct Draft {
+pub struct Draft {
     pub key: String,
     pub name: String,
     pub yaml: String,
@@ -8,7 +8,7 @@ pub(crate) struct Draft {
 }
 pub(crate) mod common;
 pub(crate) mod compat;
-pub(crate) mod enhance;
+pub mod enhance;
 pub(crate) mod migration;
 pub(crate) mod network;
 pub(crate) mod nodes;
@@ -19,7 +19,7 @@ static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
 static ONBOARDING_NAVIGATE: AtomicBool = AtomicBool::new(false);
 
 /// Called before the service starts. The silent value is applied when onboarding loads.
-pub(crate) fn set_window_open(open: bool) {
+pub fn set_window_open(open: bool) {
     WINDOW_OPEN.store(open, Ordering::Release);
 }
 

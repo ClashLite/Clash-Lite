@@ -92,6 +92,15 @@ panic = "abort"
 codegen-units = 1
 lto = true
 
+[profile.preview]
+inherits = "release"
+opt-level = 1
+strip = "none"
+codegen-units = 16
+lto = "off"
+incremental = true
+debug = 0
+
 [profile.release-test]
 # Skip fat LTO and single-unit codegen for CI test harnesses while keeping
 # release optimizations; shipped binaries still use [profile.release].

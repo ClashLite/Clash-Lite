@@ -184,7 +184,7 @@ static SHOW_PAGE: Mutex<Option<crate::preferences::Page>> = Mutex::new(None);
 static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 static WAKE_RX: Mutex<Option<async_channel::Receiver<()>>> = Mutex::new(None);
 
-pub(crate) fn install(dir: PathBuf, local_once: bool, open_window: bool) {
+pub fn install(dir: PathBuf, local_once: bool, open_window: bool) {
     HELPER.store(false, Ordering::Release);
     let (tx, rx) = async_channel::bounded(32);
     WAKE.set(tx).expect("session wake");
@@ -196,7 +196,7 @@ pub(crate) fn install(dir: PathBuf, local_once: bool, open_window: bool) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn install_helper(
+pub fn install_helper(
     dir: PathBuf,
     local_once: bool,
     open_window: bool,
@@ -282,7 +282,7 @@ pub(crate) fn poke() {
     }
 }
 
-pub(crate) fn bind_commands(tx: Sender<Message>) {
+pub fn bind_commands(tx: Sender<Message>) {
     let mut state = state().lock().expect("session");
     let pending = std::mem::take(&mut state.pending);
     state.tx = Some(tx.clone());
@@ -292,7 +292,7 @@ pub(crate) fn bind_commands(tx: Sender<Message>) {
     }
 }
 
-pub(crate) fn send(msg: Message) {
+pub fn send(msg: Message) {
     let mut state = state().lock().expect("session");
     if HELPER.load(Ordering::Acquire) {
         drop(state);
@@ -402,7 +402,7 @@ fn finished_library_operation(old: &Status, new: &Status) -> bool {
         && (old.library.busy || old.library.result != new.library.result)
 }
 
-pub(crate) fn note_status(mut status: Status) {
+pub fn note_status(mut status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
     let changed =
@@ -601,7 +601,7 @@ pub(crate) fn clear() {
     poke();
 }
 const CORE_LOG_LIMIT: usize = 1000;
-pub(crate) fn note_core_logs(entries: Vec<crate::logs::Entry>) {
+pub fn note_core_logs(entries: Vec<crate::logs::Entry>) {
     let mut state = state().lock().unwrap();
     state.push_core_logs(entries);
     let shown = state.page == crate::preferences::Page::Logs && VISIBLE.load(Ordering::Relaxed);
@@ -661,7 +661,7 @@ impl State {
     }
 }
 
-pub(crate) fn note_groups(reply: crate::proxy::Reply) {
+pub fn note_groups(reply: crate::proxy::Reply) {
     // Build the index before taking the session lock shared with UI readers.
     let notify = match reply {
         Ok(Snapshot {
@@ -778,7 +778,7 @@ fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
         })
         .collect()
 }
-pub(crate) fn note_flows(reply: crate::connections::Response) {
+pub fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
     if s.status.phase != Phase::Running || PAUSED.load(Ordering::Relaxed) {
         return;
@@ -1221,17 +1221,17 @@ fn channel_revs_never_sent_triggers_first_send_on_every_channel() {
     assert_ne!(current.features, sent.features);
 }
 
-pub(crate) fn note_quit() {
+pub fn note_quit() {
     QUIT.store(true, Ordering::Relaxed);
     poke();
 }
 
-pub(crate) fn quit_requested() -> bool {
+pub fn quit_requested() -> bool {
     QUIT.load(Ordering::Relaxed)
 }
 
 /// Waits for the service thread to finish its teardown. Returns false on timeout.
-pub(crate) fn wait_quit(limit: std::time::Duration) -> bool {
+pub fn wait_quit(limit: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + limit;
     while !quit_requested() {
         if std::time::Instant::now() >= deadline {
@@ -1258,7 +1258,7 @@ pub(crate) fn initial_page(default: crate::preferences::Page) -> crate::preferen
         .unwrap_or(default)
 }
 
-pub(crate) fn ask_show() {
+pub fn ask_show() {
     SHOW.store(true, Ordering::Relaxed);
     poke();
 }
@@ -1270,7 +1270,7 @@ pub(crate) fn show_page(page: crate::preferences::Page) {
     poke();
 }
 
-pub(crate) fn request_local_quit() {
+pub fn request_local_quit() {
     LOCAL_QUIT.store(true, Ordering::Release);
     poke();
 }
@@ -1280,7 +1280,7 @@ pub(crate) fn take_local_quit() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn request_checks() {
+pub fn request_checks() {
     RUN_CHECKS.store(true, Ordering::Release);
 }
 

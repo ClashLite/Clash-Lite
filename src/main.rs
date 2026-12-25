@@ -1,40 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod backup;
-mod bandwidth;
-mod cli;
-mod commands;
-mod connections;
-mod core;
-mod delay_cache;
-mod diagnose;
-mod dns;
-mod features;
-mod geo;
-mod i18n;
-mod ipinfo;
-mod legacy_store;
-mod logs;
+
+use clashlite::{DEV_DIR, cli, delay_cache, features, network, platform, service, session, ui};
 #[cfg(target_os = "macos")]
-mod mac_agent_tray;
-#[cfg(target_os = "macos")]
-mod mac_lite;
-#[cfg(test)]
-#[global_allocator]
-static ALLOC: session::alloc_probe::Counting = session::alloc_probe::Counting;
-mod network;
-mod platform;
-mod preferences;
-mod proxy;
-mod qr;
-mod regions;
-mod routing;
-mod service;
-mod session;
-mod smart;
-mod subscriptions;
-mod traffic;
-mod ui;
-mod updater;
+use clashlite::{mac_agent_tray, mac_lite};
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -43,8 +11,6 @@ use nsh_platform_linux as nsh_platform;
 use nsh_platform_macos as nsh_platform;
 #[cfg(target_os = "windows")]
 use nsh_platform_windows as nsh_platform;
-
-const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
 
 #[allow(unreachable_code)]
 fn main() {
@@ -172,7 +138,7 @@ fn main() {
     // A watched reload resumes saved controls after the initial local-only launch.
     session::install(dir.clone(), local_once && !reloading, visible);
     // Let startup distinguish a first-run window from a tray-only launch.
-    crate::features::set_window_open(visible);
+    features::set_window_open(visible);
     let tx = service::start(
         dir,
         session::note_status,

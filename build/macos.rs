@@ -115,6 +115,8 @@ pub fn build(target: &str, out_dir: &Path) {
             header: false,
         },
     ];
+    let mut archive_inputs = Vec::new();
+    let mut archive_dirty = false;
     for art in arts {
         let out = out_dir.join(art.name);
         let stamp = out_dir.join(format!("{}.stamp", art.name));
@@ -139,6 +141,9 @@ pub fn build(target: &str, out_dir: &Path) {
             (previous == format!("{key} {sha}")).then_some(sha)
         });
         let sha = cached.unwrap_or_else(|| {
+            if art.name != "macos-proxy-helper" {
+                archive_dirty = true;
+            }
             let status = Command::new("xcrun")
                 .args(&art.args)
                 .arg("-o")
@@ -156,9 +161,26 @@ pub fn build(target: &str, out_dir: &Path) {
             println!("cargo:rustc-env=MACOS_PROXY_HELPER_SHA256={sha}");
             println!("cargo:rustc-env=MACOS_PROXY_HELPER_BIN={}", out.display());
         } else {
-            println!("cargo:rustc-link-arg={}", out.display());
+            archive_inputs.push(out);
         }
     }
+    // Archive the ObjC object files into a static library attached to `libclashlite`
+    // rather than passing raw `rustc-link-arg` flags to every target (which would
+    // leak ObjC objects into standalone examples like `examples/dev.rs` that do not
+    // link AppKit/Foundation). `+whole-archive` preserves ObjC `+load` categories.
+    let archive = out_dir.join("libclashlite_macos.a");
+    if archive_dirty || !archive.exists() {
+        let _ = std::fs::remove_file(&archive);
+        let status = Command::new("xcrun")
+            .args(["ar", "rcs"])
+            .arg(&archive)
+            .args(&archive_inputs)
+            .status()
+            .expect("macOS ar");
+        assert!(status.success(), "ar libclashlite_macos.a");
+    }
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static:+whole-archive=clashlite_macos");
     for framework in [
         "AppKit",
         "CoreGraphics",

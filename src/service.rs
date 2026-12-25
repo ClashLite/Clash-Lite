@@ -486,7 +486,7 @@ pub fn start(
     serve(dir, exe, publish, groups, flows, logs, finished)
 }
 /// The saved choices, read before the service loads and repairs its files.
-pub(crate) fn saved_prefs(dir: &Path) -> Option<Preferences> {
+pub fn saved_prefs(dir: &Path) -> Option<Preferences> {
     std::fs::read(dir.join("files.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Files>(&b).ok())

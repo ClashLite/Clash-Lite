@@ -171,4 +171,8 @@ pub(crate) fn sync_host_dns(settings: &crate::dns::Settings) {
     }
 }
 
+#[allow(
+    unused_imports,
+    reason = "consumed by the ui module, unused in headless builds"
+)]
 pub(crate) use model::digest as model_digest;

@@ -11,6 +11,10 @@ pub(crate) use engine::{install_host, set_observer};
 pub(crate) use host::install_service_port;
 #[cfg(test)]
 pub(crate) use host::library_from_reply;
+#[allow(
+    unused_imports,
+    reason = "re-exported for the ui module and tests, unused in headless builds"
+)]
 pub(crate) use types::{
     Category, ChoiceView, ErrorView, LoopbackStatus, RecoveryKind, Snapshot, SourceKind, Stage,
     TxStatus,

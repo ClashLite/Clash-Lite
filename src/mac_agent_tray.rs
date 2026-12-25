@@ -636,7 +636,7 @@ impl TrayTarget {
 /// Runs the agent's native event loop. Returns when the app terminates
 /// (tray Quit or a system termination request), after which the caller
 /// performs the service teardown as before.
-pub(crate) fn run() {
+pub fn run() {
     let mtm = MainThreadMarker::new().expect("agent tray on main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);

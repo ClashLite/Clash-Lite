@@ -30,23 +30,23 @@ fn connections() -> &'static Mutex<Vec<(u64, Writer)>> {
     CONNECTIONS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub(crate) fn is_agent_process() -> bool {
+pub fn is_agent_process() -> bool {
     std::env::var_os("CLASH_LITE_ROLE").is_some_and(|role| role == "agent")
 }
 
-pub(crate) fn is_helper_process() -> bool {
+pub fn is_helper_process() -> bool {
     std::env::var_os("CLASH_LITE_ROLE").is_some_and(|role| role == "helper")
 }
 
-pub(crate) fn agent_available(dir: &Path) -> bool {
+pub fn agent_available(dir: &Path) -> bool {
     UnixStream::connect(socket_path(dir)).is_ok()
 }
 
-pub(crate) fn helper_dir(dir: &Path) -> PathBuf {
+pub fn helper_dir(dir: &Path) -> PathBuf {
     dir.join("lite-ui")
 }
 
-pub(crate) fn agent_dir(dir: &Path) -> PathBuf {
+pub fn agent_dir(dir: &Path) -> PathBuf {
     dir.join("lite-agent")
 }
 
@@ -64,11 +64,11 @@ fn env_checks() -> bool {
     std::env::var_os("CLASH_LITE_CHECKS").is_some_and(|value| value == "1")
 }
 
-pub(crate) fn initial_page() -> Option<Page> {
+pub fn initial_page() -> Option<Page> {
     env_page()
 }
 
-pub(crate) fn initial_checks() -> bool {
+pub fn initial_checks() -> bool {
     env_checks()
 }
 
@@ -100,7 +100,7 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
 }
 
 /// Returns the sibling standalone agent executable when packaged beside the UI binary.
-pub(crate) fn standalone_agent_exe() -> Option<PathBuf> {
+pub fn standalone_agent_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let candidate = exe.parent()?.join("clashlite-agent");
     candidate.is_file().then_some(candidate)
@@ -116,7 +116,7 @@ fn helper_exe() -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn spawn_agent(dir: &Path) {
+pub fn spawn_agent(dir: &Path) {
     let exe = standalone_agent_exe().or_else(|| std::env::current_exe().ok());
     if let Some(exe) = exe {
         spawn_process(exe, dir, "agent", None, false);
@@ -160,7 +160,7 @@ pub(crate) fn reveal(id: &str) {
     crate::commands::reveal_folder(&folder);
 }
 
-pub(crate) fn start_agent_server(dir: PathBuf, tx: Sender<Message>) {
+pub fn start_agent_server(dir: PathBuf, tx: Sender<Message>) {
     use std::os::unix::fs::PermissionsExt;
     let _ = SERVICE_TX.set(tx);
     let path = socket_path(&dir);
@@ -454,7 +454,7 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
 }
 
 /// Asks every attached helper window process to exit cleanly.
-pub(crate) fn close_helpers() {
+pub fn close_helpers() {
     let message = serde_json::json!({ "op": "close" });
     let list = connections().lock().unwrap_or_else(|e| e.into_inner());
     for (_, writer) in list.iter() {
@@ -694,7 +694,7 @@ fn handle_server_message(line: &str) {
 }
 
 /// Connects this window process to an agent, launching it on first use.
-pub(crate) fn connect(dir: &Path) -> Result<(), String> {
+pub fn connect(dir: &Path) -> Result<(), String> {
     let path = socket_path(dir);
     let mut spawned = false;
     let deadline = Instant::now() + Duration::from_secs(20);

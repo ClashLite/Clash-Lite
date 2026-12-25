@@ -30,6 +30,6 @@ pub(crate) fn snapshot() -> serde_json::Value {
 /// Private process-entry hook. Call as the first statement of `main`, before
 /// argument parsing or any app service/lock setup; in a worker child it becomes
 /// the worker loop and exits, otherwise it only marks bootstrap complete.
-pub(crate) fn worker_boot() {
+pub fn worker_boot() {
     runtime::worker_boot();
 }

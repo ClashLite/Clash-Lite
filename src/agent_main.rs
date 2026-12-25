@@ -7,66 +7,10 @@
 #![allow(dead_code, unused_imports)]
 
 #[cfg(target_os = "macos")]
-mod backup;
-#[cfg(target_os = "macos")]
-mod bandwidth;
-#[cfg(target_os = "macos")]
-mod cli;
-#[cfg(target_os = "macos")]
-mod commands;
-#[cfg(target_os = "macos")]
-mod connections;
-#[cfg(target_os = "macos")]
-mod core;
-#[cfg(target_os = "macos")]
-mod delay_cache;
-#[cfg(target_os = "macos")]
-mod diagnose;
-#[cfg(target_os = "macos")]
-mod dns;
-#[cfg(target_os = "macos")]
-mod features;
-#[cfg(target_os = "macos")]
-mod geo;
-#[cfg(target_os = "macos")]
-mod i18n;
-#[cfg(target_os = "macos")]
-mod ipinfo;
-#[cfg(target_os = "macos")]
-mod legacy_store;
-#[cfg(target_os = "macos")]
-mod logs;
-#[cfg(target_os = "macos")]
-mod mac_agent_tray;
-#[cfg(target_os = "macos")]
-mod mac_lite;
-#[cfg(target_os = "macos")]
-mod network;
-#[cfg(target_os = "macos")]
-mod platform;
-#[cfg(target_os = "macos")]
-mod preferences;
-#[cfg(target_os = "macos")]
-mod proxy;
-#[cfg(target_os = "macos")]
-mod regions;
-#[cfg(target_os = "macos")]
-mod routing;
-#[cfg(target_os = "macos")]
-mod service;
-#[cfg(target_os = "macos")]
-mod session;
-#[cfg(target_os = "macos")]
-mod smart;
-#[cfg(target_os = "macos")]
-mod subscriptions;
-#[cfg(target_os = "macos")]
-mod traffic;
-#[cfg(target_os = "macos")]
-mod updater;
-
-#[cfg(target_os = "macos")]
-const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
+use clashlite::{
+    DEV_DIR, cli, delay_cache, features, mac_agent_tray, mac_lite, network, platform, service,
+    session,
+};
 
 #[cfg(target_os = "macos")]
 fn main() {
