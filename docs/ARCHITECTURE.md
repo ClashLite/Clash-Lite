@@ -110,3 +110,17 @@ flowchart TD
   1. 同步更新根 `Cargo.toml` 中所有 `nsh-*` 依赖的 `rev` 及 `vendor/nsh-platform-windows/` 基线，将上述空闲设备释放补丁与特性项重新变基并核对最小差异。
   2. 在 Windows x64（及条件允许时 ARM64）运行 `cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 与离屏截图核对（亮暗主题、100%/200% 缩放）。
   3. 实测隐藏窗口超过 30 秒后再次打开窗口、拖动缩放及首页流量动画，确认无黑屏、崩溃或设备泄漏。
+
+## 自研基础组件与开源库取舍
+
+仓库中保留了若干纯 Rust 自研底层模块（合计约 1.1 万行）。其中多数是为控制安装包体积、零 C 工具链依赖、交叉编译稳定性和沙箱安全而做的刻意取舍，而非无意重造；后续维护或重构时应按以下结论决策，避免盲目引入重型依赖：
+
+| 模块 | 规模 | 自研内容 | 对应开源库 | 决策与理由 |
+| --- | ---: | --- | --- | --- |
+| `crates/clashlite-nodes/src/regexlite.rs` | ~785 行 | 轻量正则引擎 | `regex-lite` / `regex` | **优先评估替换**：依赖树已包含 `regex`，官方 `regex-lite` 体积小且天然防 ReDoS，核对完语法边界后可替换。 |
+| `crates/clashlite-yaml/src/` | ~2,728 行 | 带行列号与重复键诊断的 YAML 前端 | `saphyr-parser` / `yaml-rust2` | **可观望**：`serde_yaml` 不保留行列号与容错诊断；当前已独立成 crate 且运行稳定，如后续维护成本上升再评估换 `saphyr-parser`。 |
+| `crates/clashlite-js/src/` | ~5,337 行 | JS 子集词法/语法/AST/解释器 | `boa_engine` / `rquickjs` | **保留**：`boa_engine` 显著增大二进制体积（+5–10 MB）与编译时间；`rquickjs` 引入 C 工具链且增加 ARM64 跨端复杂度；自研版自带步数与内存预算沙箱且体积仅数百 KB。 |
+| `crates/clashlite-migration/src/sqlite.rs` | ~848 行 | 只读 SQLite B-Tree 解析器 | `rusqlite` (`bundled`) | **保留**：仅用于迁移导入只读外部客户端库；引入 `rusqlite` 会打包整套 C 版 SQLite3（+1.5 MB、编译变慢）。 |
+| `crates/clashlite-migration/src/zip.rs` | ~303 行 | 只读 ZIP 解析器 | `zip` | **保留**：直接复用已有 `flate2` + `crc32fast`，比引入 `zip` 及其传递依赖更轻量。 |
+| `src/features/migration/webdav.rs` | ~466 行 | WebDAV XML 与轻量 HTTP 客户端 | `reqwest` + `quick-xml` | **保留**：避免拉入 `reqwest`/`hyper` 重型 HTTP 生态。 |
+| `src/cli.rs` / `src/i18n.rs` | ~152 / 339 行 | 参数解析与编译期强类型 i18n | `clap` / `rust-i18n` | **保留**：零运行时开销且体积最小。 |
