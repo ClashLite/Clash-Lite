@@ -366,7 +366,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             tab: 0,
             section: st.section_appearance,
             label: st.basic.accent,
-            keywords: "color 颜色 配色",
+            keywords: st.basic.accent_keywords,
         },
         SearchEntry {
             tab: 0,
@@ -439,7 +439,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             tab: 1,
             section: st.network.ports,
             label: st.network.allow_lan,
-            keywords: "lan 局域网",
+            keywords: st.network.allow_lan_keywords,
         },
         SearchEntry {
             tab: 1,
@@ -451,7 +451,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             tab: 1,
             section: st.network.ports,
             label: st.network.sniffer,
-            keywords: "sniffer 嗅探",
+            keywords: st.network.sniffer_keywords,
         },
         SearchEntry {
             tab: 2,
@@ -511,7 +511,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             tab: 4,
             section: st.section_reset,
             label: st.advanced.reset,
-            keywords: "reset 重置",
+            keywords: st.advanced.reset_keywords,
         },
         SearchEntry {
             tab: 5,

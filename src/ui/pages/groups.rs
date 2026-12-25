@@ -377,6 +377,9 @@ impl GroupSource {
     }
 }
 
+/// The keycap icon of a group: by kind, then by words common in the names
+/// subscriptions give their groups. Those names are third-party data, so the
+/// Chinese terms are matched rather than translated.
 fn group_keycap_icon(g: &Group) -> &'static str {
     match g.kind.as_str() {
         "URLTest" => return AUTO_GAUGE,
@@ -385,7 +388,7 @@ fn group_keycap_icon(g: &Group) -> &'static str {
         _ => {}
     }
     let lower = g.name.to_lowercase();
-    if lower.contains("流媒体")
+    if lower.contains("流媒体") // l10n: data
         || lower.contains("media")
         || lower.contains("netflix")
         || lower.contains("youtube")
@@ -397,16 +400,18 @@ fn group_keycap_icon(g: &Group) -> &'static str {
     {
         return MEDIA_PLAY;
     }
-    if lower.contains("其他")
+    if lower.contains("其他") // l10n: data
         || lower.contains("other")
         || lower.contains("final")
-        || lower.contains("漏网")
-        || lower.contains("全球")
+        || lower.contains("漏网") // l10n: data
+        || lower.contains("全球") // l10n: data
         || lower.contains("global")
     {
         return EARTH;
     }
-    if lower.contains("自动") || lower.contains("auto") {
+    if lower.contains("自动") // l10n: data
+        || lower.contains("auto")
+    {
         return AUTO_GAUGE;
     }
     SELECT_CURSOR

@@ -19,48 +19,45 @@ pub(super) fn region_flag(code: &str) -> String {
     }
 }
 
-/// Compact display label for a region filter pill (Chinese names for `zh-CN`,
-/// ISO codes for English).
+/// Compact display label for a region filter pill. Each language decides how
+/// much of the name to spell out (`groups.region_labels`): `zh-CN` writes the
+/// region, the others keep the ISO code.
 pub(super) fn region_pill_label(code: &str) -> String {
-    let zh = clashlite::i18n::t().groups.all_regions == "全部";
-    if code.is_empty() {
-        return if zh { "其他" } else { "Other" }.to_owned();
-    }
-    if zh {
-        match code {
-            "HK" => return "香港".into(),
-            "TW" => return "台湾".into(),
-            "JP" => return "日本".into(),
-            "SG" => return "新加坡".into(),
-            "US" => return "美国".into(),
-            "KR" => return "韩国".into(),
-            "GB" => return "英国".into(),
-            "DE" => return "德国".into(),
-            "FR" => return "法国".into(),
-            "NL" => return "荷兰".into(),
-            "AU" => return "澳大利亚".into(),
-            "CA" => return "加拿大".into(),
-            "IN" => return "印度".into(),
-            "RU" => return "俄罗斯".into(),
-            "TR" => return "土耳其".into(),
-            "AR" => return "阿根廷".into(),
-            "BR" => return "巴西".into(),
-            "MY" => return "马来西亚".into(),
-            "TH" => return "泰国".into(),
-            "VN" => return "越南".into(),
-            "PH" => return "菲律宾".into(),
-            "ID" => return "印尼".into(),
-            "CH" => return "瑞士".into(),
-            "SE" => return "瑞典".into(),
-            "IT" => return "意大利".into(),
-            "ES" => return "西班牙".into(),
-            "PL" => return "波兰".into(),
-            "IE" => return "爱尔兰".into(),
-            "AE" => return "阿联酋".into(),
-            _ => {}
-        }
-    }
-    code.to_owned()
+    let labels = &clashlite::i18n::t().groups.region_labels;
+    let name = match code {
+        "" => labels.other,
+        "HK" => labels.hk,
+        "TW" => labels.tw,
+        "JP" => labels.jp,
+        "SG" => labels.sg,
+        "US" => labels.us,
+        "KR" => labels.kr,
+        "GB" => labels.gb,
+        "DE" => labels.de,
+        "FR" => labels.fr,
+        "NL" => labels.nl,
+        "AU" => labels.au,
+        "CA" => labels.ca,
+        "IN" => labels.in_,
+        "RU" => labels.ru,
+        "TR" => labels.tr,
+        "AR" => labels.ar,
+        "BR" => labels.br,
+        "MY" => labels.my,
+        "TH" => labels.th,
+        "VN" => labels.vn,
+        "PH" => labels.ph,
+        "ID" => labels.id,
+        "CH" => labels.ch,
+        "SE" => labels.se,
+        "IT" => labels.it,
+        "ES" => labels.es,
+        "PL" => labels.pl,
+        "IE" => labels.ie,
+        "AE" => labels.ae,
+        _ => return code.to_owned(),
+    };
+    name.to_owned()
 }
 
 /// The flag for an ISO 3166 code such as `US`.
@@ -113,6 +110,46 @@ mod tests {
         );
         assert_eq!(region_flag(""), GLOBE);
         assert_eq!(region_flag("JP"), "🇯🇵");
+    }
+
+    #[test]
+    fn region_pill_labels_follow_the_locale_and_fall_back_to_the_code() {
+        let labels = &clashlite::i18n::t().groups.region_labels;
+        for (code, name) in [
+            ("", labels.other),
+            ("HK", labels.hk),
+            ("TW", labels.tw),
+            ("JP", labels.jp),
+            ("SG", labels.sg),
+            ("US", labels.us),
+            ("KR", labels.kr),
+            ("GB", labels.gb),
+            ("DE", labels.de),
+            ("FR", labels.fr),
+            ("NL", labels.nl),
+            ("AU", labels.au),
+            ("CA", labels.ca),
+            ("IN", labels.in_),
+            ("RU", labels.ru),
+            ("TR", labels.tr),
+            ("AR", labels.ar),
+            ("BR", labels.br),
+            ("MY", labels.my),
+            ("TH", labels.th),
+            ("VN", labels.vn),
+            ("PH", labels.ph),
+            ("ID", labels.id),
+            ("CH", labels.ch),
+            ("SE", labels.se),
+            ("IT", labels.it),
+            ("ES", labels.es),
+            ("PL", labels.pl),
+            ("IE", labels.ie),
+            ("AE", labels.ae),
+        ] {
+            assert_eq!(region_pill_label(code), name, "{code}");
+        }
+        assert_eq!(region_pill_label("ZZ"), "ZZ");
     }
 
     #[test]
