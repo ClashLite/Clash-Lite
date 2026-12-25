@@ -59,7 +59,7 @@ fn rate(output: &[u8]) -> Option<u64> {
         return None;
     }
     let sec = fields.next()?.parse::<f64>().ok()?;
-    (sec.is_finite() && sec > 0.).then(|| (SIZE as f64 / sec) as u64)
+    (sec.is_finite() && sec > 0.).then_some((SIZE as f64 / sec) as u64)
 }
 fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
     let mut child = subscriptions::curl()
