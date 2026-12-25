@@ -881,9 +881,12 @@ pub(super) fn nav_button_bare(
         .cursor_pointer()
         .flex_row()
         .items_center()
-        .justify_center()
+        // Keep the 16px glyph anchored at the exact same x offset in both
+        // expanded and collapsed states ((42 - 16) / 2 = 13px inside px_3) so
+        // icons never jump horizontally when the collapse curtain finishes.
+        .when(small, |v| v.justify_center())
+        .when(!small, |v| v.justify_start().pl(px(13.)).pr_3())
         .gap_3()
-        .when(!small, |v| v.px_3())
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
         .transition_colors()

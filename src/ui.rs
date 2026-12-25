@@ -214,8 +214,9 @@ const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.
 const NARROW_WINDOW: f32 = 860.;
-/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI.
-const MIN_WINDOW_WIDTH: f32 = 680.;
+/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI
+/// or wrap the home proxy controls onto a second row.
+const MIN_WINDOW_WIDTH: f32 = 740.;
 const MIN_WINDOW_HEIGHT: f32 = 520.;
 const CONTENT_MAX_WIDTH: f32 = 1160.;
 /// Sections on the Settings page: general, startup, network, security, DNS, geo,

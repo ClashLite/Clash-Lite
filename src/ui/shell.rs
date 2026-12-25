@@ -743,17 +743,20 @@ fn sidebar_pill_y(current: Page) -> Option<f32> {
     None
 }
 
+/// Resting y coordinate at the bottom edge of the primary nav list (just below
+/// the last item, toward the footer Settings button) so leaving/returning from
+/// Settings glides smoothly from the bottom instead of flashing out of Home.
+fn sidebar_pill_bottom_y() -> f32 {
+    sidebar_pill_y(Page::Test).unwrap_or(0.) + 40.
+}
+
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
-    let last_pill_y = signal(sidebar_pill_y(page.get_untracked()).unwrap_or(0.));
     let nav_items = move |small: bool| {
         let pill = dynamic(move || {
             let current = page.get();
             let (ty, visible) = match sidebar_pill_y(current) {
-                Some(y) => {
-                    last_pill_y.set(y);
-                    (y, 1_f32)
-                }
-                None => (last_pill_y.get_untracked(), 0_f32),
+                Some(y) => (y, 1_f32),
+                None => (sidebar_pill_bottom_y(), 0_f32),
             };
             view()
                 .key("sidebar-nav-pill")
@@ -863,7 +866,10 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     .test_id("sidebar-brand")
                     .flex_row()
                     .items_center()
-                    .justify_center()
+                    // Anchor the 28px logo at the same x offset in both states
+                    // ((42 - 28) / 2 = 7px inside px_3) to avoid post-collapse jump.
+                    .when(small, |v| v.justify_center())
+                    .when(!small, |v| v.justify_start().pl(px(7.)))
                     .gap_2()
                     .h(px(44.))
                     .child(

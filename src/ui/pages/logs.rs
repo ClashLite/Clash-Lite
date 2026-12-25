@@ -237,23 +237,39 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         (counts, total, rows, None)
     };
 
-    // Primary underline tabs: App events | Core logs
-    let mut source_tabs = view().flex_row().items_center().gap_5();
-    for (label, value) in [(t().logs.app_events, false), (t().logs.core_logs, true)] {
+    // Primary underline tabs with a sliding accent indicator: App events | Core logs
+    let source_specs = [(t().logs.app_events, false), (t().logs.core_logs, true)];
+    let source_widths: Vec<f32> = source_specs
+        .iter()
+        .map(|(label, _)| {
+            let text_w: f32 = label
+                .chars()
+                .map(|c| if c.is_ascii() { 7.5 } else { 13.8 })
+                .sum();
+            (text_w + 8.).ceil().max(64.)
+        })
+        .collect();
+    let source_gap = 20_f32;
+    let source_active_idx = usize::from(core);
+    let source_indicator_x = if source_active_idx == 0 {
+        0.
+    } else {
+        source_widths[0] + source_gap
+    };
+    let source_indicator_w = source_widths[source_active_idx];
+    let mut source_row = view().flex_row().items_center().gap(px(source_gap));
+    for (idx, (label, value)) in source_specs.into_iter().enumerate() {
         let active = core == value;
-        source_tabs = source_tabs.child(
+        source_row = source_row.child(
             button()
                 .cursor_pointer()
+                .w(px(source_widths[idx]))
                 .pb(px(8.))
-                .border_b(px(2.))
-                .border_color(if active {
-                    accent()
-                } else {
-                    with_alpha(accent(), 0)
-                })
+                .items_center()
+                .justify_center()
                 .text_size(px(TEXT_BODY))
                 .text_color(if active { ink() } else { muted() })
-                .transition()
+                .transition_colors()
                 .duration(MOTION_FAST)
                 .when(!active, |b| b.hover(|s| s.text_color(ink())))
                 .on_press(move || {
@@ -262,35 +278,64 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     f.tab.set(0);
                     f.page.set(0);
                 })
-                .child(text(label).font_weight(if active {
+                .child(text(label).number_of_lines(1).font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
                     FontWeight::MEDIUM
                 })),
         );
     }
+    let source_indicator = view()
+        .key("logs-source-indicator")
+        .h(px(2.))
+        .w(px(source_indicator_w))
+        .rounded(px(PILL_RADIUS))
+        .bg(accent())
+        .transition_transform()
+        .ease_spring(pill_spring())
+        .translate_x(px(source_indicator_x));
+    let source_tabs = view().child(source_row).child(source_indicator);
 
-    // Level filters with live counts
-    let mut segments = Vec::new();
+    // Level filters with live counts and a shared GPU sliding highlight pill
+    let level_widths: Vec<f32> = levels
+        .iter()
+        .enumerate()
+        .map(|(idx, &lvl)| {
+            let count = level_counts.get(idx).copied().unwrap_or(0);
+            let label_w: f32 = lvl
+                .chars()
+                .map(|c| if c.is_ascii() { 7.4 } else { 13.0 })
+                .sum();
+            let count_digits = count.to_string().len() as f32;
+            let dot_w = if idx != 0 { 13. } else { 0. };
+            (18. + dot_w + label_w + 6. + count_digits * 7.2).ceil()
+        })
+        .collect();
+    let pill_left: f32 = 2. + level_widths[..tab].iter().sum::<f32>() + (tab as f32) * 2.;
+    let pill_w = level_widths[tab];
+    let mut level_row = view().flex_row().items_center().gap(px(2.));
     for (idx, &lvl) in levels.iter().enumerate() {
         let active = tab == idx;
         let count = level_counts.get(idx).copied().unwrap_or(0);
         let count_color = match lvl {
             "WARN" if count > 0 => warn_color(),
             "ERROR" if count > 0 => danger_color(),
+            _ if active => accent(),
             _ => muted(),
         };
         let hover = hover_fill();
-        segments.push(
+        level_row = level_row.child(
             button()
                 .cursor_pointer()
                 .flex_row()
                 .items_center()
+                .justify_center()
                 .gap(px(6.))
+                .w(px(level_widths[idx]))
                 .h(px(26.))
-                .px(px(8.))
-                .rounded(px(CONTROL_RADIUS))
-                .when(active, |b| b.bg(surface()))
+                .rounded(px(CONTROL_RADIUS - 2.))
+                .transition_colors()
+                .duration(MOTION_CONTROL)
                 .when(true, pressable)
                 .when(!active, move |b| b.hover(move |s| s.bg(hover)))
                 .on_press(move || {
@@ -300,24 +345,50 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .when(idx != 0, |b| b.child(level_dot(lvl)))
                 .child(
                     text(lvl)
+                        .number_of_lines(1)
                         .text_size(px(TEXT_SMALL))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if active { ink() } else { muted() }),
+                        .text_color(if active { accent() } else { muted() }),
                 )
                 .child(
                     text(count.to_string())
+                        .number_of_lines(1)
                         .font_family(MONO_FONT)
                         .text_size(px(TEXT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(count_color),
-                )
-                .into_element(),
+                ),
         );
     }
+    let level_pill = view()
+        .key("logs-level-pill")
+        .absolute()
+        .top(px(2.))
+        .left(px(0.))
+        .h(px(26.))
+        .w(px(pill_w))
+        .rounded(px(CONTROL_RADIUS - 2.))
+        .bg(selected_fill())
+        .pointer_events(PointerEvents::None)
+        .transition_transform()
+        .ease_spring(pill_spring())
+        .translate_x(px(pill_left));
+    let level_bar = view()
+        .flex_row()
+        .max_w_full()
+        .min_w(px(0.))
+        .items_center()
+        .p(px(2.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .child(level_pill)
+        .child(level_row);
 
     // Search input with leading search icon
     let search_box = view()
@@ -352,7 +423,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .items_center()
         .justify_between()
         .gap_3()
-        .child(segmented_bar(segments))
+        .child(level_bar)
         .child(search_box);
 
     // Table header
