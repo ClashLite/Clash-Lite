@@ -1,3 +1,4 @@
+#[cfg(any(unix, test))]
 use crate::core::Files;
 use crate::i18n::t;
 use crate::routing::Routes;

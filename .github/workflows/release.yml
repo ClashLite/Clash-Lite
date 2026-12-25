@@ -90,15 +90,19 @@ jobs:
       - run: python scripts/release.py prepare
       - name: Install icon tooling
         run: python -m pip install Pillow
-      - name: Install Linux build & packaging dependencies (cached)
+      - name: Install Linux build & packaging dependencies
         if: matrix.platform == 'linux'
-        uses: awalsh128/cache-apt-pkgs-action@v1
-        with:
-          packages: libgtk-4-dev libfontconfig-dev clang lld rpm curl ca-certificates
-          version: 1.0
-      - name: Configure Linux lld linker
-        if: matrix.platform == 'linux'
-        run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libfontconfig-dev \
+            clang \
+            lld \
+            rpm \
+            curl \
+            ca-certificates
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - name: Install AppImage tool
         if: matrix.platform == 'linux'
         run: |
