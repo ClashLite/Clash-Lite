@@ -55,16 +55,20 @@ pub(super) fn group_regions(
     g: &Group,
     nodes: &BTreeMap<String, Node>,
 ) -> (usize, Vec<(String, usize)>) {
-    let mut counts = HashMap::<String, usize>::with_capacity(g.members.len().min(64));
+    let mut counts = HashMap::<Cow<'static, str>, usize>::with_capacity(g.members.len().min(64));
     for name in &g.members {
         let kind = nodes.get(name.as_str()).map(|v| v.kind.as_str());
-        if let Some(code) = node_region(name, kind) {
+        if let Some(code) = clashlite::regions::node_region_cow(name, kind) {
             *counts.entry(code).or_default() += 1;
         }
     }
     let servers: usize = counts.values().sum();
-    let mut regions: Vec<_> = Vec::with_capacity(counts.len());
-    regions.extend(counts);
+    let mut regions: Vec<(String, usize)> = Vec::with_capacity(counts.len());
+    regions.extend(
+        counts
+            .into_iter()
+            .map(|(code, count)| (code.into_owned(), count)),
+    );
     // Most nodes first; names that give no region go last. Equal counts keep
     // region-code order, matching the previous BTreeMap ordering.
     regions.sort_by(|a, b| {
@@ -109,7 +113,8 @@ pub(super) fn filtered_members<'a>(
             continue;
         }
         if let Some(r) = region
-            && node_region(n, meta.map(|v| v.kind.as_str())).as_deref() != Some(r)
+            && clashlite::regions::node_region_cow(n, meta.map(|v| v.kind.as_str())).as_deref()
+                != Some(r)
         {
             continue;
         }

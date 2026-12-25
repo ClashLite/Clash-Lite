@@ -35,12 +35,19 @@ const NOT_SERVERS: &[&str] = &[
 ];
 
 /// The ISO code of a server's region, empty when the name gives none, and `None`
-/// for groups and built-ins.
-pub fn node_region(name: &str, kind: Option<&str>) -> Option<String> {
+/// for groups and built-ins. Borrows from the static keyword table on keyword
+/// hits so hot-path callers avoid per-node `String` allocations.
+pub fn node_region_cow(name: &str, kind: Option<&str>) -> Option<std::borrow::Cow<'static, str>> {
     if kind.is_none_or(|k| NOT_SERVERS.contains(&k)) {
         return None;
     }
-    Some(region(name).unwrap_or_default())
+    Some(region_cow(name).unwrap_or(std::borrow::Cow::Borrowed("")))
+}
+
+/// The ISO code of a server's region, empty when the name gives none, and `None`
+/// for groups and built-ins.
+pub fn node_region(name: &str, kind: Option<&str>) -> Option<String> {
+    node_region_cow(name, kind).map(std::borrow::Cow::into_owned)
 }
 
 pub fn is_known_region_code(code: &str) -> bool {
@@ -130,8 +137,9 @@ fn scan(lower: &str, buckets: &[Vec<Entry>; 256]) -> Option<&'static str> {
     None
 }
 
-/// The ISO 3166 code of the region `name` mentions first.
-pub fn region(name: &str) -> Option<String> {
+/// The ISO 3166 code of the region `name` mentions first, borrowing from the
+/// static keyword table on non-flag hits.
+pub fn region_cow(name: &str) -> Option<std::borrow::Cow<'static, str>> {
     let ascii = name.is_ascii();
     if !ascii {
         let mut prev: Option<char> = None;
@@ -142,7 +150,7 @@ pub fn region(name: &str) -> Option<String> {
                 let mut code = String::with_capacity(2);
                 code.push(letter(p));
                 code.push(letter(c));
-                return Some(code);
+                return Some(std::borrow::Cow::Owned(code));
             }
             prev = Some(c);
         }
@@ -156,7 +164,12 @@ pub fn region(name: &str) -> Option<String> {
     let index = region_index();
     scan(&lower, &index.others)
         .or_else(|| scan(&lower, &index.mainland))
-        .map(str::to_owned)
+        .map(std::borrow::Cow::Borrowed)
+}
+
+/// The ISO 3166 code of the region `name` mentions first.
+pub fn region(name: &str) -> Option<String> {
+    region_cow(name).map(std::borrow::Cow::into_owned)
 }
 
 /// Byte offset of `word` in `name`; Latin words only at word edges.
