@@ -198,8 +198,9 @@
 ### 模块拆分与工程质量
 
 - [x] 建立共享库 `src/lib.rs` 消除双入口重复编译，并将 UI 模块收口回 `clashlite` 入口，解除业务层对 UI 的引用
-- [x] 拆出三个独立 workspace crate：`clashlite-regions`、`clashlite-yaml`、`clashlite-js`
-- [x] 拆分服务消息（`queries`/`catalog`/`net`/`lifecycle`）、订阅持久化与核心页面模块
+- [x] 拆出七个独立 workspace crate：`clashlite-common`、`clashlite-compat`、`clashlite-enhance`、`clashlite-nodes`、`clashlite-regions`、`clashlite-yaml`、`clashlite-js`
+- [x] 拆分服务消息（`queries`/`catalog`/`net`/`lifecycle`）、订阅持久化、原生迁移（`migration/native/`）与核心页面模块（含 `ui/features/nodes/`）
+- [x] 优化配置叠加 YAML 管线、会话流量 `Arc` 零拷贝、macOS IPC 强类型编解码与千级节点筛选/地区索引匹配
 - [x] 收紧关键类型（`CoreEpoch`、`ChannelRev`、`SystemProxy` 受控构造），补齐有界 BFS 并发交错探索（52,188 状态）与恢复决策状态空间穷举测试
 - [x] 记录[Windows](benchmarks/2026-12-22-build.md)与[macOS](benchmarks/2026-12-24-build.md)构建基线，优化 `cargo dev` 热监听与构建缓存复用
 - [ ] `v0.7` 补齐隔离开发实例「保存到窗口首次可交互」实测基线与三端打包构建耗时对照

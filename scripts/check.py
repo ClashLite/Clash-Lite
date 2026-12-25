@@ -259,9 +259,6 @@ _UNSAFE_BARE_ALLOWLIST = {
     # GlobalAlloc trampoline: the three blocks only forward to System
     # inside the `unsafe impl`; the impl itself is the safety contract.
     "src/alloc_probe.rs": (3, "GlobalAlloc forwarding to System"),
-    # Windows Job Object handle/limit calls and the Linux pre_exec
-    # RLIMIT_AS setup for the JS worker child process boundary.
-    "src/features/enhance/runtime.rs": (3, "worker child Job Object / pre_exec FFI"),
     # Two msg_send! delegate creations; sibling blocks carry SAFETY:.
     "src/mac_agent_tray.rs": (2, "Objective-C delegate super-init"),
     # CStr::from_ptr parse after the null check; the ownership SAFETY:

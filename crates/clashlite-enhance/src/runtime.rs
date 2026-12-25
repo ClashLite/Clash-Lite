@@ -2005,6 +2005,8 @@ struct JobGuard(*mut core::ffi::c_void);
 #[cfg(windows)]
 impl Drop for JobGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned non-null Job Object handle created by
+        // `CreateJobObjectW` and closed once on drop.
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
@@ -2021,6 +2023,9 @@ fn constrain_child(child: &std::process::Child, limits: &Limits) -> Result<JobGu
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     };
+    // SAFETY: `CreateJobObjectW` accepts null pointers for default security/name,
+    // `info` is a POD Win32 struct valid when zeroed and passed with its exact byte
+    // size, and `child.as_raw_handle()` remains valid for the duration of this call.
     unsafe {
         let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if handle.is_null() {
@@ -2083,6 +2088,8 @@ fn worker_command() -> Result<std::process::Command, ()> {
     {
         use std::os::unix::process::CommandExt;
         let limit = 384usize.saturating_mul(1024 * 1024) as u64;
+        // SAFETY: `pre_exec` closure only invokes async-signal-safe `libc::setrlimit`
+        // with a stack-allocated `rlimit` struct before `exec` in the child process.
         unsafe {
             command.pre_exec(move || {
                 let resource = libc::rlimit {
