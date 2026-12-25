@@ -347,6 +347,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "clashlite-common",
+ "clashlite-compat",
  "clashlite-js",
  "clashlite-regions",
  "clashlite-yaml",
@@ -396,6 +397,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "clashlite-compat"
+version = "0.6.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

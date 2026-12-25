@@ -2,9 +2,8 @@
 //! policy screening, diff and redaction. `check` is the stateless entry point the
 //! service and onboarding use; nothing here is stored or applied.
 pub mod check;
-pub mod diff;
-pub mod redact;
-mod screen;
+pub(crate) use clashlite_compat::screen;
+pub use clashlite_compat::{diff, redact};
 #[cfg(test)]
 mod tests;
 pub mod yaml;

@@ -9,6 +9,7 @@ repository = "https://github.com/ClashLite/Clash-Lite"
 members = [
     ".",
     "crates/clashlite-common",
+    "crates/clashlite-compat",
     "crates/clashlite-regions",
     "crates/clashlite-yaml",
     "crates/clashlite-js",
@@ -16,6 +17,7 @@ members = [
 
 [dependencies]
 clashlite-common = { path = "crates/clashlite-common" }
+clashlite-compat = { path = "crates/clashlite-compat" }
 clashlite-regions = { path = "crates/clashlite-regions" }
 clashlite-yaml = { path = "crates/clashlite-yaml" }
 clashlite-js = { path = "crates/clashlite-js" }

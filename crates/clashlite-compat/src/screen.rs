@@ -256,7 +256,6 @@ impl Default for Options {
 }
 
 impl Options {
-    #[cfg(test)]
     pub fn parse(v: Option<&Value>) -> Result<Self, (String, String)> {
         let Some(v) = v else {
             return Ok(Self::default());
