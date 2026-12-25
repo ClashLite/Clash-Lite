@@ -556,21 +556,16 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
-        .font_family(move || SharedString::from(ui_font_stack(inputs.ui_font.get())))
+        .font_family(ui_font_stack())
         .child(with_overlays(make_root(), page, inputs))
 }
 
 // Apply the stack above the shell and overlays. Explicit mono and emoji
 // families in children retain their own shaping and metrics.
-fn ui_font_stack(font: UiFont) -> &'static str {
-    match font {
-        UiFont::Inter => "Inter, Noto Sans SC, PingFang SC, Microsoft YaHei UI, system-ui",
-        UiFont::MiSans => {
-            "MiSans VF, MiSans, Inter, Noto Sans SC, PingFang SC, Microsoft YaHei UI, system-ui"
-        }
-        UiFont::MacOs if cfg!(target_os = "macos") => "system-ui, PingFang SC, Hiragino Sans GB",
-        UiFont::MacOs => "Geist, MiSans VF, Noto Sans SC, Microsoft YaHei UI, system-ui",
-    }
+// MiSans is the single fixed UI family on every platform; the remaining
+// entries only cover glyphs the bundled variable font lacks.
+pub(super) fn ui_font_stack() -> &'static str {
+    "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
@@ -720,7 +715,16 @@ fn service_status(
             .child(text(label).text_size(px(TEXT_CAPTION)).text_color(muted()))
     };
     let mode = |id, label, enabled| {
-        let value = if enabled {
+        let value = if id == "sidebar-system" && cfg!(windows) {
+            use clashlite::network::ProxyOwner;
+            match status.system_proxy.as_ref().map(|p| p.owner) {
+                Some(ProxyOwner::External) => t().system_proxy.external_short,
+                Some(ProxyOwner::Unknown) => "—",
+                Some(ProxyOwner::None) => t().common.off,
+                _ if enabled => t().common.on,
+                _ => t().common.off,
+            }
+        } else if enabled {
             t().common.on
         } else {
             t().common.off

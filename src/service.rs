@@ -671,14 +671,25 @@ pub(crate) fn serve(
                     desired.and_then(|c| crate::logs::follow(&c.controller, level, logs.clone()));
             }
             #[cfg(windows)]
-            if proxy_watch.due(session.mode.system() && core.is_some())
-                && let Some(port) = core.as_ref().and_then(|c| c.http_port)
-                && session.check_windows_proxy(port) == Ok(true)
-            {
-                view.network = session.mode;
-                view.recovery = session.pending();
-                view.network_error = Some(t().service.windows_proxy_changed.into());
-                publish(&view, pending.is_some(), &updater);
+            if proxy_watch.due(
+                session.mode.system()
+                    || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed),
+            ) {
+                let changed = session.mode.system()
+                    && core
+                        .as_ref()
+                        .and_then(|c| c.http_port)
+                        .is_some_and(|port| session.check_windows_proxy(port) == Ok(true));
+                let observed = session.system_proxy(core.as_ref());
+                if changed {
+                    view.network = session.mode;
+                    view.recovery = session.pending();
+                    view.network_error = Some(t().service.windows_proxy_changed.into());
+                }
+                if changed || view.system_proxy != observed {
+                    view.system_proxy = observed;
+                    publish(&view, pending.is_some(), &updater);
+                }
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if core.is_none() {
@@ -2345,6 +2356,19 @@ pub(crate) fn serve(
                             && matches!(action, Action::Start)
                             && requested_network.is_none();
                         let startup_error = view.network_error.take();
+                        // Retire a dead WinINet loopback endpoint before the core can bind
+                        // its port. Never touch the proxy we still own or a pending backup.
+                        #[cfg(all(windows, not(test)))]
+                        let startup_error = if core.is_none()
+                            && !session.mode.system()
+                            && !session.pending()
+                            && startup_error.is_none()
+                            && let Err(e) = session.prepare_auto_proxy()
+                        {
+                            Some(e.into())
+                        } else {
+                            startup_error
+                        };
                         resume = Some(active);
                         tasks.retire();
                         core = None;
@@ -2395,6 +2419,7 @@ pub(crate) fn serve(
                                 match lifecycle::restore(action, protecting, retry, manual_resume) {
                                     lifecycle::Restore::Protecting => {
                                         // The proxy stayed claimed while the dead core lost its TUN device.
+                                        view.network_error = startup_error;
                                         resume = Some(active.with_tun(files.prefs.startup_tun));
                                     }
                                     lifecycle::Restore::Startup => {
@@ -2416,7 +2441,10 @@ pub(crate) fn serve(
                                                 .map(String::from);
                                         }
                                     }
-                                    lifecycle::Restore::None => {}
+                                    lifecycle::Restore::None => {
+                                        // A failed pre-start cleanup is a warning, not a start failure.
+                                        view.network_error = startup_error;
+                                    }
                                 }
                                 if protecting
                                     && let Err(e) = session.reconcile_protected(c.http_port)

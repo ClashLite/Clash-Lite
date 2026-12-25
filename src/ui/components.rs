@@ -340,17 +340,14 @@ pub(super) fn register_misans() {
     });
 }
 
-/// Registers the bundled Inter, Geist and emoji fonts once. Text naming it before then is laid out again when it lands.
+/// Register the bundled MiSans and emoji fonts once.
 /// The Windows CJK variable font is registered from disk via NSH asset files instead of `include_bytes!`.
 pub(super) fn register_bundled_fonts() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        drop(register_font(
-            include_bytes!("../../assets/fonts/Geist.ttf").to_vec(),
-        ));
-        drop(register_font(
-            include_bytes!("../../assets/fonts/Inter-Variable.ttf").to_vec(),
-        ));
+    use std::sync::Once;
+    static EMOJI: Once = Once::new();
+    #[cfg(not(windows))]
+    register_misans();
+    EMOJI.call_once(|| {
         drop(register_font(
             include_bytes!("../../assets/emoji/ClashLiteEmoji.ttf").to_vec(),
         ));

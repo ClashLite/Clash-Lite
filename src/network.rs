@@ -201,6 +201,21 @@ impl Settings {
         self.matches_with(backup.port, &backup.extra)
     }
 
+    #[cfg(windows)]
+    fn local_endpoint(&self) -> Option<u16> {
+        let server = String::from_utf16(&self.server).ok()?;
+        let port = server.strip_prefix("127.0.0.1:")?.parse().ok()?;
+        (port != 0 && *self == Self::local(port)).then_some(port)
+    }
+
+    #[cfg(windows)]
+    fn without_stale_proxy(mut self) -> Self {
+        self.flags = 1;
+        self.server.clear();
+        self.bypass.clear();
+        self
+    }
+
     #[cfg(test)]
     fn matches_local(&self, port: u16) -> bool {
         self.matches_with(port, &[])
@@ -606,7 +621,21 @@ impl<'a> Session<'a> {
                 .and_then(Core::verify_proxy_listener);
             macos::system(listener)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let Ok(settings) = windows::read() else {
+                return Some(SystemProxy::unknown(false, vec![], false, true));
+            };
+            let mut proxy = settings.diagnostic_status(self.mode, core.and_then(|c| c.http_port));
+            if settings.flags & 2 != 0
+                && let Ok(addr) = String::from_utf16(&settings.server)
+                && addr.parse::<std::net::SocketAddr>().is_ok()
+            {
+                proxy.endpoints.push(addr);
+            }
+            Some(proxy)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = core;
             None
@@ -671,18 +700,49 @@ impl<'a> Session<'a> {
             // Retire the stale snapshot so a later restart cannot revert a new owner.
             return fs::remove_file(path).map_err(|_| io());
         }
-        let result = self.restore_snapshot(b, backup);
+        let reserved = reservation.as_ref().map(|_| backup.port);
+        let result = self.restore_snapshot(b, backup, reserved);
         self.released = None;
         result
     }
     fn restore(&mut self, b: &impl Backend) -> Result<()> {
         let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
             .map_err(|_| io())?;
-        self.restore_snapshot(b, backup)
+        self.restore_snapshot(b, backup, None)
     }
-    fn restore_snapshot(&mut self, b: &impl Backend, backup: Backup) -> Result<()> {
+    fn restore_snapshot(
+        &mut self,
+        b: &impl Backend,
+        backup: Backup,
+        reserved: Option<u16>,
+    ) -> Result<()> {
         let path = self.path();
         let current = b.read()?;
+        #[cfg(not(windows))]
+        let _ = reserved;
+        #[cfg(windows)]
+        let (_held, backup) = {
+            let mut backup = backup;
+            let mut held = None;
+            if current.owns_any(&backup)
+                && let Some(port) = backup.before.local_endpoint()
+            {
+                // A caller-held reservation proves the port is still dead.
+                // Otherwise probe again, but only while we own the proxy.
+                let dead = reserved == Some(port)
+                    || match reserve_local_listener(port) {
+                        Ok(socket) => {
+                            held = Some(socket);
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                if dead {
+                    backup.before = backup.before.without_stale_proxy();
+                }
+            }
+            (held, backup)
+        };
         #[cfg(target_os = "macos")]
         let changed =
             if let (Some(before), Some(now)) = (&backup.before.services, &current.services) {
@@ -904,10 +964,37 @@ impl<'a> Session<'a> {
         }
         Ok(())
     }
+    #[cfg(all(windows, not(test)))]
+    pub fn prepare_auto_proxy(&self) -> Result<()> {
+        Self::clear_dead_endpoint(&None)
+    }
+    // Check before the new core can bind the same port and mask an orphan.
+    #[cfg(windows)]
+    fn clear_dead_endpoint(b: &impl Backend) -> Result<()> {
+        let current = b.read()?;
+        let Some(port) = current.local_endpoint() else {
+            return Ok(());
+        };
+        let Some(_reservation) = reserve_local_listener(port).ok() else {
+            return Ok(());
+        };
+        let direct = current.clone().without_stale_proxy();
+        if b.read()? != current {
+            return Err(externally_changed());
+        }
+        b.replace(&current, &direct)?;
+        if b.read()? != direct {
+            return Err(externally_changed());
+        }
+        Ok(())
+    }
     fn auto_proxy(&mut self, b: &impl Backend, port: Option<u16>) -> Result<()> {
+        #[cfg(windows)]
+        Self::clear_dead_endpoint(b)?;
         let before = b.read()?;
         // WinINet PROXY_TYPE_PROXY and PROXY_TYPE_AUTO_PROXY_URL.
-        if before.flags & (2 | 4) != 0 {
+        let claimed = before.flags & (2 | 4) != 0;
+        if claimed {
             return Err(crate::i18n::t().network.existing);
         }
         // Recheck ownership in enable_proxy before writing.
@@ -1217,7 +1304,11 @@ impl Session<'_> {
             if !same_session() {
                 return;
             }
-            match self.restore_snapshot(backend, backup.clone()) {
+            match self.restore_snapshot(
+                backend,
+                backup.clone(),
+                reservation.as_ref().map(|_| backup.port),
+            ) {
                 Ok(()) => return,
                 Err(e) if e == externally_changed() => return,
                 Err(_) => continue,
@@ -1827,6 +1918,38 @@ mod tests {
             );
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_stale_proxy_is_not_reinstalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::new(dir.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let old = Settings::local(listener.local_addr().unwrap().port());
+        let b = Fake(RefCell::new(old.clone()), Default::default(), false);
+        let port = if old == Settings::local(17890) {
+            17891
+        } else {
+            17890
+        };
+        assert!(s.auto_proxy(&b, Some(port)).is_err());
+        Session::clear_dead_endpoint(&b).unwrap();
+        assert_eq!(b.read().unwrap(), old);
+        drop(listener);
+        Session::clear_dead_endpoint(&b).unwrap();
+        assert_eq!(b.read().unwrap().flags, 1);
+        b.0.replace(old.clone());
+        let mut pac = old.clone();
+        pac.flags |= 4;
+        assert!(pac.local_endpoint().is_none());
+        let mut external = old.clone();
+        external.bypass.clear();
+        assert!(external.local_endpoint().is_none());
+        s.auto_proxy(&b, Some(port)).unwrap();
+        s.switch(&b, Mode::Local, None).unwrap();
+        assert_eq!(b.read().unwrap().flags, 1);
+        assert!(!s.pending());
+    }
+
     #[test]
     fn automatic_proxy_preserves_existing_owners() {
         let dir = tempfile::tempdir().unwrap();
@@ -2260,7 +2383,11 @@ mod tests {
     fn independent_network_controls() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Session::new(dir.path());
-        let old = Settings::local(8888);
+        let old = Settings {
+            flags: 13,
+            server: vec![65],
+            bypass: vec![66],
+        };
         let b = Fake(RefCell::new(old.clone()), Default::default(), false);
         for mode in [
             Mode::System,

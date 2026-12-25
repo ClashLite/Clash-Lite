@@ -535,6 +535,7 @@
     "inactive_detail": "已开启接管，但 macOS 当前没有生效的系统代理。",
     "owner_unknown": "系统代理归属未知",
     "owner_unknown_detail": "{detail} · 暂时无法核实监听进程归属",
+    "external_short": "外部代理",
     "external_app": "系统代理由外部程序管理"
   },
   "update_state": {
@@ -671,10 +672,6 @@
       "light": "浅色",
       "dark": "深色",
       "system": "系统",
-      "ui_font_keywords": "Inter MiSans macOS Geist 小米 字体",
-      "ui_font": "界面字体",
-      "misans_hint": "使用小米 MiSans 可变字体。",
-      "macos_hint": "macOS 风格使用内置 Geist 和 MiSans，并非苹果原版字体。",
       "accent": "主题配色",
       "accent_hex": "#RRGGBB",
       "accent_invalid": "请输入 6 位十六进制色值（如 #00BCDF）",
@@ -690,6 +687,7 @@
       "silent": "静默启动",
       "silent_hint": "启动时只显示托盘图标，不打开窗口。再次打开 Clash Lite 可显示窗口。",
       "silent_hint_linux": "启动时只显示托盘图标，不打开窗口。再次打开 Clash Lite 可显示窗口；GNOME 需安装 AppIndicator 扩展才能看到托盘图标。",
+      "login_window_display": "登录时窗口显示",
       "window_display": "窗口显示",
       "show_window": "显示主窗口",
       "tray_only": "只显示托盘图标",

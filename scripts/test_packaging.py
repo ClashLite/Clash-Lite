@@ -97,6 +97,7 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
             mode = 0o100755 if executable else 0o100644
             info.external_attr = mode << 16
             z.writestr(info, data)
+        z.writestr(package.MISANS, b"synthetic-font")
         for geo_name, _ in package.GEO:
             payload = f"synthetic-{geo_name}".encode("utf-8")
             geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -181,7 +182,7 @@ class PackageVerificationTests(unittest.TestCase):
                         check_hashes=True,
                     )
                 else:
-                    with self.assertRaisesRegex(ValueError, "NotoSansSC-VF.ttf"):
+                    with self.assertRaisesRegex(ValueError, "MiSansVF.ttf"):
                         package.verify_archive(
                             archive,
                             system="windows",
@@ -239,6 +240,7 @@ class PackageVerificationTests(unittest.TestCase):
                 z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
                 z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
                 z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
+                z.writestr("Clash Lite.app/Contents/Resources/MiSansVF.ttf", b"fixture-font")
                 for geo_name, _ in package.GEO:
                     payload = f"geo-{geo_name}".encode("utf-8")
                     geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -262,6 +264,7 @@ class PackageVerificationTests(unittest.TestCase):
             z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
             z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
             z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
+            z.writestr("Clash Lite.app/Contents/Resources/MiSansVF.ttf", b"fixture-font")
             for geo_name, _ in package.GEO:
                 payload = f"geo-{geo_name}".encode("utf-8")
                 geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -525,6 +528,7 @@ class PackageVerificationTests(unittest.TestCase):
             (app / "Contents/MacOS/clashlite").write_bytes(b"bin")
             (app / "Contents/MacOS/concord").write_bytes(signed_bytes)
             (app / "Contents/Resources/AppIcon.icns").write_bytes(b"icns")
+            (app / "Contents/Resources/MiSansVF.ttf").write_bytes(b"fixture-font")
             geo_map = []
             for geo_name, _ in package.GEO:
                 payload = f"geo-{geo_name}".encode()
@@ -539,6 +543,11 @@ class PackageVerificationTests(unittest.TestCase):
                     (app / "Contents/Resources/Licenses" / name).write_text(text, encoding="utf-8")
 
             package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+
+            (app / "Contents/Resources/MiSansVF.ttf").unlink()
+            with self.assertRaisesRegex(ValueError, "MiSansVF.ttf"):
+                package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+            (app / "Contents/Resources/MiSansVF.ttf").write_bytes(b"fixture-font")
 
             (app / "Contents/MacOS/concord").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):

@@ -535,6 +535,7 @@
     "inactive_detail": "Takeover is on, but macOS has no active system proxy.",
     "owner_unknown": "System proxy owner unknown",
     "owner_unknown_detail": "{detail} · The listening process cannot be verified for now",
+    "external_short": "External",
     "external_app": "System proxy is managed by another app"
   },
   "update_state": {
@@ -671,10 +672,6 @@
       "light": "Light",
       "dark": "Dark",
       "system": "System",
-      "ui_font_keywords": "Inter MiSans macOS Geist Xiaomi font",
-      "ui_font": "Interface font",
-      "misans_hint": "Uses Xiaomi’s MiSans variable font.",
-      "macos_hint": "macOS style uses bundled Geist and MiSans, not Apple fonts.",
       "accent": "Accent color",
       "accent_hex": "#RRGGBB",
       "accent_invalid": "Enter a 6-digit hex color (e.g. #00BCDF)",
@@ -690,6 +687,7 @@
       "silent": "Silent start",
       "silent_hint": "Start with only the tray icon and no window. Open Clash Lite again to show the window.",
       "silent_hint_linux": "Start with only the tray icon and no window. Open Clash Lite again to show the window. GNOME needs the AppIndicator extension to show the tray icon.",
+      "login_window_display": "Window at sign-in",
       "window_display": "Window display",
       "show_window": "Show main window",
       "tray_only": "Start in tray",

@@ -37,7 +37,7 @@ fn main() {
     // and makes it impossible for a test run to fall back to the user's data.
     let dir = std::env::var_os("CLASH_LITE_DATA_DIR")
         .map(PathBuf::from)
-        .or(opts.data_dir)
+        .or(opts.data_dir.clone())
         .unwrap_or_else(|| {
             dirs::data_local_dir().expect("local data").join(if dev {
                 DEV_DIR
@@ -62,7 +62,10 @@ fn main() {
     let visible = if reloading {
         std::fs::read(dir.join("dev-visible")).map_or(!silent, |state| state == b"1")
     } else {
-        !silent && !service::saved_prefs(&dir).is_some_and(|p| p.silent_start)
+        !opts.start_hidden(
+            (opts.login || !cfg!(windows))
+                && service::saved_prefs(&dir).is_some_and(|p| p.silent_start),
+        )
     };
     #[cfg(target_os = "macos")]
     let visible = if mac_lite::is_helper_process() {
@@ -133,7 +136,7 @@ fn main() {
         );
         return;
     }
-    if !platform::primary(&dir, silent, session::ask_show).expect("instance") {
+    if !platform::primary(&dir, silent || opts.login, session::ask_show).expect("instance") {
         return;
     }
     // A watched reload resumes saved controls after the initial local-only launch.

@@ -1558,7 +1558,7 @@ fn windows_asset_dir_prefers_exe_dir_then_dev_manifest() {
     let exe_path = exe_dir.join("clashlite.exe");
     std::fs::create_dir_all(&exe_dir).unwrap();
     std::fs::create_dir_all(dev_dir.join("assets/fonts")).unwrap();
-    std::fs::write(dev_dir.join("assets/fonts/NotoSansSC-VF.ttf"), b"dev-font").unwrap();
+    std::fs::write(dev_dir.join("assets/fonts/MiSansVF.ttf"), b"dev-font").unwrap();
 
     assert_eq!(
         resolve_windows_asset_dir(Some(&exe_path), Some(&dev_dir)),
@@ -1567,7 +1567,7 @@ fn windows_asset_dir_prefers_exe_dir_then_dev_manifest() {
     assert_eq!(resolve_windows_asset_dir(Some(&exe_path), None), None);
 
     std::fs::create_dir_all(exe_dir.join("assets/fonts")).unwrap();
-    std::fs::write(exe_dir.join("assets/fonts/NotoSansSC-VF.ttf"), b"pkg-font").unwrap();
+    std::fs::write(exe_dir.join("assets/fonts/MiSansVF.ttf"), b"pkg-font").unwrap();
     assert_eq!(
         resolve_windows_asset_dir(Some(&exe_path), Some(&dev_dir)),
         Some(exe_dir.join("assets"))
@@ -1576,14 +1576,71 @@ fn windows_asset_dir_prefers_exe_dir_then_dev_manifest() {
     let without = desktop_widget_registry(None);
     assert_eq!(without.asset_files().count(), 0);
     let assets = exe_dir.join("assets");
-    std::fs::write(assets.join("fonts/MiSansVF.ttf"), b"mi-font").unwrap();
     let with = desktop_widget_registry(Some(&assets));
     let fonts: Vec<_> = with.scoped_asset_files().collect();
-    assert_eq!(fonts.len(), 2);
-    assert_eq!(fonts[1].1.uri, "asset:/fonts/MiSansVF.ttf");
+    assert_eq!(fonts.len(), 1);
     assert_eq!(fonts[0].0, &[nsh_core::platform::Os::Windows]);
-    assert_eq!(fonts[0].1.uri, "asset:/fonts/NotoSansSC-VF.ttf");
+    assert_eq!(fonts[0].1.uri, "asset:/fonts/MiSansVF.ttf");
     assert_eq!(fonts[0].1.kind, nsh_core::element::AssetKind::Font);
+}
+
+#[test]
+fn ui_font_stack_is_fixed_to_misans() {
+    let stack = shell::ui_font_stack();
+    assert_eq!(
+        stack,
+        "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
+    );
+    assert!(stack.starts_with("MiSans VF,"));
+    assert!(!stack.contains("Noto"));
+    assert!(!stack.contains("Geist"));
+    assert!(!stack.contains("Hiragino"));
+}
+
+#[test]
+fn login_launch_only_tags_the_exact_registered_command() {
+    for exe in [
+        r"C:\Program Files\Clash Lite\clashlite.exe",
+        r"D:\用户\Clash Lite\clashlite.exe",
+    ] {
+        let command = format!("\"{exe}\"");
+        let tagged = format!("{command} --login");
+        assert_eq!(
+            login_launch_change(&command, exe),
+            LoginLaunchChange::Update(tagged.clone())
+        );
+        assert_eq!(login_launch_change(&tagged, exe), LoginLaunchChange::Keep);
+        for current in [
+            exe.to_string(),
+            format!("{command} --minimized"),
+            format!("{command}  --login"),
+            format!("{command} --login --extra"),
+            format!("{command} "),
+            format!("{tagged} "),
+            format!("\"{}\"", exe.to_uppercase()),
+            r"C:\Program Files\Other\clashlite.exe".into(),
+            String::new(),
+        ] {
+            assert_eq!(
+                login_launch_change(&current, exe),
+                LoginLaunchChange::Ignore,
+                "must leave foreign Run command untouched: {current}"
+            );
+        }
+    }
+}
+
+#[test]
+fn login_launch_respects_the_run_value_length_limit() {
+    let exe = format!("C:\\{}", "a".repeat(248));
+    let command = format!("\"{exe}\"");
+    let tagged = format!("{command} --login");
+    assert!(command.encode_utf16().count() <= 260);
+    assert!(tagged.encode_utf16().count() > 260);
+    assert_eq!(
+        login_launch_change(&command, &exe),
+        LoginLaunchChange::Ignore
+    );
 }
 
 #[test]
@@ -1962,9 +2019,6 @@ fn settings_snapshot_only_marks_changed_sections() {
     let base = clashlite::service::Status::default();
     let a = SettingsSnapshot::from(&base);
     let mut next = base.clone();
-    next.prefs.ui_font = UiFont::MiSans;
-    assert_eq!(a.dirty(&SettingsSnapshot::from(&next)), 1);
-    let mut next = base.clone();
     next.prefs.fail_closed = !next.prefs.fail_closed;
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 1 << 3);
@@ -2022,17 +2076,9 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
     // Drain navigation messages before checking clicks.
     while rx.try_recv().is_ok() {}
 
-    let fonts = format!("role:combobox[{}]", t().settings.basic.ui_font);
-    app.wait_for(&fonts).unwrap();
-    app.press(&fonts).unwrap();
-    app.wait_for("role:option[macOS]").unwrap();
-    app.press("role:option[MiSans]").unwrap();
-    app.wait_for_gone("role:option[MiSans]", std::time::Duration::from_secs(2))
-        .unwrap();
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(Message::Set(Change::UiFont(UiFont::MiSans)))
-    ));
+    // The interface font is fixed to MiSans; only the language choice remains.
+    let lang = format!("role:combobox[{}]", t().language.title);
+    app.wait_for(&lang).unwrap();
     // Verify right-aligned auto-restart toggle sends a single AutoRestart(false).
     app.press(t().settings.system.auto_restart).unwrap();
     let msg = rx.try_recv().expect("AutoRestart(false) sent");
@@ -2051,7 +2097,7 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
         app.set_viewport(nsh_core::Size::new(px(width), px(840.)))
             .unwrap();
         app.wait_for("id:theme-choice-light").unwrap();
-        let selector = layout_bounds(&app, &fonts);
+        let selector = layout_bounds(&app, &lang);
         assert!(selector.size.width.0 > 70.);
         assert!(
             selector.origin.x.0 >= 0. && selector.origin.x.0 + selector.size.width.0 <= width + 1.

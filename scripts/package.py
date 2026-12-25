@@ -51,8 +51,6 @@ ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 # (source path relative to ROOT, archive filename)
 LICENSE_FILES = [
     ("LICENSE", "LICENSE"),
-    ("assets/fonts/LICENSE-Geist.txt", "LICENSE-Geist.txt"),
-    ("assets/fonts/LICENSE-Inter.txt", "LICENSE-Inter.txt"),
     ("NOTICE", "NOTICE"),
     ("third_party/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
     ("third_party/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
@@ -60,10 +58,8 @@ LICENSE_FILES = [
 
 # Windows-only runtime assets staged beside clashlite.exe so DirectWrite/GDI
 # map the large CJK variable font from disk instead of embedding it in the binary.
-WINDOWS_ASSET_FILES = [
-    ("assets/fonts/NotoSansSC-VF.ttf", "assets/fonts/NotoSansSC-VF.ttf"),
-    ("assets/fonts/LICENSE-NotoSansSC.txt", "assets/fonts/LICENSE-NotoSansSC.txt"),
-]
+MISANS = "assets/fonts/MiSansVF.ttf"
+WINDOWS_ASSET_FILES = [(MISANS, MISANS)]
 
 
 def notice_texts(bundled_core_sha=None):
@@ -151,7 +147,6 @@ def download_file(url, dest, *, timeout, attempts=DOWNLOAD_ATTEMPTS, backoff=2.0
         time.sleep(backoff * attempt)
 
 
-MISANS = "assets/fonts/MiSansVF.ttf"
 MISANS_SHA = "0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79"
 
 
@@ -333,6 +328,7 @@ def verify_mac_bundle(
         "Contents/MacOS/clashlite",
         "Contents/MacOS/concord",
         "Contents/Resources/AppIcon.icns",
+        "Contents/Resources/MiSansVF.ttf",
         *(f"Contents/Resources/{name}" for name, _ in geo),
         *(f"Contents/Resources/Licenses/{dest}" for _, dest in LICENSE_FILES),
         *(f"Contents/Resources/Licenses/{name}" for name in notice_texts().keys()),
@@ -386,6 +382,7 @@ def verify_archive(
                 "Clash Lite.app/Contents/MacOS/clashlite",
                 "Clash Lite.app/Contents/MacOS/concord",
                 "Clash Lite.app/Contents/Resources/AppIcon.icns",
+                "Clash Lite.app/Contents/Resources/MiSansVF.ttf",
                 *(f"Clash Lite.app/Contents/Resources/{name}" for name, _ in geo),
             }
             missing = sorted(required - names)
@@ -398,6 +395,7 @@ def verify_archive(
             required = {
                 f"clashlite{exe}",
                 f"concord{exe}",
+                MISANS,
                 *(name for name, _ in geo),
             }
             if system == "windows":
@@ -469,7 +467,8 @@ def package(output_dir=None, skip_build=False):
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, dest_name in LICENSE_FILES:
             z.write(ROOT / rel, dest_name)
-        z.write(ROOT / MISANS, MISANS)
+        if SYSTEM != "windows":
+            z.write(ROOT / MISANS, MISANS)
         for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
             z.write(file, file.name)
         if SYSTEM == "windows":

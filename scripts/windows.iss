@@ -154,7 +154,8 @@ begin
 
   Result := '旧版卸载未完成，已停止安装。请确认旧版已退出后重试。';
   HadLoginItem := RegQueryStringValue(HKCU, RunKey, RunName, LoginCommand) and
-    (CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"') = 0);
+    ((CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"') = 0) or
+     (CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"' + ' --login') = 0));
   HadDesktopLink := FileExists(ExpandConstant('{userdesktop}\Clash Lite.lnk'));
   if not ExecAsOriginalUser(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010',
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then Exit;
@@ -178,8 +179,11 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Link: String;
 begin
-  if (CurStep = ssPostInstall) and HadLoginItem and not RegValueExists(HKCU, RunKey, RunName) then
-    RegWriteStringValue(HKCU, RunKey, RunName, '"' + ExpandConstant('{app}\clashlite.exe') + '"');
+  if (CurStep = ssPostInstall) and
+    ((HadLoginItem and not RegValueExists(HKCU, RunKey, RunName)) or
+     (RegQueryStringValue(HKCU, RunKey, RunName, Link) and
+      (CompareText(Link, '"' + ExpandConstant('{app}\clashlite.exe') + '"') = 0))) then
+    RegWriteStringValue(HKCU, RunKey, RunName, '"' + ExpandConstant('{app}\clashlite.exe') + '" --login');
   if (CurStep <> ssPostInstall) or not WizardSilent or not HadDesktopLink then Exit;
   Link := ExpandConstant('{userdesktop}\Clash Lite.lnk');
   if not FileExists(Link) then
@@ -233,7 +237,8 @@ var
 begin
   if CurUninstallStep <> usUninstall then Exit;
   if RegQueryStringValue(HKCU, RunKey, RunName, LoginCommand) and
-     (CompareText(LoginCommand, '"' + ExpandConstant('{app}\clashlite.exe') + '"') = 0) then
+     ((CompareText(LoginCommand, '"' + ExpandConstant('{app}\clashlite.exe') + '"') = 0) or
+     (CompareText(LoginCommand, '"' + ExpandConstant('{app}\clashlite.exe') + '"' + ' --login') = 0)) then
     RegDeleteValue(HKCU, RunKey, RunName);
   Link := ExpandConstant('{userdesktop}\Clash Lite.lnk');
   if not FileExists(Link) then Exit;

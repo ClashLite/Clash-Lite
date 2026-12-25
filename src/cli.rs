@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct Options {
     pub local_once: bool,
     pub silent: bool,
+    pub login: bool,
     pub dev_host: bool,
     pub watch_pipe: bool,
     pub reload: bool,
@@ -21,6 +22,12 @@ pub enum Outcome {
     Run(Options),
     Help(String),
     Error(String),
+}
+
+impl Options {
+    pub fn start_hidden(&self, tray_preference: bool) -> bool {
+        self.silent || (tray_preference && (self.login || !cfg!(windows)))
+    }
 }
 
 pub fn usage() -> String {
@@ -62,6 +69,7 @@ where
         match s {
             "-h" | "--help" => return Outcome::Help(usage()),
             "--tray" => opts.silent = true,
+            "--login" => opts.login = true,
             "--local-once" => opts.local_once = true,
             "--proxy-guard" => opts.proxy_guard = true,
             #[cfg(windows)]
@@ -124,6 +132,24 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manual_launch_ignores_tray_preference() {
+        let Outcome::Run(login) = parse(["clashlite", "--login"]) else {
+            panic!()
+        };
+        assert!(login.start_hidden(true));
+        assert!(!login.start_hidden(false));
+        assert!(!Options::default().start_hidden(true));
+        assert!(
+            Options {
+                silent: true,
+                ..Default::default()
+            }
+            .start_hidden(false)
+        );
     }
 
     #[test]
