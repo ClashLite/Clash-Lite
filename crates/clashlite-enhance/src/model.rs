@@ -272,7 +272,7 @@ fn push_canonical(value: &Value, out: &mut String) {
     }
 }
 
-pub(crate) use crate::features::common::sha256_hex;
+pub(crate) use clashlite_common::sha256_hex;
 
 pub(crate) fn item_digest(item: &Item) -> String {
     let mut payload = String::from("clashlite-enhance-item-v1\n");

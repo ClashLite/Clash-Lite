@@ -6,8 +6,8 @@
 //! output and a Windows Job Object/Unix address-space backstop. No file,
 //! process, network or environment API is exposed to scripts.
 
-use super::super::common::{Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity};
 use super::{diff, js, merge, model, nodes};
+use clashlite_common::{Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity};
 use model::{Candidate, Issue, Item, Kind, Limits, ScopeKind, StoredState, *};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,14 +46,14 @@ fn lock_runtime() -> std::sync::MutexGuard<'static, Runtime> {
 
 /// Called once from the private process entry point before commands can run.
 /// In a worker subprocess it becomes the worker loop and never returns.
-pub(crate) fn worker_boot() {
+pub fn worker_boot() {
     if std::env::var_os(WORKER_ENV).is_some() {
         worker_main();
     }
     BOOTSTRAPPED.store(true, Ordering::SeqCst);
 }
 
-pub(crate) fn worker_available() -> bool {
+pub fn worker_available() -> bool {
     let bootstrapped = BOOTSTRAPPED.load(Ordering::SeqCst);
     #[cfg(test)]
     {
@@ -512,7 +512,7 @@ fn load_applied(dir: &Path) -> Option<AppliedRecord> {
 }
 
 /// Load the module slice of a subscription storage directory.
-pub(crate) fn init(dir: &Path) {
+pub fn init(dir: &Path) {
     let mut rt = lock_runtime();
     reset_runtime(&mut rt, Some(dir.to_path_buf()));
     if fs::create_dir_all(dir).is_err() {
@@ -639,7 +639,7 @@ fn snapshot_locked(rt: &Runtime) -> Value {
 /// `preview.result` is the typed candidate needed by the host to confirm; the
 /// panel must render only digests, structural diff metadata and static
 /// diagnostics, never the candidate tree or script output values.
-pub(crate) fn snapshot() -> Value {
+pub fn snapshot() -> Value {
     snapshot_locked(&lock_runtime())
 }
 
@@ -664,7 +664,7 @@ fn remember_outcome(action: &str, reply: &FeatureReply) {
 }
 
 /// The single mutation boundary. The host already checked the module name.
-pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
+pub fn handle(command: FeatureCommand) -> FeatureReply {
     let action = command.action.clone();
     let reply = dispatch(command);
     remember_outcome(&action, &reply);
@@ -755,7 +755,7 @@ fn action_save(command: FeatureCommand) -> FeatureReply {
     }
     let payload = &command.payload;
     let source_value = payload.get("item").unwrap_or(payload);
-    let mut incoming: Item = match crate::features::common::from_json_value(source_value) {
+    let mut incoming: Item = match clashlite_common::from_json_value(source_value) {
         Ok(item) => item,
         Err(_) => {
             return error_reply_raw(
@@ -2065,7 +2065,7 @@ fn worker_command() -> Result<std::process::Command, ()> {
     {
         command.args([
             "--exact",
-            "features::enhance::runtime::tests::worker_entry",
+            "runtime::tests::worker_entry",
             "--ignored",
             "--nocapture",
         ]);
@@ -2343,7 +2343,7 @@ fn worker_main() -> ! {
 /// `tree` is the original, unenhanced tree. Call on every source refresh; call
 /// `forget_source` on deletion. The registry is process-local and is not
 /// restored from disk, so the host must populate it after startup.
-pub(crate) fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> bool {
+pub fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> bool {
     if profile_id.trim().is_empty() || !tree.is_object() {
         return false;
     }
@@ -2361,11 +2361,11 @@ pub(crate) fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> b
 
 /// Canonical digest of the original tree used by bound previews. Service code
 /// must put this value in the candidate's `tree_digest` field.
-pub(crate) fn source_tree_digest(tree: &Value) -> String {
+pub fn source_tree_digest(tree: &Value) -> String {
     tree_digest(tree)
 }
 
-pub(crate) fn forget_source(profile_id: &str) {
+pub fn forget_source(profile_id: &str) {
     let mut rt = lock_runtime();
     rt.sources.remove(profile_id);
 }
@@ -2378,11 +2378,12 @@ pub(crate) fn forget_source(profile_id: &str) {
 /// `enhanced:{id}` draft with the returned Draft only after Ok(Some), and
 /// remove/leave the original unchanged on Err. No result is committed on any
 /// error. This function is blocking (bounded by the chain timeout).
-pub(crate) fn recompute_authorized(
+pub fn recompute_authorized(
     profile_id: &str,
     revision: u64,
     tree: &Value,
-) -> Result<Option<crate::features::Draft>, String> {
+    default_name: &str,
+) -> Result<Option<clashlite_common::Draft>, String> {
     let mut rt = lock_runtime();
     if rt.dir.is_none() {
         return Err("enhance.storage.uninitialized".to_owned());
@@ -2459,9 +2460,9 @@ pub(crate) fn recompute_authorized(
         },
     )?;
     rt.last_applied = Some(applied);
-    Ok(Some(crate::features::Draft {
+    Ok(Some(clashlite_common::Draft {
         key: format!("enhanced:{profile_id}"),
-        name: crate::i18n::t().studio.enhance.to_owned(),
+        name: default_name.to_owned(),
         yaml: serde_yaml::to_string(&result["tree"])
             .map_err(|_| "enhance.applied.write_failed".to_owned())?,
         digest,
@@ -2469,7 +2470,7 @@ pub(crate) fn recompute_authorized(
 }
 
 // Only publish the confirmed tree. A second script run could produce different output.
-pub(crate) fn publication(cmd: &FeatureCommand) -> Option<crate::features::Draft> {
+pub fn publication(cmd: &FeatureCommand, default_name: &str) -> Option<clashlite_common::Draft> {
     let rt = lock_runtime();
     let applied = rt.last_applied.as_ref()?;
     if !applied_current(&rt, applied) {
@@ -2498,9 +2499,9 @@ pub(crate) fn publication(cmd: &FeatureCommand) -> Option<crate::features::Draft
         return None;
     }
     let yaml = serde_yaml::to_string(&candidate["tree"]).ok()?;
-    Some(crate::features::Draft {
+    Some(clashlite_common::Draft {
         key: format!("enhanced:{id}"),
-        name: crate::i18n::t().studio.enhance.to_owned(),
+        name: default_name.to_owned(),
         yaml,
         digest,
     })

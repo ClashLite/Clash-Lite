@@ -1,22 +1,42 @@
-//! Module root owned by its team owner; shared contracts live in `super::common`.
+//! Thin glue to the `clashlite-enhance` crate: macOS remote-snapshot routing
+//! and the localized draft display name stay in the host; the engine itself
+//! (state, chain execution, worker) lives in the crate with no UI/i18n.
 use super::common::{FeatureCommand, FeatureReply};
 
-mod diff;
-#[cfg(test)]
-mod fixtures;
 pub mod i18n;
-mod js;
-mod merge;
-mod model;
-mod nodes;
-pub(crate) mod runtime;
+
+/// Compatibility surface for existing `enhance::runtime::*` callers
+/// (service.rs). Functions that need a display name inject the host's
+/// localized `studio.enhance` label here.
+pub(crate) mod runtime {
+    pub use clashlite_enhance::runtime::{forget_source, observe_source, source_tree_digest};
+
+    pub(crate) fn recompute_authorized(
+        profile_id: &str,
+        revision: u64,
+        tree: &serde_json::Value,
+    ) -> Result<Option<super::super::Draft>, String> {
+        clashlite_enhance::recompute_authorized(
+            profile_id,
+            revision,
+            tree,
+            crate::i18n::t().studio.enhance,
+        )
+    }
+
+    pub(crate) fn publication(
+        cmd: &super::super::common::FeatureCommand,
+    ) -> Option<super::super::Draft> {
+        clashlite_enhance::publication(cmd, crate::i18n::t().studio.enhance)
+    }
+}
 
 pub(crate) fn init(dir: &std::path::Path) {
-    runtime::init(dir);
+    clashlite_enhance::init(dir);
 }
 
 pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
-    runtime::handle(command)
+    clashlite_enhance::handle(command)
 }
 
 pub fn snapshot() -> serde_json::Value {
@@ -24,12 +44,12 @@ pub fn snapshot() -> serde_json::Value {
     if let Some(snapshot) = super::remote_snapshot("enhance") {
         return snapshot;
     }
-    runtime::snapshot()
+    clashlite_enhance::snapshot()
 }
 
 /// Private process-entry hook. Call as the first statement of `main`, before
 /// argument parsing or any app service/lock setup; in a worker child it becomes
 /// the worker loop and exits, otherwise it only marks bootstrap complete.
 pub fn worker_boot() {
-    runtime::worker_boot();
+    clashlite_enhance::worker_boot();
 }

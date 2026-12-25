@@ -348,6 +348,7 @@ dependencies = [
  "async-channel",
  "clashlite-common",
  "clashlite-compat",
+ "clashlite-enhance",
  "clashlite-js",
  "clashlite-regions",
  "clashlite-yaml",
@@ -406,6 +407,20 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "clashlite-enhance"
+version = "0.6.0-rc.1"
+dependencies = [
+ "clashlite-common",
+ "clashlite-js",
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

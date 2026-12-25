@@ -1,7 +1,7 @@
 //! End-to-end runtime tests. They use a temporary state directory, a real child
 //! worker process and only synthetic JSON candidates.
 use super::*;
-use crate::features::common::FeatureCommand;
+use clashlite_common::FeatureCommand;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -226,13 +226,13 @@ fn ordered_chain_runs_each_script_once_and_confirms() {
         RequestEnvelope::new("publish", None, before),
         json!({"digest":applied.data["tree_digest"]}),
     );
-    let draft = publication(&cmd).expect("confirmed output");
+    let draft = publication(&cmd, "Enhance").expect("confirmed output");
     assert_eq!(
         serde_yaml::from_str::<Value>(&draft.yaml).unwrap(),
         result["tree"]
     );
     cmd.payload["digest"] = json!("stale");
-    assert!(publication(&cmd).is_none());
+    assert!(publication(&cmd, "Enhance").is_none());
     assert!(applied.digest.as_deref().unwrap().len() == 64);
     let snap = snapshot();
     assert!(snap["preview"].is_null());
@@ -626,8 +626,8 @@ fn source_bound_preview_rejects_changed_source_and_cannot_target_another_profile
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(publication(&publish_cmd("p1", &digest)).is_some());
-    assert!(publication(&publish_cmd("p2", &digest)).is_none());
+    assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_some());
+    assert!(publication(&publish_cmd("p2", &digest), "Enhance").is_none());
     // A cold start must re-observe the source; stale saved output is not publishable.
     forget_source("p1");
     init(dir.path());
@@ -635,22 +635,22 @@ fn source_bound_preview_rejects_changed_source_and_cannot_target_another_profile
     assert_eq!(snapshot()["applied_stale"], true);
     assert_eq!(snapshot()["stale_applied"]["profile_id"], "p1");
     assert_eq!(snapshot()["stale_applied"]["tree_digest"], digest.as_str());
-    assert!(publication(&publish_cmd("p1", &digest)).is_none());
+    assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_none());
     observe_source("p1", 10, &tree);
     assert!(snapshot()["last_applied"].is_object());
     assert!(snapshot()["stale_applied"].is_null());
-    assert!(publication(&publish_cmd("p1", &digest)).is_some());
+    assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_some());
     // Content change with the same revision is also rejected.
     let mut changed = tree.clone();
     changed["value"] = json!("different");
     observe_source("p1", 10, &changed);
     assert!(snapshot()["last_applied"].is_null());
-    assert!(publication(&publish_cmd("p1", &digest)).is_none());
+    assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_none());
     assert!(!dir.path().join(APPLIED_FILE).exists());
     // Reverting to an old snapshot without a fresh confirmation cannot revive it.
     observe_source("p1", 10, &tree);
     assert!(snapshot()["last_applied"].is_null());
-    assert!(publication(&publish_cmd("p1", &digest)).is_none());
+    assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_none());
 }
 
 #[test]
@@ -690,13 +690,13 @@ fn successful_list_mutation_and_undo_invalidate_applied_and_remove_persisted_rec
     assert!(duplicate.ok, "{:?}", duplicate.diagnostics);
     assert!(snapshot()["last_applied"].is_null());
     assert!(!dir.path().join(APPLIED_FILE).exists());
-    assert!(publication(&publish_cmd("p1", &first)).is_none());
+    assert!(publication(&publish_cmd("p1", &first), "Enhance").is_none());
     let second = apply();
     let undo = send("undo", json!({}), Some("p1"), rev());
     assert!(undo.ok, "{:?}", undo.diagnostics);
     assert!(snapshot()["last_applied"].is_null());
     assert!(!dir.path().join(APPLIED_FILE).exists());
-    assert!(publication(&publish_cmd("p1", &second)).is_none());
+    assert!(publication(&publish_cmd("p1", &second), "Enhance").is_none());
 }
 
 #[test]
@@ -711,27 +711,31 @@ fn authorized_recompute_follows_refresh_and_rejects_stale_publish() {
     // Disabled chain is authorized to do nothing.
     let tree1 = candidate("p1", 1)["tree"].clone();
     assert!(observe_source("p1", 1, &tree1));
-    assert!(recompute_authorized("p1", 1, &tree1).unwrap().is_none());
+    assert!(
+        recompute_authorized("p1", 1, &tree1, "Enhance")
+            .unwrap()
+            .is_none()
+    );
     trust_and_enable(&id, Some("p1"));
-    let draft1 = recompute_authorized("p1", 1, &tree1)
+    let draft1 = recompute_authorized("p1", 1, &tree1, "Enhance")
         .unwrap()
         .expect("draft");
     assert_eq!(draft1.key, "enhanced:p1");
     assert!(draft1.yaml.contains("extra"));
     let digest1 = draft1.digest.clone();
-    assert!(publication(&publish_cmd("p1", &digest1)).is_some());
+    assert!(publication(&publish_cmd("p1", &digest1), "Enhance").is_some());
     let mut tree2 = tree1.clone();
     tree2["value"] = json!("refreshed");
     assert!(observe_source("p1", 2, &tree2));
-    assert!(publication(&publish_cmd("p1", &digest1)).is_none());
-    let draft2 = recompute_authorized("p1", 2, &tree2)
+    assert!(publication(&publish_cmd("p1", &digest1), "Enhance").is_none());
+    let draft2 = recompute_authorized("p1", 2, &tree2, "Enhance")
         .unwrap()
         .expect("draft");
     assert!(draft2.yaml.contains("refreshed"));
-    assert!(publication(&publish_cmd("p1", &draft2.digest)).is_some());
+    assert!(publication(&publish_cmd("p1", &draft2.digest), "Enhance").is_some());
     // Caller passing a snapshot that was not observed cannot commit anything.
     assert!(matches!(
-        recompute_authorized("p1", 3, &tree2),
+        recompute_authorized("p1", 3, &tree2, "Enhance"),
         Err(ref code) if code == "enhance.source.stale"
     ));
 }
