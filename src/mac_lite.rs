@@ -825,22 +825,28 @@ mod tests {
     /// started and session state is only read (`rate_channel` snapshot).
     #[test]
     fn wire_codec_alloc_baseline() {
+        let status_msg = crate::session::status_channel();
+        let status_value = serde_json::to_value(&status_msg).expect("status payload");
         let rate_msg = crate::session::rate_channel();
         let rate_value = serde_json::to_value(&rate_msg).expect("rate payload");
-        let status_line =
-            r#"{"op":"ch_status","rev":7,"data":{"status":{"phase":"running"},"toast":null}}"#;
+        let status_line = serde_json::to_string(&Envelope {
+            op: "ch_status",
+            rev: 7,
+            data: &status_msg,
+        })
+        .expect("status envelope");
         let bypass = vec!["10.0.0.0/24".to_owned(), "198.51.100.1".to_owned()];
         let control = Message::Bypass(bypass.clone());
         let decode_control = |line: &str| -> ClientReq {
             serde_json::from_str::<ClientReq>(line).expect("control message")
         };
 
-        match serde_json::from_str::<WireIn>(status_line) {
+        match serde_json::from_str::<WireIn>(&status_line) {
             Ok(WireIn::Status { rev, data }) => {
                 assert_eq!(rev, 7);
                 assert_eq!(
-                    serde_json::to_value(&data).expect("status payload")["status"]["phase"],
-                    "running"
+                    serde_json::to_value(&data).expect("decoded status payload"),
+                    status_value
                 );
             }
             _ => panic!("expected ch_status wire variant"),
