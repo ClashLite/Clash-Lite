@@ -109,17 +109,40 @@ static CH_LOGS: AtomicU64 = AtomicU64::new(0);
 static CH_FLOWS: AtomicU64 = AtomicU64::new(0);
 static CH_FEATURES: AtomicU64 = AtomicU64::new(0);
 
+/// Per-channel revision for the macOS agent IPC. The payload stays
+/// private so only `from_atomic`, `Default` (the counters' initial
+/// value), and `NEVER_SENT` mint one; a bare `u64` cannot be passed
+/// where a channel revision is expected, or vice versa.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChannelRev(u64);
+
+#[cfg(target_os = "macos")]
+impl ChannelRev {
+    /// Sentinel initial state differing from every counter value a
+    /// fresh connection can observe, so the first sync always sends.
+    pub(crate) const NEVER_SENT: Self = Self(u64::MAX);
+
+    pub(crate) fn from_atomic(counter: &AtomicU64) -> Self {
+        Self(counter.load(Ordering::Acquire))
+    }
+
+    pub(crate) const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChannelRevs {
-    pub status: u64,
-    pub rate: u64,
-    pub groups: u64,
-    pub providers: u64,
-    pub rules: u64,
-    pub logs: u64,
-    pub flows: u64,
-    pub features: u64,
+    pub status: ChannelRev,
+    pub rate: ChannelRev,
+    pub groups: ChannelRev,
+    pub providers: ChannelRev,
+    pub rules: ChannelRev,
+    pub logs: ChannelRev,
+    pub flows: ChannelRev,
+    pub features: ChannelRev,
 }
 
 #[cfg(target_os = "macos")]
@@ -128,14 +151,14 @@ impl ChannelRevs {
     /// connection receives a full first sync.
     pub(crate) fn never_sent() -> Self {
         Self {
-            status: u64::MAX,
-            rate: u64::MAX,
-            groups: u64::MAX,
-            providers: u64::MAX,
-            rules: u64::MAX,
-            logs: u64::MAX,
-            flows: u64::MAX,
-            features: u64::MAX,
+            status: ChannelRev::NEVER_SENT,
+            rate: ChannelRev::NEVER_SENT,
+            groups: ChannelRev::NEVER_SENT,
+            providers: ChannelRev::NEVER_SENT,
+            rules: ChannelRev::NEVER_SENT,
+            logs: ChannelRev::NEVER_SENT,
+            flows: ChannelRev::NEVER_SENT,
+            features: ChannelRev::NEVER_SENT,
         }
     }
 }
@@ -143,14 +166,14 @@ impl ChannelRevs {
 #[cfg(target_os = "macos")]
 pub(crate) fn channel_revisions() -> ChannelRevs {
     ChannelRevs {
-        status: CH_STATUS.load(Ordering::Acquire),
-        rate: CH_RATE.load(Ordering::Acquire),
-        groups: CH_GROUPS.load(Ordering::Acquire),
-        providers: CH_PROVIDERS.load(Ordering::Acquire),
-        rules: CH_RULES.load(Ordering::Acquire),
-        logs: CH_LOGS.load(Ordering::Acquire),
-        flows: CH_FLOWS.load(Ordering::Acquire),
-        features: CH_FEATURES.load(Ordering::Acquire),
+        status: ChannelRev::from_atomic(&CH_STATUS),
+        rate: ChannelRev::from_atomic(&CH_RATE),
+        groups: ChannelRev::from_atomic(&CH_GROUPS),
+        providers: ChannelRev::from_atomic(&CH_PROVIDERS),
+        rules: ChannelRev::from_atomic(&CH_RULES),
+        logs: ChannelRev::from_atomic(&CH_LOGS),
+        flows: ChannelRev::from_atomic(&CH_FLOWS),
+        features: ChannelRev::from_atomic(&CH_FEATURES),
     }
 }
 
@@ -1145,6 +1168,57 @@ fn remote_visibility_keeps_rules_channel_revision() {
     assert_eq!(CH_RULES.load(Ordering::Acquire), rev_before);
     set_remote_visibility(true, Some(crate::preferences::Page::Files));
     assert_eq!(CH_RULES.load(Ordering::Acquire), rev_before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn channel_rev_never_sent_differs_from_normal_revisions() {
+    assert_ne!(ChannelRev::default(), ChannelRev::NEVER_SENT);
+    for raw in [0, 1, 2, 41] {
+        let counter = AtomicU64::new(raw);
+        assert_ne!(
+            ChannelRev::from_atomic(&counter),
+            ChannelRev::NEVER_SENT,
+            "initial revision {raw}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn channel_rev_bump_changes_revision_and_reads_are_stable() {
+    let counter = AtomicU64::new(0);
+    let before = ChannelRev::from_atomic(&counter);
+    bump(&counter);
+    let after = ChannelRev::from_atomic(&counter);
+    assert_eq!(before.as_u64(), 0);
+    assert_eq!(after.as_u64(), before.as_u64() + 1);
+    assert_ne!(before, after);
+    assert_eq!(after, ChannelRev::from_atomic(&counter));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn channel_revs_never_sent_triggers_first_send_on_every_channel() {
+    let sent = ChannelRevs::never_sent();
+    assert_eq!(sent.status, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.rate, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.groups, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.providers, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.rules, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.logs, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.flows, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.features, ChannelRev::NEVER_SENT);
+
+    let current = channel_revisions();
+    assert_ne!(current.status, sent.status);
+    assert_ne!(current.rate, sent.rate);
+    assert_ne!(current.groups, sent.groups);
+    assert_ne!(current.providers, sent.providers);
+    assert_ne!(current.rules, sent.rules);
+    assert_ne!(current.logs, sent.logs);
+    assert_ne!(current.flows, sent.flows);
+    assert_ne!(current.features, sent.features);
 }
 
 pub(crate) fn note_quit() {

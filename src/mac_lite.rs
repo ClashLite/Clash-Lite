@@ -235,8 +235,21 @@ struct Envelope<'a, T: serde::Serialize> {
     data: &'a T,
 }
 
-fn send_channel<T: serde::Serialize>(writer: &Writer, op: &str, rev: u64, data: &T) -> bool {
-    write_line(writer, &Envelope { op, rev, data }).is_ok()
+fn send_channel<T: serde::Serialize>(
+    writer: &Writer,
+    op: &str,
+    rev: crate::session::ChannelRev,
+    data: &T,
+) -> bool {
+    write_line(
+        writer,
+        &Envelope {
+            op,
+            rev: rev.as_u64(),
+            data,
+        },
+    )
+    .is_ok()
 }
 
 /// Streams changed session channels to one attached window. A fresh
