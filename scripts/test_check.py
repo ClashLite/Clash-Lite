@@ -1059,5 +1059,26 @@ class NextestRunnerTests(unittest.TestCase):
         self.assertEqual(step["ignored"], 49)
 
 
+class WorkflowGuardTests(unittest.TestCase):
+    def test_workflows_avoid_falsy_ternary_and_keep_linux_full_history(self):
+        workflows_dir = Path(__file__).resolve().parent.parent / ".github/workflows"
+        for wf in sorted(workflows_dir.glob("*.yml")):
+            text = wf.read_text(encoding="utf-8")
+            # In GitHub Actions expressions, `cond && 0 || fallback` always evaluates
+            # to `fallback` because numeric `0` is falsy.
+            self.assertNotRegex(
+                text,
+                r"&&\s*(?:0|false)\s*\|\|",
+                msg=f"{wf.name} contains a falsy GitHub Actions ternary expression",
+            )
+        desktop = (workflows_dir / "desktop.yml").read_text(encoding="utf-8")
+        self.assertRegex(
+            desktop,
+            r"name:\s*linux\s*\n\s*fetch_depth:\s*0\b",
+            msg="desktop.yml Linux job must fetch full git history (fetch_depth: 0) for changelog check",
+        )
+        self.assertIn("fetch-depth: ${{ matrix.fetch_depth }}", desktop)
+
+
 if __name__ == "__main__":
     unittest.main()

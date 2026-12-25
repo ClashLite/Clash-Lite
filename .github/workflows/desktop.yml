@@ -19,10 +19,13 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: linux
+            fetch_depth: 0
           - os: macos-15
             name: macos-arm64
+            fetch_depth: 1
           - os: windows-latest
             name: windows
+            fetch_depth: 1
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -31,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: ${{ runner.os == 'Linux' && 0 || 1 }}
+          fetch-depth: ${{ matrix.fetch_depth }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
