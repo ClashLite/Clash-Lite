@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   # 只由 push 触发：同仓库分支的 PR 检查随 head 分支推送运行，PR 事件会与之重复。
   push:
-    branches: [main, Dev, perf/arch-perf]
+    branches: [main, Dev]
     paths: ['src/**', 'tests/**', 'crates/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
