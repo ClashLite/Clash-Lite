@@ -42,6 +42,35 @@ pub fn agent_available(dir: &Path) -> bool {
     UnixStream::connect(socket_path(dir)).is_ok()
 }
 
+/// Asks a running agent for `dir` to stop cleanly via its local IPC socket
+/// and waits briefly for it to shut down. Used by `cargo dev` on exit so the
+/// dev tray agent does not stay behind after a dev session ends.
+pub fn request_agent_quit(dir: &Path) -> bool {
+    let path = socket_path(dir);
+    let Ok(mut stream) = UnixStream::connect(&path) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let Ok(mut line) = serde_json::to_vec(&ClientOut::Message {
+        message: &Message::Quit,
+    }) else {
+        return false;
+    };
+    line.push(b'\n');
+    if stream.write_all(&line).is_err() || stream.flush().is_err() {
+        return false;
+    }
+    drop(stream);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if UnixStream::connect(&path).is_err() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 pub fn helper_dir(dir: &Path) -> PathBuf {
     dir.join("lite-ui")
 }
@@ -977,5 +1006,35 @@ mod tests {
             bytes < CALLS * 2500,
             "expected under 2500 bytes/call, got {bytes} for {CALLS} calls"
         );
+    }
+
+    #[test]
+    fn request_agent_quit_sends_quit_and_handles_missing_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!request_agent_quit(dir.path()));
+
+        let sock_dir = agent_dir(dir.path());
+        std::fs::create_dir_all(&sock_dir).expect("sock dir");
+        let sock = socket_path(dir.path());
+        let listener = UnixListener::bind(&sock).expect("bind test socket");
+        let sock_cleanup = sock.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read line");
+            drop(listener);
+            let _ = std::fs::remove_file(sock_cleanup);
+            line
+        });
+
+        assert!(request_agent_quit(dir.path()));
+        let received = server.join().expect("server thread");
+        assert!(matches!(
+            serde_json::from_str::<ClientReq>(received.trim()).expect("decode"),
+            ClientReq::Message {
+                message: Message::Quit
+            }
+        ));
     }
 }

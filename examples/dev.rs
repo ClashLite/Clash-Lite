@@ -4,9 +4,47 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
+
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_stop_signal(_: libc::c_int) {
+    STOP_REQUESTED.store(true, Ordering::Release);
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(
+            libc::SIGINT,
+            handle_stop_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            handle_stop_signal as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
+
+#[cfg(target_os = "macos")]
+fn stop_dev_agent() {
+    let dir = env::var_os("CLASH_LITE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_local_dir().map(|d| d.join(clashlite::DEV_DIR)));
+    if let Some(dir) = dir {
+        let _ = clashlite::mac_lite::request_agent_quit(&dir);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stop_dev_agent() {}
 
 type Snapshot = BTreeMap<PathBuf, (SystemTime, u64)>;
 type LockStamp = (SystemTime, u64);
@@ -124,11 +162,20 @@ fn main() -> io::Result<()> {
     let mut retry_at = Instant::now();
     let tray = env::args_os().any(|arg| arg == "--tray");
     let local_once = env::args_os().any(|arg| arg == "--local-once");
+    install_signal_handlers();
     eprintln!("Clash Lite 开发模式 · 保存源码后自动编译 · Ctrl+C 退出");
     loop {
+        if STOP_REQUESTED.load(Ordering::Acquire) {
+            if let Some(app) = &mut child {
+                let _ = stop(app);
+            }
+            stop_dev_agent();
+            return Ok(());
+        }
         if let Some(app) = &mut child
             && app.try_wait()?.is_some()
         {
+            stop_dev_agent();
             return Ok(());
         }
         thread::sleep(Duration::from_millis(250));
@@ -181,6 +228,7 @@ fn main() -> io::Result<()> {
         if let Some(app) = &mut child
             && app.try_wait()?.is_some()
         {
+            stop_dev_agent();
             return Ok(());
         }
         if let Some(app) = &mut child {
