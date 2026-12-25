@@ -289,6 +289,47 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     return app, core_signed_sha
 
 
+def verify_mac_bundle(
+    app_path,
+    *,
+    binary_sha=BINARY_SHA,
+    geo=GEO,
+    check_hashes=True,
+    check_codesign=False,
+):
+    """Validate structure, licenses, pinned hashes, and signature of a macOS .app bundle."""
+    app_path = Path(app_path)
+    if not app_path.is_dir():
+        raise FileNotFoundError(f"macOS bundle not found: {app_path}")
+    required = [
+        "Contents/Info.plist",
+        "Contents/MacOS/clashlite",
+        "Contents/MacOS/concord",
+        "Contents/Resources/AppIcon.icns",
+        *(f"Contents/Resources/{name}" for name, _ in geo),
+        *(f"Contents/Resources/Licenses/{dest}" for _, dest in LICENSE_FILES),
+        *(f"Contents/Resources/Licenses/{name}" for name in notice_texts().keys()),
+    ]
+    missing = [rel for rel in required if not (app_path / rel).is_file()]
+    if missing:
+        raise ValueError(f"Missing macOS bundle entries: {missing}")
+
+    if check_hashes:
+        core_path = app_path / "Contents/MacOS/concord"
+        core_digest = sha256_file(core_path)
+        if core_digest != binary_sha:
+            notice_text = (app_path / "Contents/Resources/Licenses/Concord-NOTICE.txt").read_text(encoding="utf-8")
+            if not notice_records_ad_hoc_core(notice_text, binary_sha, core_digest):
+                raise ValueError(f"Concord SHA-256 mismatch in bundle: {core_digest} != {binary_sha}")
+        for name, expected_sha in geo:
+            geo_digest = sha256_file(app_path / "Contents/Resources" / name)
+            if geo_digest != expected_sha:
+                raise ValueError(f"{name} SHA-256 mismatch in bundle: {geo_digest} != {expected_sha}")
+    if check_codesign:
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app_path)], check=True)
+    return app_path
+
+
 def verify_archive(
     archive_path,
     *,
@@ -386,19 +427,22 @@ def package(output_dir=None, skip_build=False):
         subprocess.run(args, cwd=ROOT, env=build_env, check=True)
     if SYSTEM != "darwin":
         core = prepare(folder)
-    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
     if SYSTEM == "darwin":
-        with tempfile.TemporaryDirectory() as tmp:
+        output = out_dir / "Clash Lite.app"
+        with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
             app, core_signed_sha = mac_bundle(folder, core, tmp, core_signed_sha=core_signed_sha)
-            output.unlink(missing_ok=True)
-            subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", str(app), str(output)], check=True)
-    mode = "a" if SYSTEM == "darwin" else "w"
-    with zipfile.ZipFile(output, mode, zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+            if output.exists():
+                shutil.rmtree(output)
+            app.replace(output)
+        verify_mac_bundle(output, check_codesign=True)
+        print(output)
+        return output
+    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, dest_name in LICENSE_FILES:
             z.write(ROOT / rel, dest_name)
-        if SYSTEM != "darwin":
-            for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
-                z.write(file, file.name)
+        for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
+            z.write(file, file.name)
         if SYSTEM == "windows":
             for rel, dest_name in WINDOWS_ASSET_FILES:
                 z.write(ROOT / rel, dest_name)
@@ -410,16 +454,19 @@ def package(output_dir=None, skip_build=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Prepare Concord/GeoData or build a portable Clash Lite ZIP.")
+    parser = argparse.ArgumentParser(description="Prepare Concord/GeoData or build a portable Clash Lite payload.")
     parser.add_argument("--prepare", type=Path, help="Prepare Concord and GeoData into the given directory.")
-    parser.add_argument("--output-dir", type=Path, help="Directory for the output ZIP (default: CARGO_TARGET_DIR).")
+    parser.add_argument("--output-dir", type=Path, help="Directory for the output payload (default: CARGO_TARGET_DIR).")
     parser.add_argument("--skip-build", action="store_true", help="Reuse an existing release binary without cargo build.")
-    parser.add_argument("--verify", type=Path, help="Verify an existing portable ZIP archive and exit.")
+    parser.add_argument("--verify", type=Path, help="Verify an existing portable ZIP archive or macOS .app bundle and exit.")
     args = parser.parse_args()
     if args.prepare:
         prepare(args.prepare)
     elif args.verify:
-        verify_archive(args.verify)
+        if args.verify.is_dir():
+            verify_mac_bundle(args.verify, check_codesign=(SYSTEM == "darwin"))
+        else:
+            verify_archive(args.verify)
         print(f"Verified: {args.verify}")
     else:
         package(output_dir=args.output_dir, skip_build=args.skip_build)

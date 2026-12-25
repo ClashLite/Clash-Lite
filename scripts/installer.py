@@ -881,17 +881,42 @@ def resolve_formats(system, requested):
     return chosen
 
 
-def build_installers(archive, out_dir, *, system=SYSTEM, formats="all", version=APP_VERSION, arch_name=ARCH_NAME):
+def build_installers(
+    archive,
+    out_dir,
+    *,
+    system=SYSTEM,
+    formats="all",
+    version=APP_VERSION,
+    arch_name=ARCH_NAME,
+    stem=None,
+):
     archive = Path(archive).resolve()
-    if not archive.is_file():
-        raise FileNotFoundError(
-            f"Portable ZIP not found: {archive}. Run `python scripts/package.py` first."
-        )
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = archive.stem
     chosen = resolve_formats(system, formats)
     outputs = []
+    if system == "darwin" and archive.is_dir():
+        if archive.name == "Clash Lite.app":
+            stage = archive.parent
+        elif (archive / "Clash Lite.app").is_dir():
+            stage = archive
+        else:
+            raise FileNotFoundError(
+                f"macOS bundle not found in {archive}. Run `python scripts/package.py` first."
+            )
+        installer_stem = stem or f"ClashLite-{version}-macos-{arch_name}"
+        for fmt in chosen:
+            builder = BUILDERS[(system, fmt)]
+            result = builder(stage, installer_stem, out_dir, version=version, arch_name=arch_name)
+            outputs.append(result)
+            print(result)
+        return outputs
+    if not archive.is_file():
+        raise FileNotFoundError(
+            f"Portable payload not found: {archive}. Run `python scripts/package.py` first."
+        )
+    installer_stem = stem or archive.stem
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
         stage = Path(tmp) / "payload"
         stage.mkdir()
@@ -902,15 +927,19 @@ def build_installers(archive, out_dir, *, system=SYSTEM, formats="all", version=
                 z.extractall(stage)
         for fmt in chosen:
             builder = BUILDERS[(system, fmt)]
-            result = builder(stage, stem, out_dir, version=version, arch_name=arch_name)
+            result = builder(stage, installer_stem, out_dir, version=version, arch_name=arch_name)
             outputs.append(result)
             print(result)
     return outputs
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Build native platform installers from a portable Clash Lite ZIP.")
-    parser.add_argument("--archive", type=Path, help="Path to portable ClashLite-*.zip (default: target/ClashLite-...).")
+    parser = argparse.ArgumentParser(description="Build native platform installers from a portable Clash Lite payload.")
+    parser.add_argument(
+        "--archive",
+        type=Path,
+        help="Path to portable ClashLite-*.zip or macOS Clash Lite.app (default: target/Clash Lite.app on macOS, target/ClashLite-*.zip elsewhere).",
+    )
     parser.add_argument("--output-dir", type=Path, help="Directory for generated installers (default: CARGO_TARGET_DIR).")
     parser.add_argument(
         "--formats",
@@ -919,6 +948,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     default_stem = f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}"
-    archive_path = args.archive or (TARGET / f"{default_stem}.zip")
+    default_payload = (TARGET / "Clash Lite.app") if SYSTEM == "darwin" else (TARGET / f"{default_stem}.zip")
+    archive_path = args.archive or default_payload
     output_dir = args.output_dir or TARGET
     build_installers(archive_path, output_dir, formats=args.formats)

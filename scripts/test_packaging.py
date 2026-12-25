@@ -479,10 +479,6 @@ class PackageVerificationTests(unittest.TestCase):
                 app.mkdir(parents=True)
                 return app, core_signed_sha
 
-            def fake_ditto(cmd, **kwargs):
-                zipfile.ZipFile(cmd[-1], "w").close()
-                return mock.Mock(returncode=0)
-
             with (
                 mock.patch.object(package, "SYSTEM", "darwin"),
                 mock.patch.object(package, "REQUESTED", ""),
@@ -491,18 +487,78 @@ class PackageVerificationTests(unittest.TestCase):
                 mock.patch.object(package, "prepare", return_value=core),
                 mock.patch.object(package, "sign_mac_core_if_needed", side_effect=fake_sign),
                 mock.patch.object(package, "mac_bundle", side_effect=fake_bundle),
-                mock.patch.object(package, "verify_archive"),
-                mock.patch.object(
-                    package.subprocess,
-                    "run",
-                    side_effect=lambda cmd, **kw: fake_ditto(cmd, **kw) if cmd[0] == "ditto" else fake_run(cmd, **kw),
-                ),
+                mock.patch.object(package, "verify_mac_bundle") as verify_mock,
+                mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
-                package.package(output_dir=target_dir)
+                result = package.package(output_dir=target_dir)
 
+            self.assertEqual(result, (target_dir / "Clash Lite.app").resolve())
+            self.assertTrue(result.is_dir())
+            self.assertEqual(list(target_dir.glob("*.zip")), [])
+            verify_mock.assert_called_once_with(result, check_codesign=True)
             self.assertEqual(recorded["core_before_build"], signed_bytes)
             self.assertEqual(recorded["env_sha"], signed_sha)
             self.assertEqual(recorded["bundle_signed_sha"], signed_sha)
+
+    def test_verify_mac_bundle_accepts_documented_ad_hoc_core_and_rejects_tamper(self):
+        upstream_bytes = b"macho-concord-unsigned"
+        signed_bytes = b"macho-concord-signed"
+        upstream_sha = hashlib.sha256(upstream_bytes).hexdigest()
+        signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Clash Lite.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            (app / "Contents/Resources/Licenses").mkdir(parents=True)
+            (app / "Contents/Info.plist").write_bytes(b"plist")
+            (app / "Contents/MacOS/clashlite").write_bytes(b"bin")
+            (app / "Contents/MacOS/concord").write_bytes(signed_bytes)
+            (app / "Contents/Resources/AppIcon.icns").write_bytes(b"icns")
+            geo_map = []
+            for geo_name, _ in package.GEO:
+                payload = f"geo-{geo_name}".encode()
+                (app / "Contents/Resources" / geo_name).write_bytes(payload)
+                geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+            for rel, dest_name in package.LICENSE_FILES:
+                (app / "Contents/Resources/Licenses" / dest_name).write_bytes(
+                    (package.ROOT / rel).read_bytes()
+                )
+            with mock.patch.object(package, "BINARY_SHA", upstream_sha):
+                for name, text in package.notice_texts(bundled_core_sha=signed_sha).items():
+                    (app / "Contents/Resources/Licenses" / name).write_text(text, encoding="utf-8")
+
+            package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+
+            (app / "Contents/MacOS/concord").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
+                package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+
+    def test_build_installers_macos_direct_from_app_bundle_without_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            app = tmp_path / "Clash Lite.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            captured = {}
+
+            def fake_dmg(stage, stem, out_dir, **kwargs):
+                captured["stage"] = stage
+                captured["stem"] = stem
+                out = out_dir / f"{stem}.dmg"
+                out.write_bytes(b"dmg")
+                return out
+
+            with mock.patch.dict(installer.BUILDERS, {("darwin", "dmg"): fake_dmg}):
+                outputs = installer.build_installers(
+                    app,
+                    tmp_path,
+                    system="darwin",
+                    formats="dmg",
+                    version="0.6.0-rc.4",
+                    arch_name="arm64",
+                )
+
+            self.assertEqual(captured["stage"], tmp_path)
+            self.assertEqual(captured["stem"], "ClashLite-0.6.0-rc.4-macos-arm64")
+            self.assertEqual(outputs, [tmp_path / "ClashLite-0.6.0-rc.4-macos-arm64.dmg"])
 
     def test_detach_dmg_volume_normalizes_slice_and_retries_force(self):
         calls = []
