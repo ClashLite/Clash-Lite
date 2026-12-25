@@ -213,11 +213,18 @@ fn full_page_header(
                         && active_section.get().is_none()),
                 |v| v.child(header_actions(current, rev, active_section, inputs)),
             );
-        if current == Page::Proxy {
+        let header = if current == Page::Proxy {
             view().gap_3().child(row).child(divider()).into_element()
         } else {
             row.into_element()
-        }
+        };
+        view()
+            .items_center()
+            .px_5()
+            .pt_4()
+            .pb_2()
+            .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(header))
+            .into_element()
     })
 }
 
@@ -477,13 +484,9 @@ pub(super) fn shell(
             })
             .rounded_tl(px(14.))
             .child(
-                view().items_center().px_5().pt_4().pb_2().child(
-                    view()
-                        .w_full()
-                        .max_w(px(CONTENT_MAX_WIDTH))
-                        .bind_translate_x(&sidebar_anim.content_x)
-                        .child(full_page_header(sections, page, rev, inputs)),
-                ),
+                view()
+                    .bind_translate_x(&sidebar_anim.content_x)
+                    .child(full_page_header(sections, page, rev, inputs)),
             )
             // Move the viewport with its contents. A transform inside a scroll
             // view would clip the leftmost columns while the rail retracts.
@@ -622,7 +625,7 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
     // Connections scrolls a virtualized table inside its card so the toolbar and
     // table header stay put.
     if current == Page::Links {
-        let frame = view().flex_1().px_5().items_center();
+        let frame = view().flex_1().px_5().pt_3().items_center();
         let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
         return frame
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
