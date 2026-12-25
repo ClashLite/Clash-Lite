@@ -55,6 +55,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig-dev clang mold libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Configure Windows lld-link for CI checks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
+            "RUSTFLAGS=-C linker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
       - run: rustup show active-toolchain
       - if: runner.os != 'Windows'
         run: cargo fmt --check
@@ -68,8 +75,8 @@ jobs:
             sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (error.*)$/::error file=\1,line=\2,col=\3::\4/p' clippy.log
             exit 1
           }
-      # Windows keeps the default MSVC linker: switching to lld-link risks
-      # breaking packaging/signing, so no RUSTFLAGS override there.
+      # Release packaging in release.yml keeps the default MSVC linker to avoid
+      # any signing/installer regressions; CI checks above use lld-link when available.
       - name: Unit tests
         shell: bash
         run: |
