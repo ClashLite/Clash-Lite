@@ -84,7 +84,7 @@ cargo dev
 
 ## 构建与启动
 
-使用 rustup 安装 Rust，项目通过 rust-toolchain.toml 指定 1.100.1。无需 Node.js 或 WebView2。界面依赖 [NSH](https://nsh.dev/docs/installation) 的平台库。
+使用 rustup 安装 Rust，项目通过 rust-toolchain.toml 指定 1.101.0。无需 Node.js 或 WebView2。界面依赖 [NSH](https://nsh.dev/docs/installation) 的平台库。
 
 - Windows 需要 MSVC C++ Build Tools、Windows SDK 和可用的图形驱动。
 - macOS 需要完整 Xcode 和命令行工具。
