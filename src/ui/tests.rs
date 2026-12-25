@@ -366,6 +366,7 @@ fn shell_sidebar_and_home_status_states() {
     app.wait_for("203.0.113.4").unwrap();
     app.press("id:home-import-jump").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
+    let visible = session::VISIBLE.swap(true, std::sync::atomic::Ordering::Relaxed);
     session::note_status(clashlite::service::Status {
         phase: Phase::Idle,
         available: true,
@@ -374,8 +375,14 @@ fn shell_sidebar_and_home_status_states() {
         error: Some(tr.service.restart_exhausted.into()),
         ..Default::default()
     });
+    session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        session::take_toast().as_deref(),
+        Some(tr.service.restart_exhausted)
+    );
     app.press(tr.pages.home).unwrap();
-    app.wait_for(tr.service.restart_exhausted).unwrap();
+    app.wait_for(tr.home.retry_now).unwrap();
+    assert!(!app.shows(tr.service.restart_exhausted));
     app.press(tr.home.retry_now).unwrap();
     session::clear(); // The simulated crash adds an event to the shared log.
     app.press(tr.pages.files).unwrap();
