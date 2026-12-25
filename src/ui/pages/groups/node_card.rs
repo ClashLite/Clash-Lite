@@ -248,8 +248,11 @@ pub(super) fn node(
     let pending_probe = busy || (group_testing && ms.is_none());
     let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
-    let group = g.name.clone();
-    let id = n.to_string();
+    // Shared name handles: callbacks clone the Arc when pressed and only then
+    // materialize the String the request/message carries, so rendering a node
+    // allocates its two names once instead of once per callback.
+    let group: Arc<str> = Arc::from(g.name.as_str());
+    let id: Arc<str> = Arc::from(n);
     let enabled = running && g.selectable();
     let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
     let shown = if flag.is_some() { without_flag(n) } else { n };
@@ -298,7 +301,7 @@ pub(super) fn node(
                     .text_color(muted()),
             )
         });
-    let fav_name = n.to_owned();
+    let fav_name = Arc::clone(&id);
     let is_fav = status.favorites.contains(n);
     let fav = button()
         .w(px(22.))
@@ -310,13 +313,17 @@ pub(super) fn node(
         .hover(|v| v.bg(hover_fill()))
         .accessibility_label(gt.favorite_toggle)
         .tooltip(icon_tooltip(gt.favorite_toggle))
-        .on_press(move || session::send(Message::Proxy(Request::ToggleFavorite(fav_name.clone()))))
+        .on_press(move || {
+            session::send(Message::Proxy(Request::ToggleFavorite(
+                (*fav_name).to_owned(),
+            )))
+        })
         .child(
             text(if is_fav { "★" } else { "☆" })
                 .text_size(px(TEXT_CAPTION))
                 .text_color(if is_fav { accent() } else { muted() }),
         );
-    let probe = n.to_owned();
+    let probe = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
     let test = button()
         .flex_row()
@@ -330,7 +337,7 @@ pub(super) fn node(
         .when(can_test, move |b| {
             pressable(b).hover(move |s| s.bg(badge_hover))
         })
-        .on_press(move || session::send(Message::Proxy(Request::NodeDelay(probe.clone()))))
+        .on_press(move || session::send(Message::Proxy(Request::NodeDelay((*probe).to_owned()))))
         .when(pending_probe, |b| {
             b.child(
                 svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
@@ -350,10 +357,10 @@ pub(super) fn node(
             )
         });
 
-    let select_top_group = group.clone();
-    let select_top_id = id.clone();
-    let select_bottom_group = group.clone();
-    let select_bottom_id = id.clone();
+    let select_top_group = Arc::clone(&group);
+    let select_top_id = Arc::clone(&id);
+    let select_bottom_group = Arc::clone(&group);
+    let select_bottom_id = Arc::clone(&id);
     let card_hover = if selected {
         tone(0x23354c, 0xdeecff)
     } else {
@@ -408,8 +415,8 @@ pub(super) fn node(
                                 .when(enabled, pressable)
                                 .on_press(move || {
                                     session::send(Message::Proxy(Request::Select(
-                                        select_top_group.clone(),
-                                        select_top_id.clone(),
+                                        (*select_top_group).to_owned(),
+                                        (*select_top_id).to_owned(),
                                     )))
                                 })
                                 .child(top),
@@ -428,8 +435,8 @@ pub(super) fn node(
                                         .when(enabled, pressable)
                                         .on_press(move || {
                                             session::send(Message::Proxy(Request::Select(
-                                                select_bottom_group.clone(),
-                                                select_bottom_id.clone(),
+                                                (*select_bottom_group).to_owned(),
+                                                (*select_bottom_id).to_owned(),
                                             )))
                                         })
                                         .child(bottom),
@@ -440,12 +447,12 @@ pub(super) fn node(
                 ),
         );
 
-    let ctx_select_group = group.clone();
-    let ctx_select_id = id.clone();
-    let ctx_probe_id = id.clone();
-    let ctx_copy_id = id.clone();
+    let ctx_select_group = Arc::clone(&group);
+    let ctx_select_id = Arc::clone(&id);
+    let ctx_probe_id = Arc::clone(&id);
+    let ctx_copy_id = Arc::clone(&id);
     let ctx_detail_group = group;
-    let ctx_detail_id = id.clone();
+    let ctx_detail_id = Arc::clone(&id);
     let ctx_custom_id = id;
     let can_custom = !status.library.busy;
     view().flex_1().min_w(px(0.)).child(
@@ -465,26 +472,30 @@ pub(super) fn node(
                 enabled && !selected,
                 move || {
                     session::send(Message::Proxy(Request::Select(
-                        ctx_select_group.clone(),
-                        ctx_select_id.clone(),
+                        (*ctx_select_group).to_owned(),
+                        (*ctx_select_id).to_owned(),
                     )))
                 },
             ))
             .child(ctx_menu_item(gt.test_delay, can_test, move || {
-                session::send(Message::Proxy(Request::NodeDelay(ctx_probe_id.clone())))
+                session::send(Message::Proxy(Request::NodeDelay(
+                    (*ctx_probe_id).to_owned(),
+                )))
             }))
             .child(ctx_separator())
             .child(ctx_menu_item(gt.copy_node_name, true, move || {
-                copy_node_name(i, ctx_copy_id.clone())
+                copy_node_name(i, (*ctx_copy_id).to_owned())
             }))
             .child(ctx_menu_item(gt.node_details, true, move || {
-                i.node_detail
-                    .set(Some((ctx_detail_group.clone(), ctx_detail_id.clone())))
+                i.node_detail.set(Some((
+                    (*ctx_detail_group).to_owned(),
+                    (*ctx_detail_id).to_owned(),
+                )))
             }))
             .child(ctx_separator())
             .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
                 i.proxy_modal.set(Some(1));
-                custom::new_group(i, Some(ctx_custom_id.clone()))
+                custom::new_group(i, Some((*ctx_custom_id).to_owned()))
             })),
     )
 }

@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 pub(in crate::ui) fn node_columns(width: f32) -> usize {
     ((width - 26. + 8.) / 180.).floor().max(1.) as usize
@@ -6,18 +7,55 @@ pub(in crate::ui) fn node_columns(width: f32) -> usize {
 // Measured nodes first by delay, then timeouts, then untested. Ties keep profile order.
 fn sort_members(members: &mut [&String], nodes: &BTreeMap<String, Node>, by_delay: bool) {
     if by_delay {
-        members.sort_by_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
+        // Cached keys: one map lookup per member instead of one per comparison.
+        // sort_by_cached_key is stable, so equal keys keep profile order.
+        members.sort_by_cached_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
             Some(t) if t > 0 => (0, t),
             Some(_) => (1, 0),
             None => (2, 0),
         });
     }
 }
+
+/// Lowercase a query once for a whole member scan; borrows when it is already
+/// lowercase ASCII (the shape callers pass after trimming) instead of allocating.
+fn lower_query(query: &str) -> Cow<'_, str> {
+    if query.is_ascii() && !query.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Borrowed(query)
+    } else if query.is_ascii() {
+        Cow::Owned(query.to_ascii_lowercase())
+    } else {
+        Cow::Owned(query.to_lowercase())
+    }
+}
+
+/// Case-insensitive substring test for an already-lowercased needle. ASCII text
+/// matches byte-wise with no allocation; anything else falls back to a Unicode
+/// lowercase of the haystack only (the needle is reused across members).
+fn contains_lowered(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        n.len() <= h.len()
+            && h.windows(n.len())
+                .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
+pub(super) fn matches_query_lowered(name: &str, meta: Option<&Node>, needle_lower: &str) -> bool {
+    contains_lowered(name, needle_lower)
+        || meta.is_some_and(|v| contains_lowered(&v.kind, needle_lower))
+}
 pub(super) fn group_regions(
     g: &Group,
     nodes: &BTreeMap<String, Node>,
 ) -> (usize, Vec<(String, usize)>) {
-    let mut counts = BTreeMap::<String, usize>::new();
+    let mut counts = HashMap::<String, usize>::with_capacity(g.members.len().min(64));
     for name in &g.members {
         let kind = nodes.get(name.as_str()).map(|v| v.kind.as_str());
         if let Some(code) = node_region(name, kind) {
@@ -25,14 +63,26 @@ pub(super) fn group_regions(
         }
     }
     let servers: usize = counts.values().sum();
-    let mut regions: Vec<_> = counts.into_iter().collect();
-    // Most nodes first; names that give no region go last.
-    regions.sort_by_key(|(code, n)| (code.is_empty(), std::cmp::Reverse(*n)));
+    let mut regions: Vec<_> = Vec::with_capacity(counts.len());
+    regions.extend(counts);
+    // Most nodes first; names that give no region go last. Equal counts keep
+    // region-code order, matching the previous BTreeMap ordering.
+    regions.sort_by(|a, b| {
+        a.0.is_empty()
+            .cmp(&b.0.is_empty())
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     (servers, regions)
 }
 pub(super) fn matches_query(name: &str, meta: Option<&Node>, query: &str) -> bool {
-    name.to_lowercase().contains(query)
-        || meta.is_some_and(|v| v.kind.to_lowercase().contains(query))
+    // ASCII queries match without allocating; non-ASCII queries are lowercased
+    // once here (loop callers use lower_query + matches_query_lowered instead).
+    if query.is_ascii() && name.is_ascii() && meta.is_none_or(|v| v.kind.is_ascii()) {
+        return matches_query_lowered(name, meta, query);
+    }
+    let lowered = lower_query(query);
+    matches_query_lowered(name, meta, &lowered)
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn filtered_members<'a>(
@@ -45,24 +95,46 @@ pub(super) fn filtered_members<'a>(
     region: Option<&str>,
     by_delay: bool,
 ) -> Vec<&'a String> {
-    let group_matches_global = global_q.is_empty() || g.name.to_lowercase().contains(global_q);
-    let mut members: Vec<_> = g
-        .members
-        .iter()
-        .filter(|n| {
-            let meta = nodes.get(n.as_str());
-            (group_matches_global || matches_query(n, meta, global_q))
-                && (group_q.is_empty() || matches_query(n, meta, group_q))
-                && !(hide && meta.and_then(|v| v.delay) == Some(0))
-                && favorites.is_none_or(|favs| favs.contains(n.as_str()))
-                && region.is_none_or(|r| {
-                    node_region(n, meta.map(|v| v.kind.as_str())).as_deref() == Some(r)
-                })
-        })
-        .collect();
+    // Lowercase each query once per scan, never per member.
+    let global_lower = lower_query(global_q);
+    let group_lower = lower_query(group_q);
+    let group_matches_global = global_lower.is_empty() || contains_lowered(&g.name, &global_lower);
+    let mut members: Vec<&String> = Vec::with_capacity(g.members.len());
+    for n in &g.members {
+        let meta = nodes.get(n.as_str());
+        if hide && meta.and_then(|v| v.delay) == Some(0) {
+            continue;
+        }
+        if favorites.is_some_and(|favs| !favs.contains(n.as_str())) {
+            continue;
+        }
+        if let Some(r) = region
+            && node_region(n, meta.map(|v| v.kind.as_str())).as_deref() != Some(r)
+        {
+            continue;
+        }
+        if !group_matches_global && !matches_query_lowered(n, meta, &global_lower) {
+            continue;
+        }
+        if !group_lower.is_empty() && !matches_query_lowered(n, meta, &group_lower) {
+            continue;
+        }
+        members.push(n);
+    }
     sort_members(&mut members, nodes, by_delay);
     members
 }
+/// Name-to-position index for nested-group walks. The first group wins on a
+/// duplicate name, matching the previous linear `find` order. Build it once
+/// per render and reuse it for every group header instead of rescanning.
+pub(super) fn group_index(groups: &[Group]) -> HashMap<String, usize> {
+    let mut index = HashMap::with_capacity(groups.len());
+    for (i, g) in groups.iter().enumerate() {
+        index.entry(g.name.clone()).or_insert(i);
+    }
+    index
+}
+
 /// Follows nested proxy groups (e.g. Selector -> URLTest -> leaf node) to surface
 /// the active node's latency on the collapsed group header.
 pub(super) fn effective_delay(
@@ -70,13 +142,43 @@ pub(super) fn effective_delay(
     groups: &[Group],
     nodes: &BTreeMap<String, Node>,
 ) -> Option<u64> {
+    // A walk crosses at most 8 hops, so for a handful of groups a linear scan
+    // beats hashing every name; larger lists go through a one-off index.
+    if groups.len() <= 16 {
+        effective_delay_follow(g, groups, nodes, None)
+    } else {
+        let index = group_index(groups);
+        effective_delay_follow(g, groups, nodes, Some(&index))
+    }
+}
+
+/// [`effective_delay`] with a prebuilt [`group_index`] reused across headers.
+pub(super) fn effective_delay_indexed(
+    g: &Group,
+    groups: &[Group],
+    index: &HashMap<String, usize>,
+    nodes: &BTreeMap<String, Node>,
+) -> Option<u64> {
+    effective_delay_follow(g, groups, nodes, Some(index))
+}
+
+fn effective_delay_follow<'a>(
+    g: &'a Group,
+    groups: &'a [Group],
+    nodes: &BTreeMap<String, Node>,
+    index: Option<&HashMap<String, usize>>,
+) -> Option<u64> {
     let mut current = g.now.as_str();
     let mut depth = 0;
     while !current.is_empty() && depth < 8 {
         if let Some(delay) = nodes.get(current).and_then(|v| v.delay) {
             return Some(delay);
         }
-        let Some(sub) = groups.iter().find(|other| other.name == current) else {
+        let sub = match index {
+            Some(index) => index.get(current).map(|&i| &groups[i]),
+            None => groups.iter().find(|other| other.name == current),
+        };
+        let Some(sub) = sub else {
             break;
         };
         if sub.now == current {
@@ -560,4 +662,199 @@ fn delay_text_and_group_kind_label_boundaries() {
     assert_eq!(group_kind_label("Relay"), "Relay");
     assert_eq!(group_kind_label(""), "");
     assert_eq!(group_kind_label("selector"), "selector");
+}
+
+#[test]
+fn thousand_nodes_filter_region_sort_and_nested_delay() {
+    use std::time::Instant;
+
+    // Deterministic synthetic snapshot: 1,200 leaf nodes plus nested groups.
+    // Every fifth slot cycles HK/JP/SG/US/DE, every tenth slot starting at 9
+    // is an unknown-region "Premium" node instead (all DE slots in that lane).
+    let region_codes = ["HK", "JP", "SG", "US", "DE"];
+    let kinds = ["Shadowsocks", "Vmess", "Trojan", "Hysteria2"];
+    let delay_of = |i: usize| -> Option<u64> {
+        if i.is_multiple_of(97) {
+            Some(0)
+        } else if i % 89 == 1 {
+            None
+        } else {
+            Some(((i * 37) % 500 + 1) as u64)
+        }
+    };
+    let name_of = |i: usize| -> String {
+        if i % 10 == 9 {
+            format!("Premium-{i:04}")
+        } else {
+            format!("{}-{i:04}", region_codes[i % 5])
+        }
+    };
+    let total_start = Instant::now();
+    let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
+    let mut members: Vec<String> = Vec::with_capacity(1201);
+    for i in 0..1200 {
+        nodes.insert(
+            name_of(i),
+            Node {
+                kind: kinds[i % 4].into(),
+                udp: true,
+                delay: delay_of(i),
+            },
+        );
+        members.push(name_of(i));
+    }
+    members.push("Auto".into());
+    let auto = Group {
+        name: "Auto".into(),
+        kind: "URLTest".into(),
+        now: name_of(7),
+        fixed: false,
+        members,
+    };
+    let root = Group {
+        name: "Root".into(),
+        kind: "Selector".into(),
+        now: "Auto".into(),
+        fixed: false,
+        members: vec!["Auto".into(), name_of(0)],
+    };
+    // Enough filler groups that nested walks take the indexed path (>16 groups).
+    let mut all_groups: Vec<Group> = vec![root.clone(), auto.clone()];
+    for i in 0..20 {
+        all_groups.push(Group {
+            name: format!("Filler{i}"),
+            kind: "Selector".into(),
+            now: name_of(1),
+            fixed: false,
+            members: Vec::new(),
+        });
+    }
+    let favorites: std::collections::BTreeSet<String> = (0..1200)
+        .filter(|&i: &usize| i.is_multiple_of(10))
+        .map(name_of)
+        .collect();
+    fn names_of<'a>(v: &[&'a String]) -> Vec<&'a str> {
+        v.iter().map(|s| s.as_str()).collect()
+    }
+
+    // Nested delay through Root -> Auto -> leaf, linear and indexed paths agree.
+    let t = Instant::now();
+    assert_eq!(delay_of(7), Some(260));
+    assert_eq!(effective_delay(&root, &all_groups, &nodes), Some(260));
+    let index = group_index(&all_groups);
+    assert_eq!(
+        effective_delay_indexed(&root, &all_groups, &index, &nodes),
+        Some(260)
+    );
+    eprintln!("nested effective_delay (22 groups): {:?}", t.elapsed());
+
+    // Region census: HK/JP/SG/US keep 240 each (the Premium lane eats DE
+    // slots), DE and the unknown lane keep 120 each, unknown sorts last.
+    let t = Instant::now();
+    let (servers, regions) = group_regions(&auto, &nodes);
+    assert_eq!(servers, 1200);
+    assert_eq!(
+        regions,
+        [
+            ("HK".to_owned(), 240),
+            ("JP".to_owned(), 240),
+            ("SG".to_owned(), 240),
+            ("US".to_owned(), 240),
+            ("DE".to_owned(), 120),
+            (String::new(), 120),
+        ]
+    );
+    eprintln!("group_regions over 1200 nodes: {:?}", t.elapsed());
+
+    // Unfiltered: every member passes, profile order preserved.
+    let t = Instant::now();
+    let all = filtered_members(&auto, &nodes, "", "", false, None, None, false);
+    assert_eq!(all.len(), 1201);
+    assert_eq!(all[0].as_str(), name_of(0));
+    assert_eq!(all[1200].as_str(), "Auto");
+
+    // Hiding timeouts drops exactly the delay == 0 lane (i % 97 == 0).
+    let hidden = filtered_members(&auto, &nodes, "", "", true, None, None, false);
+    assert_eq!(hidden.len(), 1201 - 13);
+    assert!(
+        !hidden
+            .iter()
+            .any(|n| nodes.get(n.as_str()).and_then(|v| v.delay) == Some(0))
+    );
+
+    // Favorites lane: i % 10 == 0.
+    let favs = filtered_members(&auto, &nodes, "", "", false, Some(&favorites), None, false);
+    assert_eq!(favs.len(), 120);
+    assert!(favs.iter().all(|n| favorites.contains(n.as_str())));
+
+    // Region lanes, including the empty (unknown-region) code.
+    let hk = filtered_members(&auto, &nodes, "", "", false, None, Some("HK"), false);
+    assert_eq!(hk.len(), 240);
+    assert!(hk.iter().all(|n| n.starts_with("HK-")));
+    let unknown = filtered_members(&auto, &nodes, "", "", false, None, Some(""), false);
+    assert_eq!(unknown.len(), 120);
+    assert!(unknown.iter().all(|n| n.starts_with("Premium-")));
+
+    // Keyword search hits kind text (Vmess lane) and name text alike.
+    let by_kind = filtered_members(&auto, &nodes, "", "vmess", false, None, None, false);
+    assert_eq!(by_kind.len(), 300);
+    assert!(by_kind.iter().all(|n| nodes[n.as_str()].kind == "Vmess"));
+    let sg01_owned: Vec<String> = (0..1200)
+        .map(name_of)
+        .filter(|n| n.to_lowercase().contains("sg-01"))
+        .collect();
+    let expected_sg01: Vec<&str> = sg01_owned.iter().map(|s| s.as_str()).collect();
+    let by_name = filtered_members(&auto, &nodes, "", "SG-01", false, None, None, false);
+    assert_eq!(names_of(&by_name), expected_sg01);
+    assert!(!expected_sg01.is_empty());
+
+    // A global query matching the group name admits every member; one matching
+    // neither the group nor any member empties the group.
+    assert_eq!(
+        filtered_members(&auto, &nodes, "aut", "", false, None, None, false).len(),
+        1201
+    );
+    assert!(
+        filtered_members(&auto, &nodes, "zz-no-match", "", false, None, None, false).is_empty()
+    );
+    eprintln!(
+        "filtered_members lanes (plain/hide/fav/region/search): {:?}",
+        t.elapsed()
+    );
+
+    // Delay sort: measured ascending, then timeouts, then untested (missing
+    // "Auto" counts as untested); equal keys keep profile order. The oracle
+    // below is rebuilt from the construction parameters, not the impl.
+    let t = Instant::now();
+    let sorted = filtered_members(&auto, &nodes, "", "", false, None, None, true);
+    let mut oracle: Vec<usize> = (0..1200).collect();
+    let bucket = |i: usize| match delay_of(i) {
+        Some(d) if d > 0 => (0, d),
+        Some(_) => (1, 0),
+        None => (2, 0),
+    };
+    oracle.sort_by_key(|&i| (bucket(i), i));
+    let expected: Vec<String> = oracle
+        .iter()
+        .map(|&i| name_of(i))
+        .chain(["Auto".to_owned()])
+        .collect();
+    assert_eq!(
+        names_of(&sorted),
+        expected.iter().map(|s| s.as_str()).collect::<Vec<_>>()
+    );
+    // Spot-check the seams between buckets.
+    let measured = oracle
+        .iter()
+        .filter(|&&i| delay_of(i).is_some_and(|d| d > 0))
+        .count();
+    assert_eq!(sorted[measured].as_str(), name_of(0)); // first timeout (delay 0)
+    assert_eq!(sorted[measured + 13].as_str(), name_of(1)); // first untested
+    eprintln!("delay-sorted filtered_members: {:?}", t.elapsed());
+
+    // Non-ASCII names keep Unicode-lowercase search semantics.
+    assert!(matches_query("ÄBC-01", None, "äbc"));
+    assert!(matches_query("SG-01", None, "sg"));
+
+    eprintln!("thousand-node synthetic total: {:?}", total_start.elapsed());
 }

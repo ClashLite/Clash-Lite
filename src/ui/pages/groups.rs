@@ -9,7 +9,8 @@ mod node_card;
 
 pub(in crate::ui) use model::node_columns;
 use model::{
-    effective_delay, filtered_members, format_delay, group_kind_label, group_regions, matches_query,
+    effective_delay, effective_delay_indexed, filtered_members, format_delay, group_index,
+    group_kind_label, group_regions, matches_query, matches_query_lowered,
 };
 use node_card::{
     chip, ctx_menu_item, ctx_separator, no_subscription, node, node_detail_dialog, providers_card,
@@ -409,6 +410,31 @@ fn proxy_management_modal(i: Inputs) -> impl IntoElement {
     })
 }
 
+/// Handle to one rendered group. Cloning it copies an `Arc` and an index, never
+/// the group's member list, so expanding a thousand-node group stays cheap.
+#[derive(Clone)]
+enum GroupSource {
+    /// A group inside the shared snapshot, addressed by position.
+    Indexed(Arc<Snapshot>, usize),
+    /// The synthetic all-nodes group, which has no snapshot slot.
+    Synthetic(Arc<Snapshot>, Arc<Group>),
+}
+
+impl GroupSource {
+    fn group(&self) -> &Group {
+        match self {
+            Self::Indexed(snapshot, index) => &snapshot.groups[*index],
+            Self::Synthetic(_, group) => group,
+        }
+    }
+
+    fn snapshot(&self) -> &Arc<Snapshot> {
+        match self {
+            Self::Indexed(snapshot, _) | Self::Synthetic(snapshot, _) => snapshot,
+        }
+    }
+}
+
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
@@ -440,20 +466,30 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 }),
         );
     }
-    let mut groups: Vec<_> = snapshot
-        .groups
-        .iter()
-        .filter(|g| g.shown(mode))
-        .cloned()
-        .collect();
-    if groups.is_empty() && !snapshot.nodes.is_empty() {
-        groups.push(Group {
-            name: gt.all_nodes.into(),
-            kind: gt.all_kind.into(),
-            members: snapshot.nodes.keys().cloned().collect(),
-            ..Default::default()
-        });
+    let mut group_sources: Vec<GroupSource> = Vec::with_capacity(snapshot.groups.len());
+    for (index, g) in snapshot.groups.iter().enumerate() {
+        if g.shown(mode) {
+            group_sources.push(GroupSource::Indexed(Arc::clone(&snapshot), index));
+        }
     }
+    if group_sources.is_empty() && !snapshot.nodes.is_empty() {
+        group_sources.push(GroupSource::Synthetic(
+            Arc::clone(&snapshot),
+            Arc::new(Group {
+                name: gt.all_nodes.into(),
+                kind: gt.all_kind.into(),
+                members: snapshot.nodes.keys().cloned().collect(),
+                ..Default::default()
+            }),
+        ));
+    }
+    // Built once per render for large snapshots; every group header reuses it
+    // for nested-delay walks. Small snapshots keep the linear walk instead.
+    let delay_index: Arc<HashMap<String, usize>> = Arc::new(if snapshot.groups.len() > 16 {
+        group_index(&snapshot.groups)
+    } else {
+        HashMap::new()
+    });
 
     let sources = running.then(providers_card).flatten();
     let detail = node_detail_dialog(i, Arc::clone(&snapshot), running, s.clone());
@@ -471,11 +507,14 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     let global_q = f.query.get().trim().to_lowercase();
                     let mut list = view().gap_3();
                     let mut found = false;
-                    for g in &groups {
+                    for source in &group_sources {
+                        let g = source.group();
                         if !global_q.is_empty() {
-                            let group_matches = g.name.to_lowercase().contains(&global_q);
+                            // global_q is lowercased once above; member matching
+                            // never allocates for ASCII names/kinds.
+                            let group_matches = matches_query(&g.name, None, &global_q);
                             let any_member = g.members.iter().any(|n| {
-                                matches_query(n, snapshot.nodes.get(n.as_str()), &global_q)
+                                matches_query_lowered(n, snapshot.nodes.get(n.as_str()), &global_q)
                             });
                             if !group_matches && !any_member {
                                 continue;
@@ -484,8 +523,8 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         found = true;
                         list = list.child(group_card(
                             i,
-                            g.clone(),
-                            Arc::clone(&snapshot),
+                            source.clone(),
+                            Arc::clone(&delay_index),
                             running,
                             s.clone(),
                             mine.contains(&g.name),
@@ -510,19 +549,25 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
 #[allow(clippy::too_many_arguments)]
 fn group_card(
     i: Inputs,
-    g: Group,
-    snapshot: Arc<Snapshot>,
+    source: GroupSource,
+    delay_index: Arc<HashMap<String, usize>>,
     running: bool,
     status: Arc<clashlite::service::Status>,
     is_custom: bool,
     global_q: String,
 ) -> impl IntoElement {
     let gt = &t().groups;
+    let snapshot = source.snapshot();
+    let g = source.group();
     let g_name = g.name.clone();
     let has_members = !g.members.is_empty();
     let can_test = running && has_members && g.kind != gt.all_kind;
     let testing_this = status.delay_group.as_ref() == Some(&g.name);
-    let current_delay = effective_delay(&g, &snapshot.groups, &snapshot.nodes);
+    let current_delay = if delay_index.is_empty() {
+        effective_delay(g, &snapshot.groups, &snapshot.nodes)
+    } else {
+        effective_delay_indexed(g, &snapshot.groups, &delay_index, &snapshot.nodes)
+    };
     let delay_color = current_delay.map(latency).unwrap_or_else(muted);
 
     let toggle_open = {
@@ -540,11 +585,12 @@ fn group_card(
     };
 
     let count_badge = {
-        let g = g.clone();
-        let snapshot = Arc::clone(&snapshot);
+        let source = source.clone();
+        let snapshot = Arc::clone(source.snapshot());
         let status = Arc::clone(&status);
         let global_q = global_q.clone();
         dynamic(move || {
+            let g = source.group();
             let group_q = i
                 .group_queries
                 .get()
@@ -555,7 +601,7 @@ fn group_card(
             let only_fav = i.group_only_favorites.get().contains(&g.name);
             let region = i.group_regions.get().get(&g.name).cloned();
             let count = filtered_members(
-                &g,
+                g,
                 &snapshot.nodes,
                 &global_q,
                 &group_q,
@@ -738,11 +784,12 @@ fn group_card(
         if !is_open() {
             return view().into_element();
         }
-        let g = g.clone();
-        let snapshot = Arc::clone(&snapshot);
+        let source = source.clone();
+        let snapshot = Arc::clone(source.snapshot());
         let status = Arc::clone(&status);
         let global_q = global_q.clone();
         let g_name = g_name.clone();
+        let g = source.group();
         let q_get = g_name.clone();
         let q_set = g_name.clone();
         let q_esc = g_name.clone();
@@ -892,6 +939,7 @@ fn group_card(
             .child(test_btn);
 
         let body = dynamic(move || {
+            let g = source.group();
             let chains = custom::chain_names();
             let cols = i.columns.get();
             let all = i.more.get();
@@ -904,7 +952,7 @@ fn group_card(
                 .get(&g.name)
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_default();
-            let (servers, regions) = group_regions(&g, &snapshot.nodes);
+            let (servers, regions) = group_regions(g, &snapshot.nodes);
             let region = i
                 .group_regions
                 .get()
@@ -913,7 +961,7 @@ fn group_card(
                 .cloned();
 
             let mut members = filtered_members(
-                &g,
+                g,
                 &snapshot.nodes,
                 &global_q,
                 &group_q,
@@ -967,7 +1015,7 @@ fn group_card(
                 for n in chunk {
                     row = row.child(node(
                         i,
-                        &g,
+                        g,
                         n,
                         &snapshot,
                         running,
