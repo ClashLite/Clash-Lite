@@ -96,8 +96,8 @@ winresource = "0.1"
 opt-level = "z"
 strip = true
 panic = "abort"
-codegen-units = 1
-lto = true
+codegen-units = 4
+lto = "thin"
 
 [profile.preview]
 inherits = "release"

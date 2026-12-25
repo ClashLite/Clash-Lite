@@ -205,13 +205,13 @@ class Bench:
                 return 1
             record, output = self.cargo(
                 "region_test", 0,
-                ["test", "--frozen", "--timings", "--bin", "clashlite", "--", "region"],
+                ["test", "--frozen", "--timings", "--workspace", "--", "region"],
             )
-            match = re.search(r"test result:\s*\w+\.\s*(\d+) passed;\s*(\d+) failed", output)
-            passed = int(match.group(1)) if match else 0
-            failed = int(match.group(2)) if match else -1
+            matches = re.findall(r"test result:\s*\w+\.\s*(\d+) passed;\s*(\d+) failed", output)
+            passed = sum(int(m[0]) for m in matches)
+            failed = sum(int(m[1]) for m in matches) if matches else -1
             record.update(tests_passed=passed, tests_failed=failed)
-            if record["returncode"] != 0 or not match or passed == 0 or failed != 0:
+            if record["returncode"] != 0 or not matches or passed == 0 or failed != 0:
                 self.failed = True
             self.scenario("region_test", [record])
             if self.failed:
