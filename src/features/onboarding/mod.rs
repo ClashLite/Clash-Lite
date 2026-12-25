@@ -57,7 +57,7 @@ pub(crate) fn snapshot() -> serde_json::Value {
 pub fn snapshot_typed() -> Snapshot {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("onboarding")
-        && let Ok(snapshot) = serde_json::from_value(snapshot)
+        && let Ok(snapshot) = clashlite_common::from_json_value(&snapshot)
     {
         return snapshot;
     }

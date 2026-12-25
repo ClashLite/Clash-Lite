@@ -1373,11 +1373,11 @@ fn decode_flows(value: serde_json::Value) -> Option<Vec<Arc<Flow>>> {
             let fields = item.as_object_mut()?;
             let download_rate = fields
                 .remove("download_rate")
-                .and_then(|value| serde_json::from_value(value).ok())?;
+                .and_then(|value| clashlite_common::from_json_value(&value).ok())?;
             let upload_rate = fields
                 .remove("upload_rate")
-                .and_then(|value| serde_json::from_value(value).ok())?;
-            let mut flow: Flow = serde_json::from_value(item).ok()?;
+                .and_then(|value| clashlite_common::from_json_value(&value).ok())?;
+            let mut flow: Flow = clashlite_common::from_json_value(&item).ok()?;
             flow.download_rate = download_rate;
             flow.upload_rate = upload_rate;
             Some(Arc::new(flow))
@@ -1431,17 +1431,17 @@ struct RemoteGeo {
 
 #[cfg(target_os = "macos")]
 fn decode_status(value: serde_json::Value) -> Option<Status> {
-    let mut status: Status = serde_json::from_value(value.clone()).ok()?;
+    let mut status: Status = clashlite_common::from_json_value(&value).ok()?;
     let fields = value.as_object()?;
     status.bandwidth_auto = fields.get("bandwidth_auto")?.as_bool()?;
-    status.delay_group = serde_json::from_value(fields.get("delay_group")?.clone()).ok()?;
-    status.delay_node = serde_json::from_value(fields.get("delay_node")?.clone()).ok()?;
+    status.delay_group = clashlite_common::from_json_value(fields.get("delay_group")?).ok()?;
+    status.delay_node = clashlite_common::from_json_value(fields.get("delay_node")?).ok()?;
     status.tun_authorizing = fields.get("tun_authorizing")?.as_bool()?;
     status.proxy_authorizing = fields.get("proxy_authorizing")?.as_bool()?;
-    status.samples = Arc::new(serde_json::from_value(fields.get("samples")?.clone()).ok()?);
-    status.totals = serde_json::from_value(fields.get("totals")?.clone()).ok()?;
-    status.traffic = Arc::new(serde_json::from_value(fields.get("traffic")?.clone()).ok()?);
-    let geo: RemoteGeo = serde_json::from_value(fields.get("geo")?.clone()).ok()?;
+    status.samples = Arc::new(clashlite_common::from_json_value(fields.get("samples")?).ok()?);
+    status.totals = clashlite_common::from_json_value(fields.get("totals")?).ok()?;
+    status.traffic = Arc::new(clashlite_common::from_json_value(fields.get("traffic")?).ok()?);
+    let geo: RemoteGeo = clashlite_common::from_json_value(fields.get("geo")?).ok()?;
     status.geo = crate::service::GeoState {
         meta: geo.meta,
         busy: geo.busy,

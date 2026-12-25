@@ -691,24 +691,30 @@ fn handle_server_message(line: &str) {
             };
             match pending_request {
                 Pending::Link(sender) => {
-                    if let Ok(result) = serde_json::from_value::<Option<String>>(value) {
+                    if let Ok(result) = clashlite_common::from_json_value::<Option<String>>(&value)
+                    {
                         let _ = sender.try_send(result);
                     }
                 }
                 Pending::Render(sender) => {
-                    if let Ok(result) = serde_json::from_value::<Result<String, String>>(value) {
+                    if let Ok(result) =
+                        clashlite_common::from_json_value::<Result<String, String>>(&value)
+                    {
                         let _ = sender.try_send(result);
                     }
                 }
                 Pending::History(sender) => {
-                    if let Ok(result) =
-                        serde_json::from_value::<Vec<crate::subscriptions::Version>>(value)
+                    if let Ok(result) = clashlite_common::from_json_value::<
+                        Vec<crate::subscriptions::Version>,
+                    >(&value)
                     {
                         let _ = sender.try_send(result);
                     }
                 }
                 Pending::Version(sender) => {
-                    if let Ok(result) = serde_json::from_value::<Result<String, String>>(value) {
+                    if let Ok(result) =
+                        clashlite_common::from_json_value::<Result<String, String>>(&value)
+                    {
                         let _ = sender.try_send(result);
                     }
                 }

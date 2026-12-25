@@ -377,7 +377,8 @@ impl Backend {
                     (false, false, Vec::new(), FeaturePhase::Failed),
                 );
             };
-            let Ok(settings) = serde_json::from_value::<crate::dns::Settings>(raw.clone()) else {
+            let Ok(settings) = clashlite_common::from_json_value::<crate::dns::Settings>(raw)
+            else {
                 return self.reply_fail(
                     env,
                     "invalid_payload",

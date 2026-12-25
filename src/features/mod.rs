@@ -146,7 +146,7 @@ pub(crate) fn apply_remote_wire(value: serde_json::Value) {
     }
     remote.reply = fields
         .get("reply")
-        .and_then(|reply| serde_json::from_value(reply.clone()).ok());
+        .and_then(|reply| clashlite_common::from_json_value(reply).ok());
     if let Some(reply) = remote.reply.clone() {
         if reply.module == "config_check"
             && reply.ok
@@ -156,7 +156,7 @@ pub(crate) fn apply_remote_wire(value: serde_json::Value) {
                 .and_then(serde_json::Value::as_str)
             && let Some(raw_outcome) = reply.data.get("outcome")
             && let Ok(outcome) =
-                serde_json::from_value::<compat::check::CheckOutcome>(raw_outcome.clone())
+                clashlite_common::from_json_value::<compat::check::CheckOutcome>(raw_outcome)
         {
             compat::check::store_remote(req_id.to_owned(), outcome);
         }

@@ -149,8 +149,8 @@ pub(crate) fn native_settings(cmd: &FeatureCommand) -> Option<crate::dns::Settin
     let unchanged = (profile.saved.is_none() && profile.host_baseline.is_none())
         || (profile.saved.is_some() && profile.saved == profile.host_baseline);
     if unchanged
-        && let Some(raw) = profile.host_settings.clone()
-        && let Ok(settings) = serde_json::from_value(raw)
+        && let Some(raw) = profile.host_settings.as_ref()
+        && let Ok(settings) = clashlite_common::from_json_value(raw)
     {
         return Some(settings);
     }
