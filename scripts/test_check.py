@@ -607,6 +607,23 @@ class CheckChangesTests(unittest.TestCase):
                 self.assertEqual(plan.mode, "full")
                 self.assertIn(f"shared:{path}", plan.reasons)
 
+    def test_plan_routes_clashlite_common_to_its_own_package_target(self):
+        # clashlite-common is routed explicitly to its own package test
+        # target (cargo test -p clashlite-common), not the full gate.
+        for path in (
+            "crates/clashlite-common/src/lib.rs",
+            "crates/clashlite-common/Cargo.toml",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([check_changes.Change("M", path)])
+                self.assertEqual(plan.mode, "targeted")
+                self.assertEqual(len(plan.cargo_targets), 1)
+                self.assertEqual(plan.cargo_targets[0].package, "clashlite-common")
+                self.assertEqual(
+                    plan.cargo_targets[0],
+                    check_changes.CargoTarget(package="clashlite-common"),
+                )
+
     def test_redact_and_error_location(self):
         out = check_changes.redact_output(
             "at /Users/alice/repo/x.py token=supersecret Bearer abc123 C:\\Users\\alice\\y"

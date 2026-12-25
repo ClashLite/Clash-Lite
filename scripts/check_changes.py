@@ -40,6 +40,7 @@ class Change:
 class CargoTarget:
     filter: str | None = None  # substring test-name filter
     test_target: str | None = None  # --test <stem> for integration tests
+    package: str | None = None  # -p <package> for a workspace-member crate
 
 
 @dataclass(frozen=True)
@@ -190,10 +191,17 @@ def _classify(path, script_tests, has_rust_tests):
         if not has_rust_tests(path):
             return "unknown", f"no tests in {path}"
         return "cargo", CargoTarget(filter=_module_filter(path))
+    if parts[:2] == ("crates", "clashlite-common"):
+        # clashlite-common carries the shared feature contracts its own unit
+        # tests cover (like clashlite-yaml / clashlite-js are wired as
+        # workspace members with path dependencies in the root crate), so
+        # route its changes to its own package test target instead of the
+        # root crate's targeted filters, which cannot see member tests.
+        return "cargo", CargoTarget(package="clashlite-common")
     if parts[:1] == ("crates",):
-        # Workspace members (e.g. crates/clashlite-regions) sit outside the
-        # root crate's targeted filters. Route them to the full gate, whose
-        # clippy/test steps run with --workspace.
+        # Other workspace members (e.g. crates/clashlite-regions) sit outside
+        # the root crate's targeted filters. Route them to the full gate,
+        # whose clippy/test steps run with --workspace.
         return "shared", path
     return "unknown", path
 

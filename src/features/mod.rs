@@ -1,11 +1,5 @@
 //! Feature editors stage changes. The service alone publishes them to the live catalog.
-#[derive(Clone)]
-pub struct Draft {
-    pub key: String,
-    pub name: String,
-    pub yaml: String,
-    pub digest: String,
-}
+pub use clashlite_common::Draft;
 pub mod common;
 pub mod compat;
 pub mod enhance;
