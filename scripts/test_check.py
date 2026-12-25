@@ -709,7 +709,12 @@ class ChangedMainTests(unittest.TestCase):
         self.assertEqual(step["tests"], 2)
         self.assertGreaterEqual(step["duration_s"], 0)
         self.assertEqual(step["status"], "ok")
-        log = Path(step["log_path"])
+        raw_log_path = step["log_path"]
+        # On Windows temp files live under %USERPROFILE%, so JSON redacts the
+        # home prefix to `<home>`. Resolve it back when opening the temp file.
+        if raw_log_path.startswith("<home>"):
+            raw_log_path = str(Path.home()) + raw_log_path[len("<home>") :]
+        log = Path(raw_log_path)
         try:
             content = log.read_text(encoding="utf-8")
         finally:
