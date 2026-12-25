@@ -1433,6 +1433,12 @@ fn login_launch_change(current: &str, exe: &str) -> LoginLaunchChange {
 fn read_login_command(branch: &[u16], key: &[u16]) -> Option<String> {
     use windows_sys::Win32::{Foundation::ERROR_MORE_DATA, System::Registry::*};
 
+    if branch.last() != Some(&0) || key.last() != Some(&0) {
+        return None;
+    }
+    // SAFETY: Both UTF-16 names are NUL-terminated and live through the call.
+    // A null buffer queries size. Each retry allocates exactly the validated
+    // byte count in writable u16 storage before passing the pointer to Win32.
     let read = |data: Option<&mut [u16]>, bytes: &mut u32| unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -1445,10 +1451,13 @@ fn read_login_command(branch: &[u16], key: &[u16]) -> Option<String> {
         )
     };
     let mut bytes = 0u32;
-    if read(None, &mut bytes) != 0 || bytes < 2 || bytes % 2 != 0 {
+    if read(None, &mut bytes) != 0 {
         return None;
     }
     for _ in 0..3 {
+        if bytes < 2 || bytes & 1 != 0 {
+            return None;
+        }
         let mut current = vec![0u16; (bytes as usize) / 2];
         let status = read(Some(&mut current), &mut bytes);
         if status == ERROR_MORE_DATA {
