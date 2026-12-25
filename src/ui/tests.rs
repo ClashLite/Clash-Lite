@@ -363,9 +363,10 @@ fn shell_sidebar_and_home_status_states() {
         ..Default::default()
     });
     app.press(tr.pages.home).unwrap();
-    app.wait_for(tr.home.hint_empty).unwrap();
+    app.wait_for("id:home-import-jump").unwrap();
+    app.wait_for(tr.groups.empty_title).unwrap();
     app.wait_for("203.0.113.4").unwrap();
-    app.press(tr.common.import_subscription).unwrap();
+    app.press("id:home-import-jump").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     session::note_status(clashlite::service::Status {
         phase: Phase::Idle,

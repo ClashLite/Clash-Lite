@@ -1127,10 +1127,18 @@ pub(super) fn layout(
     status: AnyElement,
 ) -> AnyElement {
     let running = s.phase == Phase::Running;
-    let mut top = vec![(
-        SERVICE_WEIGHT,
-        card(status).test_id("home-service").into_element(),
-    )];
+    let empty_jump = s.yaml.is_empty() && s.phase == Phase::Idle && !s.library.busy;
+    let (banner_top, mut top): (Option<AnyElement>, Vec<(f32, AnyElement)>) = if empty_jump {
+        (Some(status), Vec::new())
+    } else {
+        (
+            None,
+            vec![(
+                SERVICE_WEIGHT,
+                card(status).test_id("home-service").into_element(),
+            )],
+        )
+    };
     if prefs.traffic {
         let chart = card(dynamic(move || {
             let expanded = i.traffic_history.get();
@@ -1238,9 +1246,17 @@ pub(super) fn layout(
     }
     if i.home_top_split.get() && (top.len() + items.len()) > 1 {
         top.extend(items);
-        return card_columns(top).into_element();
+        let cols = card_columns(top);
+        return if let Some(banner) = banner_top {
+            view().gap_4().child(banner).child(cols).into_element()
+        } else {
+            cols.into_element()
+        };
     }
     let mut grid = view().gap_4();
+    if let Some(banner) = banner_top {
+        grid = grid.child(banner);
+    }
     for (_, card) in top {
         grid = grid.child(card);
     }
