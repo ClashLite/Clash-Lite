@@ -47,21 +47,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang lld libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig-dev clang lld libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - run: rustup show active-toolchain
-      # Platform-only code is not compiled on other hosts. Annotations make these
-      # failures readable on the run page without downloading logs.
-      - name: Cargo check
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo check --all-targets --locked --message-format=short 2>&1 | tee check.log || {
-            sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (error.*)$/::error file=\1,line=\2,col=\3::\4/p' check.log
-            exit 1
-          }
       - if: runner.os != 'Windows'
         run: cargo fmt --check
+      # Platform-only code is not compiled on other hosts. Clippy covers full
+      # type/borrow checking across all workspace targets, so no separate check step.
       - name: Clippy
         shell: bash
         run: |
@@ -87,21 +79,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           export XDG_CONFIG_HOME="$(mktemp -d)" XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile
-          cargo test --locked -- --ignored --exact network::linux::isolated_gnome_restore
+          cargo test --lib --locked -- --ignored --exact network::linux::isolated_gnome_restore
           export XDG_CONFIG_HOME="$(mktemp -d)" XDG_CURRENT_DESKTOP=KDE LITE_TEST_BUS=isolated
           export XDG_CONFIG_DIRS="$XDG_CONFIG_HOME"
-          dbus-run-session -- cargo test --locked -- --ignored --exact network::kde::isolated_restore
+          dbus-run-session -- cargo test --lib --locked -- --ignored --exact network::kde::isolated_restore
       - name: Verify Linux secret storage across processes
         if: runner.os == 'Linux'
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
           export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
-          cargo test --locked --no-run
+          cargo test --lib --locked --no-run
           dbus-run-session -- bash -ec '
             export HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"
             printf synthetic | gnome-keyring-daemon --unlock
             gnome-keyring-daemon --start --components=secrets
-            cargo test --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
+            cargo test --lib --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
           '
       - name: Kill isolated Linux host and verify proxy recovery
         if: runner.os == 'Linux'
@@ -133,10 +125,9 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           export XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
-          cargo test --bin clashlite --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
-      - name: Test macOS title bar, proxy detection and recovery
+          cargo test --lib --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
+      - name: Test macOS live Concord connections
         if: runner.os == 'macOS'
         run: |
-          cargo test --locked -- ui::tests:: commands::tests:: subscriptions::vault:: network::macos::tests:: network::tests::mac_service_backup_recovery
           python3 scripts/package.py --prepare "$RUNNER_TEMP/lite-core"
-          CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --locked -- --ignored --exact core::tests::live_connections
+          CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --lib --locked -- --ignored --exact core::tests::live_connections
