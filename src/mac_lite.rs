@@ -621,7 +621,7 @@ enum WireIn {
     #[serde(rename = "ch_status")]
     Status {
         rev: u64,
-        data: crate::session::StatusMsg,
+        data: Box<crate::session::StatusMsg>,
     },
     #[serde(rename = "ch_rate")]
     Rate {
@@ -673,7 +673,7 @@ fn handle_server_message(line: &str) {
         return;
     };
     match message {
-        WireIn::Status { data, .. } => crate::session::apply_remote_status(data),
+        WireIn::Status { data, .. } => crate::session::apply_remote_status(*data),
         WireIn::Rate { data, .. } => crate::session::apply_remote_rate(data),
         WireIn::Groups { data, .. } => crate::session::apply_remote_groups(data),
         WireIn::Providers { data, .. } => crate::session::apply_remote_providers(data),

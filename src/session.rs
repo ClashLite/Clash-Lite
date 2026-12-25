@@ -1341,119 +1341,24 @@ pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
 }
 
 #[cfg(target_os = "macos")]
-fn encode_flows(flows: &[Arc<Flow>]) -> serde_json::Value {
-    serde_json::Value::Array(
-        flows
-            .iter()
-            .map(|flow| {
-                let mut value = serde_json::to_value(flow.as_ref()).expect("flow");
-                let fields = value.as_object_mut().expect("flow object");
-                fields.insert(
-                    "download_rate".into(),
-                    serde_json::to_value(flow.download_rate).expect("rate"),
-                );
-                fields.insert(
-                    "upload_rate".into(),
-                    serde_json::to_value(flow.upload_rate).expect("rate"),
-                );
-                value
-            })
-            .collect(),
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn decode_flows(value: serde_json::Value) -> Option<Vec<Arc<Flow>>> {
-    let serde_json::Value::Array(items) = value else {
-        return None;
-    };
-    items
-        .into_iter()
-        .map(|mut item| {
-            let fields = item.as_object_mut()?;
-            let download_rate = fields
-                .remove("download_rate")
-                .and_then(|value| clashlite_common::from_json_value(&value).ok())?;
-            let upload_rate = fields
-                .remove("upload_rate")
-                .and_then(|value| clashlite_common::from_json_value(&value).ok())?;
-            let mut flow: Flow = clashlite_common::from_json_value(&item).ok()?;
-            flow.download_rate = download_rate;
-            flow.upload_rate = upload_rate;
-            Some(Arc::new(flow))
-        })
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn encode_status(status: &Status) -> serde_json::Value {
-    let mut value = serde_json::to_value(status).expect("status");
-    let fields = value.as_object_mut().expect("status object");
-    for (key, field) in [
-        (
-            "bandwidth_auto",
-            serde_json::to_value(status.bandwidth_auto),
-        ),
-        ("delay_group", serde_json::to_value(&status.delay_group)),
-        ("delay_node", serde_json::to_value(&status.delay_node)),
-        (
-            "tun_authorizing",
-            serde_json::to_value(status.tun_authorizing),
-        ),
-        (
-            "proxy_authorizing",
-            serde_json::to_value(status.proxy_authorizing),
-        ),
-        ("samples", serde_json::to_value(&*status.samples)),
-        ("totals", serde_json::to_value(status.totals)),
-        ("traffic", serde_json::to_value(&*status.traffic)),
-        (
-            "geo",
-            Ok::<_, serde_json::Error>(serde_json::json!({
-                "meta": status.geo.meta,
-                "busy": status.geo.busy,
-                "result": status.geo.result,
-            })),
-        ),
-    ] {
-        fields.insert(key.into(), field.expect("status field"));
-    }
-    value
-}
-
-#[cfg(target_os = "macos")]
-#[derive(serde::Deserialize)]
-struct RemoteGeo {
-    meta: crate::geo::Meta,
-    busy: bool,
-    result: Option<Result<String, String>>,
-}
-
-#[cfg(target_os = "macos")]
-fn decode_status(value: serde_json::Value) -> Option<Status> {
-    let mut status: Status = clashlite_common::from_json_value(&value).ok()?;
-    let fields = value.as_object()?;
-    status.bandwidth_auto = fields.get("bandwidth_auto")?.as_bool()?;
-    status.delay_group = clashlite_common::from_json_value(fields.get("delay_group")?).ok()?;
-    status.delay_node = clashlite_common::from_json_value(fields.get("delay_node")?).ok()?;
-    status.tun_authorizing = fields.get("tun_authorizing")?.as_bool()?;
-    status.proxy_authorizing = fields.get("proxy_authorizing")?.as_bool()?;
-    status.samples = Arc::new(clashlite_common::from_json_value(fields.get("samples")?).ok()?);
-    status.totals = clashlite_common::from_json_value(fields.get("totals")?).ok()?;
-    status.traffic = Arc::new(clashlite_common::from_json_value(fields.get("traffic")?).ok()?);
-    let geo: RemoteGeo = clashlite_common::from_json_value(fields.get("geo")?).ok()?;
-    status.geo = crate::service::GeoState {
-        meta: geo.meta,
-        busy: geo.busy,
-        result: geo.result,
-    };
-    Some(status)
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WireFlow {
+    flow: Flow,
+    // `Flow` marks per-second rates `#[serde(skip)]`; carry them explicitly so
+    // the IPC wire format stays strongly typed without intermediate JSON Values.
+    download_rate: Option<u64>,
+    upload_rate: Option<u64>,
 }
 
 #[cfg(target_os = "macos")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct StatusMsg {
-    status: serde_json::Value,
+    status: Status,
+    // `Status` skips live sample buffers on its own serde impl; carry them
+    // explicitly here without going through an intermediate `serde_json::Value`.
+    samples: std::collections::VecDeque<(u64, u64)>,
+    totals: (u64, u64),
+    traffic: crate::traffic::Summary,
     toast: Option<String>,
 }
 
@@ -1500,7 +1405,7 @@ pub(crate) struct LogsMsg {
 #[cfg(target_os = "macos")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct FlowsMsg {
-    flows: serde_json::Value,
+    flows: Vec<WireFlow>,
     flow_error: Option<String>,
     quiet: u8,
 }
@@ -1514,8 +1419,15 @@ pub(crate) struct FeaturesMsg {
 #[cfg(target_os = "macos")]
 pub(crate) fn status_channel() -> StatusMsg {
     let mut state = state().lock().expect("session");
+    let status = (*state.status).clone();
+    let samples = (*state.status.samples).clone();
+    let totals = state.status.totals;
+    let traffic = (*state.status.traffic).clone();
     StatusMsg {
-        status: encode_status(&state.status),
+        status,
+        samples,
+        totals,
+        traffic,
         // Toasts are one-shot: whichever send takes one must not repeat it.
         toast: state.toast.take(),
     }
@@ -1574,7 +1486,15 @@ pub(crate) fn logs_channel() -> LogsMsg {
 pub(crate) fn flows_channel() -> FlowsMsg {
     let state = state().lock().expect("session");
     FlowsMsg {
-        flows: encode_flows(&state.flows),
+        flows: state
+            .flows
+            .iter()
+            .map(|flow| WireFlow {
+                flow: (**flow).clone(),
+                download_rate: flow.download_rate,
+                upload_rate: flow.upload_rate,
+            })
+            .collect(),
         flow_error: state.flow_error.clone(),
         quiet: state.quiet,
     }
@@ -1596,12 +1516,12 @@ fn wake_ui() {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn apply_remote_status(msg: StatusMsg) {
-    let Some(status) = decode_status(msg.status) else {
-        return;
-    };
+pub(crate) fn apply_remote_status(mut msg: StatusMsg) {
+    msg.status.samples = Arc::new(msg.samples);
+    msg.status.totals = msg.totals;
+    msg.status.traffic = Arc::new(msg.traffic);
     let mut state = state().lock().expect("session");
-    state.status = Arc::new(status);
+    state.status = Arc::new(msg.status);
     if let Some(toast) = msg.toast {
         state.toast = Some(toast);
     }
@@ -1668,7 +1588,15 @@ pub(crate) fn apply_remote_logs(msg: LogsMsg) {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_remote_flows(msg: FlowsMsg) {
-    let flows = decode_flows(msg.flows).unwrap_or_default();
+    let flows: Vec<Arc<Flow>> = msg
+        .flows
+        .into_iter()
+        .map(|mut wire| {
+            wire.flow.download_rate = wire.download_rate;
+            wire.flow.upload_rate = wire.upload_rate;
+            Arc::new(wire.flow)
+        })
+        .collect();
     let mut state = state().lock().expect("session");
     state.flows = Arc::new(flows);
     state.flow_error = msg.flow_error;
@@ -1700,6 +1628,58 @@ fn remote_rate_updates_only_live_fields() {
     assert_eq!((rate.down, rate.up), (10, 20));
     assert_eq!(status().totals, (1, 2));
     assert_eq!(status().yaml, yaml_before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn remote_status_and_flows_roundtrip_skipped_fields() {
+    let mut samples = std::collections::VecDeque::new();
+    samples.push_back((128, 256));
+    let status_msg = StatusMsg {
+        status: Status {
+            yaml: "demo.yaml".into(),
+            ..Status::default()
+        },
+        samples: samples.clone(),
+        totals: (1024, 2048),
+        traffic: crate::traffic::Summary {
+            today: (11, 22),
+            month: (33, 44),
+            days: vec![(1, 2, 3)],
+        },
+        toast: Some("ok".into()),
+    };
+    let wire_status = serde_json::to_string(&status_msg).expect("encode status");
+    let decoded_status: StatusMsg = serde_json::from_str(&wire_status).expect("decode status");
+    assert_eq!(decoded_status.status.yaml, "demo.yaml");
+    assert_eq!(decoded_status.samples, samples);
+    assert_eq!(decoded_status.totals, (1024, 2048));
+    assert_eq!(decoded_status.traffic.today, (11, 22));
+    assert_eq!(decoded_status.traffic.month, (33, 44));
+    assert_eq!(decoded_status.traffic.days, vec![(1, 2, 3)]);
+    assert_eq!(decoded_status.toast.as_deref(), Some("ok"));
+
+    let flows_msg = FlowsMsg {
+        flows: vec![WireFlow {
+            flow: Flow {
+                id: "f1".into(),
+                host: "example.com".into(),
+                down: 500,
+                up: 100,
+                ..Flow::default()
+            },
+            download_rate: Some(42),
+            upload_rate: Some(7),
+        }],
+        flow_error: None,
+        quiet: 2,
+    };
+    let wire_flows = serde_json::to_string(&flows_msg).expect("encode flows");
+    let decoded_flows: FlowsMsg = serde_json::from_str(&wire_flows).expect("decode flows");
+    assert_eq!(decoded_flows.flows.len(), 1);
+    assert_eq!(decoded_flows.flows[0].flow.id, "f1");
+    assert_eq!(decoded_flows.flows[0].download_rate, Some(42));
+    assert_eq!(decoded_flows.flows[0].upload_rate, Some(7));
 }
 
 #[cfg(test)]
