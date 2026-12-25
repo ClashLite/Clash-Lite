@@ -346,6 +346,7 @@ version = "0.6.0-rc.1"
 dependencies = [
  "arboard",
  "async-channel",
+ "clashlite-js",
  "clashlite-regions",
  "clashlite-yaml",
  "crc32fast",
@@ -383,6 +384,13 @@ dependencies = [
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "winresource",
+]
+
+[[package]]
+name = "clashlite-js"
+version = "0.6.0-rc.1"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
