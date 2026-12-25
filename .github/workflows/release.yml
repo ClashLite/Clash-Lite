@@ -73,9 +73,7 @@ jobs:
     if: inputs.mode != 'preview'
     env:
       VERSION: ${{ needs.validate.outputs.version }}
-      CARGO_INCREMENTAL: '0'
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: 'true'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.validate.outputs.matrix) }}
@@ -127,19 +125,19 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.name }}
-          cache-targets: false
-      - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: taiki-e/install-action@nextest
-      - name: Build & verify portable ZIP
+      - name: Build & verify portable payload
         shell: bash
         env:
           CLASHLITE_TARGET: ${{ matrix.rust }}
         run: |
           rustup target add "$CLASHLITE_TARGET"
           python scripts/package.py
-          python scripts/package.py --verify target/ClashLite-*.zip
           if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            python -c 'import glob, zipfile; [print("CLASHLITE_CONCORD_SHA256=" + l.split(": ", 1)[1].strip()) for l in zipfile.ZipFile(glob.glob("target/ClashLite-*.zip")[0]).read("Concord-NOTICE.txt").decode().splitlines() if l.startswith("Bundled SHA-256: ")]' >> "$GITHUB_ENV"
+            python scripts/package.py --verify "target/Clash Lite.app"
+            python -c 'from pathlib import Path; [print("CLASHLITE_CONCORD_SHA256=" + l.split(": ", 1)[1].strip()) for l in Path("target/Clash Lite.app/Contents/Resources/Licenses/Concord-NOTICE.txt").read_text(encoding="utf-8").splitlines() if l.startswith("Bundled SHA-256: ")]' >> "$GITHUB_ENV"
+          else
+            python scripts/package.py --verify target/ClashLite-*.zip
           fi
       - run: cargo fmt --check
       # Clippy runs across all platforms in desktop.yml; skipping it here avoids
@@ -164,13 +162,12 @@ jobs:
           arch=arm64
           if [[ "${{ matrix.name }}" == macos-x64 ]]; then arch=x86_64; fi
           test "$(uname -m)" = "$arch"
-          ditto -xk "target/ClashLite-$VERSION-${{ matrix.name }}.zip" "$RUNNER_TEMP/lite-test"
-          app="$RUNNER_TEMP/lite-test/Clash Lite.app"
+          app="$PWD/target/Clash Lite.app"
           codesign --verify --deep --strict "$app"
           for binary in clashlite concord; do
             lipo "$app/Contents/MacOS/$binary" -verify_arch "$arch"
           done
-          export CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-test/Clash Lite.app/Contents/MacOS/concord"
+          export CLASHLITE_TEST_EXE="$app/Contents/MacOS/concord"
           export NO_PROXY=127.0.0.1,localhost
           cargo test --lib --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
       - name: Ensure Inno Setup 6 on Windows
@@ -186,9 +183,7 @@ jobs:
         run: python scripts/installer.py
       - name: Verify Mac installers
         if: matrix.platform == 'macos'
-        run: |
-          hdiutil verify "target/ClashLite-$VERSION-${{ matrix.name }}.dmg"
-          rm -f "target/ClashLite-$VERSION-${{ matrix.name }}.zip"
+        run: hdiutil verify "target/ClashLite-$VERSION-${{ matrix.name }}.dmg"
       - name: Summarize built packages
         shell: bash
         run: |
@@ -216,9 +211,6 @@ jobs:
           PY
         env:
           MATRIX_NAME: ${{ matrix.name }}
-      - name: Show sccache stats
-        if: always()
-        run: sccache --show-stats
       - name: Upload platform packages
         uses: actions/upload-artifact@v4
         with:

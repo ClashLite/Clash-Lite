@@ -135,13 +135,11 @@ incremental = true
 debug = 0
 
 [profile.release-test]
-# Skip fat LTO and single-unit codegen for CI test harnesses while keeping
-# release optimizations; shipped binaries still use [profile.release].
-inherits = "release"
-opt-level = 2
-strip = "none"
-codegen-units = 16
-lto = "off"
+# Keep CI test harnesses unoptimized (opt-level = 0, debug = 0) so release.yml
+# does not recompile the entire dependency graph at opt-level = 2 just to run
+# unit and smoke tests; shipped binaries still use [profile.release].
+inherits = "dev"
+debug = 0
 
 [profile.dev]
 # Keep incremental UI builds small. Override with CARGO_PROFILE_DEV_DEBUG if needed.
