@@ -469,7 +469,7 @@ pub(super) fn security_section(
     narrow: bool,
 ) -> AnyElement {
     let st = &t().settings.system;
-    let mut body = view().gap(px(2.)).child(
+    let body = view().gap(px(2.)).child(
         view()
             .child(b4_toggle(
                 st.fail_closed,
@@ -497,12 +497,14 @@ pub(super) fn security_section(
             }),
     );
 
+    // The vault toggle exists on unix only, so `body` is shadowed here instead
+    // of being declared `mut`: Windows would never reassign it.
     #[cfg(unix)]
-    {
+    let body = {
         let enabled = s.prefs.vault.is_some();
         let previous = s.prefs.previous_vault;
         let busy = s.library.busy;
-        body = body.child(
+        body.child(
             view()
                 .child(b4_toggle(
                     st.vault,
@@ -548,8 +550,8 @@ pub(super) fn security_section(
                         },
                     ))
                 }),
-        );
-    }
+        )
+    };
 
     split_section(
         ICON_SHIELD,
