@@ -347,6 +347,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "clashlite-regions",
+ "clashlite-yaml",
  "crc32fast",
  "dirs",
  "flate2",
@@ -387,6 +388,13 @@ dependencies = [
 [[package]]
 name = "clashlite-regions"
 version = "0.6.0-rc.1"
+
+[[package]]
+name = "clashlite-yaml"
+version = "0.6.0-rc.1"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "clipboard-win"
