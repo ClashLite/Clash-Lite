@@ -184,8 +184,8 @@ fn full_page_header(
             Page::Files => sections[0],
             _ => sections[1],
         };
-        // Logs draws its own header, search bar, and tabs over a subtle top gradient.
-        if current == Page::Logs {
+        // Logs and Test draw their own headers.
+        if matches!(current, Page::Logs | Page::Test) {
             return view().into_element();
         }
         let title = match current {

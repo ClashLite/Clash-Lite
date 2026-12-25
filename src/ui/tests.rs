@@ -542,24 +542,32 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             app.press(tr.rules.title).unwrap();
         }
         if page == p.test {
-            app.wait_for("x.com").unwrap();
+            app.wait_for("ChatGPT").unwrap();
+            app.wait_for("id:probes-strip").unwrap();
+            app.wait_for("id:probes-run-all").unwrap();
             assert!(!app.shows("Wikipedia"));
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                 .unwrap();
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen().layout(label).unwrap().unwrap().bounds
             };
-            assert!(bounds(&app, tr.probes.scope).size.width.0 < CONTENT_MAX_WIDTH);
             let first = bounds(&app, "id:site-tile-0").size.width.0;
             assert!(first <= 281.);
             for tile in ["id:site-tile-1", "id:site-tile-7"] {
                 assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
             }
-            app.press(tr.probes.tab_speed).unwrap();
-            app.wait_for(tr.probes.speed_title).unwrap();
+            app.press("id:probes-filter-bad").unwrap();
+            app.wait_for(tr.probes.empty_bad).unwrap();
+            app.press("id:probes-filter-all").unwrap();
+            app.wait_for("id:site-tile-0").unwrap();
+            app.press("id:probes-tool-speed").unwrap();
+            app.wait_for(tr.probes.speed_hint).unwrap();
             assert!(!app.shows(tr.probes.local_title));
-            app.press(tr.probes.tab_diagnose).unwrap();
+            app.press("id:probes-tool-diagnose").unwrap();
             app.wait_for(tr.probes.local_title).unwrap();
+            app.press("id:probes-tool-privacy").unwrap();
+            app.wait_for(tr.probes.scope).unwrap();
+            assert!(bounds(&app, tr.probes.scope).size.width.0 < CONTENT_MAX_WIDTH);
             app.press(p.home).unwrap();
             app.press(tr.dashboard.sites).unwrap();
             app.wait_for(tr.probes.sites).unwrap();
