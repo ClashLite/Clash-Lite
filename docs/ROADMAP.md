@@ -353,6 +353,7 @@
 - [x] **D2a　任务代次类型收紧与并发交错不变量测试。** 定义受控构造的新类型 `CoreEpoch` 替换 `service` 与 `service/net` 中的裸 `u64` 代次，编译期隔离 `token: u64`；新增 800 步确定性交错事件序列测试验证退役丢弃、同代次取消不误丢兄弟查询及重复取消幂等。 macOS 双目标 715 + 591 项、`clashlite-regions` 3 项、Python 100 项，完整门禁通过。
 - [x] **D2b　会话通道修订号收紧。** 定义受控新类型 `ChannelRev` 替换 `session.rs` 八通道的裸 `u64` 修订号与 `u64::MAX` 魔数，保持 `mac_lite` 线协议兼容。 新增 3 项单元测试，macOS 双目标 718 + 594 项、Python 100 项，完整门禁通过。
 - [x] **D2c　按模块清点并收紧 `unsafe` 注释门禁。** 在 [check.py](../scripts/check.py) 新增 `unsafe-safety` 检查，锁定 9 个平台底层例外文件的既有裸块上限（27 处），禁止业务模块或新增超限无 `// SAFETY:` 的 `unsafe` 块。 新增 12 项正反例测试，Python 112 项全部通过。
+- [x] **D2d　代理所有权受控构造与序列化兼容。** 为 `SystemProxy` 新增 `none`/`ours`/`external`/`unknown` 受控构造与 `is_consistent()` 校验，统一替换 `network.rs` 与 `network/macos.rs` 手写构造并验证旧版缺省 `owner` JSON 兼容。 新增 3 项单元测试，macOS 工作区 724 + 600 + 3 项、Python 115 项，完整门禁通过。
 - [ ] **D2　收紧类型。** 从任务代次、配置修订号和代理所有权开始，用独立类型、受控构造或派生字段消除矛盾状态。验证旧序列化数据兼容。按模块收紧裸 unwrap 和 unsafe 注释检查，先清点平台例外。 已完成 D2a（任务代次 `CoreEpoch`），其余项待后续推进。
 - [ ] **D3　检查并发。** Proptest 生成事件序列并保存最小反例。Loom 只对实际使用其同步原语的小型并发模型探索交错。固定边界和复现命令，验证取消、重复完成、退役后发布。保留真实通道集成测试。
 - [x] **D4a　纯恢复决策状态空间穷举验证。** 从 `network.rs` 提取纯函数 `recovery_decision` 并在 `network/recovery_tests.rs` 穷举 144 种纯决策与 576 种后端集成组合，离线验证外部接管不覆盖、恢复失败保留备份、重复执行幂等三条核心性质。 macOS 双目标 721 + 597 项、Python 112 项，完整门禁通过。
