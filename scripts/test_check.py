@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -50,6 +51,7 @@ class CheckScriptTests(unittest.TestCase):
     def test_build_steps_includes_all_required_precommit_gates(self):
         steps = dict(check.build_steps())
         self.assertIn("fmt", steps)
+        self.assertIn("unsafe-safety", steps)
         self.assertIn("clippy", steps)
         self.assertIn("cargo-test", steps)
         self.assertIn("changelog-check", steps)
@@ -87,6 +89,10 @@ class CheckScriptTests(unittest.TestCase):
         for _name, cmd in steps:
             self.assertEqual(cmd[1:3], ["-m", "unittest"])
             self.assertTrue(cmd[-1].endswith(tuple(check.OFFLINE_SCRIPT_TESTS)))
+        # The full gate carries unsafe-safety as its own step; under
+        # --scripts-only the suite itself enforces it via the real-tree
+        # test in UnsafeSafetyTests below.
+        self.assertNotIn("unsafe-safety", names)
 
     def test_scripts_only_rejects_any_skip_flag(self):
         with self.assertRaises(ValueError):
@@ -253,7 +259,7 @@ class CheckScriptTests(unittest.TestCase):
         code, output, _, run = self._run_main([], unreadable)
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: BLOCKED", output)
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_count, 4)
 
     def test_empty_rust_tests_fail_even_when_exit_zero(self):
         cargo_stdout = (
@@ -265,8 +271,8 @@ class CheckScriptTests(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: FAIL", stdout)
-        # fmt, clippy, cargo-test ran; later steps must not run.
-        self.assertEqual(run.call_count, 3)
+        # fmt, unsafe-safety, clippy, cargo-test ran; later steps must not run.
+        self.assertEqual(run.call_count, 4)
 
     def test_empty_script_tests_fail_even_when_exit_zero(self):
         code, stdout, _stderr, _run = self._run_main(
@@ -316,6 +322,144 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn("diff-check-staged:", stdout)
         self.assertNotIn("RESULT: PASS", stdout)
         self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+
+class UnsafeSafetyTests(unittest.TestCase):
+    def _find_in_tree(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for rel, source in files.items():
+                path = Path(root) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8")
+            return check.find_unsafe_safety_violations(root)
+
+    def test_safety_comment_within_window_passes(self):
+        cases = {
+            "// SAFETY: pointers are valid for the call.\nunsafe { foo() }\n": [],
+            "// SAFETY: first line of the explanation.\n// More detail.\n// Still covered.\nunsafe { foo() }\n": [],
+            "// SAFETY: the buffer outlives the call.\nlet value = unsafe { foo() };\n": [],
+            "// SAFETY: split statement.\nlet value =\n    unsafe { foo() };\n": [],
+            "/* SAFETY: same line covers the block. */ unsafe { foo() }\n": [],
+        }
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertEqual(check.unsafe_safety_violations(source), [])
+
+    def test_bare_unsafe_block_fails_with_line_number(self):
+        self.assertEqual(check.unsafe_safety_violations("unsafe { foo() }\n"), [1])
+        self.assertEqual(
+            check.unsafe_safety_violations("fn f() {}\nunsafe { foo() }\n"), [2]
+        )
+
+    def test_safety_comment_outside_window_does_not_cover(self):
+        source = (
+            "// SAFETY: covers only the statement right below it.\n"
+            "let a = 1;\n"
+            "let b = 2;\n"
+            "let c = 3;\n"
+            "let d = 4;\n"
+            "let e = 5;\n"
+            "unsafe { foo() }\n"
+        )
+        self.assertEqual(check.unsafe_safety_violations(source), [7])
+
+    def test_pseudo_unsafe_in_comments_and_strings_is_ignored(self):
+        source = (
+            "// unsafe { mentioned in a line comment }\n"
+            "let text = \"unsafe { mentioned in a string }\";\n"
+            "let raw = r#\"unsafe { mentioned in a raw string }\"#;\n"
+            "/* unsafe { mentioned in a block comment } */\n"
+            "let brace = '{';\n"
+        )
+        self.assertEqual(check.unsafe_safety_violations(source), [])
+
+    def test_unsafe_declarations_are_not_blocks(self):
+        source = (
+            "unsafe fn helper() {}\n"
+            "unsafe impl Send for Thing {}\n"
+            "unsafe extern \"C\" { fn foreign(); }\n"
+        )
+        self.assertEqual(check.unsafe_safety_violations(source), [])
+
+    def test_cfg_test_blocks_are_ignored_but_following_code_is_not(self):
+        cases = {
+            (
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t() { unsafe { foo() } }\n"
+                "}\n"
+                "// SAFETY: production block.\n"
+                "unsafe { bar() }\n"
+            ): [],
+            (
+                "#[cfg(test)]\n"
+                "fn helper() { unsafe { foo() } }\n"
+                "unsafe { bar() }\n"
+            ): [3],
+            "#[cfg(any(test, debug_assertions))]\nmod tests { unsafe { foo() } }\n": [],
+            "#[cfg(test)]\nmod tests;\nunsafe { foo() }\n": [3],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(check.unsafe_safety_violations(source), lines)
+
+    def test_find_flags_bare_blocks_in_non_allowlisted_files(self):
+        violations = self._find_in_tree(
+            {"src/business.rs": "unsafe { foo() }\nunsafe { bar() }\n"}
+        )
+        self.assertEqual(len(violations), 2)
+        self.assertTrue(violations[0].startswith("src/business.rs:1:"), violations)
+        self.assertTrue(violations[1].startswith("src/business.rs:2:"), violations)
+
+    def test_find_allowlist_cap_passes_at_cap_and_fails_beyond(self):
+        three = "unsafe { a() }\nunsafe { b() }\nunsafe { c() }\n"
+        self.assertEqual(
+            self._find_in_tree({"src/alloc_probe.rs": three, "crates/x/lib.rs": "// ok\n"}),
+            [],
+        )
+        violations = self._find_in_tree(
+            {"src/alloc_probe.rs": three + "unsafe { d() }\n"}
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertTrue(violations[0].startswith("src/alloc_probe.rs:4:"), violations)
+
+    def test_find_ignores_external_test_files(self):
+        violations = self._find_in_tree(
+            {
+                "src/feature/tests.rs": "unsafe { foo() }\n",
+                "src/feature/watch_tests.rs": "unsafe { foo() }\n",
+                "src/tests/helper.rs": "unsafe { foo() }\n",
+            }
+        )
+        self.assertEqual(violations, [])
+
+    def test_unsafe_safety_check_flag_reports_path_and_line_on_failure(self):
+        message = "src/example.rs:7: unsafe block without // SAFETY: within 5 lines above"
+        stderr = io.StringIO()
+        with patch.object(
+            check, "find_unsafe_safety_violations", return_value=[message]
+        ):
+            with contextlib.redirect_stderr(stderr):
+                code = check.main(["--unsafe-safety-check"])
+        self.assertEqual(code, 1)
+        self.assertIn(message, stderr.getvalue())
+
+    def test_unsafe_safety_check_flag_passes_when_clean(self):
+        with patch.object(check, "find_unsafe_safety_violations", return_value=[]):
+            self.assertEqual(check.main(["--unsafe-safety-check"]), 0)
+
+    def test_unsafe_safety_real_tree_is_clean_and_allowlist_matches_counts(self):
+        self.assertEqual(check.find_unsafe_safety_violations(), [])
+        for rel, (cap, reason) in sorted(check._UNSAFE_BARE_ALLOWLIST.items()):
+            with self.subTest(rel=rel):
+                self.assertTrue(reason)
+                self.assertGreater(cap, 0)
+                path = check.ROOT / rel
+                self.assertTrue(path.is_file())
+                bare = check.unsafe_safety_violations(
+                    path.read_text(encoding="utf-8")
+                )
+                self.assertEqual(len(bare), cap)
 
 
 class CheckChangesTests(unittest.TestCase):

@@ -161,6 +161,134 @@ def find_ui_layer_violations(root=None):
     return violations
 
 
+_UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+_SAFETY_COMMENT_RE = re.compile(r"(?://|/\*)\s*SAFETY:")
+_CFG_ATTR_RE = re.compile(r"#\[\s*cfg\s*\((?P<inner>.*?)\)\s*\]", re.DOTALL)
+# A // SAFETY: comment covers an unsafe block when it starts within this
+# many lines above the block (same line counts too). Five lines fits the
+# multi-line SAFETY explanations already in the tree without letting a
+# SAFETY comment from an earlier statement cover later blocks.
+_UNSAFE_SAFETY_WINDOW = 5
+
+# Grandfathered bare `unsafe {}` blocks (no // SAFETY: within the window
+# above), per exact repo-relative path: (current bare count, reason). This
+# is a count cap, not a module exemption: bare blocks beyond the cap, and
+# any bare block in a file not listed here, fail unsafe-safety. Raise a cap
+# only for a platform FFI / low-level boundary that cannot carry a SAFETY
+# comment yet; prefer adding // SAFETY: and lowering the cap.
+_UNSAFE_BARE_ALLOWLIST = {
+    # GlobalAlloc trampoline: the three blocks only forward to System
+    # inside the `unsafe impl`; the impl itself is the safety contract.
+    "src/alloc_probe.rs": (3, "GlobalAlloc forwarding to System"),
+    # Windows Job Object handle/limit calls and the Linux pre_exec
+    # RLIMIT_AS setup for the JS worker child process boundary.
+    "src/features/enhance/runtime.rs": (3, "worker child Job Object / pre_exec FFI"),
+    # Two msg_send! delegate creations; sibling blocks carry SAFETY:.
+    "src/mac_agent_tray.rs": (2, "Objective-C delegate super-init"),
+    # CStr::from_ptr parse after the null check; the ownership SAFETY:
+    # for the returned pointer sits 6-7 lines above, outside the window.
+    "src/network/macos.rs": (2, "parse of native strdup string after null check"),
+    # IsUserAnAdmin: scalar-argument Win32 call with no pointer contract.
+    "src/network/windows.rs": (1, "IsUserAnAdmin scalar FFI"),
+    # Win32 Job Object, process power throttling, and the named wake
+    # event used by the Windows process supervisor.
+    "src/platform/windows.rs": (7, "Win32 job/event/power-throttling FFI"),
+    # Two mem::zeroed() buffers, each filled by the following
+    # SAFETY:-documented libc/Win32 call.
+    "src/traffic.rs": (2, "mem::zeroed buffers for tz calls"),
+    # Windows-only COM ShellLink, ToolHelp process snapshot, and COM
+    # init/uninit in the application collector.
+    "src/ui/apps.rs": (4, "Windows COM/ToolHelp application enumeration"),
+    # OpenProcess/query and WIC icon extraction for running executables.
+    "src/ui/exe_icon.rs": (3, "Windows process/WIC icon FFI"),
+}
+
+
+def _cfg_test_ranges(code):
+    """Brace ranges of items annotated `#[cfg(test)]` in stripped code."""
+    ranges = []
+    for match in _CFG_ATTR_RE.finditer(code):
+        if not re.search(r"\btest\b", match.group("inner")):
+            continue
+        brace = code.find("{", match.end())
+        semi = code.find(";", match.end())
+        if brace < 0 or (0 <= semi < brace):
+            continue  # declaration without a body, e.g. `mod tests;`
+        depth = 0
+        for index in range(brace, len(code)):
+            if code[index] == "{":
+                depth += 1
+            elif code[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    ranges.append((brace, index))
+                    break
+    return ranges
+
+
+def _is_test_rs_path(rel):
+    """True for external test files (`tests.rs`, `*_tests.rs`, `tests/**`)."""
+    if "tests" in rel.parts[:-1]:
+        return True
+    return rel.stem == "tests" or rel.stem.endswith("_tests")
+
+
+def unsafe_safety_violations(source):
+    """1-based lines of bare `unsafe {}` blocks in one Rust source.
+
+    Blocks inside `#[cfg(test)]` items are skipped, as are pseudo
+    `unsafe {}` text in comments/strings (blanked by `_strip_rust_noncode`).
+    A block is covered when a `// SAFETY:` comment sits on its line or
+    within `_UNSAFE_SAFETY_WINDOW` lines above it. `unsafe fn`/`impl`/
+    `extern` declarations are not blocks and are not counted here.
+    """
+    code = _strip_rust_noncode(source)
+    lines = source.splitlines()
+    ranges = _cfg_test_ranges(code)
+    violations = []
+    for match in _UNSAFE_BLOCK_RE.finditer(code):
+        if any(start <= match.start() <= end for start, end in ranges):
+            continue
+        line = code.count("\n", 0, match.start()) + 1
+        column = match.start() - (code.rfind("\n", 0, match.start()) + 1)
+        if _SAFETY_COMMENT_RE.search(lines[line - 1][:column]):
+            continue
+        window = lines[max(0, line - 1 - _UNSAFE_SAFETY_WINDOW) : line - 1]
+        if any(_SAFETY_COMMENT_RE.search(text) for text in window):
+            continue
+        violations.append(line)
+    return violations
+
+
+def find_unsafe_safety_violations(root=None):
+    """Bare `unsafe {}` blocks beyond the per-file allowlist caps.
+
+    Scans non-test `.rs` files under `src/` and `crates/`. For a listed
+    file the first cap bare blocks are grandfathered and any further
+    bare blocks are reported; for every other file each bare block is
+    reported. Reports carry the repo-relative path and 1-based line.
+    """
+    base = ROOT if root is None else Path(root)
+    violations = []
+    for sub in ("src", "crates"):
+        scan_root = base / sub
+        if not scan_root.is_dir():
+            continue
+        for path in sorted(scan_root.rglob("*.rs")):
+            rel = path.relative_to(scan_root)
+            if _is_test_rs_path(rel):
+                continue
+            bare = unsafe_safety_violations(path.read_text(encoding="utf-8"))
+            cap = _UNSAFE_BARE_ALLOWLIST.get(path.relative_to(base).as_posix(), (0, ""))[0]
+            for line in bare[cap:]:
+                violations.append(
+                    f"{path.relative_to(base).as_posix()}:{line}: "
+                    f"unsafe block without // SAFETY: within "
+                    f"{_UNSAFE_SAFETY_WINDOW} lines above"
+                )
+    return violations
+
+
 def _script_steps(py, names=None):
     names = OFFLINE_SCRIPT_TESTS if names is None else tuple(names)
     if not names:
@@ -185,6 +313,10 @@ def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts
         return _script_steps(py)
     steps = [
         ("fmt", ["cargo", "fmt", "--check"]),
+        (
+            "unsafe-safety",
+            [py, str(ROOT / "scripts" / "check.py"), "--unsafe-safety-check"],
+        ),
     ]
     if not skip_clippy:
         steps.append(
@@ -271,7 +403,24 @@ def main(argv=None):
     )
     parser.add_argument("--base", metavar="REF", help="With --changed, also diff against REF")
     parser.add_argument("--json", action="store_true", help="Print exactly one JSON object to stdout")
+    parser.add_argument("--unsafe-safety-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.unsafe_safety_check:
+        if (
+            args.changed
+            or args.scripts_only
+            or args.list
+            or args.json
+            or args.base is not None
+            or args.skip_clippy
+            or args.skip_tests
+            or args.skip_scripts
+        ):
+            parser.error("--unsafe-safety-check cannot be combined with other modes")
+        violations = find_unsafe_safety_violations()
+        for violation in violations:
+            print(violation, file=sys.stderr)
+        return 1 if violations else 0
     if args.base is not None and not args.changed:
         parser.error("--base requires --changed")
     if args.base is not None:
