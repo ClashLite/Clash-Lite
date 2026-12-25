@@ -470,7 +470,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
         (p.rules, tr.rules.title),
         (p.logs, tr.logs.clear),
         (p.test, tr.probes.sites),
-        (p.settings, tr.settings.network.title),
+        (p.settings, tr.settings.section_appearance),
         (p.files, "id:library-card-menu-1"),
     ]
     .into_iter()
@@ -573,25 +573,12 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             app.wait_for(tr.probes.sites).unwrap();
         }
         if page == p.settings {
+            app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+                .unwrap();
+            app.wait_for("id:settings-page-general").unwrap();
             assert!(app.shows(tr.language.title));
-            assert!(app.shows(tr.settings.about.license));
-            let about = app
-                .screen()
-                .layout(tr.settings.about.title)
-                .unwrap()
-                .unwrap()
-                .bounds;
-            let update = app
-                .screen()
-                .layout(tr.update.title)
-                .unwrap()
-                .unwrap()
-                .bounds;
-            assert!(about.origin.y.0 > update.origin.y.0);
-            assert!(!app.shows(tr.settings.system.login));
+            assert!(app.shows(tr.settings.system.login));
             assert!(!app.shows(tr.settings.system.fail_closed));
-            app.press(tr.settings.startup.title).unwrap();
-            app.wait_for(tr.settings.system.login).unwrap();
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen().layout(label).unwrap().unwrap().bounds
             };
@@ -599,55 +586,14 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             assert!(
                 (settings_scroll.origin.x.0 + settings_scroll.size.width.0 - 1450.).abs() <= 1.
             );
-            let card = bounds(&app, "id:settings-card-0");
-            let divider = bounds(&app, "id:settings-header-divider");
-            assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
-            assert!((divider.origin.x.0 - card.origin.x.0 - 1.).abs() <= 1.);
-            // Wide windows used to cap settings at 760px; cards now follow the page width.
-            assert!(card.size.width.0 > 900.);
-            app.press(tr.settings.view_cards).unwrap();
-            app.wait_for(tr.settings.system.login).unwrap();
-            // Version/update and About stay side by side at the bottom of the two columns
-            // without a horizontal barrier leaving an empty gap above the shorter column.
-            let update_card = bounds(&app, "id:settings-card-8");
-            let about_card = bounds(&app, "id:settings-card-9");
-            assert!(update_card.origin.x.0 < about_card.origin.x.0);
-            let folders_card = bounds(&app, "id:settings-card-7");
-            let adv_card = bounds(&app, "id:settings-card-6");
-            assert!(
-                (update_card.origin.y.0 - (folders_card.origin.y.0 + folders_card.size.height.0))
-                    <= 24.
-            );
-            assert!(
-                (about_card.origin.y.0 - (adv_card.origin.y.0 + adv_card.size.height.0)) <= 24.
-            );
-            // Both columns finish at about the same height. Update and About are
-            // anchored to the bottoms of their columns, so include them here:
-            // measuring only the cards above them can report a large gap that
-            // those two cards close.
-            let mut columns: Vec<(f32, f32)> = Vec::new();
-            for k in 0..SETTINGS_SECTIONS {
-                let b = bounds(&app, &format!("id:settings-card-{k}"));
-                let bottom = b.origin.y.0 + b.size.height.0;
-                if let Some((_, end)) = columns
-                    .iter_mut()
-                    .find(|(x, _)| (*x - b.origin.x.0).abs() <= 1.)
-                {
-                    *end = end.max(bottom);
-                } else {
-                    columns.push((b.origin.x.0, bottom));
-                }
-            }
-            assert_eq!(columns.len(), 2);
-            assert!((columns[0].1 - columns[1].1).abs() <= 200., "{columns:?}");
-            // Fold expansion survives switching to cards and back; the fold view
-            // still shows the previously expanded Startup group.
-            app.press(tr.settings.view_fold).unwrap();
-            app.wait_for(tr.settings.system.login).unwrap();
-            app.press(tr.settings.startup.title).unwrap();
-            app.wait_for_gone(tr.settings.system.login, std::time::Duration::from_secs(2))
-                .unwrap();
-            app.press(tr.settings.security.title).unwrap();
+            // Network tab omits System Proxy and TUN toggles (they live on Home and Tray).
+            app.press(tr.settings.tab_network).unwrap();
+            app.wait_for("id:settings-page-network").unwrap();
+            assert!(app.shows(tr.settings.network.port));
+            assert!(!app.shows(tr.settings.system.tun));
+            // Security & DNS tab hosts Fail Closed with explicit confirmation.
+            app.press(tr.settings.tab_security).unwrap();
+            app.wait_for("id:settings-page-security").unwrap();
             app.wait_for(tr.settings.system.fail_closed).unwrap();
             if clashlite::network::supported() {
                 app.press(tr.settings.system.fail_closed).unwrap();
@@ -665,6 +611,9 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                     .unwrap();
                 app.press(tr.settings.system.fail_closed_disable).unwrap();
             }
+            app.press(tr.settings.tab_about).unwrap();
+            app.wait_for("id:settings-page-about").unwrap();
+            assert!(app.shows(tr.settings.about.license));
         }
         if page == p.home {
             session::set_page(Page::Home);
@@ -1078,21 +1027,6 @@ fn settings_cards_layout_and_fail_closed_dialog() {
     navigate_demo_pages(app, dir.path(), &[t().pages.settings]);
     session::note_status(initial.as_ref().clone());
     let commands: Vec<_> = rx.try_iter().collect();
-    assert!(
-        commands
-            .iter()
-            .any(|m| matches!(m, Message::Set(Change::SettingsCards(true))))
-    );
-    assert!(
-        commands
-            .iter()
-            .any(|m| matches!(m, Message::Set(Change::SettingsCards(false))))
-    );
-    assert!(
-        commands
-            .iter()
-            .any(|m| matches!(m, Message::Set(Change::SettingsOpen(_))))
-    );
     assert_eq!(
         commands
             .iter()
@@ -1506,24 +1440,20 @@ fn library_and_settings_open_feature_panels() {
     app.wait_for(t().studio.enhance_global).unwrap();
     session::note_status(original.as_ref().clone());
     app.press(t().pages.settings).unwrap();
-    if !app.shows(t().studio.network) {
-        app.press(t().settings.network.title).unwrap();
-    }
-    if !app.shows(t().studio.migration) {
-        app.press(t().settings.folders.title).unwrap();
-    }
+    app.wait_for("id:settings-search-open").unwrap();
+    app.press(t().settings.tab_network).unwrap();
     app.wait_for(t().studio.network).unwrap();
-    app.wait_for(t().studio.migration).unwrap();
-    app.wait_for("id:settings-search").unwrap();
     app.press(t().studio.network).unwrap();
-    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
+    app.wait_for_gone("id:settings-search-open", std::time::Duration::from_secs(2))
         .unwrap();
     app.press(t().studio.back).unwrap();
-    app.wait_for("id:settings-search").unwrap();
+    app.wait_for("id:settings-search-open").unwrap();
+    app.press(t().settings.tab_data).unwrap();
+    app.wait_for(t().studio.migration).unwrap();
     app.press(t().studio.migration).unwrap();
     app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
-    app.wait_for("id:settings-search").unwrap();
+    app.wait_for("id:settings-search-open").unwrap();
     app.wait_for(t().pages.settings).unwrap();
 }
 
@@ -1776,33 +1706,14 @@ fn settings_fold_toggle_keeps_other_sections_mounted() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.press(t().pages.settings).unwrap();
-    app.wait_for(t().settings.basic.title).unwrap();
-    let node_id = |app: &nsh_testing::Headless, text: &str| -> nsh_core::NodeId {
-        app.screen()
-            .layout_nodes()
-            .into_iter()
-            .find(|n| {
-                n.text
-                    .as_ref()
-                    .is_some_and(|t| t.text.visible_text().trim() == text)
-            })
-            .map(|n| n.id)
-            .unwrap_or_else(|| panic!("missing text {text}"))
-    };
-    let about = node_id(&app, t().settings.about.title);
-    let license = node_id(&app, t().settings.about.license);
-    let general = node_id(&app, t().settings.basic.title);
-    app.press(t().settings.startup.title).unwrap();
-    app.wait_for(t().settings.system.login).unwrap();
-    // Expanding Startup must not remount General or About (nor their rows).
-    assert_eq!(node_id(&app, t().settings.about.title), about);
-    assert_eq!(node_id(&app, t().settings.about.license), license);
-    assert_eq!(node_id(&app, t().settings.basic.title), general);
-    app.press(t().settings.startup.title).unwrap();
-    app.wait_for_gone(t().settings.system.login, std::time::Duration::from_secs(2))
-        .unwrap();
-    assert_eq!(node_id(&app, t().settings.about.title), about);
-    assert_eq!(node_id(&app, t().settings.about.license), license);
+    app.wait_for("id:settings-page-general").unwrap();
+    app.press(t().settings.tab_network).unwrap();
+    app.wait_for("id:settings-page-network").unwrap();
+    app.press("id:settings-search-open").unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.press("id:settings-search-close").unwrap();
+    app.wait_for("id:settings-search-open").unwrap();
+    app.wait_for("id:settings-page-network").unwrap();
 }
 
 #[test]
@@ -1856,36 +1767,18 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.press(t().pages.settings).unwrap();
-    app.wait_for(t().settings.startup.title).unwrap();
-    // Theme visual thumbnails are rendered in General.
+    app.wait_for("id:settings-page-general").unwrap();
+    // Theme visual thumbnails and Startup controls are both rendered on General.
     app.wait_for("id:theme-choice-light").unwrap();
     app.wait_for("id:theme-choice-dark").unwrap();
     app.wait_for("id:theme-choice-system").unwrap();
-
-    // Expand Startup section and verify visual choices + left-aligned switches.
-    app.press(t().settings.startup.title).unwrap();
-    app.wait_for("id:startup-choice-window").unwrap();
-    app.wait_for("id:startup-choice-tray").unwrap();
     assert!(app.shows(t().settings.startup.default_open));
     assert!(app.shows(t().settings.system.auto_restart_hint));
 
     // Drain navigation messages before checking clicks.
     while rx.try_recv().is_ok() {}
 
-    // Clicking the already-selected window choice must not emit SilentStart.
-    app.press("id:startup-choice-window").unwrap();
-    assert!(
-        rx.try_recv().is_err(),
-        "re-selecting current startup mode should not emit a message"
-    );
-
-    // Clicking the tray choice emits exactly one SilentStart(true) and preserves page.
-    app.press("id:startup-choice-tray").unwrap();
-    let msg = rx.try_recv().expect("SilentStart(true) sent");
-    assert!(matches!(msg, Message::Set(Change::SilentStart(true))));
-    assert!(rx.try_recv().is_err(), "single click must send one message");
-
-    // Verify left-aligned auto-restart toggle sends a single AutoRestart(false).
+    // Verify right-aligned auto-restart toggle sends a single AutoRestart(false).
     app.press(t().settings.system.auto_restart).unwrap();
     let msg = rx.try_recv().expect("AutoRestart(false) sent");
     assert!(matches!(msg, Message::Set(Change::AutoRestart(false))));
@@ -1902,11 +1795,11 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
     for width in [640., 860., 1100.] {
         app.set_viewport(nsh_core::Size::new(px(width), px(840.)))
             .unwrap();
-        app.wait_for("id:startup-choice-window").unwrap();
-        let win_b = layout_bounds(&app, "id:startup-choice-window");
-        let tray_b = layout_bounds(&app, "id:startup-choice-tray");
-        assert!(win_b.size.width.0 > 100. && win_b.size.height.0 > 60.);
-        assert!(tray_b.size.width.0 > 100. && tray_b.size.height.0 > 60.);
+        app.wait_for("id:theme-choice-light").unwrap();
+        let light_b = layout_bounds(&app, "id:theme-choice-light");
+        let dark_b = layout_bounds(&app, "id:theme-choice-dark");
+        assert!(light_b.size.width.0 > 70. && light_b.size.height.0 > 40.);
+        assert!(dark_b.size.width.0 > 70. && dark_b.size.height.0 > 40.);
     }
     session::note_status(saved);
 }
@@ -1923,7 +1816,7 @@ fn settings_theme_switch_keeps_controls_mounted() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.press(t().pages.settings).unwrap();
-    app.wait_for(t().settings.basic.title).unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
     let node_id = |app: &nsh_testing::Headless, text: &str| -> nsh_core::NodeId {
         app.screen()
             .layout_nodes()
@@ -1936,9 +1829,8 @@ fn settings_theme_switch_keeps_controls_mounted() {
             .map(|n| n.id)
             .unwrap_or_else(|| panic!("missing text {text}"))
     };
-    let about = node_id(&app, t().settings.about.title);
-    let license = node_id(&app, t().settings.about.license);
-    let general = node_id(&app, t().settings.basic.title);
+    let startup = node_id(&app, t().settings.startup.title);
+    let appearance = node_id(&app, t().settings.section_appearance);
     let light = app
         .screen()
         .view_style("id:content-pane")
@@ -1954,9 +1846,8 @@ fn settings_theme_switch_keeps_controls_mounted() {
         .background_color;
     assert_ne!(light, dark);
     // Adaptive colors switch natively; the settings tree is not rebuilt.
-    assert_eq!(node_id(&app, t().settings.about.title), about);
-    assert_eq!(node_id(&app, t().settings.about.license), license);
-    assert_eq!(node_id(&app, t().settings.basic.title), general);
+    assert_eq!(node_id(&app, t().settings.startup.title), startup);
+    assert_eq!(node_id(&app, t().settings.section_appearance), appearance);
 }
 
 #[component]
@@ -2062,45 +1953,6 @@ fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
 }
 
 #[test]
-fn settings_help_appears_on_hover_without_reflow() {
-    let _session = preview_session();
-    let mut config = nsh_engine::EngineConfig {
-        viewport: nsh_core::Size::new(px(980.), px(900.)),
-        ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
-    };
-    config.environment.os = nsh_core::platform::Os::Windows;
-    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-    let mut app = nsh_testing::Headless::start(config).unwrap();
-    let st = &t().settings;
-    app.wait_for(st.view_cards).unwrap();
-    app.press(st.view_cards).unwrap();
-    app.wait_for(st.basic.shortcuts).unwrap();
-    let help = if cfg!(target_os = "linux") {
-        st.basic.shortcuts_hint_linux
-    } else {
-        st.basic.shortcuts_hint
-    };
-    assert!(!app.shows(help));
-    assert!(!app.shows(st.system.fail_closed_hint));
-    assert!(!app.shows(st.dns.custom_off));
-    let card = |a: &nsh_testing::Headless| {
-        a.screen()
-            .layout("id:settings-card-0")
-            .unwrap()
-            .unwrap()
-            .bounds
-    };
-    let before = card(&app);
-    app.hover(st.basic.shortcuts).unwrap();
-    app.wait_for(help).unwrap();
-    assert_eq!(before, card(&app));
-    app.hover(st.basic.title).unwrap();
-    app.wait_for_gone(help, std::time::Duration::from_secs(2))
-        .unwrap();
-}
-
-#[test]
 fn settings_card_view_balanced_and_probe_targets_fit() {
     let _session = preview_session();
     let config = nsh_engine::EngineConfig {
@@ -2111,8 +1963,7 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
     app.set_viewport(nsh_core::Size::new(px(980.), px(900.)))
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
-    app.press(t().settings.view_cards).unwrap();
-    app.wait_for("id:settings-card-9").unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
 
     // Settings scroll track must sit flush with the right edge of the window.
     let scroll_bounds = app
@@ -2123,8 +1974,14 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
         .bounds;
     assert!((scroll_bounds.origin.x.0 + scroll_bounds.size.width.0 - 980.).abs() <= 1.);
 
-    // Probe target segmented bar must stay inside the Advanced card even at narrow 2-column widths.
-    let adv = app.screen().layout("id:settings-card-6").unwrap().unwrap();
+    // Probe target segmented bar must stay inside the Advanced tab content without overflow.
+    app.press(t().settings.tab_advanced).unwrap();
+    app.wait_for("id:settings-page-advanced").unwrap();
+    let adv = app
+        .screen()
+        .layout("id:settings-page-advanced")
+        .unwrap()
+        .unwrap();
     let adv_right = adv.bounds.origin.x.0 + adv.bounds.size.width.0;
     for target in clashlite::proxy::ProbeTarget::ALL {
         let label = target.label();
@@ -2141,31 +1998,9 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
         let right = node.bounds.origin.x.0 + node.bounds.size.width.0;
         assert!(
             right <= adv_right + 1.,
-            "probe target {label} overflows card right edge: {right} > {adv_right}"
+            "probe target {label} overflows settings right edge: {right} > {adv_right}"
         );
     }
-
-    // Update (8) and About (9) must sit directly beneath the last card in each column with no empty hole.
-    let folders = app.screen().layout("id:settings-card-7").unwrap().unwrap();
-    let update = app.screen().layout("id:settings-card-8").unwrap().unwrap();
-    let about = app.screen().layout("id:settings-card-9").unwrap().unwrap();
-    assert_ne!(
-        update.bounds.origin.x.0.round() as i32,
-        about.bounds.origin.x.0.round() as i32,
-        "Update and About should sit in separate columns in wide card view"
-    );
-    let adv_bottom = adv.bounds.origin.y.0 + adv.bounds.size.height.0;
-    let about_gap = about.bounds.origin.y.0 - adv_bottom;
-    assert!(
-        (0.0..=24.0).contains(&about_gap),
-        "unexpected vertical gap between Advanced and About: {about_gap:.1}px"
-    );
-    let folders_bottom = folders.bounds.origin.y.0 + folders.bounds.size.height.0;
-    let update_gap = update.bounds.origin.y.0 - folders_bottom;
-    assert!(
-        (0.0..=24.0).contains(&update_gap),
-        "unexpected vertical gap between Folders and Update: {update_gap:.1}px"
-    );
 }
 
 #[test]

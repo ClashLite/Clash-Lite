@@ -1,83 +1,24 @@
 use super::*;
 use crate::ui::features::Tab;
 
-/// What the system proxy switch changes on this platform and desktop.
-fn proxy_hint() -> &'static str {
-    let n = &t().settings.network;
-    if cfg!(windows) {
-        n.proxy_windows
-    } else if cfg!(target_os = "macos") {
-        n.proxy_mac
-    } else if clashlite::network::experimental() {
-        n.proxy_experimental
-    } else if clashlite::network::supported() {
-        n.proxy_linux
-    } else {
-        n.proxy_unsupported
-    }
-}
-fn tun_hint() -> &'static str {
-    let n = &t().settings.network;
-    if cfg!(windows) {
-        n.tun_windows
-    } else if cfg!(target_os = "macos") {
-        n.tun_mac
-    } else {
-        n.tun_linux
-    }
-}
-
-pub(super) fn network(
+pub(super) fn network_tab(
     i: Inputs,
     s: &clashlite::service::Status,
     selected: Signal<Option<Tab>>,
+    narrow: bool,
 ) -> AnyElement {
     let st = &t().settings;
-    let mut takeover = Vec::new();
-    for (key, label, active, detail) in [
-        (
-            "system",
-            t().common.system_proxy,
-            s.network.system(),
-            proxy_hint(),
-        ),
-        ("tun", st.system.tun, s.network.tun(), tun_hint()),
-    ] {
-        if key == "tun" && !clashlite::network::tun_supported() {
-            continue;
-        }
-        takeover.push(
-            setting_toggle(
-                label,
-                hint(detail).with_status(match key {
-                    "tun" if !active && cfg!(windows) => Some(st.admin_needed),
-                    "tun" if !active => Some(st.authorization),
-                    "system"
-                        if !clashlite::network::supported()
-                            || clashlite::network::experimental() =>
-                    {
-                        Some(detail)
-                    }
-                    "system" if !active && cfg!(target_os = "macos") => Some(st.authorization),
-                    _ => None,
-                }),
-                active,
-                commands::can_toggle(s, key, active),
-                move || {
-                    if let Some(msg) = commands::command(key, &session::status()) {
-                        session::send(msg);
-                    }
-                },
-            )
-            .into_element(),
-        );
-    }
+
+    // System proxy and TUN switches live on Home and Tray; Settings only keeps
+    // bypass rules and the advanced DNS & TUN editor.
+    let mut takeover = view().gap(px(2.));
     if clashlite::network::supported() {
-        takeover.push(bypass_row(i, s));
+        takeover = takeover.child(bypass_row(i, s));
     }
-    takeover.push(
-        setting_nav(t().studio.network, move || selected.set(Some(Tab::Network))).into_element(),
-    );
+    takeover = takeover.child(b4_nav(t().studio.network, move || {
+        selected.set(Some(Tab::Network))
+    }));
+
     let port = i.port;
     let saved = s
         .prefs
@@ -88,11 +29,11 @@ pub(super) fn network(
     let listening = (s.phase == Phase::Running)
         .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
     let port_row = view()
-        .child(setting_row(
+        .child(b4_row(
             st.network.port,
             listening,
             view()
-                .w(px(150.))
+                .w(px(140.))
                 .flex_row()
                 .child(field(port, st.network.follow_profile)),
         ))
@@ -135,63 +76,71 @@ pub(super) fn network(
         .when(i.port_error.get(), |v| {
             v.child(warning(st.network.port_invalid))
         });
+
+    let ports_body = view()
+        .gap(px(2.))
+        .child(port_row)
+        .child(b4_toggle(
+            st.network.fallback,
+            Some(st.network.fallback_hint.to_owned()),
+            s.prefs.fallback,
+            true,
+            || {
+                session::send(Message::Set(Change::Fallback(
+                    !session::status().prefs.fallback,
+                )))
+            },
+        ))
+        .child(b4_toggle(
+            st.network.allow_lan,
+            Some(if s.prefs.allow_lan {
+                lan_hint(s)
+            } else {
+                st.lan.off.to_owned()
+            }),
+            s.prefs.allow_lan,
+            !s.library.busy && s.phase != Phase::Starting,
+            || {
+                session::send(Message::Set(Change::AllowLan(
+                    !session::status().prefs.allow_lan,
+                )))
+            },
+        ))
+        .child(b4_toggle(
+            st.network.ipv6,
+            None,
+            s.prefs.ipv6,
+            !s.library.busy && s.phase != Phase::Starting,
+            || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
+        ))
+        .child(b4_toggle(
+            st.network.sniffer,
+            Some(st.network.sniffer_hint.to_owned()),
+            s.prefs.sniffer,
+            !s.library.busy && s.phase != Phase::Starting,
+            || {
+                session::send(Message::Set(Change::Sniffer(
+                    !session::status().prefs.sniffer,
+                )))
+            },
+        ));
+
     view()
-        .pb_1()
-        .child(sub_group(st.network.takeover, takeover))
-        .child(divider())
-        .child(sub_group(
+        .child(split_section(
+            ICON_GLOBE,
+            st.network.takeover,
+            true,
+            false,
+            narrow,
+            takeover.into_element(),
+        ))
+        .child(split_section(
+            ICON_LINK,
             st.network.ports,
-            vec![
-                port_row.into_element(),
-                setting_toggle(
-                    st.network.fallback,
-                    hint(st.network.fallback_hint),
-                    s.prefs.fallback,
-                    true,
-                    || {
-                        session::send(Message::Set(Change::Fallback(
-                            !session::status().prefs.fallback,
-                        )))
-                    },
-                )
-                .into_element(),
-                setting_toggle(
-                    st.network.allow_lan,
-                    if s.prefs.allow_lan {
-                        SettingHint::from(Some(lan_hint(s)))
-                    } else {
-                        hint(st.lan.off).restart(s.phase == Phase::Running)
-                    },
-                    s.prefs.allow_lan,
-                    !s.library.busy && s.phase != Phase::Starting,
-                    || {
-                        session::send(Message::Set(Change::AllowLan(
-                            !session::status().prefs.allow_lan,
-                        )))
-                    },
-                )
-                .into_element(),
-                setting_toggle(
-                    st.network.ipv6,
-                    hint(st.network.ipv6_hint).restart(s.phase == Phase::Running),
-                    s.prefs.ipv6,
-                    !s.library.busy && s.phase != Phase::Starting,
-                    || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
-                )
-                .into_element(),
-                setting_toggle(
-                    st.network.sniffer,
-                    hint(st.network.sniffer_hint).restart(s.phase == Phase::Running),
-                    s.prefs.sniffer,
-                    !s.library.busy && s.phase != Phase::Starting,
-                    || {
-                        session::send(Message::Set(Change::Sniffer(
-                            !session::status().prefs.sniffer,
-                        )))
-                    },
-                )
-                .into_element(),
-            ],
+            false,
+            false,
+            narrow,
+            ports_body.into_element(),
         ))
         .into_element()
 }
@@ -205,15 +154,11 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let ready =
         s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
     view()
-        .child(setting_row(
+        .child(b4_row(
             n.bypass,
-            hint(if cfg!(windows) {
-                n.bypass_hint_windows
-            } else {
-                n.bypass_hint_linux
-            }),
+            None,
             view()
-                .w(px(240.))
+                .w(px(230.))
                 .flex_row()
                 .child(field(value, n.bypass_placeholder)),
         ))
@@ -291,92 +236,105 @@ impl Inputs {
     }
 }
 
-fn labeled_field(
-    label: &'static str,
-    value: Signal<String>,
-    hint: &'static str,
-) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(text(label).w(px(104.)))
-        .child(field(value, hint))
-}
-
-pub(super) fn dns_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoElement {
+pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: bool) -> AnyElement {
     let saved = s.dns.clone();
     let running = s.phase == Phase::Running;
     let ready = !s.library.busy && s.phase != Phase::Starting;
     let d = &t().settings.dns;
-    let mut body = view().gap_3().child(setting_toggle(
-        d.custom,
-        hint(if saved.custom {
-            d.custom_on
+    let sys = &t().settings.system;
+
+    let secure_dns_sub = if saved.custom {
+        d.custom_priority.to_owned()
+    } else {
+        sys.secure_dns_hint.to_owned()
+    };
+    let custom_sub = if saved.custom {
+        d.custom_on.to_owned()
+    } else if i.dns_main.get().trim().is_empty() {
+        if running {
+            d.main_restart.to_owned()
         } else {
-            d.custom_off
-        })
-        .with_status(
-            match (!saved.custom && i.dns_main.get().trim().is_empty(), running) {
-                (true, true) => Some(d.main_restart),
-                (true, false) => Some(d.main_needed),
-                (false, true) => Some(t().settings.restart_notice),
-                _ => None,
+            d.main_needed.to_owned()
+        }
+    } else {
+        d.custom_off.to_owned()
+    };
+
+    let mut body = view()
+        .gap(px(2.))
+        .child(b4_toggle(
+            sys.secure_dns,
+            Some(secure_dns_sub),
+            s.prefs.secure_dns,
+            ready && !saved.custom,
+            || {
+                session::send(Message::Set(Change::SecureDns(
+                    !session::status().prefs.secure_dns,
+                )))
             },
-        ),
-        saved.custom,
-        ready,
-        {
-            let saved = saved.clone();
-            move || {
-                if saved.custom {
-                    session::send(Message::Dns(clashlite::dns::Settings {
-                        custom: false,
-                        ..saved.clone()
-                    }));
-                    return;
-                }
-                match i.edited_dns(&clashlite::dns::Settings {
-                    custom: true,
-                    ..saved.clone()
-                }) {
-                    Ok(next) => {
-                        i.dns_error.set(String::new());
-                        session::send(Message::Dns(next));
-                    }
-                    Err(e) => i.dns_error.set(e.into()),
-                }
-            }
-        },
-    ));
-    body = body
-        .child(labeled_field(
+        ))
+        .child(b4_row(
             d.main,
-            i.dns_main,
-            "223.5.5.5, https://dns.example/dns-query",
+            None,
+            view().w(px(230.)).flex_row().child(field(
+                i.dns_main,
+                "223.5.5.5, https://dns.example/dns-query",
+            )),
         ))
-        .child(labeled_field(d.fallback, i.dns_fallback, d.optional))
-        .child(labeled_field(
+        .child(b4_row(
+            d.fallback,
+            None,
+            view()
+                .w(px(230.))
+                .flex_row()
+                .child(field(i.dns_fallback, d.optional)),
+        ))
+        .child(b4_toggle(
+            d.custom,
+            Some(custom_sub),
+            saved.custom,
+            ready,
+            {
+                let saved = saved.clone();
+                move || {
+                    if saved.custom {
+                        session::send(Message::Dns(clashlite::dns::Settings {
+                            custom: false,
+                            ..saved.clone()
+                        }));
+                        return;
+                    }
+                    match i.edited_dns(&clashlite::dns::Settings {
+                        custom: true,
+                        ..saved.clone()
+                    }) {
+                        Ok(next) => {
+                            i.dns_error.set(String::new());
+                            session::send(Message::Dns(next));
+                        }
+                        Err(e) => i.dns_error.set(e.into()),
+                    }
+                }
+            },
+        ))
+        .child(b4_row(
             d.policy,
-            i.dns_policy,
-            "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
-        ))
-        .child(labeled_field(
-            d.fake_ip_filter,
-            i.dns_filter,
-            "*.lan, +.local, time.*.com",
+            None,
+            view().w(px(230.)).flex_row().child(field(
+                i.dns_policy,
+                "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
+            )),
         ));
+
     if clashlite::dns::FAKE_IP_SUPPORTED {
         let fake = saved.fake_ip;
         let base = saved.clone();
-        body = body.child(setting_toggle(
+        body = body.child(b4_toggle(
             d.fake_ip,
-            hint(d.fake_ip_hint).with_status(if !saved.custom {
-                Some(d.custom_needed)
-            } else if running {
-                Some(t().settings.restart_notice)
+            Some(if !saved.custom {
+                d.custom_needed.to_owned()
             } else {
-                None
+                d.fake_ip_hint.to_owned()
             }),
             fake,
             ready && saved.custom,
@@ -388,17 +346,33 @@ pub(super) fn dns_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoEl
             },
         ));
     }
+
+    body = body.child(b4_row(
+        d.fake_ip_filter,
+        None,
+        view()
+            .w(px(230.))
+            .flex_row()
+            .child(field(i.dns_filter, "*.lan, +.local, time.*.com")),
+    ));
+
     let edited = i.dns_main.get() != clashlite::dns::format_servers(&saved.nameserver)
         || i.dns_fallback.get() != clashlite::dns::format_servers(&saved.fallback)
         || i.dns_policy.get() != clashlite::dns::format_policy(&saved.policy)
         || i.dns_filter.get() != clashlite::dns::format_filter(&saved.fake_ip_filter);
     let error = i.dns_error.get();
-    body.when(!error.is_empty(), |v| v.child(warning(error)))
+    let content = body
+        .when(!error.is_empty(), |v| v.child(warning(error)))
         .child(
             view()
                 .flex_row()
+                .items_center()
                 .gap_2()
-                .justify_end()
+                .pt_2()
+                .child(action(d.flush, running, || {
+                    session::send(Message::FlushDns)
+                }))
+                .child(view().flex_1())
                 .when(edited, |v| {
                     let original = saved.clone();
                     let base = saved.clone();
@@ -414,14 +388,21 @@ pub(super) fn dns_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoEl
                             Err(e) => i.dns_error.set(e.into()),
                         }
                     }))
-                })
-                .child(action(d.flush, running, || {
-                    session::send(Message::FlushDns)
-                })),
-        )
+                }),
+        );
+
+    split_section(
+        ICON_DNS,
+        t().settings.dns.title,
+        false,
+        false,
+        narrow,
+        content.into_element(),
+    )
+    .into_element()
 }
 
-pub(super) fn geo_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoElement {
+pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: bool) -> AnyElement {
     use clashlite::service::GeoRequest;
     let g = &t().geo;
     let state = s.geo.clone();
@@ -447,19 +428,17 @@ pub(super) fn geo_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoEl
             typed
         }
     };
-    view()
-        .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(view().flex_1().child(subtle(g.hint)))
-                .child(status_badge(status, muted(), false)),
-        )
-        .child(setting_row(
+
+    let body = view()
+        .gap(px(4.))
+        .child(b4_row(
+            "GeoSite & GeoIP",
+            Some(g.hint.to_owned()),
+            text(status).text_size(px(12.5)).text_color(muted()),
+        ))
+        .child(b4_row(
             g.schedule,
-            hint(g.schedule_hint),
+            None,
             sliding_segmented(
                 "settings-geo-days",
                 [(0, g.off), (1, g.daily), (7, g.weekly), (30, g.monthly)]
@@ -472,15 +451,26 @@ pub(super) fn geo_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoEl
                     .collect(),
             ),
         ))
-        .child(view().flex_row().child(field(i.geo_site, g.site_url)))
-        .child(view().flex_row().child(field(i.geo_mmdb, g.mmdb_url)))
+        .child(
+            view()
+                .pt_1()
+                .gap_2()
+                .child(view().flex_row().child(field(i.geo_site, g.site_url)))
+                .child(view().flex_row().child(field(i.geo_mmdb, g.mmdb_url))),
+        )
         .when(!custom.is_empty(), |v| {
             v.child(subtle(custom.join("  ·  ")))
         })
         .child(
             view()
                 .flex_row()
+                .items_center()
                 .gap_2()
+                .pt_2()
+                .child(action(g.reset, !state.busy && meta.updated != 0, || {
+                    session::send(Message::Geo(GeoRequest::Reset))
+                }))
+                .child(view().flex_1())
                 .child(primary_action(
                     if state.busy { g.updating } else { g.update },
                     !state.busy,
@@ -490,11 +480,18 @@ pub(super) fn geo_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoEl
                             mmdb: source(i.geo_mmdb.get_untracked(), &mmdb),
                         }))
                     },
-                ))
-                .child(action(g.reset, !state.busy && meta.updated != 0, || {
-                    session::send(Message::Geo(GeoRequest::Reset))
-                })),
-        )
+                )),
+        );
+
+    split_section(
+        ICON_GLOBE,
+        g.title,
+        false,
+        false,
+        narrow,
+        body.into_element(),
+    )
+    .into_element()
 }
 
 #[test]

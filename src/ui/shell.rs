@@ -132,33 +132,6 @@ fn header_actions(
 ) -> AnyElement {
     match current {
         Page::Proxy => pages::groups::header_controls(inputs, rev).into_element(),
-        Page::Settings => view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(dynamic(move || {
-                let _ = inputs.locale_rev.get();
-                let cards = inputs.settings_cards.get();
-                sliding_segmented(
-                    "settings-view-mode",
-                    vec![
-                        SegmentSpec::new(t().settings.view_cards, cards, true, move || {
-                            inputs.set_settings_cards(true);
-                        }),
-                        SegmentSpec::new(t().settings.view_fold, !cards, true, move || {
-                            inputs.set_settings_cards(false);
-                        }),
-                    ],
-                )
-            }))
-            .child(
-                view()
-                    .test_id("settings-search")
-                    .w(px(240.))
-                    .flex_row()
-                    .child(field(inputs.settings_query, t().shell.search_settings)),
-            )
-            .into_element(),
         Page::Home => compact(t().shell.edit_cards, true, move || {
             inputs
                 .dashboard
@@ -184,8 +157,10 @@ fn full_page_header(
             Page::Files => sections[0],
             _ => sections[1],
         };
-        // Logs and Test draw their own headers.
-        if matches!(current, Page::Logs | Page::Test) {
+        // Logs, Test, and main Settings draw their own headers.
+        if matches!(current, Page::Logs | Page::Test)
+            || (current == Page::Settings && active_section.get().is_none())
+        {
             return view().into_element();
         }
         let title = match current {
@@ -333,6 +308,35 @@ pub(super) fn shell(
                 move |_| {
                     inputs.proxy.clear();
                     inputs.proxy_search_open.set(false);
+                },
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Settings {
+            on_key_with(
+                "mod+f",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| inputs.settings_search_open.set(true),
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Settings
+            && (inputs.settings_search_open.get() || !inputs.settings_query.get().is_empty())
+        {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    inputs.settings_query.set(String::new());
+                    inputs.settings_search_open.set(false);
                 },
             );
         }

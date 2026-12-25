@@ -1333,14 +1333,6 @@ pub(super) fn setting_toggle(
         .child(toggle_track(active))
 }
 
-pub(super) fn setting_nav(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
-    row_button(true)
-        .on_press(press)
-        .child(text(label))
-        .child(view().flex_1())
-        .child(chevron(false))
-}
-
 pub(super) fn info_row(
     label: impl Into<String>,
     value: impl Into<String>,

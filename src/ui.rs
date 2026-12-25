@@ -168,6 +168,10 @@ struct Inputs {
     /// across service updates instead of waiting for `rev`.
     save_failed: Signal<bool>,
     settings_query: Signal<String>,
+    /// Active top tab on the Settings page (0..6).
+    settings_tab: Signal<usize>,
+    /// Whether the inline Settings search bar is currently expanded.
+    settings_search_open: Signal<bool>,
     /// Bitmask of expanded Settings sections; persisted like the other choices.
     settings_open: Signal<u16>,
     /// `true` shows every settings group as an open card, like the home dashboard.
@@ -866,18 +870,6 @@ fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
     window_open || keep_in_dock
 }
 impl Inputs {
-    pub(in crate::ui) fn set_settings_cards(self, next: bool) {
-        if next == self.settings_cards.get_untracked() {
-            return;
-        }
-        self.settings_cards.set(next);
-        session::send(Message::Set(Change::SettingsCards(next)));
-    }
-    pub(in crate::ui) fn toggle_settings_section(self, k: usize) {
-        let next = self.settings_open.get_untracked() ^ (1 << k);
-        self.settings_open.set(next);
-        session::send(Message::Set(Change::SettingsOpen(next)));
-    }
     fn notify(self, msg: &str) {
         let id = self.toast.get_untracked().0.wrapping_add(1);
         animate_next(false);
@@ -976,6 +968,8 @@ impl Inputs {
             update_overlay_rev: signal(0),
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
+            settings_tab: signal(0),
+            settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),
             settings_section_rev: std::array::from_fn(|_| signal(0)),
