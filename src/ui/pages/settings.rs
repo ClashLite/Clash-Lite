@@ -189,7 +189,6 @@ fn settings_content(
             shown: show(&[
                 st.advanced.title,
                 st.advanced.keywords,
-                t().logs.record_level,
                 t().groups.probe_settings,
                 t().groups.probe_target,
                 t().groups.timeout,

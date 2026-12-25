@@ -746,17 +746,6 @@ pub(super) fn advanced(i: Inputs, s: &clashlite::service::Status) -> AnyElement 
         });
     let mut rows = vec![
         setting_row(
-            t().logs.record_level,
-            hint(t().settings.advanced.core_log_hint),
-            options_bar(
-                clashlite::logs::Level::ALL.map(|level| (level.label().to_owned(), level)),
-                prefs.core_log,
-                true,
-                |level| session::send(Message::Set(Change::CoreLog(level))),
-            ),
-        )
-        .into_element(),
-        setting_row(
             gt.probe_target,
             hint(t().settings.advanced.probe_hint),
             sliding_segmented(

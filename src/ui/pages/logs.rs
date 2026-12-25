@@ -25,10 +25,7 @@ pub(in crate::ui) fn live_status(i: Inputs, rev: Signal<u64>) -> impl IntoElemen
         let l = &t().logs;
         let (color, label) = if i.log_snapshot.get().is_some() {
             (muted(), l.paused)
-        } else if i.log_core.get() && {
-            let s = session::status();
-            s.phase != Phase::Running || s.prefs.core_log == clashlite::logs::Level::Off
-        } {
+        } else if i.log_core.get() && session::status().phase != Phase::Running {
             (muted(), l.inactive)
         } else {
             (mint(), l.updating)
@@ -169,7 +166,6 @@ pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement 
             Box::new(entries.iter())
         }
     }
-
     // Keep the search input, source switcher, and scroll container mounted
     // across incoming log events (`rev`) so typing and scroll state stay smooth.
     let source_tabs = dynamic(move || {
@@ -427,7 +423,6 @@ pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement 
     let top_chrome = view()
         .gap_3()
         .child(filter_row)
-        .child(core_bar)
         .child(table_head);
 
     let footer_meta = signal((false, 0usize, 0usize));

@@ -557,8 +557,8 @@ pub(crate) fn serve(
         let mut log_retry = std::time::Instant::now();
         let mut revive = revive::Revive::default();
         loop {
-            let level = files.prefs.core_log;
-            let desired = core.as_ref().filter(|_| level != crate::logs::Level::Off);
+            let level = crate::logs::Level::Debug;
+            let desired = core.as_ref();
             let restart = match (desired, &log_follow) {
                 (None, None) => false,
                 (Some(c), Some(f)) if f.secret == c.controller.secret && f.level == level => {

@@ -224,6 +224,7 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     };
     session::note_core_logs(vec![entry(10, "repeat"), entry(11, "repeat")]);
     app.press(tr.logs.core_logs).unwrap();
+    assert!(!app.shows(tr.logs.record_level));
     app.wait_for("×2").unwrap();
     app.press("×2").unwrap();
     app.wait_for(&clashlite::traffic::clock(10)).unwrap();
