@@ -9,7 +9,9 @@ use std::collections::HashSet;
 
 use super::super::model::sanitize_name;
 use super::super::source::{self, Loaded};
-use super::{NATIVE, NativeSelection};
+#[cfg(test)]
+use super::NATIVE;
+use super::NativeSelection;
 
 const PREF_KEYS: &[&str] = &[
     "dashboard",
@@ -30,24 +32,6 @@ const PREF_KEYS: &[&str] = &[
     "keep_in_dock",
     "ipv6",
 ];
-
-/// The usable profiles of the loaded source as `(stable id, name, configuration)`,
-/// for read-only checks before a preview is confirmed.
-pub(crate) fn loaded_profiles() -> Vec<(String, String, String)> {
-    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .as_ref()
-        .and_then(|s| s.loaded.as_ref())
-        .map(|loaded| {
-            loaded
-                .candidates
-                .iter()
-                .filter(|c| c.invalid.is_none() && !c.config.trim().is_empty())
-                .map(|c| (c.stable.clone(), c.name.clone(), c.config.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 fn filter_prefs(v: &Value) -> Map<String, Value> {
     let mut out = Map::new();

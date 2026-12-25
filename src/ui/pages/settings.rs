@@ -202,10 +202,6 @@ fn settings_content(
             shown: show(&[
                 st.folders.title,
                 t().studio.migration,
-                t().onboarding.reopen,
-                t().onboarding.reopen_hint,
-                t().onboarding.resume,
-                t().onboarding.unfinished_hint,
                 "WebDAV",
                 t().studio.migration_keywords,
                 t().tray.data_folder,

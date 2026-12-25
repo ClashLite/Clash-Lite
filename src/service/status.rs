@@ -198,56 +198,11 @@ pub enum Action {
     Restart,
 }
 
-/// Work the onboarding adapter needs the live `Files` for. The service loop runs it
-/// and answers on the request's channel; the adapter waits for that answer, so the
-/// loop itself must never wait on the feature worker.
-#[derive(Default)]
-pub(crate) enum OnboardingJob {
-    /// The library cards with the kernel and policy facts the adapter checks against.
-    #[default]
-    Cards,
-    /// `preview_native`, `apply_native` or `undo_native` with the live `Files`.
-    Migration(crate::features::common::FeatureCommand),
-    /// Validate one configuration with the kernel the service would run.
-    Kernel { yaml: String },
-    /// Make one card the enabled configuration.
-    Select { id: u64 },
-}
-
-pub struct OnboardingRequest {
-    pub(crate) job: OnboardingJob,
-    /// Only the serde default value has no channel to answer on.
-    pub(crate) ack: Option<std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,
-}
-
-impl Default for OnboardingRequest {
-    fn default() -> Self {
-        Self {
-            job: OnboardingJob::Cards,
-            ack: None,
-        }
-    }
-}
-
-impl OnboardingRequest {
-    pub(crate) fn new(
-        job: OnboardingJob,
-        ack: std::sync::mpsc::Sender<Result<serde_json::Value, String>>,
-    ) -> Self {
-        Self {
-            job,
-            ack: Some(ack),
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub enum Message {
     #[cfg(test)]
     #[serde(skip)]
     CrashTestCore,
-    #[serde(skip)]
-    Onboarding(OnboardingRequest),
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
     Network(Mode),
@@ -296,9 +251,6 @@ pub enum Message {
     Restore(PathBuf),
     #[serde(skip)]
     RestoreBundle(crate::backup::Bundle),
-    /// Onboarding's no-kernel import: the same restore, stored unverified and unenabled.
-    #[serde(skip)]
-    RestoreBundleUnverified(crate::backup::Bundle),
     Geo(GeoRequest),
     Quit,
 }

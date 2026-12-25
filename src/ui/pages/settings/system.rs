@@ -894,24 +894,6 @@ pub(super) fn storage(selected: Signal<Option<Tab>>, i: Inputs) -> impl IntoElem
         })
         .into_element(),
     );
-    // The guide is a page of its own and can be reopened any time; it does not replace
-    // the migration panel next to it. An import that is not finished continues where it
-    // stopped instead of starting over.
-    let resume = clashlite::features::onboarding::unfinished();
-    rows.insert(
-        1,
-        setting_nav(
-            if resume {
-                t().onboarding.resume
-            } else {
-                t().onboarding.reopen
-            },
-            move || {
-                crate::ui::features::open_onboarding(&i, i.page, !resume);
-            },
-        )
-        .into_element(),
-    );
     let s = session::status();
     let ready = !s.library.busy && s.phase != Phase::Starting;
     view()

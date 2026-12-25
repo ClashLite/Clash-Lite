@@ -13,7 +13,7 @@ use history::History;
 use quota::{QuotaView, active_quota_section, compact_quota_strip, interval, remove_hint};
 pub(in crate::ui) use quota::{age, profile_columns, usage_line};
 pub(in crate::ui) use state::Editor;
-use state::{paste_qr, pick, pick_qr, submit};
+use state::{paste_clipboard_link, paste_qr, pick, pick_qr, submit};
 
 const ICON_REFRESH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 12A9 9 0 0 1 5.6 18.4L3 16M3 12A9 9 0 0 1 18.4 5.6L21 8M21 3V8H16M3 21V16H8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 const ICON_MORE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/><circle cx="5" cy="12" r="1.6" fill="currentColor"/></svg>"#;
@@ -124,15 +124,37 @@ pub(in crate::ui) fn header_controls(
         let f = &t().files;
         let remote_count = s.library.cards.iter().filter(|c| c.remote).count();
         let batch_running = s.library.busy && s.library.updates.is_some();
+        let hover = hover_fill();
+        let global_enhance = button()
+            .on_press(move || {
+                crate::ui::features::enhance::open(None);
+                selected.set(Some(crate::ui::features::Tab::Enhance))
+            })
+            .px(px(10.))
+            .h(px(BTN_H))
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(CONTROL_RADIUS))
+            .text_color(muted())
+            .text_size(px(TEXT_SMALL))
+            .cursor_pointer()
+            .transition()
+            .duration(MOTION_FAST)
+            .hover(move |s| s.bg(hover).text_color(ink()))
+            .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+            .child(
+                svg(nsh_core::element::ImageSrc::svg_markup(SLIDERS))
+                    .w(px(14.))
+                    .h(px(14.)),
+            )
+            .child(text(t().studio.enhance_global).font_weight(FontWeight::MEDIUM));
         view()
             .flex_row()
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(compact(t().studio.enhance_global, true, move || {
-                crate::ui::features::enhance::open(None);
-                selected.set(Some(crate::ui::features::Tab::Enhance))
-            }))
+            .child(global_enhance)
             .when(s.library.cards.len() >= 2, |v| {
                 let open = e.merge_open.get();
                 v.child(compact(f.merge_title, ready, move || {
@@ -188,23 +210,80 @@ pub(in crate::ui) fn files(
         });
     };
     let hover = hover_fill();
+    let primary_hover = tone(0x3695f8, 0x1266c7);
+    let fill = primary_fill();
+    let paste_button = button()
+        .test_id("library-paste")
+        .accessibility_label(f.paste)
+        .tooltip(icon_tooltip(f.paste))
+        .disabled(!ready)
+        .w(px(24.))
+        .h(px(24.))
+        .rounded(px(CHIP_RADIUS))
+        .items_center()
+        .justify_center()
+        .text_color(muted())
+        .when(!ready, |b| b.opacity(DISABLED_OPACITY))
+        .when(ready, move |b| {
+            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
+        })
+        .on_press(move || paste_clipboard_link(i))
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(CLIPBOARD))
+                .w(px(15.))
+                .h(px(15.)),
+        );
+    let import_button = button()
+        .test_id("library-import")
+        .accessibility_label(f.import)
+        .tooltip(icon_tooltip(f.import))
+        .disabled(!ready)
+        .w(px(36.))
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(fill)
+        .bg(fill)
+        .text_color(rgb(0xffffff))
+        .when(!ready, |b| b.opacity(DISABLED_OPACITY))
+        .when(ready, move |b| {
+            pressable(b).hover(move |s| s.bg(primary_hover).border_color(primary_hover))
+        })
+        .on_press(do_import)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(DOWNLOAD))
+                .w(px(16.))
+                .h(px(16.)),
+        );
     let new_menu = nsh_base::menu()
         .trigger(
             view()
                 .test_id("library-new-menu")
+                .accessible(true)
+                .tooltip(icon_tooltip(f.new_menu))
                 .flex_row()
                 .items_center()
-                .gap_1()
+                .justify_center()
+                .gap(px(4.))
                 .h(px(BTN_H))
-                .px_3()
+                .px(px(10.))
                 .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(edge())
                 .bg(control())
                 .cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
                 .hover(move |s| s.bg(hover))
-                .child(text(f.new_menu).text_size(px(TEXT_SMALL)).text_color(ink()))
-                .child(chevron(true)),
+                .child(symbol(PLUS, 15., ink()))
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(ARROW_DOWN))
+                        .w(px(13.))
+                        .h(px(13.))
+                        .text_color(muted()),
+                ),
         )
         .popup_style(|s| {
             s.bg(surface())
@@ -223,6 +302,68 @@ pub(in crate::ui) fn files(
             crate::ui::features::nodes::open(None);
             selected.set(Some(crate::ui::features::Tab::Nodes))
         }));
+    let link_input = view()
+        .flex_1()
+        .min_w(px(200.))
+        .h(px(BTN_H))
+        .pl(px(10.))
+        .pr(px(4.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(symbol(LINK, 15., muted()))
+        .child(
+            nsh_base::input()
+                .test_id("library-url-input")
+                .masked(true)
+                .value(move || url.get())
+                .on_change(move |v: &str| {
+                    url.set(v.to_owned());
+                    if !e.notice.get_untracked().is_empty() {
+                        e.notice.set(String::new());
+                    }
+                })
+                .on_key_press(move |k: &str| {
+                    if k == "Enter" {
+                        do_import();
+                    }
+                })
+                .placeholder(f.paste_link)
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(BTN_H - 2.))
+                .bg(rgba(0)),
+        )
+        .child(dynamic(move || {
+            view().when(!url.get().is_empty(), |v| {
+                v.child(
+                    button()
+                        .test_id("library-clear")
+                        .accessibility_label(t().common.clear)
+                        .tooltip(icon_tooltip(t().common.clear))
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(CHIP_RADIUS))
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted())
+                        .when(true, move |b| {
+                            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
+                        })
+                        .on_press(move || url.set(String::new()))
+                        .child(
+                            svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
+                                .w(px(12.))
+                                .h(px(12.)),
+                        ),
+                )
+            })
+        }))
+        .child(paste_button);
     let out = view()
         .gap_4()
         .child(toolbar(
@@ -233,21 +374,8 @@ pub(in crate::ui) fn files(
                         .flex_row()
                         .gap_2()
                         .items_center()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(200.))
-                                .flex_row()
-                                .child(masked_field_submit(url, f.paste_link, do_import)),
-                        )
-                        .child(dynamic(move || {
-                            view().when(!url.get().is_empty(), |v| {
-                                v.child(compact(t().common.clear, true, move || {
-                                    url.set(String::new())
-                                }))
-                            })
-                        }))
-                        .child(primary_action(f.import, ready, do_import))
+                        .child(link_input)
+                        .child(import_button)
                         .child(new_menu),
                 )
                 .when(!e.notice.get().is_empty(), |v| {
@@ -395,52 +523,24 @@ pub(in crate::ui) fn files(
                     ),
             ))
         });
-    // An import that stopped halfway is offered here first: nothing else may start
-    // before it is continued, undone or dropped.
-    let out = out.when(clashlite::features::onboarding::unfinished(), |v| {
-        let resume = i;
-        v.child(card(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .test_id("library-onboarding-unfinished")
-                .child(
-                    view()
-                        .flex_1()
-                        .child(text(t().onboarding.unfinished_title))
-                        .child(subtle(t().onboarding.unfinished_hint)),
-                )
-                .child(
-                    primary_action(t().onboarding.resume, true, move || {
-                        crate::ui::features::open_onboarding(&resume, resume.page, false)
-                    })
-                    .test_id("library-onboarding-resume"),
-                ),
-        ))
-    });
     if s.library.cards.is_empty() {
-        // A first configuration arrives directly or through the guide; both stay.
-        let guide = i;
         return out
-            .child(card(
+            .child(
                 view()
-                    .gap_2()
+                    .test_id("library-empty")
+                    .w_full()
+                    .py(px(64.))
+                    .gap_3()
                     .items_center()
-                    .py_3()
-                    .child(view().text_color(muted()).child(glyph(Page::Files)))
-                    .child(title(f.first))
-                    .child(subtle(f.first_hint))
+                    .justify_center()
                     .child(
-                        view().pt_1().child(
-                            action(t().onboarding.begin, true, move || {
-                                crate::ui::features::open_onboarding(&guide, guide.page, true)
-                            })
-                            .test_id("library-onboarding-begin"),
-                        ),
-                    ),
-            ))
+                        svg(nsh_core::element::ImageSrc::svg_markup(EMPTY_SUBSCRIPTIONS))
+                            .w(px(44.))
+                            .h(px(44.))
+                            .text_color(muted()),
+                    )
+                    .child(text(f.empty).text_size(px(TEXT_BODY)).text_color(muted())),
+            )
             .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)));
     }
     let open_document = e.loading.get() || e.hash.get().is_some();

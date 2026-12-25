@@ -7,15 +7,6 @@ pub(super) fn preview_session() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-// UI tests that drive the onboarding engine directly must not run in
-// parallel with each other: the engine holds process-wide state. The
-// library's own engine tests run in a separate test binary and keep their
-// own lock there.
-pub(super) fn engine_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|err| err.into_inner())
-}
-
 #[component]
 fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
@@ -1465,26 +1456,16 @@ fn macos_settings_shows_dock_toggle_on_default_general_tab() {
 }
 
 #[test]
-fn welcome_is_transient_and_not_a_navigation_destination() {
+fn legacy_studio_page_falls_back_to_home() {
     assert_eq!(pages().len(), 8);
-    assert!(!pages().iter().any(|(page, _)| *page == Page::Welcome));
     assert_eq!(
         serde_json::from_str::<Page>(r#""Studio""#).unwrap(),
         Page::Home
     );
-    assert!(serde_json::to_string(&Page::Welcome).is_err());
-}
-
-#[component]
-fn WelcomePreview() -> impl IntoElement {
-    let mut inputs = Inputs::new();
-    inputs.page = signal(Page::Welcome);
-    inputs.welcome_from = signal(Page::Home);
-    shell(signal(true), inputs.page, signal(0), signal(false), inputs)
 }
 
 #[test]
-fn isolated_welcome_opens_native_library_and_settings() {
+fn library_and_settings_open_feature_panels() {
     let _session = preview_session();
     let original = session::status();
     let mut state = original.as_ref().clone();
@@ -1507,23 +1488,12 @@ fn isolated_welcome_opens_native_library_and_settings() {
         timeout_secs: None,
     }];
     session::note_status(state);
-    let _guard = engine_lock();
-    let dir = tempfile::tempdir().unwrap();
-    clashlite::features::onboarding::init(dir.path());
     let config = nsh_engine::EngineConfig {
         viewport: nsh_core::Size::new(px(1100.), px(780.)),
         ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WelcomePreview>())
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    // The guide is a page of its own: the sidebar is hidden until it closes.
-    app.wait_for("id:onboarding-begin").unwrap();
-    app.wait_for("id:onboarding-page-close").unwrap();
-    app.wait_for_gone(t().pages.settings, std::time::Duration::from_secs(1))
-        .unwrap();
-    app.press("id:onboarding-page-close").unwrap();
-    app.wait_for(t().pages.settings).unwrap();
-    app.press(t().pages.files).unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
@@ -1554,36 +1524,45 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.press(t().studio.migration).unwrap();
     app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
-    // Reopened from settings, the guide returns to settings when it closes.
-    app.wait_for(t().onboarding.reopen).unwrap();
-    app.press(t().onboarding.reopen).unwrap();
-    app.wait_for("id:onboarding-page-done").unwrap();
-    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
-        .unwrap();
-    app.press("id:onboarding-page-done").unwrap();
     app.wait_for("id:settings-search").unwrap();
     app.wait_for(t().pages.settings).unwrap();
 }
 
 #[test]
-fn empty_library_offers_the_guide_next_to_a_direct_import() {
+fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     let _session = preview_session();
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
     };
-    let _guard = engine_lock();
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.wait_for("id:library-onboarding-begin").unwrap();
-    app.press("id:library-onboarding-begin").unwrap();
-    app.wait_for("id:onboarding-page-done").unwrap();
-    app.wait_for_gone(
-        "id:library-onboarding-begin",
-        std::time::Duration::from_secs(2),
-    )
-    .unwrap();
-    app.press("id:onboarding-page-files").unwrap();
-    app.wait_for("id:library-onboarding-begin").unwrap();
+    app.wait_for("id:library-empty").unwrap();
+    app.wait_for(t().files.empty).unwrap();
+    app.wait_for("id:library-url-input").unwrap();
+    app.wait_for("id:library-paste").unwrap();
+    app.wait_for("id:library-import").unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    assert!(!app.shows("id:library-onboarding-begin"));
+    // Pressing import with an empty input shows the inline validation hint.
+    app.press("id:library-import").unwrap();
+    app.wait_for(t().files.link_required).unwrap();
+    // Pressing paste with a link fills the input, clears the hint, and reveals clear.
+    app.set_clipboard(Some("https://example.invalid/sub".into()));
+    app.press("id:library-paste").unwrap();
+    app.wait_for("id:library-clear").unwrap();
+    app.wait_for_gone(t().files.link_required, std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press("id:library-clear").unwrap();
+    app.wait_for_gone("id:library-clear", std::time::Duration::from_secs(2))
+        .unwrap();
+    // Pressing paste with an empty clipboard leaves the input empty.
+    app.set_clipboard(None);
+    app.press("id:library-paste").unwrap();
+    assert!(!app.shows("id:library-clear"));
+    // Opening the + menu still exposes local file, QR and custom nodes.
+    app.press("id:library-new-menu").unwrap();
+    app.wait_for(t().files.local_file).unwrap();
+    app.wait_for(t().studio.nodes).unwrap();
 }
 
 #[test]

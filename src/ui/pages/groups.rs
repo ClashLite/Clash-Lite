@@ -120,17 +120,6 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
     .test_id("home-mode-bar")
 }
 
-fn icon_tooltip(label: &'static str) -> View {
-    view()
-        .px_2()
-        .py_1()
-        .rounded(px(CHIP_RADIUS))
-        .bg(surface_alt())
-        .border_1()
-        .border_color(edge())
-        .child(text(label).text_size(px(TEXT_CAPTION)).text_color(ink()))
-}
-
 fn group_icon_button(
     icon: &'static str,
     label: &'static str,

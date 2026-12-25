@@ -223,10 +223,16 @@ pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
 pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
 pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
 pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
+pub(super) const CLIPBOARD: &str = include_str!("../../assets/ui/clipboard.svg");
+pub(super) const DOWNLOAD: &str = include_str!("../../assets/ui/download.svg");
+pub(super) const SLIDERS: &str = include_str!("../../assets/ui/sliders-horizontal.svg");
+pub(super) const EMPTY_SUBSCRIPTIONS: &str =
+    include_str!("../../assets/ui/empty-subscriptions.svg");
+pub(super) const LINK: &str = include_str!("../../assets/ui/link.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
 pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
-const PLUS: &str = include_str!("../../assets/ui/plus.svg");
+pub(super) const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
 pub(super) const CHEVRON_RIGHT: &str = include_str!("../../assets/ui/chevron-right.svg");
 #[cfg(not(target_os = "macos"))]
@@ -277,11 +283,10 @@ fn glyph_markup(id: Page) -> &'static str {
         Page::Home => include_str!("../../assets/ui/home.svg"),
         Page::Proxy => include_str!("../../assets/ui/wifi.svg"),
         Page::Files => include_str!("../../assets/ui/rss.svg"),
-        Page::Links => include_str!("../../assets/ui/link.svg"),
+        Page::Links => LINK,
         Page::Rules => include_str!("../../assets/ui/route.svg"),
         Page::Logs => include_str!("../../assets/ui/scroll-text.svg"),
         Page::Test => include_str!("../../assets/ui/activity.svg"),
-        Page::Welcome => include_str!("../../assets/ui/route.svg"),
         Page::Settings => include_str!("../../assets/ui/settings.svg"),
     }
 }
@@ -1230,6 +1235,17 @@ impl From<Option<String>> for SettingHint {
     }
 }
 
+pub(super) fn icon_tooltip(label: &'static str) -> View {
+    view()
+        .px_2()
+        .py_1()
+        .rounded(px(CHIP_RADIUS))
+        .bg(surface_alt())
+        .border_1()
+        .border_color(edge())
+        .child(text(label).text_size(px(TEXT_CAPTION)).text_color(ink()))
+}
+
 pub(super) fn setting_tip(help: &'static str) -> nsh_base::TooltipElement {
     nsh_base::tooltip().child(
         view()
@@ -1436,31 +1452,6 @@ pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl In
         .px_3()
 }
 
-pub(super) fn masked_field_submit(
-    value: Signal<String>,
-    hint: &'static str,
-    on_submit: impl Fn() + 'static,
-) -> impl IntoElement {
-    nsh_base::input()
-        .masked(true)
-        .value(move || value.get())
-        .on_change(move |v: &str| value.set(v.to_owned()))
-        .on_key_press(move |k: &str| {
-            if k == "Enter" {
-                on_submit();
-            }
-        })
-        .placeholder(hint)
-        .flex_1()
-        .min_w(px(180.))
-        .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-        .px_3()
-}
-
 pub(super) fn menu_item(
     label: &'static str,
     enabled: bool,
@@ -1592,6 +1583,11 @@ mod tests {
         check_svg("check", CHECK);
         check_svg("arrow-right", ARROW_RIGHT);
         check_svg("copy", COPY);
+        check_svg("clipboard", CLIPBOARD);
+        check_svg("download", DOWNLOAD);
+        check_svg("sliders", SLIDERS);
+        check_svg("empty-subscriptions", EMPTY_SUBSCRIPTIONS);
+        check_svg("link", LINK);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

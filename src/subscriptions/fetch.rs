@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::storage::read;
-use super::{Result, Source, io};
+use super::{Result, io};
 use crate::i18n::t;
 
 /// Traffic reported by the provider's `subscription-userinfo` header.
@@ -133,22 +133,6 @@ pub enum FetchVia {
     Auto,
     Direct,
     Proxy,
-}
-
-/// Read-only fetch of a subscription link that has not been imported yet, for the
-/// onboarding preview. The link is validated the same way an import validates it.
-/// Returns the converted body, the title from the response headers and the normalized
-/// link to store when the user goes ahead.
-pub(crate) fn fetch_remote(
-    url: &str,
-) -> std::result::Result<(String, Option<String>, String), &'static str> {
-    let source = Source::Remote(url.to_owned()).normalize()?;
-    let fetched = source.load(FetchVia::Auto, None, None, None)?;
-    let link = match source {
-        Source::Remote(link) => link,
-        Source::Local(_) => return Err(t().subscription.invalid_link),
-    };
-    Ok((fetched.body, fetched.title, link))
 }
 
 pub fn curl() -> Result<Command> {

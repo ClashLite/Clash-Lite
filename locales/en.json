@@ -460,8 +460,7 @@
     "enhance": "Extensions (rules and scripts)",
     "enhance_global": "Global extensions",
     "network": "Advanced DNS & TUN",
-    "migration": "Migration",
-    "onboarding": "Onboarding"
+    "migration": "Migration"
   },
   "mode": {
     "title": "Outbound mode",
@@ -890,13 +889,14 @@
     "expires": "Expires {date}",
     "applying": "Verifying and applying the configuration…",
     "paste_link": "Paste a subscription link or share links",
+    "paste": "Paste",
+    "clipboard_empty": "Clipboard is empty",
+    "empty": "No subscriptions",
     "import": "Import",
     "new_menu": "New",
     "link_required": "Enter a subscription link first.",
     "local_file": "Local file",
     "mine": "My subscriptions",
-    "first": "Add your first configuration",
-    "first_hint": "Import a Clash subscription link or a local YAML / JSON file and it will be selected automatically.",
     "remote": "Remote subscription",
     "local": "Local config",
     "current": "Current",
@@ -1065,18 +1065,6 @@
     "export_failed": "Export failed: the earlier data cannot be read, or the folder cannot be written.",
     "unreadable": "The earlier data cannot be read.",
     "unwritable": "The folder cannot be written."
-  },
-  "onboarding": {
-    "title": "First-run guide",
-    "reopen": "Reopen the guide",
-    "begin": "Start the guide",
-    "view_library": "View subscriptions",
-    "finish": "Done",
-    "reopen_hint": "Import configurations from another client's backup or a subscription link. You can come back here any time.",
-    "resume": "Resume the last import",
-    "unfinished_title": "The last import is not finished",
-    "unfinished_hint": "Continuing resumes where it stopped and imports nothing twice; the page also lets you drop or undo it.",
-    "unfinished_toast": "The last import is not finished. Continue it from the subscriptions page or Settings."
   },
   "probes": {
     "no_response": "No response",

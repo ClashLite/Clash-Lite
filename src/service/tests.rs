@@ -1548,54 +1548,6 @@ fn check_core_crash(auto_restart: bool, exhaust: bool) {
 }
 
 #[test]
-fn onboarding_library_reply_is_what_the_host_reads() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut files = Files::default();
-    files.prefs.auto_update_check = false;
-    files.prefs.startup_proxy = false;
-    files.prefs.startup_running = false;
-    files.prefs.ipv6 = false;
-    persist(&dir.path().join("files.json"), &files).unwrap();
-    let (tx, rx) = mpsc::channel();
-    let (done, wait) = mpsc::channel();
-    let svc = serve(
-        dir.path().into(),
-        dir.path().join("missing.exe"),
-        move |s| tx.send(s).unwrap(),
-        |_| {},
-        |_| {},
-        |_| {},
-        move || done.send(()).unwrap(),
-    );
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap().phase,
-        Phase::Idle
-    );
-    let ask = |svc: &Sender<Message>| {
-        let (ack, reply) = mpsc::channel();
-        svc.send(Message::Onboarding(OnboardingRequest::new(
-            OnboardingJob::Cards,
-            ack,
-        )))
-        .unwrap();
-        crate::features::onboarding::library_from_reply(
-            &reply
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .expect("the loop answers the library"),
-        )
-    };
-    // No kernel and IPv-6 off: validation must not assume either.
-    assert_eq!(ask(&svc), (0, false, false));
-    std::fs::write(dir.path().join("missing.exe"), "not a kernel").unwrap();
-    assert_eq!(ask(&svc), (0, true, false));
-    svc.send(Message::Set(Change::Ipv6(true))).unwrap();
-    assert_eq!(ask(&svc), (0, true, true));
-    svc.send(Message::Quit).unwrap();
-    wait.recv_timeout(Duration::from_secs(5)).unwrap();
-}
-
-#[test]
 fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     use crate::subscriptions::Source;
     let dir = tempfile::tempdir().unwrap();

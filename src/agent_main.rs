@@ -54,7 +54,6 @@ fn main() {
         return;
     }
     session::install(dir.clone(), opts.local_once, false);
-    features::set_window_open(false);
     let tx = service::start(
         dir.clone(),
         session::note_status,

@@ -105,7 +105,6 @@ fn main() {
         if mac_lite::initial_checks() {
             session::request_checks();
         }
-        features::set_window_open(true);
         if mac_lite::connect(&dir).is_err() {
             return;
         }
@@ -139,8 +138,6 @@ fn main() {
     }
     // A watched reload resumes saved controls after the initial local-only launch.
     session::install(dir.clone(), local_once && !reloading, visible);
-    // Let startup distinguish a first-run window from a tray-only launch.
-    features::set_window_open(visible);
     let tx = service::start(
         dir,
         session::note_status,
@@ -206,7 +203,6 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
         return;
     }
     session::install(dir.clone(), local_once, false);
-    features::set_window_open(false);
     let tx = service::start(
         dir.clone(),
         session::note_status,

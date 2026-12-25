@@ -406,6 +406,19 @@ pub(super) fn pick_qr(i: Inputs) {
         }
     });
 }
+pub(super) fn paste_clipboard_link(i: Inputs) {
+    let clipboard = nsh_core::element::clipboard_text();
+    run_task(i.owner, async move {
+        let text = clipboard.await;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            i.notify(t().files.clipboard_empty);
+            return;
+        }
+        i.url.set(trimmed.to_owned());
+        i.files.notice.set(String::new());
+    });
+}
 pub(super) fn paste_qr(i: Inputs) {
     run_task(i.owner, async move {
         let (tx, rx) = async_channel::bounded(1);

@@ -187,10 +187,7 @@ fn full_page_header(
         };
         let title = match current {
             Page::Proxy => t().groups.title,
-            _ => pages()
-                .iter()
-                .find(|p| p.0 == current)
-                .map_or(t().studio.onboarding, |p| p.1),
+            _ => pages().iter().find(|p| p.0 == current).map_or("", |p| p.1),
         };
         let row = view()
             .flex_row()
@@ -306,7 +303,6 @@ pub(super) fn shell(
             && inputs.proxy_search_open.get()
             && !inputs.custom.modal_open()
             && inputs.node_detail.get().is_none()
-            && page.get() != Page::Welcome
         {
             on_key_with(
                 "escape",
@@ -317,23 +313,6 @@ pub(super) fn shell(
                 move |_| {
                     inputs.proxy.clear();
                     inputs.proxy_search_open.set(false);
-                },
-            );
-        }
-    });
-    // Esc on the onboarding page is a close: it counts as skipping and returns to the
-    // page the user came from.
-    let escape_inputs = inputs;
-    effect(move || {
-        if page.get() == Page::Welcome {
-            on_key_with(
-                "escape",
-                KeyOptions {
-                    when: nsh_core::keymap::When::Always,
-                    ..Default::default()
-                },
-                move |_| {
-                    features::close_onboarding(&escape_inputs, page);
                 },
             );
         }
@@ -400,21 +379,11 @@ pub(super) fn shell(
         )
     };
     let make_root = move || {
-        let is_welcome = signal(page.get_untracked() == Page::Welcome);
-        effect(move || {
-            let w = page.get() == Page::Welcome;
-            if w != is_welcome.get_untracked() {
-                is_welcome.set(w);
-            }
-        });
         // Continuous full-width lightweight top bar. On macOS the traffic lights
         // sit at the left with the sidebar toggle right beside them; on every
         // desktop the brand row sits underneath in the sidebar, aligned with
         // the nav items instead of competing with the window controls.
-        let toggle = view().window_drag(false).child(dynamic(move || {
-            if is_welcome.get() {
-                return view().into_element();
-            }
+        let toggle = view().window_drag(false).child(
             top_sidebar_toggle(
                 move || collapsed.get() || inputs.narrow.get(),
                 inputs.locale_rev,
@@ -440,8 +409,8 @@ pub(super) fn shell(
                     }
                 },
             )
-            .into_element()
-        }));
+            .into_element(),
+        );
         #[cfg(target_os = "macos")]
         let top_bar = title_bar()
             .test_id("content-title-bar")
@@ -558,18 +527,10 @@ pub(super) fn shell(
                     .flex_1()
                     .flex_row()
                     .overflow_hidden()
-                    .child(dynamic(move || {
-                        if is_welcome.get() {
-                            view().into_element()
-                        } else {
-                            sidebar_overlay(page, sidebar_anim, inputs).into_element()
-                        }
-                    }))
+                    .child(sidebar_overlay(page, sidebar_anim, inputs))
                     .child(pane_backdrop)
                     .child(view().pointer_events(PointerEvents::None).w(move || {
-                        px(if is_welcome.get() {
-                            0.
-                        } else if sidebar_anim.layout_small.get() {
+                        px(if sidebar_anim.layout_small.get() {
                             SIDEBAR_COLLAPSED_WIDTH
                         } else {
                             SIDEBAR_WIDTH
@@ -692,7 +653,6 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
         Page::Files => "files-scroll",
         Page::Rules => "rules-scroll",
         Page::Test => "test-scroll",
-        Page::Welcome => "welcome-scroll",
         Page::Settings => "settings-scroll",
         Page::Links | Page::Logs => unreachable!(),
     };
@@ -991,7 +951,6 @@ fn page_body(
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => pages::logs::logs_with(inputs, rev).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Welcome => features::welcome(inputs, page),
         Page::Settings => features::section(Page::Settings, page, sections[1], move || {
             settings(inputs, rev, sections[1]).into_element()
         }),

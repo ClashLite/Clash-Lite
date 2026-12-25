@@ -158,8 +158,6 @@ struct Inputs {
     dashboard: Signal<Option<clashlite::preferences::Dashboard>>,
     /// The page shown now; pages that need to navigate share this signal.
     page: Signal<Page>,
-    /// Where the onboarding page returns to when it closes.
-    welcome_from: Signal<Page>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
     /// Incremented only when the sidebar service-status card's inputs change.
@@ -415,7 +413,6 @@ pub fn App() -> impl IntoElement {
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
-        let mut reminded = false;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -496,27 +493,6 @@ pub fn App() -> impl IntoElement {
                 if !session::is_helper() {
                     page_task.set(status.prefs.page);
                 }
-            }
-            // The service initializes onboarding before its first status publish. Only open
-            // the onboarding page when no subscriptions exist yet AND another proxy
-            // client's config files are detected on this machine.
-            // Once the window is first seen with an import that stopped halfway, say
-            // where it continues. The page itself stays where the user left it.
-            if started && !reminded && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
-                reminded = true;
-                if clashlite::features::onboarding::unfinished() {
-                    inputs.notify(t().onboarding.unfinished_toast);
-                }
-            }
-            if started
-                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
-                && clashlite::features::window_presented()
-                && status.library.cards.is_empty()
-                && clashlite::features::other_clients_detected()
-            {
-                // The request is consumed once; closing or reopening later is user-owned.
-                inputs.welcome_from.set(Page::Home);
-                page_task.set(Page::Welcome);
             }
             // A restored backup changes these outside the controls that normally edit them.
             if started && last_port != Some(status.prefs.mixed_port) {
@@ -995,7 +971,6 @@ impl Inputs {
             narrow: signal(false),
             dashboard: signal(None),
             page: signal(session::initial_page(session::status().prefs.page)),
-            welcome_from: signal(Page::Home),
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),

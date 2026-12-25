@@ -23,7 +23,6 @@ mod store;
 use repair::RepairOps;
 pub use repair::{RepairBlock, RepairPlan, RepairReport};
 pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
-pub(crate) use status::{OnboardingJob, OnboardingRequest};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -283,62 +282,6 @@ fn take_current<T>(
     completed
 }
 
-/// A caller that waits for the catalog job in flight to be saved or refused. The
-/// `Prepared` arms answer it.
-struct ApplyWaiter {
-    ack: mpsc::Sender<Result<(), String>>,
-}
-
-fn resolve_apply_waiters(waiters: &mut Vec<ApplyWaiter>, result: Result<(), String>) {
-    for waiter in waiters.drain(..) {
-        let _ = waiter.ack.send(result.clone());
-    }
-}
-
-type OnboardingAck = mpsc::Sender<Result<serde_json::Value, String>>;
-
-fn answer_onboarding(ack: &Option<OnboardingAck>, result: Result<serde_json::Value, String>) {
-    if let Some(ack) = ack {
-        let _ = ack.send(result);
-    }
-}
-
-/// Tells the onboarding adapter that the apply it asked for was refused. Callers have
-/// already dropped the recovery point, so the adapter re-previews instead of resuming.
-fn fail_onboarding(ack: &mut Option<OnboardingAck>, code: &str) {
-    answer_onboarding(ack, Err(code.to_owned()));
-    *ack = None;
-}
-
-/// Drops a prepared plan that the service could not finish (nothing was saved) and
-/// tells onboarding why. A plan nobody answers for is dropped just the same, so it
-/// cannot be mistaken for the next save.
-fn abort_onboarding_apply(prepared: &mut bool, ack: &mut Option<OnboardingAck>, code: &str) {
-    if *prepared {
-        *prepared = false;
-        let _ = crate::features::migration::native::abort_native_apply();
-        fail_onboarding(ack, code);
-    }
-}
-
-/// Tells the onboarding adapter that its apply was saved: the recovery point it can
-/// undo later and how many cards the import added.
-fn settle_onboarding(
-    ack: &mut Option<OnboardingAck>,
-    before: &crate::subscriptions::Catalog,
-    after: &crate::subscriptions::Catalog,
-) {
-    let added = after.cards().len().saturating_sub(before.cards().len()) as u32;
-    answer_onboarding(
-        ack,
-        Ok(serde_json::json!({
-            "undo_id": crate::features::migration::native::undo_id(),
-            "added": added,
-        })),
-    );
-    *ack = None;
-}
-
 /// Re-bind the enhancer to every ordinary (non-enhanced) library snapshot.
 /// Source bindings are in-memory, so startup and every adopted catalog must
 /// refresh them; removed sources are forgotten so a future card id reuse
@@ -503,9 +446,6 @@ pub(crate) fn serve(
 ) -> Sender<Message> {
     let (tx, rx) = mpsc::channel();
     let self_tx = tx.clone();
-    // The onboarding adapter waits for answers from this loop; it must never be
-    // answered by a loop that no longer owns the files.
-    crate::features::onboarding::install_service_port(self_tx.clone());
     let logs: std::sync::Arc<dyn Fn(Vec<crate::logs::Entry>) + Send + Sync> =
         std::sync::Arc::new(logs);
     std::thread::spawn(move || {
@@ -546,7 +486,6 @@ pub(crate) fn serve(
         let mut pending: Option<mpsc::Receiver<crate::subscriptions::Prepared>> = None;
         let mut feature_worker: Option<mpsc::Sender<crate::features::common::FeatureCommand>> =
             None;
-        let mut apply_waiters: Vec<ApplyWaiter> = Vec::new();
         // Cancel switch of the batch refresh running on the catalog thread, if any.
         let mut update_cancel: Option<std::sync::Arc<AtomicBool>> = None;
         // Settings and expected profile count from a restore waiting on `pending`.
@@ -558,9 +497,6 @@ pub(crate) fn serve(
         )> = None;
         let mut enhance_sources = std::collections::HashSet::new();
         let mut native_apply_pending = false;
-        // Answers the onboarding adapter once the migration command it asked for has
-        // finished with the live files.
-        let mut onboarding_ack: Option<mpsc::Sender<Result<serde_json::Value, String>>> = None;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
@@ -1117,7 +1053,7 @@ pub(crate) fn serve(
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
             #[cfg(test)]
-            if matches!(&msg, Message::Feature(_) | Message::Onboarding(_)) {
+            if matches!(&msg, Message::Feature(_)) {
                 feature_init.call_once(|| {
                     crate::features::init(&dir);
                     crate::features::network::sync_host_dns(&files.dns);
@@ -1208,96 +1144,14 @@ pub(crate) fn serve(
                         net::NetworkRoute::Apply => Message::Network(next),
                     }
                 }
-                Message::Onboarding(request) => {
-                    let OnboardingRequest { job, ack } = request;
-                    match job {
-                        OnboardingJob::Cards => {
-                            let cards: Vec<serde_json::Value> = files
-                                .profiles
-                                .cards()
-                                .into_iter()
-                                .map(|card| {
-                                    serde_json::json!({
-                                        "id": card.id,
-                                        "name": card.name,
-                                        "active": card.active,
-                                    })
-                                })
-                                .collect();
-                            // Read by `Library::from_value`; the kernel and the IPv-6
-                            // preference decide what validation may assume.
-                            answer_onboarding(
-                                &ack,
-                                Ok(serde_json::json!({
-                                    "cards": cards,
-                                    "kernel": files.exe.is_file(),
-                                    "ipv6": files.prefs.ipv6,
-                                })),
-                            );
-                            continue;
-                        }
-                        OnboardingJob::Kernel { yaml } => {
-                            // A kernel check may take its whole timeout, so it never
-                            // runs on the loop.
-                            let (exe, check_dir) = (files.exe.clone(), dir.clone());
-                            std::thread::spawn(move || {
-                                let state = if verify_core(&exe).is_err() {
-                                    "unavailable"
-                                } else if crate::core::inspect(
-                                    &exe,
-                                    &check_dir,
-                                    &yaml,
-                                    &Default::default(),
-                                )
-                                .is_ok()
-                                {
-                                    "verified"
-                                } else {
-                                    "failed"
-                                };
-                                answer_onboarding(&ack, Ok(serde_json::json!({ "state": state })));
-                            });
-                            continue;
-                        }
-                        OnboardingJob::Select { id } => {
-                            if pending.is_some() {
-                                answer_onboarding(&ack, Err("busy".to_owned()));
-                                continue;
-                            }
-                            // The catalog answers when its save finished; forward that
-                            // answer on the request's channel.
-                            let (tx, rx) = mpsc::channel::<Result<(), String>>();
-                            apply_waiters.push(ApplyWaiter { ack: tx });
-                            std::thread::spawn(move || {
-                                let result = rx
-                                    .recv_timeout(Duration::from_secs(120))
-                                    .unwrap_or_else(|_| Err("timeout".to_owned()))
-                                    .map(|_| serde_json::Value::Null);
-                                answer_onboarding(&ack, result);
-                            });
-                            let _ = self_tx.send(Message::Subscription(
-                                crate::subscriptions::Operation::Select(id),
-                            ));
-                            continue;
-                        }
-                        OnboardingJob::Migration(command) => {
-                            onboarding_ack = ack;
-                            Message::Feature(command)
-                        }
-                    }
-                }
                 other => other,
             };
             let Some(msg) = queries::handle(msg, &files, &dir, &groups) else {
                 continue;
             };
-            // Both restore variants share one arm; this says which one arrived.
-            let restore_unverified = matches!(&msg, Message::RestoreBundleUnverified(_));
             match msg {
-                // Onboarding requests were answered or turned into migration commands above,
-                // and read-only queries were answered by `queries::handle` above.
-                Message::Onboarding(_)
-                | Message::ReadLink(..)
+                // Read-only queries were answered by `queries::handle` above.
+                Message::ReadLink(..)
                 | Message::ReadHistory(..)
                 | Message::ReadVersion { .. }
                 | Message::RenderConfig(_)
@@ -1467,24 +1321,11 @@ pub(crate) fn serve(
                             let reply = crate::features::migration::native::handle_with_files(
                                 command, &files,
                             );
-                            if let Some(ack) = onboarding_ack.take() {
-                                let result = if reply.ok {
-                                    Ok(reply.data.clone())
-                                } else {
-                                    Err(reply
-                                        .diagnostics
-                                        .first()
-                                        .map(|d| d.code.clone())
-                                        .unwrap_or_else(|| "preview_failed".into()))
-                                };
-                                let _ = ack.send(result);
-                            }
                             crate::features::common::remember_reply(reply);
                             publish(&view, pending.is_some(), &updater);
                         }
                         "undo_native" => {
                             if pending.is_some() {
-                                fail_onboarding(&mut onboarding_ack, "busy");
                                 continue;
                             }
                             match crate::features::migration::native::undo_command(&files, &command)
@@ -1492,7 +1333,6 @@ pub(crate) fn serve(
                                 Ok(restored) => {
                                     if persist(&path, &restored).is_err() {
                                         view.error = Some(t().service.save_failed.into());
-                                        fail_onboarding(&mut onboarding_ack, "state_write_failed");
                                         publish(&view, false, &updater);
                                     } else {
                                         let active = core.is_some().then_some(session.mode);
@@ -1526,10 +1366,6 @@ pub(crate) fn serve(
                                                 crate::features::migration::native::commit_undo();
                                             view.library.result =
                                                 Some(Ok(t().service.subscription_saved.into()));
-                                            answer_onboarding(
-                                                &onboarding_ack.take(),
-                                                Ok(serde_json::Value::Null),
-                                            );
                                             publish(&view, false, &updater);
                                         }
                                     }
@@ -1543,14 +1379,12 @@ pub(crate) fn serve(
                                         Some(msg.clone()),
                                     );
                                     view.library.result = Some(Err(msg));
-                                    fail_onboarding(&mut onboarding_ack, &code);
                                     publish(&view, false, &updater);
                                 }
                             }
                         }
                         "apply_native" => {
                             if pending.is_some() {
-                                fail_onboarding(&mut onboarding_ack, "busy");
                                 continue;
                             }
                             match crate::features::migration::native::apply_command(
@@ -1558,17 +1392,7 @@ pub(crate) fn serve(
                             ) {
                                 Ok(bundle) => {
                                     native_apply_pending = true;
-                                    // The onboarding answer waits until the restore was saved.
-                                    let unverified = command
-                                        .payload
-                                        .get("unverified")
-                                        .and_then(serde_json::Value::as_bool)
-                                        == Some(true);
-                                    let _ = self_tx.send(if unverified {
-                                        Message::RestoreBundleUnverified(bundle)
-                                    } else {
-                                        Message::RestoreBundle(bundle)
-                                    });
+                                    let _ = self_tx.send(Message::RestoreBundle(bundle));
                                 }
                                 Err(code) => {
                                     let msg = crate::features::migration::locale::tr(&format!(
@@ -1579,7 +1403,6 @@ pub(crate) fn serve(
                                         Some(msg.clone()),
                                     );
                                     view.library.result = Some(Err(msg));
-                                    fail_onboarding(&mut onboarding_ack, &code);
                                     publish(&view, false, &updater);
                                 }
                             }
@@ -2065,19 +1888,15 @@ pub(crate) fn serve(
                             .map_err(Into::into)
                     });
                 }
-                Message::RestoreBundle(_) | Message::RestoreBundleUnverified(_)
-                    if pending.is_some() =>
-                {
+                Message::RestoreBundle(_) if pending.is_some() => {
                     // A prepared plan lost the race to another catalog job. Nothing was
                     // saved, so its recovery point must not survive for a later save.
                     if native_apply_pending {
                         native_apply_pending = false;
                         let _ = crate::features::migration::native::abort_native_apply();
-                        fail_onboarding(&mut onboarding_ack, "busy");
                     }
                 }
-                Message::RestoreBundle(bundle) | Message::RestoreBundleUnverified(bundle) => {
-                    let unverified = restore_unverified;
+                Message::RestoreBundle(bundle) => {
                     view.library.automatic = false;
                     view.library.result = None;
                     publish(&view, true, &updater);
@@ -2087,7 +1906,7 @@ pub(crate) fn serve(
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     spawn_catalog(&mut pending, move || {
-                        Ok(catalog.restore_with(bundle.profiles, &folder, &exe, !unverified)?)
+                        Ok(catalog.restore(bundle.profiles, &folder, &exe)?)
                     });
                 }
                 Message::Prepared(Err(e)) => {
@@ -2095,12 +1914,10 @@ pub(crate) fn serve(
                     if native_apply_pending {
                         native_apply_pending = false;
                         let _ = crate::features::migration::native::abort_native_apply();
-                        fail_onboarding(&mut onboarding_ack, "host_import_refused");
                     }
                     // A refusal changes nothing on disk. An undo whose card cannot be read
                     // back keeps its strip, the card and its versions: closing the strip is
                     // the only thing that deletes them, and the user does that on purpose.
-                    resolve_apply_waiters(&mut apply_waiters, Err(e.message.to_string()));
                     view.library.result = Some(Err(e.message.into()));
                     // The whole batch was refused, so there is nothing to itemize.
                     view.library.updates = None;
@@ -2124,16 +1941,13 @@ pub(crate) fn serve(
                             if let Some((prefs, dns, bypass, total)) = restoring.take() {
                                 let added = profiles.cards().len() - files.profiles.cards().len();
                                 if added == 0 && total > 0 {
-                                    abort_onboarding_apply(
-                                        &mut native_apply_pending,
-                                        &mut onboarding_ack,
-                                        "host_nothing_imported",
-                                    );
+                                    if native_apply_pending {
+                                        native_apply_pending = false;
+                                        let _ =
+                                            crate::features::migration::native::abort_native_apply(
+                                            );
+                                    }
                                     profiles.cleanup(&files, &dir);
-                                    resolve_apply_waiters(
-                                        &mut apply_waiters,
-                                        Err(t().service.restore_none.into()),
-                                    );
                                     view.library.result =
                                         Some(Err(t().service.restore_none.into()));
                                     publish(&view, false, &updater);
@@ -2150,15 +1964,12 @@ pub(crate) fn serve(
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
                                 if session.mode.active() {
-                                    abort_onboarding_apply(
-                                        &mut native_apply_pending,
-                                        &mut onboarding_ack,
-                                        "host_no_active_config",
-                                    );
-                                    resolve_apply_waiters(
-                                        &mut apply_waiters,
-                                        Err(t().service.remove_last.into()),
-                                    );
+                                    if native_apply_pending {
+                                        native_apply_pending = false;
+                                        let _ =
+                                            crate::features::migration::native::abort_native_apply(
+                                            );
+                                    }
                                     view.library.result = Some(Err(t().service.remove_last.into()));
                                     publish(&view, false, &updater);
                                     continue;
@@ -2197,8 +2008,6 @@ pub(crate) fn serve(
                     let old = files.profiles.clone();
                     let candidate = next.profiles.clone();
                     let mut saved = false;
-                    // Why an onboarding apply that reaches the end unsaved was refused.
-                    let mut apply_failure: Option<&'static str> = None;
                     let routing = routing_changed(&files, &next);
                     if let Some(action) = restart_reason(&files, &next, subscription)
                         && core.is_some()
@@ -2210,12 +2019,10 @@ pub(crate) fn serve(
                             } else {
                                 view.error = Some(e.into());
                             }
-                            abort_onboarding_apply(
-                                &mut native_apply_pending,
-                                &mut onboarding_ack,
-                                "host_kernel_unavailable",
-                            );
-                            resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
+                            if native_apply_pending {
+                                native_apply_pending = false;
+                                let _ = crate::features::migration::native::abort_native_apply();
+                            }
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
@@ -2228,12 +2035,10 @@ pub(crate) fn serve(
                             view.network_error = Some(e.into());
                             view.network = session.mode;
                             view.recovery = session.pending();
-                            abort_onboarding_apply(
-                                &mut native_apply_pending,
-                                &mut onboarding_ack,
-                                "host_core_release_failed",
-                            );
-                            resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
+                            if native_apply_pending {
+                                native_apply_pending = false;
+                                let _ = crate::features::migration::native::abort_native_apply();
+                            }
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
@@ -2259,7 +2064,6 @@ pub(crate) fn serve(
                             }
                             Err(e) => {
                                 view = Status::idle(&files);
-                                apply_failure = Some("host_core_start_failed");
                                 match verify_core(&files.exe).and_then(|_| {
                                     Core::start_with_mode(&files, &dir, Some(previous_mode))
                                 }) {
@@ -2288,7 +2092,6 @@ pub(crate) fn serve(
                         }
                     } else {
                         view.save_failed = true;
-                        apply_failure = Some("host_save_failed");
                     }
                     if saved {
                         // The catalog that ended an undo is the one on disk now.
@@ -2301,13 +2104,8 @@ pub(crate) fn serve(
                         native_apply_pending = false;
                         if saved {
                             let _ = crate::features::migration::native::commit_native_apply(&files);
-                            settle_onboarding(&mut onboarding_ack, &old, &files.profiles);
                         } else {
                             let _ = crate::features::migration::native::abort_native_apply();
-                            fail_onboarding(
-                                &mut onboarding_ack,
-                                apply_failure.unwrap_or("host_save_failed"),
-                            );
                         }
                     }
                     if saved && core.is_none() && session.mode.system() && !files.prefs.fail_closed
@@ -2354,20 +2152,6 @@ pub(crate) fn serve(
                                 .unwrap_or_else(|| t().service.subscription_save_failed.into()))
                         });
                         view.library.updates = batch;
-                    }
-                    if !apply_waiters.is_empty() {
-                        let result = if saved {
-                            Ok(())
-                        } else {
-                            Err(view
-                                .library
-                                .result
-                                .as_ref()
-                                .and_then(|r| r.as_ref().err().cloned())
-                                .or_else(|| view.error.clone())
-                                .unwrap_or_else(|| t().service.subscription_save_failed.into()))
-                        };
-                        resolve_apply_waiters(&mut apply_waiters, result);
                     }
                 }
                 Message::Run(action) => match lifecycle::decide(

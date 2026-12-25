@@ -460,8 +460,7 @@
     "enhance": "扩展（规则与脚本）",
     "enhance_global": "全局扩展",
     "network": "高级 DNS 与 TUN",
-    "migration": "备份与迁移",
-    "onboarding": "首次启动引导"
+    "migration": "备份与迁移"
   },
   "mode": {
     "title": "出站模式",
@@ -890,13 +889,14 @@
     "expires": "{date} 到期",
     "applying": "正在校验并应用配置…",
     "paste_link": "粘贴订阅链接或节点分享链接",
+    "paste": "粘贴",
+    "clipboard_empty": "剪贴板为空",
+    "empty": "暂无订阅",
     "import": "导入",
     "new_menu": "新建",
     "link_required": "请先输入订阅链接。",
     "local_file": "本地文件",
     "mine": "我的订阅",
-    "first": "添加第一份配置",
-    "first_hint": "导入 Clash 订阅链接或本地 YAML / JSON 文件后自动选中。",
     "remote": "远程订阅",
     "local": "本地配置",
     "current": "当前",
@@ -1065,18 +1065,6 @@
     "export_failed": "导出失败：旧版数据无法读取，或目标文件夹不可写。",
     "unreadable": "旧版数据无法读取。",
     "unwritable": "目标文件夹不可写。"
-  },
-  "onboarding": {
-    "title": "首次引导",
-    "reopen": "重新打开引导",
-    "begin": "开始引导",
-    "view_library": "查看订阅",
-    "finish": "完成",
-    "reopen_hint": "从其他客户端的备份或订阅链接导入配置，可随时回到这里重新打开。",
-    "resume": "继续上次导入",
-    "unfinished_title": "上次导入尚未完成",
-    "unfinished_hint": "继续会从停下的那一步接着做，不会重复导入或再次覆盖；也可以在页面里放弃或撤销。",
-    "unfinished_toast": "上次导入尚未完成，可在订阅页或设置的备份与迁移里继续。"
   },
   "probes": {
     "no_response": "无响应",

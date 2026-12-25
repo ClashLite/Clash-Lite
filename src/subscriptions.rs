@@ -29,7 +29,7 @@ use fetch::{Fetched, download};
 pub use fetch::{curl, sanitize_timeout, sanitize_user_agent};
 #[cfg(test)]
 use fetch::{curl_failure, response_headers};
-pub(crate) use fetch::{decode_base64, fetch_remote, looks_like_html};
+pub(crate) use fetch::{decode_base64, looks_like_html};
 #[cfg(test)]
 use std::io::Read;
 use storage::{keep, read, user_name};

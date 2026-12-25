@@ -21,7 +21,6 @@ mod webdav_ops;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use convert::loaded_profiles;
 #[cfg(test)]
 pub(crate) use convert::{build_native_bundle, loaded_to_bundle};
 #[allow(unused_imports)]
@@ -355,36 +354,6 @@ pub(crate) fn snapshot() -> Value {
         "notice": s.notice,
         "error": s.error,
     })
-}
-
-/// Loads a source the caller already parsed into the same preview and apply
-/// pipeline as a scanned path. Onboarding uses it for a fetched subscription link;
-/// `label` is display text only and must never be the link itself.
-pub(crate) fn adopt(mut loaded: Loaded, label: &str) {
-    loaded.head.label = label.to_owned();
-    let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = guard.as_mut() {
-        s.source_path = None;
-        s.loaded = Some(loaded);
-        s.plan = None;
-        s.notice = None;
-        s.error = None;
-        s.revision = s.revision.saturating_add(1);
-    }
-    drop(guard);
-    crate::session::poke();
-}
-
-/// The recovery point the last applied plan left, if any.
-pub(crate) fn undo_id() -> Option<u64> {
-    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_ref()?.undo.as_ref().map(|u| u.id)
-}
-
-/// Whether the store currently holds an applied-but-uncommitted plan.
-pub(crate) fn apply_in_progress() -> bool {
-    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_ref().is_some_and(|s| s.pending.is_some())
 }
 
 /// Live-file entry for the UI's migration commands. `handle` has no access to the
