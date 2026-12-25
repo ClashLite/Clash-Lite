@@ -32,7 +32,7 @@ pub(super) fn node_detail_dialog(
     i: Inputs,
     snapshot: Arc<Snapshot>,
     running: bool,
-    status: Arc<crate::service::Status>,
+    status: Arc<clashlite::service::Status>,
 ) -> impl IntoElement {
     dynamic(move || {
         let Some((group_name, node_name)) = i.node_detail.get() else {
@@ -168,7 +168,7 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
 }
 
 pub(super) fn providers_card() -> Option<AnyElement> {
-    use crate::proxy::ProviderKind;
+    use clashlite::proxy::ProviderKind;
     let gt = &t().groups;
     let list = session::providers()?;
     if list.is_empty() {
@@ -235,7 +235,7 @@ pub(super) fn node(
     n: &str,
     data: &Snapshot,
     running: bool,
-    status: &crate::service::Status,
+    status: &clashlite::service::Status,
     is_chain: bool,
 ) -> impl IntoElement {
     let gt = &t().groups;

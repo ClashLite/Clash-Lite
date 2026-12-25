@@ -8,13 +8,13 @@ use super::labels::{
 use super::{
     CATEGORIES, KINDS, ViewState, dispatch, footer, simple_button, spawn_dialog, title_line,
 };
-use crate::features::onboarding::{
-    Category, ChoiceView, RecoveryKind, Snapshot, SourceKind, TxStatus,
-};
 use crate::ui::components::{
     BTN_H, CONTROL_RADIUS, TEXT_BODY, TEXT_CAPTION, TEXT_CAPTION as CAPTION, TEXT_SMALL,
     TEXT_TITLE, accent, action, card, card_tinted, control, danger_color, edge, ink, mint, muted,
     segment_button, selected_edge, selected_fill, tag, task_action, warn_color,
+};
+use clashlite::features::onboarding::{
+    Category, ChoiceView, RecoveryKind, Snapshot, SourceKind, TxStatus,
 };
 use nsh_base::input;
 use nsh_core::prelude::*;
@@ -1254,7 +1254,7 @@ pub(super) fn recovery_view(snapshot: &Snapshot, ui: ViewState) -> AnyElement {
     let data_dir = snapshot.data_dir.clone();
     buttons.push(
         action(&tr("recovery.open_data"), !data_dir.is_empty(), move || {
-            crate::commands::reveal_folder(std::path::Path::new(&data_dir));
+            clashlite::commands::reveal_folder(std::path::Path::new(&data_dir));
         })
         .test_id("onboarding-open-data")
         .into_element(),

@@ -1,8 +1,8 @@
 //! Lean native Migration & WebDAV panel wired directly to live `Files` and `backup::Bundle`.
-use crate::features::common::{FeatureCommand, RequestEnvelope};
-use crate::features::migration::locale::{tr, tr_static};
-use crate::service::Message;
 use crate::ui::components::*;
+use clashlite::features::common::{FeatureCommand, RequestEnvelope};
+use clashlite::features::migration::locale::{tr, tr_static};
+use clashlite::service::Message;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -75,7 +75,7 @@ fn send(rev: u64, action_name: &str, payload: Value) {
         next
     });
     let env = RequestEnvelope::new(format!("migration-ui-{rev}-{seq}"), None, rev);
-    crate::session::send(Message::Feature(FeatureCommand::new(
+    clashlite::session::send(Message::Feature(FeatureCommand::new(
         "migration",
         action_name,
         env,
@@ -107,9 +107,9 @@ pub(crate) fn panel() -> AnyElement {
     dynamic(move || content(with_ui(|ui| ui.remote))).into_element()
 }
 fn content(remote: Signal<bool>) -> AnyElement {
-    let snap = crate::features::migration::snapshot();
+    let snap = clashlite::features::migration::snapshot();
     let rev = snap["revision"].as_u64().unwrap_or(0);
-    let busy = snap["busy"].as_bool().unwrap_or(false) || crate::session::status().library.busy;
+    let busy = snap["busy"].as_bool().unwrap_or(false) || clashlite::session::status().library.busy;
 
     if let Some(d) = snap["webdav"].as_object() {
         with_ui(|ui| {

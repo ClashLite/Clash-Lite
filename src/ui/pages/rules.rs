@@ -1,10 +1,11 @@
 use super::*;
 mod smart;
 fn is_website(name: &str) -> bool {
-    name == crate::routing::GITHUB
-        || (!name.to_ascii_lowercase().ends_with(".exe") && crate::routing::domain(name).is_some())
+    name == clashlite::routing::GITHUB
+        || (!name.to_ascii_lowercase().ends_with(".exe")
+            && clashlite::routing::domain(name).is_some())
 }
-fn rule_target(rule: &crate::routing::Rule) -> String {
+fn rule_target(rule: &clashlite::routing::Rule) -> String {
     let mut parts = rule.line.split(',').map(str::trim);
     let index = if matches!(
         parts
@@ -73,13 +74,13 @@ fn save(op: Operation) {
     session::send(Message::Subscription(op));
 }
 fn profile_page<'a>(
-    rules: &'a [crate::routing::Rule],
-    routes: &crate::routing::Routes,
+    rules: &'a [clashlite::routing::Rule],
+    routes: &clashlite::routing::Routes,
     tab: usize,
     query: &str,
     aliases: &std::collections::HashMap<String, &String>,
     limit: usize,
-) -> (Vec<&'a crate::routing::Rule>, usize) {
+) -> (Vec<&'a clashlite::routing::Rule>, usize) {
     if tab == 2 {
         return (Vec::new(), 0);
     }
@@ -200,7 +201,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let mut seen = std::collections::HashSet::new();
         for (name, group) in session::route_targets().iter() {
             if seen.insert(name.clone()) {
-                let t = crate::i18n::t();
+                let t = clashlite::i18n::t();
                 choices.push(nsh_base::SelectItem::new(name.clone(), name.clone()).group(
                     if *group {
                         t.targets.group
@@ -214,7 +215,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             if seen.insert(g.name.clone()) {
                 choices.push(
                     nsh_base::SelectItem::new(g.name.clone(), g.name.clone())
-                        .group(crate::i18n::t().targets.group),
+                        .group(clashlite::i18n::t().targets.group),
                 );
             }
         }
@@ -222,7 +223,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             if seen.insert(ch.name.clone()) {
                 choices.push(
                     nsh_base::SelectItem::new(ch.name.clone(), ch.name.clone())
-                        .group(crate::i18n::t().targets.node),
+                        .group(clashlite::i18n::t().targets.node),
                 );
             }
         }
@@ -317,12 +318,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     } else {
                         site
                     };
-                    if !site && crate::routing::validate_process(&name).is_err() {
+                    if !site && clashlite::routing::validate_process(&name).is_err() {
                         i.notice.set(r.invalid_process.into());
                         return;
                     }
-                    if site && name != crate::routing::GITHUB {
-                        let Some(host) = crate::routing::domain(&name) else {
+                    if site && name != clashlite::routing::GITHUB {
+                        let Some(host) = clashlite::routing::domain(&name) else {
                             i.notice.set(r.invalid_domain.into());
                             return;
                         };
@@ -426,7 +427,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .gap_3()
         .child(header)
         .when(
-            s.phase == Phase::Running && s.mode != crate::proxy::ProxyMode::Rule,
+            s.phase == Phase::Running && s.mode != clashlite::proxy::ProxyMode::Rule,
             |v| {
                 v.child(
                     view()
@@ -435,8 +436,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .items_center()
                         .child(warning(r.rule_mode_only))
                         .child(action(r.switch_rule_mode, ready, || {
-                            session::send(Message::Proxy(crate::proxy::Request::Mode(
-                                crate::proxy::ProxyMode::Rule,
+                            session::send(Message::Proxy(clashlite::proxy::Request::Mode(
+                                clashlite::proxy::ProxyMode::Rule,
                             )))
                         })),
                 )
@@ -724,8 +725,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::profile_page;
-    use crate::routing::{Routes, Rule};
-    use crate::session::RuleList;
+    use clashlite::routing::{Routes, Rule};
+    use clashlite::session::RuleList;
 
     fn sample(index: usize, line: &str) -> Rule {
         Rule {

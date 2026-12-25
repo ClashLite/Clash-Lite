@@ -2,12 +2,12 @@
 
 use super::ViewState;
 use super::i18n::{tr, trf};
-use crate::features::common::{Diagnostic, FeaturePhase, Severity};
-use crate::features::onboarding::{Category, LoopbackStatus, Snapshot, SourceKind, Stage};
 use crate::ui::components::{
     BTN_H, CONTROL_RADIUS, TEXT_CAPTION as CAPTION, TEXT_SMALL, accent, action, control,
     danger_color, edge, ink, muted, surface_alt, tag, warn_color,
 };
+use clashlite::features::common::{Diagnostic, FeaturePhase, Severity};
+use clashlite::features::onboarding::{Category, LoopbackStatus, Snapshot, SourceKind, Stage};
 use nsh_base::input;
 use nsh_core::prelude::*;
 
@@ -101,8 +101,8 @@ pub(super) fn known_error(code: &str) -> Option<String> {
     // The native migration transaction answers with its own codes; the adapter prefixes
     // them and its reasons already have a translation.
     code.strip_prefix("host_").and_then(|native| {
-        let value = crate::features::migration::native::diag_text(native);
-        let unknown = crate::features::migration::locale::tr("diag.unknown_error");
+        let value = clashlite::features::migration::native::diag_text(native);
+        let unknown = clashlite::features::migration::locale::tr("diag.unknown_error");
         (value != unknown).then_some(value)
     })
 }
@@ -310,7 +310,7 @@ pub(super) fn diagnostic_section(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::onboarding::ChoiceView;
+    use clashlite::features::onboarding::ChoiceView;
 
     #[test]
     fn stage_step_maps_each_stage_to_its_progress_position() {

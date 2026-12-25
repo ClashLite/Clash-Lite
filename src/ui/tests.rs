@@ -7,6 +7,15 @@ pub(super) fn preview_session() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+// UI tests that drive the onboarding engine directly must not run in
+// parallel with each other: the engine holds process-wide state. The
+// library's own engine tests run in a separate test binary and keep their
+// own lock there.
+pub(super) fn engine_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 #[component]
 fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
@@ -29,10 +38,10 @@ fn LivePreview() -> impl IntoElement {
 fn preview_shell(mut i: Inputs) -> impl IntoElement {
     i.ip.fetch = |route| {
         let ip = match route {
-            crate::ipinfo::Route::Local => "203.0.113.4",
-            crate::ipinfo::Route::Proxy(_) => "198.51.100.8",
+            clashlite::ipinfo::Route::Local => "203.0.113.4",
+            clashlite::ipinfo::Route::Proxy(_) => "198.51.100.8",
         };
-        Ok(crate::ipinfo::IpInfo {
+        Ok(clashlite::ipinfo::IpInfo {
             ip: ip.parse().unwrap(),
             city: "Shanghai".into(),
             country: "CN".into(),
@@ -92,10 +101,10 @@ fn ProxyStatusPreview() -> impl IntoElement {
     view()
         .gap_2()
         .child(system_proxy_status(
-            Some(&crate::network::SystemProxy {
+            Some(&clashlite::network::SystemProxy {
                 active: true,
                 managed_by_us: false,
-                owner: crate::network::ProxyOwner::External,
+                owner: clashlite::network::ProxyOwner::External,
                 endpoints: vec!["127.0.0.1:7893".into()],
                 automatic: false,
                 incomplete: false,
@@ -103,10 +112,10 @@ fn ProxyStatusPreview() -> impl IntoElement {
             false,
         ))
         .child(system_proxy_status(
-            Some(&crate::network::SystemProxy {
+            Some(&clashlite::network::SystemProxy {
                 active: true,
                 managed_by_us: false,
-                owner: crate::network::ProxyOwner::Unknown,
+                owner: clashlite::network::ProxyOwner::Unknown,
                 endpoints: vec!["127.0.0.1:7894".into()],
                 automatic: false,
                 incomplete: false,
@@ -172,16 +181,16 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for(tr.logs.updating).unwrap();
-    let entry = |time, message: &str| crate::logs::Entry {
+    let entry = |time, message: &str| clashlite::logs::Entry {
         time,
-        level: crate::logs::Level::Info,
+        level: clashlite::logs::Level::Info,
         text: message.to_owned(),
     };
     session::note_core_logs(vec![entry(10, "repeat"), entry(11, "repeat")]);
     app.press(tr.logs.core_logs).unwrap();
     app.wait_for("×2").unwrap();
     app.press("×2").unwrap();
-    app.wait_for(&crate::traffic::clock(10)).unwrap();
+    app.wait_for(&clashlite::traffic::clock(10)).unwrap();
     app.press(tr.links.pause).unwrap();
     app.wait_for(tr.logs.paused).unwrap();
     session::note_core_logs(vec![entry(12, "after pause")]);
@@ -209,7 +218,7 @@ fn edit_local_and_navigate() {
     state.phase = Phase::Running;
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
-    state.library.cards.push(crate::subscriptions::Card {
+    state.library.cards.push(clashlite::subscriptions::Card {
         draft: None,
         missing_targets: vec![],
         id: 1,
@@ -276,7 +285,7 @@ fn edit_local_and_navigate() {
     let tr = t();
     app.wait_for("id:library-card-menu-1").unwrap();
     let saved = session::status().as_ref().clone();
-    session::note_status(crate::service::Status {
+    session::note_status(clashlite::service::Status {
         phase: Phase::Idle,
         available: true,
         ..Default::default()
@@ -286,7 +295,7 @@ fn edit_local_and_navigate() {
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.common.import_subscription).unwrap();
     app.wait_for("id:library-new-menu").unwrap();
-    session::note_status(crate::service::Status {
+    session::note_status(clashlite::service::Status {
         phase: Phase::Idle,
         available: true,
         yaml: "demo.yaml".into(),
@@ -299,8 +308,8 @@ fn edit_local_and_navigate() {
     app.press(tr.home.retry_now).unwrap();
     session::clear(); // The simulated crash adds an event to the shared log.
     app.press(tr.pages.files).unwrap();
-    session::note_status(crate::service::Status {
-        network: crate::network::Mode::System,
+    session::note_status(clashlite::service::Status {
+        network: clashlite::network::Mode::System,
         http_port: Some(7891),
         ..saved.clone()
     });
@@ -311,7 +320,7 @@ fn edit_local_and_navigate() {
     session::note_flows((
         0,
         Ok((0..5000)
-            .map(|n| crate::connections::Flow {
+            .map(|n| clashlite::connections::Flow {
                 id: n.to_string(),
                 host: format!("row-{n}.test"),
                 down: n,
@@ -368,7 +377,7 @@ fn edit_local_and_navigate() {
                 "proxies:\n  - {name: '🇭🇰 HK-01', type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '🇸🇬 SG-01', type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p}\nproxy-groups:\n  - {name: HENET, type: select, proxies: ['🇸🇬 SG-01', '🇭🇰 HK-01']}\n",
             )
             .unwrap();
-            let mut snap = crate::proxy::read_profile(&group_profile, false).unwrap();
+            let mut snap = clashlite::proxy::read_profile(&group_profile, false).unwrap();
             if let Some(g) = snap.groups.first_mut() {
                 g.kind = "Selector".into();
                 g.now = "🇸🇬 SG-01".into();
@@ -523,7 +532,7 @@ fn edit_local_and_navigate() {
                 .unwrap();
             app.press(tr.settings.security.title).unwrap();
             app.wait_for(tr.settings.system.fail_closed).unwrap();
-            if crate::network::supported() {
+            if clashlite::network::supported() {
                 app.press(tr.settings.system.fail_closed).unwrap();
                 app.wait_for(tr.settings.system.fail_closed_disable)
                     .unwrap();
@@ -549,7 +558,7 @@ fn edit_local_and_navigate() {
                 (3_994_320_000u64, 1_718_000_000u64),
                 (12_702_000_000u64, 4_059_000_000u64),
             );
-            sample.traffic = std::sync::Arc::new(crate::traffic::Summary {
+            sample.traffic = std::sync::Arc::new(clashlite::traffic::Summary {
                 today: amounts.0,
                 month: amounts.1,
                 days: Vec::new(),
@@ -577,7 +586,7 @@ fn edit_local_and_navigate() {
             for n in 1..=2 {
                 let down = n * 101;
                 sample.samples.push_back((down, 0));
-                sample.rate = Some(crate::core::Rate { down, up: 0 });
+                sample.rate = Some(clashlite::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
                 app.wait_for(&dashboard::rate(down)).unwrap();
                 app.wait_for(&figures[0]).unwrap();
@@ -737,7 +746,7 @@ fn edit_local_and_navigate() {
             )
             .unwrap();
             sample.samples = samples;
-            sample.rate = Some(crate::core::Rate { down: 202, up: 0 });
+            sample.rate = Some(clashlite::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
             app.wait_for(&dashboard::rate(202)).unwrap();
             sample.network_error = Some("offline".into());
@@ -905,7 +914,7 @@ fn edit_local_and_navigate() {
             assert!(!app.shows("指定网站节点"));
             let profile = dir.path().join("targets.yaml");
             std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
-            session::note_groups(crate::proxy::read_profile(&profile, true));
+            session::note_groups(clashlite::proxy::read_profile(&profile, true));
             app.press("id:add-route").unwrap();
             let r = &tr.rules;
             let combobox = format!("role:combobox[{}]", r.target);
@@ -934,7 +943,7 @@ fn edit_local_and_navigate() {
     assert!(
         commands
             .iter()
-            .any(|m| matches!(m, Message::Run(crate::service::Action::Start)))
+            .any(|m| matches!(m, Message::Run(clashlite::service::Action::Start)))
     );
     assert!(commands.iter().any(|m| matches!(
         m, Message::Set(Change::Dashboard(layout)) if !layout.protection
@@ -959,13 +968,11 @@ fn edit_local_and_navigate() {
             .iter()
             .filter(|m| matches!(m, Message::Set(Change::FailClosed(false))))
             .count(),
-        usize::from(crate::network::supported())
+        usize::from(clashlite::network::supported())
     );
-    assert!(
-        commands.into_iter().any(
-            |m| matches!(m, Message::Proxy(crate::proxy::Request::Delay(ref g)) if g == "HENET")
-        )
-    );
+    assert!(commands.into_iter().any(
+        |m| matches!(m, Message::Proxy(clashlite::proxy::Request::Delay(ref g)) if g == "HENET")
+    ));
     let ed = &tr.files.editor;
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
@@ -989,8 +996,8 @@ fn edit_local_and_navigate() {
         panic!("missing save request")
     };
     assert_eq!(id, 1);
-    use crate::updater::{Action, State};
-    let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
+    use clashlite::updater::{Action, State};
+    let pkg: clashlite::updater::Package = serde_json::from_value(serde_json::json!({
       "version":"9.0.0","size":1024,"notes":"测试版本\n".repeat(80),"installer":true,"tag":"v9.0.0","sha256":""
     }))
     .unwrap();
@@ -1145,7 +1152,7 @@ fn edit_local_and_navigate() {
     assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
     assert_eq!(
         original,
-        crate::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
+        clashlite::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
     );
 }
 /// Opens the real update dialog with release notes far taller than the window.
@@ -1169,7 +1176,7 @@ fn preview_update_dialog_long_notes() {
         }
         notes.push_str(&format!("{n}. 更新项 {n}：{}", details[n % details.len()]));
     }
-    let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
+    let pkg: clashlite::updater::Package = serde_json::from_value(serde_json::json!({
         "version": "0.6.0",
         "size": 12_345_678,
         "notes": notes,
@@ -1178,9 +1185,9 @@ fn preview_update_dialog_long_notes() {
         "sha256": ""
     }))
     .unwrap();
-    let status = crate::service::Status {
+    let status = clashlite::service::Status {
         update_prompt: true,
-        update: Box::new(crate::updater::State::Available(pkg)),
+        update: Box::new(clashlite::updater::State::Available(pkg)),
         ..Default::default()
     };
     session::note_status(status);
@@ -1205,7 +1212,7 @@ fn history_bars_skip_empty_days_and_scale_to_peak() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_dock_policy_hides_on_close_by_default_and_respects_toggle() {
-    assert!(!crate::preferences::Preferences::default().keep_in_dock);
+    assert!(!clashlite::preferences::Preferences::default().keep_in_dock);
     assert!(should_show_in_dock(true, false));
     assert!(should_show_in_dock(true, true));
     assert!(!should_show_in_dock(false, false));
@@ -1260,7 +1267,7 @@ fn isolated_welcome_opens_native_library_and_settings() {
     let _session = preview_session();
     let original = session::status();
     let mut state = original.as_ref().clone();
-    state.library.cards = vec![crate::subscriptions::Card {
+    state.library.cards = vec![clashlite::subscriptions::Card {
         draft: None,
         missing_targets: vec![],
         id: 1,
@@ -1279,10 +1286,9 @@ fn isolated_welcome_opens_native_library_and_settings() {
         timeout_secs: None,
     }];
     session::note_status(state);
-    let _guard = crate::features::onboarding::engine_tests::lock();
+    let _guard = engine_lock();
     let dir = tempfile::tempdir().unwrap();
-    crate::features::onboarding::set_observer(None);
-    crate::features::onboarding::init(dir.path());
+    clashlite::features::onboarding::init(dir.path());
     let config = nsh_engine::EngineConfig {
         viewport: nsh_core::Size::new(px(1100.), px(780.)),
         ui_sets: vec![widget_registry()],
@@ -1300,7 +1306,7 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.wait_for("id:library-new-menu").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
-    let tr = crate::features::enhance::i18n::tr;
+    let tr = clashlite::features::enhance::i18n::tr;
     app.wait_for(tr("enhance.ui.new_script")).unwrap();
     assert!(!app.shows("id:enhance-editor"));
     app.press(tr("enhance.ui.new_script")).unwrap();
@@ -1345,7 +1351,7 @@ fn empty_library_offers_the_guide_next_to_a_direct_import() {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
     };
-    let _guard = crate::features::onboarding::engine_tests::lock();
+    let _guard = engine_lock();
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for("id:library-onboarding-begin").unwrap();
     app.press("id:library-onboarding-begin").unwrap();
@@ -1402,7 +1408,7 @@ fn settings_fold_toggle_keeps_other_sections_mounted() {
 
 #[test]
 fn settings_snapshot_only_marks_changed_sections() {
-    let base = crate::service::Status::default();
+    let base = clashlite::service::Status::default();
     let a = SettingsSnapshot::from(&base);
     let mut next = base.clone();
     next.prefs.fail_closed = !next.prefs.fail_closed;
@@ -1436,7 +1442,7 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
     let saved = session::status().as_ref().clone();
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
-    let mut initial = crate::service::Status::default();
+    let mut initial = clashlite::service::Status::default();
     initial.prefs.silent_start = false;
     initial.prefs.page = Page::Proxy;
     initial.prefs.auto_restart = true;
@@ -1635,7 +1641,7 @@ fn shell_controls_stay_mounted_across_service_revisions() {
 
 #[test]
 fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
-    let base = crate::service::Status::default();
+    let base = clashlite::service::Status::default();
     let sidebar_a = SidebarStatusSnapshot::from(&base);
     let overlay_a = UpdateOverlaySnapshot::from(&base);
 
@@ -1643,12 +1649,12 @@ fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
     prefs_only.prefs.settings_cards = !prefs_only.prefs.settings_cards;
     prefs_only.prefs.settings_open ^= 1 << 1;
     prefs_only.prefs.global_shortcuts = !prefs_only.prefs.global_shortcuts;
-    *prefs_only.update = crate::updater::State::Checking;
+    *prefs_only.update = clashlite::updater::State::Checking;
     assert!(SidebarStatusSnapshot::from(&prefs_only) == sidebar_a);
     assert!(UpdateOverlaySnapshot::from(&prefs_only) == overlay_a);
 
     let mut net_changed = base.clone();
-    net_changed.network = crate::network::Mode::Tun;
+    net_changed.network = clashlite::network::Mode::Tun;
     assert!(SidebarStatusSnapshot::from(&net_changed) != sidebar_a);
 
     let mut modal_shown = base.clone();
@@ -1721,7 +1727,7 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
     // Probe target segmented bar must stay inside the Advanced card even at narrow 2-column widths.
     let adv = app.screen().layout("id:settings-card-6").unwrap().unwrap();
     let adv_right = adv.bounds.origin.x.0 + adv.bounds.size.width.0;
-    for target in crate::proxy::ProbeTarget::ALL {
+    for target in clashlite::proxy::ProbeTarget::ALL {
         let label = target.label();
         let node = app
             .screen()

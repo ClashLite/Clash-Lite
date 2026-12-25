@@ -1,5 +1,5 @@
 //! Shared NSH controls, layout components, and color tokens. No service or network calls here.
-use crate::preferences::Page;
+use clashlite::preferences::Page;
 use nsh_base::button;
 use nsh_core::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -324,7 +324,7 @@ pub(super) fn divider() -> View {
 }
 
 /// The service is changing state, so its status dot breathes until it settles.
-pub(super) fn busy_dot(s: &crate::service::Status) -> bool {
+pub(super) fn busy_dot(s: &clashlite::service::Status) -> bool {
     s.phase == crate::ui::Phase::Starting
         || s.library.busy
         || s.proxy_authorizing
@@ -487,7 +487,7 @@ pub(super) fn task_action(
     let fill = if primary { primary_fill() } else { control() };
     button()
         .disabled(true)
-        .accessibility_label(crate::i18n::t().common.busy(label))
+        .accessibility_label(clashlite::i18n::t().common.busy(label))
         .test_id("task-spinner")
         .px_3()
         .h(px(BTN_H))
@@ -540,7 +540,7 @@ pub(super) fn action(
     if !enabled {
         return b.opacity(DISABLED_OPACITY);
     }
-    if label == crate::i18n::t().common.stop {
+    if label == clashlite::i18n::t().common.stop {
         danger_style(b)
     } else {
         interactive(b)
@@ -833,9 +833,9 @@ pub(super) fn top_sidebar_toggle(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hint = if small {
-        crate::i18n::t().nav.expand
+        clashlite::i18n::t().nav.expand
     } else {
-        crate::i18n::t().nav.collapse
+        clashlite::i18n::t().nav.collapse
     };
     let hover = rail_hover();
     let b = button()
@@ -920,9 +920,9 @@ pub(super) fn switch(
     switch_with_detail(
         label,
         if active {
-            crate::i18n::t().common.on
+            clashlite::i18n::t().common.on
         } else {
-            crate::i18n::t().common.off
+            clashlite::i18n::t().common.off
         },
         active,
         enabled,
@@ -1012,7 +1012,7 @@ pub(super) fn switch_tile(
 /// the detailed style always shows `detail` instead.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn proxy_switch(
-    style: crate::preferences::ProxySwitchStyle,
+    style: clashlite::preferences::ProxySwitchStyle,
     id: &'static str,
     icon: Page,
     label: &'static str,
@@ -1023,7 +1023,7 @@ pub(super) fn proxy_switch(
     tip: Option<&'static str>,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    use crate::preferences::ProxySwitchStyle;
+    use clashlite::preferences::ProxySwitchStyle;
     let mut b = button()
         .test_id(id)
         .accessibility_label(label)
@@ -1327,7 +1327,7 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
                 .hover(move |s| s.bg(hover))
                 .child(text(e.title.clone()).text_color(ink()).number_of_lines(1))
         })
-        .empty(text(crate::i18n::t().common.no_match).text_color(muted()))
+        .empty(text(clashlite::i18n::t().common.no_match).text_color(muted()))
 }
 
 pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoElement {

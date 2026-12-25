@@ -154,7 +154,7 @@ fn save_webdav(root: &Path, cfg: &Option<WebDavConfig>) -> Result<(), String> {
 }
 
 /// Resolves a machine diagnostic code without ever exposing the raw key.
-pub(crate) fn diag_text(code: &str) -> String {
+pub fn diag_text(code: &str) -> String {
     let diag = tr(&format!("diag.{code}"));
     if diag != format!("diag.{code}") {
         return diag;

@@ -120,7 +120,7 @@ fn generate_features(dir: &Path, code: &mut String) {
     println!("cargo:rerun-if-changed={}", dir.display());
     writeln!(
         code,
-        "\n#[derive(Clone, Copy)]\npub(crate) struct FeatureTable {{\n    pub(crate) blob: &'static str,\n    pub(crate) offsets: &'static [u32],\n}}\npub(crate) mod feature_locales {{\n    use super::FeatureTable;"
+        "\n#[derive(Clone, Copy)]\npub struct FeatureTable {{\n    pub blob: &'static str,\n    pub offsets: &'static [u32],\n}}\npub mod feature_locales {{\n    use super::FeatureTable;"
     )
     .unwrap();
     let mut modules = Vec::new();
@@ -176,7 +176,7 @@ fn generate_features(dir: &Path, code: &mut String) {
         }
         writeln!(
             code,
-            "    pub(crate) const {name}: FeatureTable = FeatureTable {{\n        blob: {blob:?},\n        offsets: &{offsets:?},\n    }};"
+            "    pub const {name}: FeatureTable = FeatureTable {{\n        blob: {blob:?},\n        offsets: &{offsets:?},\n    }};"
         )
         .unwrap();
     }

@@ -2,8 +2,8 @@
 //! is, what the app takes over and the changes the user may accept. Read-only; nothing is
 //! saved or enabled from here, and checking a card never switches to it.
 use super::*;
-use crate::features::common::{FeatureCommand, RequestEnvelope};
-use crate::features::compat::check::{CheckOutcome, KernelVerdict, Stage};
+use clashlite::features::common::{FeatureCommand, RequestEnvelope};
+use clashlite::features::compat::check::{CheckOutcome, KernelVerdict, Stage};
 
 #[derive(Clone, PartialEq)]
 pub(in crate::ui) struct Target {
@@ -146,7 +146,7 @@ impl Check {
         if self.request.get_untracked() != request {
             return;
         }
-        if let Some(outcome) = crate::features::compat::check::take(&request) {
+        if let Some(outcome) = clashlite::features::compat::check::take(&request) {
             self.marks.set(editor_marks(&outcome));
             self.result.set(Some(outcome));
             self.busy.set(false);
@@ -179,7 +179,7 @@ impl Check {
         let Some(outcome) = self.result.get_untracked() else {
             return;
         };
-        let text = crate::features::compat::check::redacted_report(&outcome);
+        let text = clashlite::features::compat::check::redacted_report(&outcome);
         run_task(Owner::current(), async move {
             let written = nsh_core::element::set_clipboard_text(text).await;
             notify(
@@ -205,7 +205,7 @@ impl Check {
         let f = &t().files;
         let mut footer = vec![action(t().common.close, true, move || self.close()).into_element()];
         if let Some(outcome) = self.result.get_untracked() {
-            let usable = crate::features::compat::check::usable(&outcome);
+            let usable = clashlite::features::compat::check::usable(&outcome);
             footer.push(
                 action(f.check_copy, true, move || {
                     self.copy(move |message| inputs.notify(message))
@@ -332,11 +332,11 @@ impl Check {
                             .child(text(f.check_issues).font_weight(FontWeight::SEMIBOLD))
                             .children(report.diagnostics.iter().map(|d| {
                                 let (label, color) = match d.severity {
-                                    crate::features::common::Severity::Error
-                                    | crate::features::common::Severity::Blocking => {
+                                    clashlite::features::common::Severity::Error
+                                    | clashlite::features::common::Severity::Blocking => {
                                         (t().diagnose.fail, danger_color())
                                     }
-                                    crate::features::common::Severity::Warning => {
+                                    clashlite::features::common::Severity::Warning => {
                                         (t().diagnose.warn, warn_color())
                                     }
                                     _ => (t().diagnose.pass, muted()),
@@ -423,7 +423,7 @@ fn editor_marks(outcome: &CheckOutcome) -> Vec<nsh_base::editor::EditorDiagnosti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::common::{Diagnostic, Severity};
+    use clashlite::features::common::{Diagnostic, Severity};
 
     #[test]
     fn parse_problems_become_marks_at_their_position_and_field_notes_do_not() {
@@ -437,7 +437,7 @@ mod tests {
             redacted: true,
         };
         let outcome = CheckOutcome {
-            report: crate::features::compat::check::CheckReport {
+            report: clashlite::features::compat::check::CheckReport {
                 stage: Stage::Parse,
                 blocked: true,
                 needs_confirmation: Vec::new(),

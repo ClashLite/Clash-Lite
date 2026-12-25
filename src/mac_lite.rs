@@ -572,7 +572,7 @@ pub(crate) fn client_clear_logs() {
     client_write(&serde_json::json!({"op": "clear"}));
 }
 
-pub(crate) fn client_visible(visible: bool, page: Page) {
+pub fn client_visible(visible: bool, page: Page) {
     client_write(&serde_json::json!({"op": "visible", "visible": visible, "page": page}));
 }
 

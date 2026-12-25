@@ -1,5 +1,5 @@
 use super::*;
-use crate::connections::Flow;
+use clashlite::connections::Flow;
 
 const MORE_DOTS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/><circle cx="5" cy="12" r="1.7" fill="currentColor"/></svg>"#;
 
@@ -743,7 +743,7 @@ fn flow_detail<F: Fn() + Copy + 'static>(
         .collect::<Vec<_>>()
         .join(" · ");
     let id = flow.id.clone();
-    let host_domain = crate::routing::domain(
+    let host_domain = clashlite::routing::domain(
         flow.host
             .split_once(':')
             .map_or(flow.host.as_str(), |(h, _)| h),

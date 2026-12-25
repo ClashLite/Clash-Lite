@@ -48,7 +48,7 @@ use nsh_base::editor::{
 };
 pub(super) fn feedback() -> impl IntoElement {
     view().when(session::status().library.busy, |v| {
-        v.child(subtle(crate::i18n::t().files.applying))
+        v.child(subtle(clashlite::i18n::t().files.applying))
     })
 }
 pub(in crate::ui) fn header_controls(
@@ -339,7 +339,7 @@ pub(in crate::ui) fn files(
         });
     // An import that stopped halfway is offered here first: nothing else may start
     // before it is continued, undone or dropped.
-    let out = out.when(crate::features::onboarding::unfinished(), |v| {
+    let out = out.when(clashlite::features::onboarding::unfinished(), |v| {
         let resume = i;
         v.child(card(
             view()
@@ -387,7 +387,7 @@ pub(in crate::ui) fn files(
     }
     let open_document = e.loading.get() || e.hash.get().is_some();
     let total_cards = s.library.cards.len();
-    let now = crate::subscriptions::now();
+    let now = clashlite::subscriptions::now();
     let mut grid = view().w_full().gap_3();
     for (card_idx, p) in s.library.cards.iter().enumerate() {
         let id = p.id;
@@ -424,7 +424,7 @@ pub(in crate::ui) fn files(
             Some((id.to_string(), source_name.clone()))
         };
         let enhance_label = if applied {
-            crate::features::enhance::i18n::tr("enhance.ui.open_applied")
+            clashlite::features::enhance::i18n::tr("enhance.ui.open_applied")
         } else {
             t().studio.enhance
         };
@@ -818,9 +818,9 @@ pub(in crate::ui) fn files(
                             .child(sliding_segmented(
                                 "library-fetch-via",
                                 [
-                                    (crate::subscriptions::FetchVia::Auto, f.fetch_auto),
-                                    (crate::subscriptions::FetchVia::Direct, f.fetch_direct),
-                                    (crate::subscriptions::FetchVia::Proxy, f.fetch_proxy),
+                                    (clashlite::subscriptions::FetchVia::Auto, f.fetch_auto),
+                                    (clashlite::subscriptions::FetchVia::Direct, f.fetch_direct),
+                                    (clashlite::subscriptions::FetchVia::Proxy, f.fetch_proxy),
                                 ]
                                 .into_iter()
                                 .map(|(mode, label)| {
@@ -973,20 +973,20 @@ pub(in crate::ui) fn files(
                                 e.notice.set(t().subscription.invalid_link.into());
                                 return;
                             }
-                            let transform = crate::routing::NodeTransform {
-                                include: crate::routing::NodeTransform::parse_keywords(
+                            let transform = clashlite::routing::NodeTransform {
+                                include: clashlite::routing::NodeTransform::parse_keywords(
                                     &e.include.get_untracked(),
                                 ),
-                                exclude: crate::routing::NodeTransform::parse_keywords(
+                                exclude: clashlite::routing::NodeTransform::parse_keywords(
                                     &e.exclude.get_untracked(),
                                 ),
-                                rename: crate::routing::NodeTransform::parse_renames(
+                                rename: clashlite::routing::NodeTransform::parse_renames(
                                     &e.rename.get_untracked(),
                                 ),
                             };
                             let user_agent = if remote {
                                 let raw = e.user_agent.get_untracked();
-                                match crate::subscriptions::sanitize_user_agent(Some(raw)) {
+                                match clashlite::subscriptions::sanitize_user_agent(Some(raw)) {
                                     Ok(ua) => ua,
                                     Err(err) => {
                                         e.notice.set(err.into());
@@ -1006,7 +1006,7 @@ pub(in crate::ui) fn files(
                                         .parse::<u32>()
                                         .ok()
                                         .and_then(|n| {
-                                            crate::subscriptions::sanitize_timeout(Some(n)).ok()
+                                            clashlite::subscriptions::sanitize_timeout(Some(n)).ok()
                                         })
                                         .flatten()
                                     {
@@ -1028,7 +1028,7 @@ pub(in crate::ui) fn files(
                                 via: if remote {
                                     e.via.get_untracked()
                                 } else {
-                                    crate::subscriptions::FetchVia::Auto
+                                    clashlite::subscriptions::FetchVia::Auto
                                 },
                                 user_agent,
                                 timeout_secs,
@@ -1146,7 +1146,7 @@ pub(in crate::ui) fn files(
                             session::send(Message::ReadLink(target_id, tx));
                             run_task(i.owner, async move {
                                 match rx.recv().await.ok().flatten() {
-                                    Some(url) => match crate::qr::encode_svg(&url) {
+                                    Some(url) => match clashlite::qr::encode_svg(&url) {
                                         Ok(svg) => e.qr_svg.set(Some(svg)),
                                         Err(err) => i.notify(err),
                                     },
@@ -1171,7 +1171,7 @@ pub(in crate::ui) fn files(
 
 #[test]
 fn manage_reloads_profile_options_and_escape_dismisses_qr_first() {
-    use crate::subscriptions::{Card, FetchVia};
+    use clashlite::subscriptions::{Card, FetchVia};
     #[component]
     fn ManagePreview() -> impl IntoElement {
         let mut card = Card {
@@ -1232,7 +1232,7 @@ fn profile_grid_tracks_content_width() {
 }
 #[test]
 fn quota_view_classifies_full_near_limit_expired_and_limited() {
-    use crate::subscriptions::Usage;
+    use clashlite::subscriptions::Usage;
     let now = 1_700_000_000;
     let normal = QuotaView::from_usage(
         Some(Usage {
@@ -1281,7 +1281,7 @@ fn quota_view_classifies_full_near_limit_expired_and_limited() {
 
 #[test]
 fn usage_and_expiry_text() {
-    use crate::subscriptions::Usage;
+    use clashlite::subscriptions::Usage;
     let u = Usage {
         upload: 512 * 1048576,
         download: 512 * 1048576,
@@ -1310,7 +1310,7 @@ fn interval_bounds() {
 
 #[test]
 fn removal_hint_names_the_consequence_and_the_last_card_rule() {
-    use crate::subscriptions::{Card, FetchVia};
+    use clashlite::subscriptions::{Card, FetchVia};
     let f = &t().files;
     let mut a = Card {
         id: 1,
@@ -1365,7 +1365,7 @@ fn an_import_clears_only_its_own_text_and_only_after_its_own_answer() {
     fn ImportPreview() -> impl IntoElement {
         let e = Editor::new();
         let url = signal("https://example.invalid/a".to_owned());
-        let mut status = crate::service::Status::default();
+        let mut status = clashlite::service::Status::default();
         // An answer that was already there when the text was sent changes nothing.
         e.importing
             .set(Some(("https://example.invalid/a".into(), 3)));

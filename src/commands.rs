@@ -6,7 +6,7 @@ use crate::subscriptions;
 
 /// The repair the confirmation describes. Reads only published status, so it is the
 /// plan the service executes for the same state.
-pub(crate) fn repair_plan(s: &Status) -> RepairPlan {
+pub fn repair_plan(s: &Status) -> RepairPlan {
     RepairPlan::new(
         s.dns != crate::dns::Settings::default() || s.prefs.secure_dns,
         s.network.system() || s.recovery,
@@ -16,11 +16,11 @@ pub(crate) fn repair_plan(s: &Status) -> RepairPlan {
     )
 }
 
-pub(crate) fn can_start(s: &Status) -> bool {
+pub fn can_start(s: &Status) -> bool {
     s.phase == Phase::Idle && s.available && !s.yaml.is_empty() && !s.library.busy
 }
 
-pub(crate) fn can_toggle(s: &Status, key: &str, active: bool) -> bool {
+pub fn can_toggle(s: &Status, key: &str, active: bool) -> bool {
     let platform = if key == "tun" {
         crate::network::tun_supported()
     } else {
@@ -32,7 +32,7 @@ pub(crate) fn can_toggle(s: &Status, key: &str, active: bool) -> bool {
         && (active || (!s.recovery && (s.phase == Phase::Running || can_start(s))))
 }
 
-pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
+pub fn command(id: &str, s: &Status) -> Option<Message> {
     use crate::proxy::Request;
     Some(match id {
         "start" => Message::Run(Action::Start),
@@ -58,7 +58,7 @@ pub(crate) fn command(id: &str, s: &Status) -> Option<Message> {
 
 /// System-wide keystrokes and what they do. Off unless the user turns them on,
 /// since another app may already rely on the same keys.
-pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
+pub const SHORTCUTS: [(&str, &str); 4] = [
     ("ctrl+alt+c", "show"),
     ("ctrl+alt+p", "system"),
     ("ctrl+alt+t", "tun"),
@@ -67,7 +67,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
 
 /// The message a global shortcut sends, if the service can act on it now.
 /// Opening the window stays in the UI, so "show" has none.
-pub(crate) fn shortcut(id: &str, s: &Status) -> Option<Message> {
+pub fn shortcut(id: &str, s: &Status) -> Option<Message> {
     match id {
         "system" if can_toggle(s, "system", s.network.system()) => command("system", s),
         "tun" if can_toggle(s, "tun", s.network.tun()) => command("tun", s),
@@ -80,7 +80,7 @@ pub(crate) fn shortcut(id: &str, s: &Status) -> Option<Message> {
     }
 }
 
-pub(crate) fn reveal_folder(folder: &std::path::Path) {
+pub fn reveal_folder(folder: &std::path::Path) {
     if std::fs::create_dir_all(folder).is_ok() {
         let opener = if cfg!(windows) {
             "explorer.exe"
@@ -93,7 +93,7 @@ pub(crate) fn reveal_folder(folder: &std::path::Path) {
     }
 }
 
-pub(crate) fn open_url(url: &str) {
+pub fn open_url(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return;
     }
@@ -109,7 +109,7 @@ pub(crate) fn open_url(url: &str) {
 
 // Native menus size themselves to their longest entry. Match the width
 // of “系统代理” without shortening the more detailed dashboard text.
-pub(crate) fn tray_label(s: &Status) -> String {
+pub fn tray_label(s: &Status) -> String {
     if s.phase == Phase::Running && !cfg!(target_os = "macos") {
         // Keep transient status text within the native tray menu's width.
         let tr = &t().tray;
@@ -128,7 +128,7 @@ pub(crate) fn tray_label(s: &Status) -> String {
 }
 
 // Keep the switch tied to the session so a lost takeover can still be released.
-pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
+pub fn takeover_warning(s: &Status) -> Option<&'static str> {
     if !cfg!(target_os = "macos") || !s.network.system() {
         return None;
     }
@@ -141,7 +141,7 @@ pub(crate) fn takeover_warning(s: &Status) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn phase_label(s: &Status) -> String {
+pub fn phase_label(s: &Status) -> String {
     match s.phase {
         Phase::Starting => t().phase.checking.into(),
         Phase::Idle if s.library.busy => t().phase.processing.into(),

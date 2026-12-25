@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct RuleList {
+pub struct RuleList {
     pub items: Vec<crate::routing::Rule>,
     pub processes: std::collections::HashSet<String>,
 }
@@ -207,7 +207,7 @@ pub fn install_helper(
     *SHOW_PAGE.lock().expect("show page") = Some(page);
 }
 
-pub(crate) fn is_helper() -> bool {
+pub fn is_helper() -> bool {
     HELPER.load(Ordering::Acquire)
 }
 
@@ -221,15 +221,15 @@ pub(crate) fn remote_visible_page() -> (bool, crate::preferences::Page) {
     )
 }
 
-pub(crate) fn start_open() -> bool {
+pub fn start_open() -> bool {
     START_OPEN.load(Ordering::Relaxed)
 }
 
-pub(crate) fn take_wake() -> async_channel::Receiver<()> {
+pub fn take_wake() -> async_channel::Receiver<()> {
     WAKE_RX.lock().expect("wake").take().expect("session wake")
 }
 
-pub(crate) fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     state().lock().expect("session").dir.clone()
 }
 
@@ -238,20 +238,20 @@ fn wake_sender() -> &'static async_channel::Sender<()> {
 }
 
 static FLOWS_DIRTY: AtomicBool = AtomicBool::new(false);
-pub(crate) fn take_flow_change() -> bool {
+pub fn take_flow_change() -> bool {
     FLOWS_DIRTY.swap(false, Ordering::AcqRel)
 }
-pub(crate) fn rate() -> Option<crate::core::Rate> {
+pub fn rate() -> Option<crate::core::Rate> {
     state().lock().unwrap().status.rate
 }
 // Keep subscription cards, settings and update notes out of the per-second UI path.
-pub(crate) struct HomeTraffic {
+pub struct HomeTraffic {
     pub rate: Option<crate::core::Rate>,
     pub samples: std::collections::VecDeque<(u64, u64)>,
     pub traffic: Arc<crate::traffic::Summary>,
 }
 
-pub(crate) fn home_traffic() -> HomeTraffic {
+pub fn home_traffic() -> HomeTraffic {
     let state = state().lock().expect("session");
     let s = &state.status;
     HomeTraffic {
@@ -262,14 +262,14 @@ pub(crate) fn home_traffic() -> HomeTraffic {
 }
 
 static HOME_DIRTY: AtomicBool = AtomicBool::new(false);
-pub(crate) fn take_home_sample() -> bool {
+pub fn take_home_sample() -> bool {
     HOME_DIRTY.swap(false, Ordering::AcqRel)
 }
 static SHELL_DIRTY: AtomicBool = AtomicBool::new(true);
-pub(crate) fn take_shell_change() -> bool {
+pub fn take_shell_change() -> bool {
     SHELL_DIRTY.swap(false, Ordering::AcqRel)
 }
-pub(crate) fn poke() {
+pub fn poke() {
     SHELL_DIRTY.store(true, Ordering::Release);
     // Any non-traffic mutation may carry feature-state changes, so the
     // features channel resyncs with it. Traffic-only updates bypass
@@ -310,7 +310,7 @@ pub fn send(msg: Message) {
     }
 }
 
-pub(crate) fn set_page(page: crate::preferences::Page) {
+pub fn set_page(page: crate::preferences::Page) {
     use crate::preferences::Page;
     let mut state = state().lock().expect("session");
     state.page = page;
@@ -355,16 +355,16 @@ impl State {
 
 /// Drops UI-only snapshots once the window closes so idle/tray mode does not
 /// retain connection lists, parsed rules, or provider lists.
-pub(crate) fn release_ui_caches() {
+pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
 }
-pub(crate) static INITIALIZED: AtomicBool = AtomicBool::new(false);
-pub(crate) fn take_toast() -> Option<String> {
+pub static INITIALIZED: AtomicBool = AtomicBool::new(false);
+pub fn take_toast() -> Option<String> {
     state().lock().expect("session").toast.take()
 }
 
 /// How many manual library operations have finished so far.
-pub(crate) fn library_results() -> u64 {
+pub fn library_results() -> u64 {
     state().lock().expect("session").library_results
 }
 
@@ -559,9 +559,9 @@ pub fn note_status(mut status: Status) {
     poke();
 }
 
-pub(crate) static TRAY_SPEED: AtomicBool = AtomicBool::new(false);
-pub(crate) static PAUSED: AtomicBool = AtomicBool::new(false);
-pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
+pub static TRAY_SPEED: AtomicBool = AtomicBool::new(false);
+pub static PAUSED: AtomicBool = AtomicBool::new(false);
+pub static VISIBLE: AtomicBool = AtomicBool::new(false);
 impl State {
     fn log(&mut self, level: &'static str, msg: String) {
         let events = Arc::make_mut(&mut self.events);
@@ -585,10 +585,10 @@ impl State {
         }
     }
 }
-pub(crate) fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
+pub fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
     Arc::clone(&state().lock().unwrap().events)
 }
-pub(crate) fn clear() {
+pub fn clear() {
     #[cfg(target_os = "macos")]
     if HELPER.load(Ordering::Acquire) {
         crate::mac_lite::client_clear_logs();
@@ -610,19 +610,19 @@ pub fn note_core_logs(entries: Vec<crate::logs::Entry>) {
         poke();
     }
 }
-pub(crate) fn core_logs() -> Arc<std::collections::VecDeque<crate::logs::Entry>> {
+pub fn core_logs() -> Arc<std::collections::VecDeque<crate::logs::Entry>> {
     Arc::clone(&state().lock().unwrap().core_logs)
 }
-pub(crate) fn route_targets() -> Arc<Vec<(String, bool)>> {
+pub fn route_targets() -> Arc<Vec<(String, bool)>> {
     Arc::clone(&state().lock().unwrap().route_targets)
 }
-pub(crate) fn rules() -> Arc<RuleList> {
+pub fn rules() -> Arc<RuleList> {
     Arc::clone(&state().lock().unwrap().rules)
 }
-pub(crate) fn error() -> Option<String> {
+pub fn error() -> Option<String> {
     state().lock().unwrap().error.clone()
 }
-pub(crate) fn groups_stale() -> bool {
+pub fn groups_stale() -> bool {
     let s = state().lock().unwrap();
     s.error.is_some() && s.groups.is_some()
 }
@@ -704,7 +704,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
     }
 }
 /// The list is read once per running core; returns `None` until it arrives.
-pub(crate) fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
+pub fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
     let mut s = state().lock().unwrap();
     let mut request = false;
     if s.providers.is_none() && !s.providers_requested && s.status.phase == Phase::Running {
@@ -719,7 +719,7 @@ pub(crate) fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
     }
     result
 }
-pub(crate) fn reload_providers() {
+pub fn reload_providers() {
     let mut s = state().lock().unwrap();
     s.providers = None;
     s.providers_requested = false;
@@ -727,10 +727,10 @@ pub(crate) fn reload_providers() {
     bump(&CH_PROVIDERS);
     poke();
 }
-pub(crate) fn provider_busy() -> Option<String> {
+pub fn provider_busy() -> Option<String> {
     state().lock().unwrap().provider_busy.clone()
 }
-pub(crate) fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
+pub fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
     let mut s = state().lock().unwrap();
     if s.provider_busy.is_some() {
         return;
@@ -1242,15 +1242,15 @@ pub fn wait_quit(limit: std::time::Duration) -> bool {
     true
 }
 
-pub(crate) fn take_show() -> bool {
+pub fn take_show() -> bool {
     SHOW.swap(false, Ordering::Relaxed)
 }
 
-pub(crate) fn take_show_page() -> Option<crate::preferences::Page> {
+pub fn take_show_page() -> Option<crate::preferences::Page> {
     SHOW_PAGE.lock().expect("show page").take()
 }
 
-pub(crate) fn initial_page(default: crate::preferences::Page) -> crate::preferences::Page {
+pub fn initial_page(default: crate::preferences::Page) -> crate::preferences::Page {
     SHOW_PAGE
         .lock()
         .expect("show page")
@@ -1275,7 +1275,7 @@ pub fn request_local_quit() {
     poke();
 }
 
-pub(crate) fn take_local_quit() -> bool {
+pub fn take_local_quit() -> bool {
     LOCAL_QUIT.swap(false, Ordering::AcqRel)
 }
 
@@ -1284,7 +1284,7 @@ pub fn request_checks() {
     RUN_CHECKS.store(true, Ordering::Release);
 }
 
-pub(crate) fn take_run_checks() -> bool {
+pub fn take_run_checks() -> bool {
     RUN_CHECKS.swap(false, Ordering::AcqRel)
 }
 
@@ -1314,12 +1314,12 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
 }
 
-pub(crate) fn status() -> Arc<Status> {
+pub fn status() -> Arc<Status> {
     Arc::clone(&state().lock().expect("session").status)
 }
 
 // The dashboard repaints on every traffic sample. Only copy the visible labels.
-pub(crate) fn group_preview() -> Vec<(String, String)> {
+pub fn group_preview() -> Vec<(String, String)> {
     let state = state().lock().expect("session");
     state
         .groups
@@ -1331,11 +1331,11 @@ pub(crate) fn group_preview() -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn groups() -> Option<Arc<Snapshot>> {
+pub fn groups() -> Option<Arc<Snapshot>> {
     state().lock().expect("session").groups.clone()
 }
 
-pub(crate) fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
+pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
     let state = state().lock().expect("session");
     (Arc::clone(&state.flows), state.flow_error.clone())
 }
@@ -1700,6 +1700,6 @@ fn remote_rate_updates_only_live_fields() {
     assert_eq!(status().yaml, yaml_before);
 }
 
-#[cfg(all(test, feature = "ui"))]
+#[cfg(test)]
 #[path = "alloc_probe.rs"]
 pub(crate) mod alloc_probe;

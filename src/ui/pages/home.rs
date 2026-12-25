@@ -71,7 +71,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     v.child(
                         text(move || {
                             let _ = inputs.home_tick.get();
-                            let time = crate::subscriptions::now().saturating_sub(started_at);
+                            let time = clashlite::subscriptions::now().saturating_sub(started_at);
                             format!("{:02}:{:02}:{:02}", time / 3600, time / 60 % 60, time % 60)
                         })
                         .text_size(px(TEXT_SMALL))
@@ -135,7 +135,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                             .when(!testing, |b| pressable(b).hover(|s| s.opacity(0.88)))
                             .when(testing, |b| b.opacity(DISABLED_OPACITY))
                             .on_press(move || {
-                                session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
+                                session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
                                     ping_name.clone(),
                                 )))
                             })
@@ -191,7 +191,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             s.network.tun(),
         ),
     ] {
-        if key == "tun" && !crate::network::tun_supported() {
+        if key == "tun" && !clashlite::network::tun_supported() {
             continue;
         }
         let enabled = commands::can_toggle(&s, key, active);
@@ -260,8 +260,8 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         || s.system_proxy.as_ref().is_some_and(|p| {
             matches!(
                 p.owner,
-                crate::network::ProxyOwner::External | crate::network::ProxyOwner::Unknown
-            ) || (s.network.system() && p.owner == crate::network::ProxyOwner::None)
+                clashlite::network::ProxyOwner::External | clashlite::network::ProxyOwner::Unknown
+            ) || (s.network.system() && p.owner == clashlite::network::ProxyOwner::None)
         });
     let status = view()
         .gap_3()
@@ -303,7 +303,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         });
     dashboard::layout(page, inputs, &s, dashboard, status.into_element())
 }
-fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
+fn system_proxy_detail(proxy: &clashlite::network::SystemProxy) -> String {
     let mut parts = Vec::new();
     if !proxy.endpoints.is_empty() {
         parts.push(
@@ -324,10 +324,10 @@ fn system_proxy_detail(proxy: &crate::network::SystemProxy) -> String {
     }
 }
 pub(in crate::ui) fn system_proxy_status(
-    proxy: Option<&crate::network::SystemProxy>,
+    proxy: Option<&clashlite::network::SystemProxy>,
     takeover_on: bool,
 ) -> impl IntoElement {
-    use crate::network::ProxyOwner;
+    use clashlite::network::ProxyOwner;
     let (warn, color, label, detail) = match proxy {
         None => (
             true,

@@ -4,7 +4,7 @@ use super::common::{FeatureCommand, FeatureReply};
 mod diff;
 #[cfg(test)]
 mod fixtures;
-pub(crate) mod i18n;
+pub mod i18n;
 mod js;
 mod merge;
 mod model;
@@ -19,7 +19,7 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
     runtime::handle(command)
 }
 
-pub(crate) fn snapshot() -> serde_json::Value {
+pub fn snapshot() -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("enhance") {
         return snapshot;

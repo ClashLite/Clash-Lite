@@ -44,7 +44,7 @@ pub struct Settings {
 }
 
 /// Fake-IP is supported alongside TUN across Windows, macOS, and Linux.
-pub(crate) const FAKE_IP_SUPPORTED: bool = true;
+pub const FAKE_IP_SUPPORTED: bool = true;
 
 impl Settings {
     /// The part of the settings that reaches the core configuration.

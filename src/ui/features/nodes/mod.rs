@@ -1,8 +1,8 @@
 //! Nodes workbench panel: snapshot-driven, localized, and intent-only.
-use crate::features::common::{self, FeatureCommand, RequestEnvelope};
-use crate::service::Message;
-use crate::session;
 use crate::ui::components::*;
+use clashlite::features::common::{self, FeatureCommand, RequestEnvelope};
+use clashlite::service::Message;
+use clashlite::session;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -132,7 +132,7 @@ fn poll(u: Ui) {
         return;
     }
     set_timeout(Duration::from_millis(300), move || {
-        let fresh = crate::features::nodes::snapshot();
+        let fresh = clashlite::features::nodes::snapshot();
         let previous = u.snap.get_untracked();
         if active_id(&fresh) != active_id(&previous) {
             // Never carry a pending node patch or credentials into a different profile.
@@ -278,7 +278,7 @@ thread_local! {
         creating: signal(false), source: signal(None), custom_name: signal(String::new()),
         protocol_fields: std::array::from_fn(|_| signal(String::new())), advanced: signal(false),
         pending_node: signal(String::new()),
-        tab: signal(0), snap: signal(crate::features::nodes::snapshot()), reply: signal(None), preview: signal(None),
+        tab: signal(0), snap: signal(clashlite::features::nodes::snapshot()), reply: signal(None), preview: signal(None),
         last_request: signal((String::new(), String::new())), form_error: signal(String::new()),
         query: signal(String::new()), page: signal(0), sort: signal("default".into()), region: signal(String::new()),
         hide_timeouts: signal(false), selected: signal(Vec::new()), visible_limit: signal(80),
@@ -306,7 +306,7 @@ fn ui() -> Ui {
     })
 }
 fn tr(key: &str) -> String {
-    crate::features::nodes::i18n::text(key)
+    clashlite::features::nodes::i18n::text(key)
 }
 
 fn active_id(snap: &Value) -> Option<String> {
@@ -436,7 +436,7 @@ fn preview_text(intent: &str, summary: &Value) -> String {
     }
 }
 fn send(action: &str, payload: Value) {
-    let snap = crate::features::nodes::snapshot();
+    let snap = clashlite::features::nodes::snapshot();
     let revision = snap["global_revision"].as_u64().unwrap_or(0);
     let profile = active_id(&snap);
     let request_id = next_request_id();
@@ -446,7 +446,7 @@ fn send(action: &str, payload: Value) {
     session::send(Message::Feature(cmd));
 }
 fn preview_intent(intent: &str, mut payload: Value) {
-    let snap = crate::features::nodes::snapshot();
+    let snap = clashlite::features::nodes::snapshot();
     if let Some(id) = active_id(&snap)
         && let Some(obj) = payload.as_object_mut()
     {
@@ -489,7 +489,7 @@ fn badge_color(ok: bool) -> AdaptiveColor {
 
 pub(in crate::ui) fn open(source: Option<(u64, String)>) {
     let u = ui();
-    let snap = crate::features::nodes::snapshot();
+    let snap = clashlite::features::nodes::snapshot();
     u.creating
         .set(source.is_some() || active_id(&snap).is_none());
     if active_profile(&snap).is_some_and(needs_node) {
@@ -502,7 +502,7 @@ pub(in crate::ui) fn open(source: Option<(u64, String)>) {
 }
 
 fn creation(u: Ui, existing: bool) -> AnyElement {
-    let labels = &crate::i18n::t().studio;
+    let labels = &clashlite::i18n::t().studio;
     let source = u.source.get();
     let id = source.as_ref().map(|(id, _)| *id);
     let (label, hint) = match source {
@@ -589,7 +589,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
     row = row.child(view().flex_1());
     let uid = u;
     row = row.child(action(&tr("ui.refresh"), true, move || {
-        uid.snap.set(crate::features::nodes::snapshot());
+        uid.snap.set(clashlite::features::nodes::snapshot());
         uid.reply.set(None);
     }));
     if let Some(profile) = active_profile(snap) {
@@ -631,7 +631,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
     }
     let status = session::status();
 
-    let labels = &crate::i18n::t().studio;
+    let labels = &clashlite::i18n::t().studio;
     let mut profiles = view()
         .flex_row()
         .flex_wrap()
@@ -804,7 +804,7 @@ fn feedback(u: Ui) -> AnyElement {
         let digest_confirm = p.digest.clone();
         let confirm = primary_action(&tr("action.confirm"), true, move || {
             let mut payload = json!({"preview_id": pid_confirm, "digest": digest_confirm});
-            if let Some(id) = active_id(&crate::features::nodes::snapshot()) {
+            if let Some(id) = active_id(&clashlite::features::nodes::snapshot()) {
                 payload["profile_id"] = Value::String(id);
             }
             send("confirm", payload);
@@ -1173,7 +1173,7 @@ fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         return view()
             .flex_col()
             .gap_2()
-            .child(text(crate::i18n::t().studio.load_hint))
+            .child(text(clashlite::i18n::t().studio.load_hint))
             .child(primary_action(&tr("local.add_title"), true, move || {
                 u.tab.set(4)
             }))
@@ -1951,7 +1951,7 @@ fn save_group_form(u: Ui) {
 /// The backend drops fields that the selected group kind does not use. The form mirrors
 /// that capability table so a value typed before switching kinds is neither shown nor sent.
 fn group_field_applicable(kind: &str, field: &str) -> bool {
-    crate::features::nodes::group::capabilities(kind)
+    clashlite::features::nodes::group::capabilities(kind)
         .iter()
         .any(|c| c.field == field && c.applicable)
 }
@@ -2901,10 +2901,11 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .w_full();
-            let kinds: Vec<nsh_base::SelectItem> = crate::features::nodes::localnode::RULE_KINDS
-                .iter()
-                .map(|k| nsh_base::SelectItem::new((*k).to_owned(), (*k).to_owned()))
-                .collect();
+            let kinds: Vec<nsh_base::SelectItem> =
+                clashlite::features::nodes::localnode::RULE_KINDS
+                    .iter()
+                    .map(|k| nsh_base::SelectItem::new((*k).to_owned(), (*k).to_owned()))
+                    .collect();
             let picker = dropdown(move || row.kind.get())
                 .items(kinds)
                 .value(move || Some(row.kind.get().into()))
@@ -2976,7 +2977,7 @@ fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         u.rules_advanced.set(next);
     }));
     buttons = buttons.child(compact(&tr("local.load_rules"), true, move || {
-        let s = crate::features::nodes::snapshot();
+        let s = clashlite::features::nodes::snapshot();
         let rs = active_id(&s)
             .and_then(|id| {
                 s["profiles"].as_array().and_then(|a| {
@@ -3190,7 +3191,7 @@ mod tests {
         state.snap = signal(json!({
             "active_profile":"one",
             "profiles":[{"profile_id":"one","name":"demo","stage":"custom","node_count":0,"providers":{}}],
-            "node_kinds":crate::features::nodes::localnode::kinds()
+            "node_kinds":clashlite::features::nodes::localnode::kinds()
         }));
         dynamic(move || render(state))
     }
@@ -3259,8 +3260,8 @@ mod tests {
         app.press("enter-nodes").unwrap();
         app.wait_for(&tr("ui.title")).unwrap();
         app.wait_for("id:custom-create").unwrap();
-        app.press(crate::i18n::t().studio.new_custom).unwrap();
-        app.wait_for(crate::i18n::t().studio.invalid_custom_name)
+        app.press(clashlite::i18n::t().studio.new_custom).unwrap();
+        app.wait_for(clashlite::i18n::t().studio.invalid_custom_name)
             .unwrap();
         app.press("leave-nodes").unwrap();
         app.wait_for("other-module-visible").unwrap();

@@ -92,7 +92,7 @@ pub(crate) fn host_adopt_final(
 
 /// Pure read. With no backend yet it returns a navigable empty description
 /// so the workbench can render before the first context request.
-pub(crate) fn snapshot() -> serde_json::Value {
+pub fn snapshot() -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("network") {
         return snapshot;
@@ -175,4 +175,4 @@ pub(crate) fn sync_host_dns(settings: &crate::dns::Settings) {
     unused_imports,
     reason = "consumed by the ui module, unused in headless builds"
 )]
-pub(crate) use model::digest as model_digest;
+pub use model::digest as model_digest;

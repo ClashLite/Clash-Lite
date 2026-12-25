@@ -15,7 +15,7 @@ pub(crate) use host::library_from_reply;
     unused_imports,
     reason = "re-exported for the ui module and tests, unused in headless builds"
 )]
-pub(crate) use types::{
+pub use types::{
     Category, ChoiceView, ErrorView, LoopbackStatus, RecoveryKind, Snapshot, SourceKind, Stage,
     TxStatus,
 };
@@ -30,7 +30,7 @@ pub(crate) use types::{
     ValidationView,
 };
 
-pub(crate) fn init(dir: &std::path::Path) {
+pub fn init(dir: &std::path::Path) {
     init_for_startup(dir, true);
 }
 
@@ -42,7 +42,7 @@ pub(crate) fn init_for_startup(dir: &std::path::Path, window_open: bool) {
 
 /// Service entry: returns after the action is complete. Use snapshot() concurrently to observe
 /// validation progress and busy flags. Request payloads are never logged or persisted.
-pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
+pub fn handle(command: FeatureCommand) -> FeatureReply {
     engine::handle(command)
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn snapshot() -> serde_json::Value {
     engine::snapshot_value()
 }
 
-pub(crate) fn snapshot_typed() -> Snapshot {
+pub fn snapshot_typed() -> Snapshot {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("onboarding")
         && let Ok(snapshot) = serde_json::from_value(snapshot)
@@ -66,7 +66,7 @@ pub(crate) fn snapshot_typed() -> Snapshot {
 
 /// An import the user started is not finished: it failed, waits to be recovered or is
 /// still to be saved. Nothing else may start until it is continued, undone or dropped.
-pub(crate) fn unfinished() -> bool {
+pub fn unfinished() -> bool {
     unfinished_snapshot(&snapshot_typed())
 }
 

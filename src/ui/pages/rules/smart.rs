@@ -1,5 +1,5 @@
 use super::*;
-use crate::smart::{Preset, Settings};
+use clashlite::smart::{Preset, Settings};
 
 fn option(
     label: &'static str,
@@ -36,7 +36,7 @@ fn option(
 
 pub(super) fn panel(
     i: Inputs,
-    profile: &crate::subscriptions::Card,
+    profile: &clashlite::subscriptions::Card,
     ready: bool,
 ) -> impl IntoElement {
     let tr = &t().smart;
@@ -265,7 +265,7 @@ pub(super) fn panel(
         footer = footer
             .child(subtle(source))
             .when(active.checked > 0, |v| {
-                let (y, m, d) = crate::logs::civil((active.checked / 86400) as i64);
+                let (y, m, d) = clashlite::logs::civil((active.checked / 86400) as i64);
                 v.child(subtle(tr.last_check(format!("{y}-{m:02}-{d:02} UTC"))))
             })
             .child(view().flex_1())

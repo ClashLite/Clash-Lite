@@ -1,5 +1,5 @@
 use super::*;
-use crate::updater::{Action as Update, Package, State};
+use clashlite::updater::{Action as Update, Package, State};
 
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
@@ -109,10 +109,10 @@ pub(super) fn update_controls() -> impl IntoElement {
     }
     actions = actions
         .child(action(u.releases, true, || {
-            crate::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
+            clashlite::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
         }))
         .child(action(u.repository, true, || {
-            crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
+            clashlite::commands::open_url("https://github.com/ClashLite/ClashLite-web");
         }));
     update.child(actions)
 }
@@ -180,8 +180,8 @@ fn install() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     session::send(Message::Update(Update::Install));
 }
-fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElement {
-    use crate::preferences::UpdateChannel;
+fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoElement {
+    use clashlite::preferences::UpdateChannel;
     let u = &t().update;
     let label = move || {
         match channel {

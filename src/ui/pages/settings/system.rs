@@ -179,7 +179,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
         }))
 }
 
-pub(super) fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
+pub(super) fn general(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let st = &t().settings;
     let mut rows = Vec::new();
     #[cfg(target_os = "macos")]
@@ -222,14 +222,17 @@ pub(super) fn general(i: Inputs, s: &crate::service::Status) -> AnyElement {
 }
 fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let st = &t().settings.basic;
-    let active_rgb = current.unwrap_or(crate::preferences::ACCENT_PRESETS[0]);
+    let active_rgb = current.unwrap_or(clashlite::preferences::ACCENT_PRESETS[0]);
     let mut swatches = view()
         .flex_row()
         .flex_wrap()
         .items_center()
         .justify_end()
         .gap(px(6.));
-    for (idx, rgb) in crate::preferences::ACCENT_PRESETS.into_iter().enumerate() {
+    for (idx, rgb) in clashlite::preferences::ACCENT_PRESETS
+        .into_iter()
+        .enumerate()
+    {
         let selected = active_rgb == rgb && (current.is_some() || idx == 0);
         let value = if idx == 0 { None } else { Some(rgb) };
         let swatch = nsh_base::button()
@@ -253,7 +256,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
             session::send(Message::Set(Change::Accent(None)));
             return;
         }
-        if let Some(rgb) = crate::preferences::parse_accent_hex(&raw) {
+        if let Some(rgb) = clashlite::preferences::parse_accent_hex(&raw) {
             i.accent_error.set(false);
             session::send(Message::Set(Change::Accent(Some(rgb))));
         } else {
@@ -262,7 +265,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         }
     };
     let preview_rgb =
-        crate::preferences::parse_accent_hex(&i.accent_hex.get()).unwrap_or(active_rgb);
+        clashlite::preferences::parse_accent_hex(&i.accent_hex.get()).unwrap_or(active_rgb);
     let invalid = i.accent_error.get();
     view().gap(px(6.)).items_end().child(swatches).child(
         view()
@@ -392,7 +395,7 @@ fn startup_group(
     }
 }
 
-pub(super) fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
+pub(super) fn startup(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let st = &t().settings;
     let sys = &st.system;
     let silent = s.prefs.silent_start;
@@ -546,7 +549,7 @@ pub(super) fn startup(i: Inputs, s: &crate::service::Status) -> AnyElement {
                         sys.startup_proxy,
                         Some(sys.startup_proxy_hint),
                         startup_proxy,
-                        crate::network::supported(),
+                        clashlite::network::supported(),
                         || {
                             session::send(Message::Set(Change::StartupProxy(
                                 !session::status().prefs.startup_proxy,
@@ -615,7 +618,7 @@ fn confirm(
                 .child(danger_action(apply, true, ok)),
         )
 }
-pub(super) fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
+pub(super) fn security(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let st = &t().settings.system;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut rows = vec![
@@ -624,7 +627,7 @@ pub(super) fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 st.fail_closed,
                 hint(st.fail_closed_hint),
                 s.prefs.fail_closed,
-                crate::network::supported(),
+                clashlite::network::supported(),
                 move || {
                     if session::status().prefs.fail_closed {
                         i.confirm_fail_open.set(true);
@@ -686,7 +689,8 @@ pub(super) fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
                         i.vault_busy.set(true);
                         let (tx, rx) = async_channel::bounded(1);
                         std::thread::spawn(move || {
-                            let _ = tx.send_blocking(crate::subscriptions::vault::create(previous));
+                            let _ =
+                                tx.send_blocking(clashlite::subscriptions::vault::create(previous));
                         });
                         run_task(i.owner, async move {
                             let created = rx.recv().await;
@@ -714,7 +718,7 @@ pub(super) fn security(i: Inputs, s: &crate::service::Status) -> AnyElement {
     }
     rows_body(rows).into_element()
 }
-pub(super) fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
+pub(super) fn advanced(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let gt = &t().groups;
     let at = &t().settings.advanced;
     let prefs = s.prefs;
@@ -745,7 +749,7 @@ pub(super) fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
             t().logs.record_level,
             hint(t().settings.advanced.core_log_hint),
             options_bar(
-                crate::logs::Level::ALL.map(|level| (level.label().to_owned(), level)),
+                clashlite::logs::Level::ALL.map(|level| (level.label().to_owned(), level)),
                 prefs.core_log,
                 true,
                 |level| session::send(Message::Set(Change::CoreLog(level))),
@@ -757,7 +761,7 @@ pub(super) fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
             hint(t().settings.advanced.probe_hint),
             sliding_segmented(
                 "settings-probe-target",
-                crate::proxy::ProbeTarget::ALL
+                clashlite::proxy::ProbeTarget::ALL
                     .into_iter()
                     .map(|target| {
                         SegmentSpec::new(
@@ -779,7 +783,8 @@ pub(super) fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
             gt.timeout,
             None,
             options_bar(
-                crate::proxy::PROBE_TIMEOUTS.map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
+                clashlite::proxy::PROBE_TIMEOUTS
+                    .map(|ms| (format!("{} s", f32::from(ms) / 1000.), ms)),
                 prefs.probe_timeout_ms,
                 idle,
                 |ms| {
@@ -799,13 +804,13 @@ pub(super) fn advanced(i: Inputs, s: &crate::service::Status) -> AnyElement {
                 i.loopback_busy.set(true);
                 let (tx, rx) = async_channel::bounded(1);
                 std::thread::spawn(move || {
-                    let _ = tx.send_blocking(crate::platform::exempt_loopback());
+                    let _ = tx.send_blocking(clashlite::platform::exempt_loopback());
                 });
                 run_task(i.owner, async move {
                     let result = rx.recv().await;
                     i.loopback_busy.set(false);
                     let at = &t().settings.advanced;
-                    use crate::platform::Loopback;
+                    use clashlite::platform::Loopback;
                     let msg = match result {
                         Ok(Ok(Loopback::Exempted)) => at.uwp_done,
                         Ok(Ok(Loopback::NoApps)) => at.uwp_none,
@@ -892,7 +897,7 @@ pub(super) fn storage(selected: Signal<Option<Tab>>, i: Inputs) -> impl IntoElem
     // The guide is a page of its own and can be reopened any time; it does not replace
     // the migration panel next to it. An import that is not finished continues where it
     // stopped instead of starting over.
-    let resume = crate::features::onboarding::unfinished();
+    let resume = clashlite::features::onboarding::unfinished();
     rows.insert(
         1,
         setting_nav(
@@ -1015,8 +1020,8 @@ pub(super) fn about_card(core_version: &str) -> impl IntoElement {
         .child(divider())
         .child(notices)
 }
-fn language_control(choice: crate::i18n::Language) -> impl IntoElement {
-    use crate::i18n::{Language, languages};
+fn language_control(choice: clashlite::i18n::Language) -> impl IntoElement {
+    use clashlite::i18n::{Language, languages};
     let mut options = vec![(Language::SYSTEM, t().language.follow_system)];
     options.extend(languages().map(|(tag, name)| (Language::fixed(tag), name)));
     let current = options
@@ -1106,7 +1111,7 @@ fn every_language_flag_is_in_the_bundled_font() {
         .collect();
     let globe = language_flag(None);
     assert!(kept.contains(&globe));
-    for (tag, _) in crate::i18n::languages() {
+    for (tag, _) in clashlite::i18n::languages() {
         let flag = language_flag(Some(tag));
         assert_ne!(flag, globe, "{tag} needs a flag");
         assert!(kept.contains(&flag), "{tag}: {flag} is not in emoji.txt");

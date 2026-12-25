@@ -448,7 +448,7 @@ pub(super) fn render(
 }
 
 pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
-    let zh = crate::i18n::current_tag() == "zh-CN";
+    let zh = clashlite::i18n::current_tag() == "zh-CN";
     let accent_rgb = accent_hex();
     let ring_rgb = if dark() { 0x1d1f23 } else { 0xffffff };
     let rendered = render(code, zh, accent_rgb, accent_rgb, ring_rgb)?;

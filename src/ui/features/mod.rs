@@ -1,6 +1,6 @@
 use super::Page;
-use crate::i18n::t;
 use crate::ui::components::{TEXT_TITLE, ink, segment_button};
+use clashlite::i18n::t;
 use nsh_core::prelude::*;
 
 pub(super) mod enhance;

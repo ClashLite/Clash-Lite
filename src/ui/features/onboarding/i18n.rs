@@ -1,5 +1,5 @@
 //! Build-time-compiled bilingual strings for onboarding.
-use crate::i18n::{feature_format, feature_locales::ONBOARDING, feature_lookup};
+use clashlite::i18n::{feature_format, feature_locales::ONBOARDING, feature_lookup};
 
 /// Look up a nested localized string. Unknown keys stay visible to catch missing copy in tests.
 pub(crate) fn lookup(tag: &str, key: &str) -> String {
@@ -9,12 +9,12 @@ pub(crate) fn lookup(tag: &str, key: &str) -> String {
 }
 
 pub(crate) fn tr(key: &str) -> String {
-    lookup(crate::i18n::current_tag(), key)
+    lookup(clashlite::i18n::current_tag(), key)
 }
 
 pub(crate) fn trf(key: &str, args: &[(&str, &str)]) -> String {
     feature_format(
-        feature_lookup(ONBOARDING, crate::i18n::current_tag(), key).unwrap_or(key),
+        feature_lookup(ONBOARDING, clashlite::i18n::current_tag(), key).unwrap_or(key),
         args,
     )
 }

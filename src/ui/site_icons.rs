@@ -67,8 +67,8 @@ pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
     })
 }
 
-pub(super) fn probe_host(target: crate::proxy::ProbeTarget) -> &'static str {
-    use crate::proxy::ProbeTarget::*;
+pub(super) fn probe_host(target: clashlite::proxy::ProbeTarget) -> &'static str {
+    use clashlite::proxy::ProbeTarget::*;
     match target {
         Google => "www.google.com",
         Cloudflare => "cloudflare.com",
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn probe_targets_map_to_their_vendor_marks() {
-        use crate::proxy::ProbeTarget;
+        use clashlite::proxy::ProbeTarget;
         for (target, expected) in [
             (ProbeTarget::Google, "www.google.com"),
             (ProbeTarget::Cloudflare, "cloudflare.com"),

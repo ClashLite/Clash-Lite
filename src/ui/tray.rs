@@ -5,7 +5,7 @@ fn folder_label() -> String {
     if cfg!(windows) {
         // Win32 sizes the popup to its longest row. Reserve the running mode
         // submenu's width on a static submenu with the same arrow gutter.
-        let reserve = if crate::i18n::current_tag() == "zh-CN" {
+        let reserve = if clashlite::i18n::current_tag() == "zh-CN" {
             4
         } else {
             7
@@ -60,11 +60,13 @@ pub(super) fn menu(
         } else {
             t().mode.title.into()
         },
-        crate::proxy::ProxyMode::ALL.map(|mode| {
+        clashlite::proxy::ProxyMode::ALL.map(|mode| {
             MenuItem::new(mode.label())
                 .checked(running && status.mode == mode)
                 .disabled(!running)
-                .on_select(move || session::send(Message::Proxy(crate::proxy::Request::Mode(mode))))
+                .on_select(move || {
+                    session::send(Message::Proxy(clashlite::proxy::Request::Mode(mode)))
+                })
         }),
     );
     let [system, tun] = [
@@ -171,7 +173,7 @@ pub(super) fn menu(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn sync_speed(status: &crate::service::Status, force: bool) {
+pub(super) fn sync_speed(status: &clashlite::service::Status, force: bool) {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(icons::TrayIcon, bool, String, String)>> = const { std::cell::RefCell::new(None) };
     }
@@ -229,7 +231,7 @@ fn compact_speed(bytes_per_sec: u64, arrow: char) -> String {
     }
 }
 
-fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
+fn profile_menu(status: &clashlite::service::Status, manage: impl Fn() + 'static) -> MenuItem {
     let mut items = vec![MenuItem::new(t().tray.manage_subscriptions).on_select(manage)];
     for card in status.library.cards.iter().take(40) {
         let id = format!("sub:{}", card.id);
@@ -247,14 +249,14 @@ fn profile_menu(status: &crate::service::Status, manage: impl Fn() + 'static) ->
     MenuItem::submenu(t().pages.files, items)
 }
 
-fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> MenuItem {
+fn node_menu(status: &clashlite::service::Status, manage: impl Fn() + 'static) -> MenuItem {
     let mut label = t().pages.proxy.to_owned();
     let mut items = vec![MenuItem::new(t().tray.manage_proxies).on_select(manage)];
     if status.phase == Phase::Running
         && let Some(snapshot) = session::groups()
     {
         if cfg!(target_os = "macos")
-            && status.mode != crate::proxy::ProxyMode::Direct
+            && status.mode != clashlite::proxy::ProxyMode::Direct
             && let Some((_, name)) = dashboard::exit_node(&snapshot, status.mode)
         {
             let mut short: String = name.chars().take(28).collect();
@@ -292,8 +294,8 @@ fn node_menu(status: &crate::service::Status, manage: impl Fn() + 'static) -> Me
 #[cfg(target_os = "macos")]
 #[test]
 fn tray_toggles_preserve_the_other_takeover() {
-    use crate::network::Mode::*;
-    let mut status = crate::service::Status {
+    use clashlite::network::Mode::*;
+    let mut status = clashlite::service::Status {
         phase: Phase::Running,
         ..Default::default()
     };

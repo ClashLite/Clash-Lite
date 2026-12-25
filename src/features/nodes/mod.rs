@@ -1,10 +1,10 @@
 //! Nodes feature: stable identity, groups, selection, delay probes, local edits.
 pub(crate) mod compose;
 pub(crate) mod diag;
-pub(crate) mod group;
-pub(crate) mod i18n;
+pub mod group;
+pub mod i18n;
 pub(crate) mod identity;
-pub(crate) mod localnode;
+pub mod localnode;
 pub(crate) mod model;
 pub(crate) mod regexlite;
 pub(crate) mod regions;
@@ -40,7 +40,7 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
     }
 }
 
-pub(crate) fn snapshot() -> serde_json::Value {
+pub fn snapshot() -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("nodes") {
         return snapshot;

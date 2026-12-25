@@ -224,15 +224,16 @@ def ui_layer_violations(source):
 def find_ui_layer_violations(root=None):
     """Business `.rs` files under `src/` that reference the UI layer.
 
-    `src/ui/**` and `src/ui.rs` are the UI itself; `src/lib.rs` and `src/main.rs`
-    are the crate roots that legitimately declare/wire it under the `ui` feature;
-    everything else, including the headless agent entry, must not reach into UI.
+    `src/ui/**` and `src/ui.rs` are the UI itself; `src/main.rs` is the
+    desktop crate root that legitimately declares/wires it under the `ui`
+    feature. The library root `src/lib.rs` must stay UI-free; everything
+    else, including the headless agent entry, must not reach into UI.
     """
     src = (ROOT if root is None else Path(root)) / "src"
     violations = []
     for path in sorted(src.rglob("*.rs")):
         rel = path.relative_to(src)
-        if rel.parts[0] == "ui" or rel in (Path("lib.rs"), Path("main.rs"), Path("ui.rs")):
+        if rel.parts[0] == "ui" or rel in (Path("main.rs"), Path("ui.rs")):
             continue
         for line in ui_layer_violations(path.read_text(encoding="utf-8")):
             violations.append(f"{rel}:{line}: business code references UI")

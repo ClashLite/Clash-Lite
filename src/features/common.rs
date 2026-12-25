@@ -149,7 +149,7 @@ pub(crate) fn remember_reply(reply: FeatureReply) {
 }
 
 /// Stable read-only snapshot entry for a view that needs the last command error.
-pub(crate) fn last_reply() -> Option<FeatureReply> {
+pub fn last_reply() -> Option<FeatureReply> {
     LAST_REPLY.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

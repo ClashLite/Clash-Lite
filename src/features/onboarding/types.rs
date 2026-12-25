@@ -8,7 +8,7 @@ pub(crate) const COMPLETION_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Stage {
+pub enum Stage {
     #[default]
     Welcome,
     Source,
@@ -26,7 +26,7 @@ pub(crate) enum Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SourceKind {
+pub enum SourceKind {
     #[default]
     VergeRev,
     FlClash,
@@ -50,14 +50,14 @@ impl SourceKind {
             _ => None,
         }
     }
-    pub(crate) fn needs_input(self) -> bool {
+    pub fn needs_input(self) -> bool {
         !matches!(self, Self::Skip)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum StartupKind {
+pub enum StartupKind {
     Fresh,
     Upgraded,
     Skipped,
@@ -71,7 +71,7 @@ pub(crate) enum StartupKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RecoveryKind {
+pub enum RecoveryKind {
     CorruptPrefs,
     CorruptState,
     Unreadable,
@@ -80,7 +80,7 @@ pub(crate) enum RecoveryKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Category {
+pub enum Category {
     #[default]
     Subscription,
     Group,
@@ -165,12 +165,12 @@ impl HostError {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ValidationProgress {
-    pub(crate) phase: FeaturePhase,
+pub struct ValidationProgress {
+    pub phase: FeaturePhase,
     #[serde(default)]
-    pub(crate) label: String,
+    pub label: String,
     #[serde(default)]
-    pub(crate) checked: u64,
+    pub checked: u64,
     #[serde(default)]
     pub(crate) total: Option<u64>,
 }
@@ -188,7 +188,7 @@ impl Default for ValidationProgress {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum LoopbackStatus {
+pub enum LoopbackStatus {
     #[default]
     NotChecked,
     Passed,
@@ -271,24 +271,24 @@ pub(crate) trait OnboardingHost: Send {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub(crate) struct ImportResult {
-    pub(crate) imported: u32,
-    pub(crate) skipped: u32,
-    pub(crate) loopback_validated: bool,
+pub struct ImportResult {
+    pub imported: u32,
+    pub skipped: u32,
+    pub loopback_validated: bool,
     /// The proxy was not, and must not be, taken over by onboarding. Kept explicit for hosts.
-    pub(crate) takeover_available: bool,
-    pub(crate) restore_failed: bool,
+    pub takeover_available: bool,
+    pub restore_failed: bool,
     #[serde(default)]
-    pub(crate) restore_error_code: Option<String>,
-    pub(crate) undo_available: bool,
-    pub(crate) undone: bool,
+    pub restore_error_code: Option<String>,
+    pub undo_available: bool,
+    pub undone: bool,
     #[serde(default)]
-    pub(crate) undo_error_code: Option<String>,
+    pub undo_error_code: Option<String>,
     /// Persisted activation outcome. Older states default to false and must not claim success.
     #[serde(default)]
-    pub(crate) activated: bool,
+    pub activated: bool,
     #[serde(default)]
-    pub(crate) profile_id: Option<String>,
+    pub profile_id: Option<String>,
     #[serde(default)]
     pub(crate) profile_digest: Option<String>,
     #[serde(default)]
@@ -317,7 +317,7 @@ impl ImportResult {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TxStatus {
+pub enum TxStatus {
     Committing,
     Completed,
     Failed,
@@ -355,84 +355,84 @@ pub(crate) struct Persisted {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub(crate) struct SummaryRow {
-    pub(crate) category: Category,
-    pub(crate) selected: u32,
-    pub(crate) total: u32,
+pub struct SummaryRow {
+    pub category: Category,
+    pub selected: u32,
+    pub total: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ChoiceView {
-    pub(crate) id: String,
-    pub(crate) label: String,
-    pub(crate) detail: String,
-    pub(crate) category: Category,
-    pub(crate) selected: bool,
-    pub(crate) enabled: bool,
-    pub(crate) danger: bool,
-    pub(crate) requires: Vec<String>,
+pub struct ChoiceView {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub category: Category,
+    pub selected: bool,
+    pub enabled: bool,
+    pub danger: bool,
+    pub requires: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub(crate) struct ReviewView {
-    pub(crate) digest: String,
-    pub(crate) blockers: Vec<Diagnostic>,
-    pub(crate) warnings: Vec<Diagnostic>,
-    pub(crate) rows: Vec<SummaryRow>,
-    pub(crate) ready: bool,
+pub struct ReviewView {
+    pub digest: String,
+    pub blockers: Vec<Diagnostic>,
+    pub warnings: Vec<Diagnostic>,
+    pub rows: Vec<SummaryRow>,
+    pub ready: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ValidationView {
-    pub(crate) running: bool,
-    pub(crate) passed: bool,
-    pub(crate) checked: u64,
-    pub(crate) total: Option<u64>,
-    pub(crate) phases: Vec<ValidationProgress>,
-    pub(crate) diagnostics: Vec<Diagnostic>,
-    pub(crate) loopback: LoopbackStatus,
-    pub(crate) digest: String,
+pub struct ValidationView {
+    pub running: bool,
+    pub passed: bool,
+    pub checked: u64,
+    pub total: Option<u64>,
+    pub phases: Vec<ValidationProgress>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub loopback: LoopbackStatus,
+    pub digest: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ErrorView {
-    pub(crate) code: String,
-    pub(crate) retryable: bool,
+pub struct ErrorView {
+    pub code: String,
+    pub retryable: bool,
     #[serde(default)]
-    pub(crate) key: String,
+    pub key: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub(crate) struct Snapshot {
-    pub(crate) schema: u32,
-    pub(crate) revision: u64,
-    pub(crate) stage: Stage,
-    pub(crate) startup: Option<StartupKind>,
-    pub(crate) recovery: Option<RecoveryKind>,
-    pub(crate) auto_present: bool,
-    pub(crate) source: Option<SourceKind>,
-    pub(crate) candidate_name: Option<String>,
-    pub(crate) candidate_revision: Option<u64>,
-    pub(crate) candidate_diagnostics: Vec<Diagnostic>,
-    pub(crate) snapshot_only: bool,
-    pub(crate) takeover_available: bool,
-    pub(crate) choices: Vec<ChoiceView>,
-    pub(crate) rows: Vec<SummaryRow>,
-    pub(crate) selected: u32,
-    pub(crate) review: Option<ReviewView>,
-    pub(crate) validation: Option<ValidationView>,
-    pub(crate) tx_id: Option<String>,
-    pub(crate) tx_status: Option<TxStatus>,
-    pub(crate) busy: bool,
-    pub(crate) result: Option<ImportResult>,
-    pub(crate) error: Option<ErrorView>,
-    pub(crate) notice: Option<String>,
-    pub(crate) completion_version: u32,
-    pub(crate) skipped: bool,
+pub struct Snapshot {
+    pub schema: u32,
+    pub revision: u64,
+    pub stage: Stage,
+    pub startup: Option<StartupKind>,
+    pub recovery: Option<RecoveryKind>,
+    pub auto_present: bool,
+    pub source: Option<SourceKind>,
+    pub candidate_name: Option<String>,
+    pub candidate_revision: Option<u64>,
+    pub candidate_diagnostics: Vec<Diagnostic>,
+    pub snapshot_only: bool,
+    pub takeover_available: bool,
+    pub choices: Vec<ChoiceView>,
+    pub rows: Vec<SummaryRow>,
+    pub selected: u32,
+    pub review: Option<ReviewView>,
+    pub validation: Option<ValidationView>,
+    pub tx_id: Option<String>,
+    pub tx_status: Option<TxStatus>,
+    pub busy: bool,
+    pub result: Option<ImportResult>,
+    pub error: Option<ErrorView>,
+    pub notice: Option<String>,
+    pub completion_version: u32,
+    pub skipped: bool,
     /// True while the in-memory Result has not yet been saved; retry_completion only saves.
     #[serde(default)]
-    pub(crate) completion_pending: bool,
+    pub completion_pending: bool,
     /// App data directory for the recovery "open data folder" action. No secrets.
     #[serde(default)]
-    pub(crate) data_dir: String,
+    pub data_dir: String,
 }

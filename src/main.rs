@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use clashlite::{DEV_DIR, cli, delay_cache, features, network, platform, service, session, ui};
+use clashlite::{DEV_DIR, cli, delay_cache, features, network, platform, service, session};
+
+mod ui;
 #[cfg(target_os = "macos")]
 use clashlite::{mac_agent_tray, mac_lite};
 use std::path::PathBuf;

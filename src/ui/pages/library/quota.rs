@@ -5,14 +5,14 @@ pub(in crate::ui) fn age(time: u64) -> String {
     if time == 0 {
         return f.never_updated.into();
     }
-    match crate::subscriptions::now().saturating_sub(time) {
+    match clashlite::subscriptions::now().saturating_sub(time) {
         0..60 => f.just_updated.into(),
         v @ 60..3600 => f.minutes_ago(v / 60),
         v @ 3600..86400 => f.hours_ago(v / 3600),
         v => f.days_ago(v / 86400),
     }
 }
-pub(in crate::ui) fn usage_line(u: &crate::subscriptions::Usage, now: u64) -> String {
+pub(in crate::ui) fn usage_line(u: &clashlite::subscriptions::Usage, now: u64) -> String {
     let f = &t().files;
     let mut parts = Vec::new();
     if u.total > 0 {
@@ -21,7 +21,7 @@ pub(in crate::ui) fn usage_line(u: &crate::subscriptions::Usage, now: u64) -> St
         parts.push(f.used(super::super::bytes(u.used())));
     }
     if let Some(expire) = u.expire {
-        let (y, m, d) = crate::logs::civil((expire / 86400) as i64);
+        let (y, m, d) = clashlite::logs::civil((expire / 86400) as i64);
         let date = format!("{y}-{m:02}-{d:02}");
         parts.push(if expire <= now {
             f.expired(date)
@@ -45,8 +45,8 @@ pub(super) fn interval(s: &str) -> Result<Option<u32>, &'static str> {
 /// What removing this card means for the enabled configuration, and whether the
 /// service accepts the removal right now.
 pub(super) fn remove_hint(
-    card: &crate::subscriptions::Card,
-    cards: &[crate::subscriptions::Card],
+    card: &clashlite::subscriptions::Card,
+    cards: &[clashlite::subscriptions::Card],
     running: bool,
 ) -> (String, bool) {
     let f = &t().files;
@@ -82,7 +82,7 @@ pub(super) struct QuotaView {
 }
 
 impl QuotaView {
-    pub(super) fn from_usage(usage: Option<crate::subscriptions::Usage>, now: u64) -> Self {
+    pub(super) fn from_usage(usage: Option<clashlite::subscriptions::Usage>, now: u64) -> Self {
         let Some(u) = usage else {
             return Self {
                 total: 0,
@@ -106,7 +106,7 @@ impl QuotaView {
         };
         let (expiry_date, expired) = match u.expire {
             Some(ts) => {
-                let (y, m, d) = crate::logs::civil((ts / 86400) as i64);
+                let (y, m, d) = clashlite::logs::civil((ts / 86400) as i64);
                 (Some(format!("{y}-{m:02}-{d:02}")), ts <= now)
             }
             None => (None, false),
@@ -344,7 +344,7 @@ pub(in crate::ui) fn profile_columns(width: usize) -> usize {
 }
 #[test]
 fn quota_view_clamps_overuse_and_treats_the_expiry_instant_as_expired() {
-    use crate::subscriptions::Usage;
+    use clashlite::subscriptions::Usage;
     let now = 1_700_000_000;
     let over = QuotaView::from_usage(
         Some(Usage {
@@ -404,7 +404,7 @@ fn split_metric_splits_at_the_first_space() {
 #[test]
 fn age_labels_never_and_relative_boundaries() {
     let f = &t().files;
-    let now = crate::subscriptions::now();
+    let now = clashlite::subscriptions::now();
     assert_eq!(age(0), f.never_updated.to_owned());
     assert_eq!(age(u64::MAX), f.just_updated.to_owned());
     assert_eq!(age(now - 30), f.just_updated.to_owned());

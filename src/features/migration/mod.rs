@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub(crate) mod crypto;
-pub(crate) mod locale;
+pub mod locale;
 pub(crate) mod model;
-pub(crate) mod native;
+pub mod native;
 pub(crate) mod source;
 pub(crate) mod sqlite;
 pub(crate) mod webdav;
@@ -40,7 +40,7 @@ pub(crate) fn init(dir: &Path) {
     native::init(dir);
 }
 
-pub(crate) fn snapshot() -> serde_json::Value {
+pub fn snapshot() -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("migration") {
         return snapshot;

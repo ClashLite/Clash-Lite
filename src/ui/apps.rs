@@ -1,4 +1,4 @@
-use crate::routing::validate_process;
+use clashlite::routing::validate_process;
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq)]

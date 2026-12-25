@@ -1,5 +1,5 @@
 use super::*;
-use crate::logs::{LOG_PAGE, LogRow, visible_rows};
+use clashlite::logs::{LOG_PAGE, LogRow, visible_rows};
 use std::{collections::VecDeque, sync::Arc};
 
 #[cfg(target_os = "macos")]
@@ -16,7 +16,7 @@ const ICON_CLEAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 #[derive(Clone, PartialEq)]
 pub(in crate::ui) struct Snapshot {
     events: Arc<VecDeque<LogRow>>,
-    core: Arc<VecDeque<crate::logs::Entry>>,
+    core: Arc<VecDeque<clashlite::logs::Entry>>,
 }
 
 pub(in crate::ui) fn live_status(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
@@ -27,7 +27,7 @@ pub(in crate::ui) fn live_status(i: Inputs, rev: Signal<u64>) -> impl IntoElemen
             (muted(), l.paused)
         } else if i.log_core.get() && {
             let s = session::status();
-            s.phase != Phase::Running || s.prefs.core_log == crate::logs::Level::Off
+            s.phase != Phase::Running || s.prefs.core_log == clashlite::logs::Level::Off
         } {
             (muted(), l.inactive)
         } else {
@@ -185,11 +185,11 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         let chosen = s.prefs.core_log;
         let picker = sliding_segmented(
             "logs-core-level",
-            crate::logs::Level::ALL
+            clashlite::logs::Level::ALL
                 .into_iter()
                 .map(|lvl| {
                     SegmentSpec::new(lvl.label(), lvl == chosen, true, move || {
-                        session::send(Message::Set(crate::preferences::Change::CoreLog(lvl)))
+                        session::send(Message::Set(clashlite::preferences::Change::CoreLog(lvl)))
                     })
                 })
                 .collect(),
@@ -203,7 +203,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .child(picker)
             .child(subtle(if s.phase != Phase::Running {
                 t().logs.not_running
-            } else if chosen == crate::logs::Level::Off {
+            } else if chosen == clashlite::logs::Level::Off {
                 t().logs.off
             } else {
                 t().logs.live
@@ -407,7 +407,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             if offset > 0 && !open {
                 break;
             }
-            let clock = crate::traffic::clock(*time);
+            let clock = clashlite::traffic::clock(*time);
             let copy_text = format!("{clock} {lvl} {msg}");
             let color = match lvl.as_str() {
                 "ERROR" => danger_color(),
@@ -582,14 +582,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
 fn export(i: Inputs, core: bool) {
     let text = if core {
         let entries = session::core_logs();
-        crate::logs::export(
+        clashlite::logs::export(
             entries
                 .iter()
                 .map(|e| (e.time, e.level.badge(), e.text.as_str())),
         )
     } else {
         let events = session::events();
-        crate::logs::export(
+        clashlite::logs::export(
             events
                 .iter()
                 .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),

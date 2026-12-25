@@ -17,7 +17,7 @@ pub(crate) mod links;
 pub(crate) mod protected;
 mod storage;
 #[cfg(unix)]
-pub(crate) mod vault;
+pub mod vault;
 
 pub use fetch::{FetchVia, Usage};
 pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot};
@@ -25,11 +25,10 @@ pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot};
 #[allow(unused_imports)]
 pub(crate) use fetch::profile_title;
 use fetch::{Fetched, download};
-pub(crate) use fetch::{
-    curl, decode_base64, fetch_remote, looks_like_html, sanitize_timeout, sanitize_user_agent,
-};
+pub use fetch::{curl, sanitize_timeout, sanitize_user_agent};
 #[cfg(test)]
 use fetch::{curl_failure, response_headers};
+pub(crate) use fetch::{decode_base64, fetch_remote, looks_like_html};
 #[cfg(test)]
 use std::io::Read;
 use storage::{keep, read, user_name};
@@ -306,7 +305,7 @@ fn locked(url: &str) -> bool {
 }
 impl Source {
     /// A link as the catalog stores it, or why it cannot be one.
-    pub(crate) fn validate(self) -> Result<Self> {
+    pub fn validate(self) -> Result<Self> {
         self.normalize()
     }
 

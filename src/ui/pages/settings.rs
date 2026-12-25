@@ -63,7 +63,7 @@ fn settings_content(
     let query = i.settings_query.get().trim().to_lowercase();
     let show = |words: &[&str]| words.join(" ").to_lowercase().contains(&query);
     let st = &t().settings;
-    let state = |f: fn(Inputs, &crate::service::Status) -> AnyElement| -> Build {
+    let state = |f: fn(Inputs, &clashlite::service::Status) -> AnyElement| -> Build {
         Rc::new(move |i| {
             let s = session::status();
             f(i, &s)
@@ -278,7 +278,7 @@ fn settings_content(
         let s = session::status();
         let u = &t().update;
         match s.update.as_ref() {
-            crate::updater::State::Available(pkg) => Some(
+            clashlite::updater::State::Available(pkg) => Some(
                 view()
                     .p_4()
                     .rounded(px(CARD_RADIUS))
@@ -302,11 +302,11 @@ fn settings_content(
                             .child(subtle(u.title)),
                     )
                     .child(primary_action(u.download, true, || {
-                        session::send(Message::Update(crate::updater::Action::Download))
+                        session::send(Message::Update(clashlite::updater::Action::Download))
                     }))
                     .into_element(),
             ),
-            crate::updater::State::Ready(pkg) => Some(
+            clashlite::updater::State::Ready(pkg) => Some(
                 view()
                     .p_4()
                     .rounded(px(CARD_RADIUS))
@@ -330,7 +330,7 @@ fn settings_content(
                             .child(subtle(u.title)),
                     )
                     .child(action(u.open_folder, true, || {
-                        session::send(Message::Update(crate::updater::Action::Open))
+                        session::send(Message::Update(clashlite::updater::Action::Open))
                     }))
                     .into_element(),
             ),
@@ -512,7 +512,7 @@ fn section_summary(k: usize, i: Inputs) -> Option<(String, bool)> {
         )),
         6 => Some((s.prefs.probe_target.label().to_owned(), false)),
         8 => match s.update.as_ref() {
-            crate::updater::State::Available(pkg) | crate::updater::State::Ready(pkg) => {
+            clashlite::updater::State::Available(pkg) | clashlite::updater::State::Ready(pkg) => {
                 Some((format!("v{}", pkg.version.trim_start_matches('v')), true))
             }
             _ => Some((format!("v{}", env!("CARGO_PKG_VERSION")), false)),

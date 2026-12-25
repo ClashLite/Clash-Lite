@@ -9,7 +9,7 @@ pub(in crate::ui) struct Editor {
     pub(super) name: Signal<String>,
     pub(super) auto: Signal<bool>,
     pub(super) interval: Signal<String>,
-    pub(super) via: Signal<crate::subscriptions::FetchVia>,
+    pub(super) via: Signal<clashlite::subscriptions::FetchVia>,
     pub(super) user_agent: Signal<String>,
     pub(super) timeout: Signal<String>,
     pub(super) include: Signal<String>,
@@ -66,7 +66,7 @@ impl Editor {
             name: signal(String::new()),
             auto: signal(false),
             interval: signal(String::new()),
-            via: signal(crate::subscriptions::FetchVia::Auto),
+            via: signal(clashlite::subscriptions::FetchVia::Auto),
             user_agent: signal(String::new()),
             timeout: signal(String::new()),
             include: signal(String::new()),
@@ -99,7 +99,7 @@ impl Editor {
     pub(in crate::ui) fn complete(
         self,
         url: Signal<String>,
-        status: &crate::service::Status,
+        status: &clashlite::service::Status,
         finished: u64,
     ) {
         if let Some((sent, results)) = self.importing.get_untracked()
@@ -141,7 +141,7 @@ impl Editor {
         if self.crlf.get_untracked() {
             text = text.replace("\r\n", "\n").replace('\n', "\r\n");
         }
-        crate::subscriptions::file_hash(&text) != original
+        clashlite::subscriptions::file_hash(&text) != original
     }
     /// Shows or hides where the open document differs from the source on disk. The
     /// diff leaves secrets out itself, so the list can be read and copied safely.
@@ -242,8 +242,8 @@ impl Editor {
         };
         self.manage_card(card);
     }
-    pub(super) fn manage_card(self, card: &crate::subscriptions::Card) {
-        use crate::routing::NodeTransform;
+    pub(super) fn manage_card(self, card: &clashlite::subscriptions::Card) {
+        use clashlite::routing::NodeTransform;
         let transform = &card.routes.transform;
         self.close();
         self.name.set(card.name.clone());
@@ -327,9 +327,9 @@ impl Editor {
         let token = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(crate::subscriptions::read_snapshot(&path).map(|s| {
+            let _ = tx.send_blocking(clashlite::subscriptions::read_snapshot(&path).map(|s| {
                 let crlf = s.contains("\r\n");
-                let hash = crate::subscriptions::file_hash(&s);
+                let hash = clashlite::subscriptions::file_hash(&s);
                 (hash, if crlf { s.replace("\r\n", "\n") } else { s }, crlf)
             }));
         });
@@ -373,7 +373,7 @@ pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
                     name,
                     source: Some(source),
                     interval: None,
-                    via: crate::subscriptions::FetchVia::Auto,
+                    via: clashlite::subscriptions::FetchVia::Auto,
                     user_agent: None,
                     timeout_secs: None,
                     transform: None,
@@ -394,13 +394,13 @@ pub(super) fn pick_qr(i: Inputs) {
         };
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(crate::qr::decode_file(&path));
+            let _ = tx.send_blocking(clashlite::qr::decode_file(&path));
         });
         match rx.recv().await {
-            Ok(Ok(crate::qr::Payload::Remote(url))) => {
+            Ok(Ok(clashlite::qr::Payload::Remote(url))) => {
                 submit(Operation::Import(Source::Remote(url)))
             }
-            Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
+            Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
             Ok(Err(e)) => i.notify(e),
             Err(_) => i.notify(t().files.qr_invalid_image),
         }
@@ -410,13 +410,13 @@ pub(super) fn paste_qr(i: Inputs) {
     run_task(i.owner, async move {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(crate::qr::decode_clipboard());
+            let _ = tx.send_blocking(clashlite::qr::decode_clipboard());
         });
         match rx.recv().await {
-            Ok(Ok(crate::qr::Payload::Remote(url))) => {
+            Ok(Ok(clashlite::qr::Payload::Remote(url))) => {
                 submit(Operation::Import(Source::Remote(url)))
             }
-            Ok(Ok(crate::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
+            Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
             Ok(Err(e)) => i.notify(e),
             Err(_) => i.notify(t().files.qr_clipboard_empty),
         }
@@ -450,7 +450,7 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         // A clean open document is dropped so its YAML buffer does not linger.
         let clean = "mode: global\n";
         e.id.set(Some(3));
-        e.hash.set(Some(crate::subscriptions::file_hash(clean)));
+        e.hash.set(Some(clashlite::subscriptions::file_hash(clean)));
         e.body.set(SharedString::from(clean));
         e.release_if_clean();
         assert!(e.id.get_untracked().is_none());
@@ -458,7 +458,7 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         assert!(e.body.get_untracked().is_empty());
         // Unsaved edits survive hiding the window, but the revealed link does not.
         e.id.set(Some(3));
-        e.hash.set(Some(crate::subscriptions::file_hash(clean)));
+        e.hash.set(Some(clashlite::subscriptions::file_hash(clean)));
         e.body.set(SharedString::from("mode: rule\n"));
         e.revealed.set(Some("https://example.invalid/sub".into()));
         e.release_if_clean();
@@ -474,7 +474,7 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         assert_eq!(e.id.get_untracked(), Some(4));
         assert_eq!(e.name.get_untracked(), "demo");
         // A save in flight keeps even a clean document open.
-        e.hash.set(Some(crate::subscriptions::file_hash(clean)));
+        e.hash.set(Some(clashlite::subscriptions::file_hash(clean)));
         e.body.set(SharedString::from(clean));
         e.saving.set(true);
         e.release_if_clean();

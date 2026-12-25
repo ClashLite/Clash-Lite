@@ -36,17 +36,17 @@ impl Measurement {
     }
 }
 
-fn run_diagnosis(input: crate::diagnose::Input) -> Vec<crate::diagnose::Check> {
+fn run_diagnosis(input: clashlite::diagnose::Input) -> Vec<clashlite::diagnose::Check> {
     #[cfg(any(windows, target_os = "linux"))]
-    let input = crate::diagnose::Input {
-        system_proxy: crate::network::diagnostic_proxy(input.mode, input.port),
+    let input = clashlite::diagnose::Input {
+        system_proxy: clashlite::network::diagnostic_proxy(input.mode, input.port),
         ..input
     };
-    crate::diagnose::run(
+    clashlite::diagnose::run(
         &input,
-        crate::diagnose::listening,
-        crate::diagnose::resolve,
-        |url, port| probe(url, crate::ipinfo::Route::Proxy(port)).map(|m| (m.code, m.ms)),
+        clashlite::diagnose::listening,
+        clashlite::diagnose::resolve,
+        |url, port| probe(url, clashlite::ipinfo::Route::Proxy(port)).map(|m| (m.code, m.ms)),
     )
 }
 
@@ -54,7 +54,7 @@ fn run_diagnosis(input: crate::diagnose::Input) -> Vec<crate::diagnose::Check> {
 #[test]
 #[ignore = "requires the active Windows system proxy port in CLASHLITE_TEST_PROXY_PORT and public connectivity"]
 fn live_windows_diagnostic() {
-    use crate::diagnose::{Input, Level};
+    use clashlite::diagnose::{Input, Level};
     let port = std::env::var("CLASHLITE_TEST_PROXY_PORT")
         .unwrap()
         .parse::<u16>()
@@ -64,16 +64,16 @@ fn live_windows_diagnostic() {
         running: true,
         version: env!("CONCORD_VERSION").into(),
         port: Some(port),
-        mode: crate::network::Mode::System,
+        mode: clashlite::network::Mode::System,
         system_proxy: None,
         app_error: false,
         core_errors: 0,
     };
     let checks = run_diagnosis(input);
-    let text = crate::diagnose::report(
+    let text = clashlite::diagnose::report(
         &checks,
         env!("CARGO_PKG_VERSION"),
-        crate::subscriptions::now(),
+        clashlite::subscriptions::now(),
     );
     assert!(!text.contains("127.0.0.1"));
     assert!(!text.contains("www.gstatic.com"));
@@ -82,21 +82,21 @@ fn live_windows_diagnostic() {
 
 /// curl proxy arguments for a route: `Local` bypasses every proxy (including
 /// environment variables), `Proxy` forces the local mixed port.
-fn proxy_args(route: crate::ipinfo::Route) -> (&'static str, String) {
+fn proxy_args(route: clashlite::ipinfo::Route) -> (&'static str, String) {
     match route {
-        crate::ipinfo::Route::Local => ("*", String::new()),
-        crate::ipinfo::Route::Proxy(port) => ("", format!("http://127.0.0.1:{port}")),
+        clashlite::ipinfo::Route::Local => ("*", String::new()),
+        clashlite::ipinfo::Route::Proxy(port) => ("", format!("http://127.0.0.1:{port}")),
     }
 }
-fn probe(url: &str, route: crate::ipinfo::Route) -> Result<Measurement, String> {
+fn probe(url: &str, route: clashlite::ipinfo::Route) -> Result<Measurement, String> {
     request(url, route, None).map(|(m, _)| m)
 }
 fn request(
     url: &str,
-    route: crate::ipinfo::Route,
+    route: clashlite::ipinfo::Route,
     media: Option<&str>,
 ) -> Result<(Measurement, Option<String>), String> {
-    let mut curl = crate::subscriptions::curl()?;
+    let mut curl = clashlite::subscriptions::curl()?;
     curl.arg("-q");
     if media.is_some() {
         curl.args(["--location", "--max-redirs", "3", "--proto-redir", "=https"]);
@@ -162,7 +162,7 @@ pub(in crate::ui) struct Checks {
     busy: Signal<[bool; SITES.len()]>,
     all: Signal<bool>,
     generation: Signal<u64>,
-    diagnosis: Signal<Option<Vec<crate::diagnose::Check>>>,
+    diagnosis: Signal<Option<Vec<clashlite::diagnose::Check>>>,
     diagnosing: Signal<bool>,
     compat_open: Signal<bool>,
     compat_busy: Signal<bool>,
@@ -215,10 +215,10 @@ impl Checks {
         self.compat_busy.set(true);
         self.compat_error.set(String::new());
         session::send(Message::Feature(
-            crate::features::common::FeatureCommand::new(
+            clashlite::features::common::FeatureCommand::new(
                 "config_check",
                 "check",
-                crate::features::common::RequestEnvelope::new(request.clone(), None, 0),
+                clashlite::features::common::RequestEnvelope::new(request.clone(), None, 0),
                 serde_json::json!({ "id": id, "acknowledged": [] }),
             ),
         ));
@@ -233,8 +233,8 @@ impl Checks {
         if self.compat_request.get_untracked() != request {
             return;
         }
-        if let Some(outcome) = crate::features::compat::check::take(&request) {
-            let report = crate::features::compat::check::redacted_report(&outcome);
+        if let Some(outcome) = clashlite::features::compat::check::take(&request) {
+            let report = clashlite::features::compat::check::redacted_report(&outcome);
             self.compat_report.set(Some((id, name, report)));
             self.compat_busy.set(false);
             return;
@@ -259,7 +259,7 @@ impl Checks {
         std::thread::spawn(move || {
             let _ = tx.send_blocking(request(
                 &format!("https://{host}/"),
-                crate::ipinfo::Route::Proxy(port),
+                clashlite::ipinfo::Route::Proxy(port),
                 Some(host),
             ));
         });
@@ -287,8 +287,8 @@ impl Checks {
         }
         self.diagnosing.set(true);
         let s = session::status();
-        let since = crate::subscriptions::now().saturating_sub(600);
-        let input = crate::diagnose::Input {
+        let since = clashlite::subscriptions::now().saturating_sub(600);
+        let input = clashlite::diagnose::Input {
             running: s.phase == Phase::Running,
             version: s.version.clone(),
             port: s.http_port,
@@ -297,7 +297,7 @@ impl Checks {
             app_error: s.error.is_some() || s.network_error.is_some(),
             core_errors: session::core_logs()
                 .iter()
-                .filter(|e| e.level == crate::logs::Level::Error && e.time >= since)
+                .filter(|e| e.level == clashlite::logs::Level::Error && e.time >= since)
                 .count(),
         };
         let (tx, rx) = async_channel::bounded(1);
@@ -326,8 +326,8 @@ impl Checks {
     /// Route for the eight site tiles, mirroring the home IP card: direct
     /// when both system proxy and TUN are off, local proxy otherwise.
     /// `None` while takeover is pending so tiles never fall back to direct.
-    fn route(self) -> Option<crate::ipinfo::Route> {
-        crate::ipinfo::Route::current(&session::status())
+    fn route(self) -> Option<clashlite::ipinfo::Route> {
+        clashlite::ipinfo::Route::current(&session::status())
     }
     pub(in crate::ui) fn can_run(self) -> bool {
         self.route().is_some()
@@ -559,7 +559,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let mut rates: Vec<_> = s.bandwidth.rates.iter().collect();
     rates.sort_by_key(|(_, rate)| std::cmp::Reverse(**rate));
     for (name, rate) in rates {
-        rows = rows.child(info_row(name.clone(), crate::bandwidth::speed(*rate), true));
+        rows = rows.child(info_row(
+            name.clone(),
+            clashlite::bandwidth::speed(*rate),
+            true,
+        ));
     }
     let mut diagnostics = view()
         .gap_3()
@@ -730,11 +734,11 @@ fn open_diagnostics() -> bool {
 #[test]
 fn route_args_match_verge_switch_semantics() {
     assert_eq!(
-        proxy_args(crate::ipinfo::Route::Local),
+        proxy_args(clashlite::ipinfo::Route::Local),
         ("*", String::new())
     );
     assert_eq!(
-        proxy_args(crate::ipinfo::Route::Proxy(7890)),
+        proxy_args(clashlite::ipinfo::Route::Proxy(7890)),
         ("", "http://127.0.0.1:7890".to_string())
     );
 }
@@ -747,7 +751,7 @@ fn http_latency() {
 
 /// Compact environment row showing platform, core version, and an optional
 /// toggle to inspect the active configuration's redacted compatibility report.
-fn capability_line(i: Inputs, status: &crate::service::Status) -> impl IntoElement {
+fn capability_line(i: Inputs, status: &clashlite::service::Status) -> impl IntoElement {
     let c = i.checks;
     let d = &t().diagnose;
     let active = status
@@ -781,7 +785,7 @@ fn capability_line(i: Inputs, status: &crate::service::Status) -> impl IntoEleme
                         )
                         .child(
                             text(d.capability_line(
-                                crate::features::compat::check::host_platform(),
+                                clashlite::features::compat::check::host_platform(),
                                 &status.version,
                             ))
                             .text_size(px(TEXT_SMALL))
@@ -891,8 +895,8 @@ fn capability_line(i: Inputs, status: &crate::service::Status) -> impl IntoEleme
 }
 
 fn diagnosis(i: Inputs) -> impl IntoElement {
-    use crate::diagnose::Level;
-    use crate::service::RepairBlock;
+    use clashlite::diagnose::Level;
+    use clashlite::service::RepairBlock;
     let c = i.checks;
     let d = &t().diagnose;
     let busy = c.diagnosing.get();
@@ -910,10 +914,10 @@ fn diagnosis(i: Inputs) -> impl IntoElement {
                     .gap_2()
                     .when_some(result.clone(), |v, checks| {
                         v.child(compact(d.copy, true, move || {
-                            let text = crate::diagnose::report(
+                            let text = clashlite::diagnose::report(
                                 &checks,
                                 env!("CARGO_PKG_VERSION"),
-                                crate::subscriptions::now(),
+                                clashlite::subscriptions::now(),
                             );
                             run_task(i.owner, async move {
                                 let result = nsh_core::element::set_clipboard_text(text).await;

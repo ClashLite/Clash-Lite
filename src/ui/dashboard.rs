@@ -1,7 +1,7 @@
 use super::*;
-use crate::ipinfo::Route;
-use crate::preferences::{Dashboard, ProxySwitchStyle};
-use crate::service::Status;
+use clashlite::ipinfo::Route;
+use clashlite::preferences::{Dashboard, ProxySwitchStyle};
+use clashlite::service::Status;
 
 pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl IntoElement {
     let close = move || state.set(None);
@@ -77,7 +77,7 @@ pub(super) fn rate(value: u64) -> String {
     if value < 1024 {
         format!("{value} B/s")
     } else {
-        crate::bandwidth::speed(value)
+        clashlite::bandwidth::speed(value)
     }
 }
 
@@ -314,7 +314,7 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
         .iter()
         .fold((0u64, 0u64), |a, (_, down, up)| (a.0 + down, a.1 + up));
     let label = |day: i64| {
-        let (_, m, d) = crate::logs::civil(day);
+        let (_, m, d) = clashlite::logs::civil(day);
         format!("{m}/{d}")
     };
     let plot = history_plot(days, edge_hex(), accent_hex(), mint_hex());
@@ -464,7 +464,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                         ),
                 );
             let expire_note = u.expire.filter(|&e| e > 0).map(|exp| {
-                let now = crate::subscriptions::now();
+                let now = clashlite::subscriptions::now();
                 if exp <= now {
                     d.expired_short.into()
                 } else {
@@ -514,7 +514,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
             );
         } else if let Some(line) = c
             .usage
-            .map(|u| usage_line(&u, crate::subscriptions::now()))
+            .map(|u| usage_line(&u, clashlite::subscriptions::now()))
             .filter(|line| !line.is_empty())
         {
             body = body.child(subtle(line));
@@ -527,8 +527,8 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
 
 /// Follows the selection from the first visible group down to the server that carries traffic.
 pub(super) fn exit_node(
-    snapshot: &crate::proxy::Snapshot,
-    mode: crate::proxy::ProxyMode,
+    snapshot: &clashlite::proxy::Snapshot,
+    mode: clashlite::proxy::ProxyMode,
 ) -> Option<(Vec<String>, String)> {
     let first = snapshot.groups.iter().find(|g| g.shown(mode))?;
     let mut path = vec![first.name.clone()];
@@ -543,7 +543,7 @@ pub(super) fn exit_node(
     (!now.is_empty()).then_some((path, now))
 }
 
-fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
+fn exit(running: bool, mode: clashlite::proxy::ProxyMode) -> Option<AnyElement> {
     let snapshot = session::groups().filter(|_| running)?;
     let (path, name) = exit_node(&snapshot, mode)?;
     let node = snapshot.nodes.get(&name);
@@ -617,7 +617,7 @@ fn exit(running: bool, mode: crate::proxy::ProxyMode) -> Option<AnyElement> {
     )
 }
 
-fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> AnyElement {
+fn groups(page: Signal<Page>, running: bool, mode: clashlite::proxy::ProxyMode) -> AnyElement {
     let d = &t().dashboard;
     let header = view()
         .flex_row()
@@ -686,12 +686,12 @@ fn groups(page: Signal<Page>, running: bool, mode: crate::proxy::ProxyMode) -> A
 
 #[derive(Clone, Copy)]
 pub(super) struct IpLookup {
-    result: Signal<Option<Result<crate::ipinfo::IpInfo, String>>>,
+    result: Signal<Option<Result<clashlite::ipinfo::IpInfo, String>>>,
     busy: Signal<bool>,
     masked: Signal<bool>,
     key: Signal<Option<String>>,
     generation: Signal<u64>,
-    pub(super) fetch: fn(Route) -> Result<crate::ipinfo::IpInfo, String>,
+    pub(super) fetch: fn(Route) -> Result<clashlite::ipinfo::IpInfo, String>,
 }
 impl IpLookup {
     pub(super) fn new() -> Self {
@@ -701,7 +701,7 @@ impl IpLookup {
             masked: signal(false),
             key: signal(None),
             generation: signal(0),
-            fetch: crate::ipinfo::lookup,
+            fetch: clashlite::ipinfo::lookup,
         }
     }
 
@@ -827,7 +827,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
             } else {
                 None
             };
-            let location = info.location(crate::i18n::current_tag() == "zh-CN");
+            let location = info.location(clashlite::i18n::current_tag() == "zh-CN");
             let meta = match kind {
                 Some(k) if !location.is_empty() => format!("{location} · {k}"),
                 Some(k) => k.to_owned(),
@@ -1165,7 +1165,7 @@ pub(super) fn layout(
 #[cfg(test)]
 mod tests {
     use super::exit_node;
-    use crate::proxy::{Group, ProxyMode, Snapshot};
+    use clashlite::proxy::{Group, ProxyMode, Snapshot};
 
     fn group(name: &str, now: &str) -> Group {
         Group {

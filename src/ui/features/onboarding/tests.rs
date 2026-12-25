@@ -45,11 +45,10 @@ fn OnboardingSignalOwnerProbe() -> impl IntoElement {
 
 #[test]
 fn view_state_survives_the_disposable_panel_owner() {
-    let _guard = crate::features::onboarding::engine_tests::lock();
+    let _guard = crate::ui::tests::engine_lock();
     test_clear_inbox();
     let dir = tempfile::tempdir().unwrap();
-    crate::features::onboarding::set_observer(None);
-    crate::features::onboarding::init(dir.path());
+    clashlite::features::onboarding::init(dir.path());
     assert_eq!(
         snapshot_now().expect("initial snapshot").stage,
         Stage::Welcome
@@ -66,7 +65,7 @@ fn view_state_survives_the_disposable_panel_owner() {
         .into_iter()
         .find(|cmd| cmd.action == "begin")
         .expect("the begin button emits one backend command");
-    let reply = crate::features::onboarding::handle(begin);
+    let reply = clashlite::features::onboarding::handle(begin);
     assert!(reply.ok, "begin failed: {:?}", reply.diagnostics);
     assert_eq!(snapshot_now().unwrap().stage, Stage::Source);
 

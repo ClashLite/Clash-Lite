@@ -6,13 +6,13 @@ pub struct Draft {
     pub yaml: String,
     pub digest: String,
 }
-pub(crate) mod common;
-pub(crate) mod compat;
+pub mod common;
+pub mod compat;
 pub mod enhance;
-pub(crate) mod migration;
-pub(crate) mod network;
-pub(crate) mod nodes;
-pub(crate) mod onboarding;
+pub mod migration;
+pub mod network;
+pub mod nodes;
+pub mod onboarding;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
@@ -26,7 +26,7 @@ pub fn set_window_open(open: bool) {
 /// Consumes one backend presentation request for a visible window. An open launch already
 /// initialized onboarding on the service thread; only a silent launch first becomes visible
 /// here, so initialization is raced no more than the actual open event.
-pub(crate) fn window_presented() -> bool {
+pub fn window_presented() -> bool {
     #[cfg(target_os = "macos")]
     if crate::session::is_helper() {
         let fresh = onboarding::snapshot()
@@ -50,7 +50,7 @@ pub(crate) fn window_presented() -> bool {
     ONBOARDING_NAVIGATE.swap(false, Ordering::AcqRel) && onboarding::has_other_client_files()
 }
 
-pub(crate) fn other_clients_detected() -> bool {
+pub fn other_clients_detected() -> bool {
     onboarding::has_other_client_files()
 }
 

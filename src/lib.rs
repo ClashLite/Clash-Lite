@@ -1,10 +1,11 @@
-//! Shared library for the Clash Lite desktop and agent binaries.
+//! Shared library with the core (non-UI) business logic for the Clash Lite
+//! desktop and agent binaries.
 //!
-//! Both binaries declare their internal modules here once, so the module
-//! tree (and its unit tests) compile a single time instead of once per bin.
+//! The desktop binary declares its `ui` module locally in `main.rs`, so
+//! editing UI code does not force a rebuild of this library.
 
 // Headless (agent) builds have no ui module consuming part of the shared
-// tree; the ui build keeps dead-code warnings enabled.
+// tree; keep dead-code warnings enabled for the default (desktop) build.
 #![cfg_attr(not(feature = "ui"), allow(dead_code))]
 
 /// Data directory suffix for `--dev-host` launches, compared against the
@@ -43,14 +44,13 @@ pub mod session;
 pub mod smart;
 pub mod subscriptions;
 pub mod traffic;
-#[cfg(feature = "ui")]
-pub mod ui;
 pub mod updater;
 
-// The allocation probe only exists for UI test builds (see `session`), so
-// gate the counting allocator the same way. Defining it in the library
-// (rather than in either bin) keeps exactly one `#[global_allocator]` for
-// the unit-test binary and none for the shipped binaries.
-#[cfg(all(test, feature = "ui"))]
+// The allocation probe measures `session` (see `session::alloc_probe`), so
+// gate the counting allocator the same way as the probe itself. Defining
+// it in the library (rather than in either bin) keeps exactly one
+// `#[global_allocator]` for the library unit-test binary and none for the
+// shipped binaries, which link the library without `cfg(test)`.
+#[cfg(test)]
 #[global_allocator]
 static ALLOC: session::alloc_probe::Counting = session::alloc_probe::Counting;

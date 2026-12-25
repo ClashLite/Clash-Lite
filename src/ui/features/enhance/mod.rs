@@ -1,11 +1,11 @@
 //! Enhance workbench panel: snapshot-driven editing, ordered preview, cancellation, confirm and undo.
-use crate::features::common::{FeatureCommand, RequestEnvelope};
-use crate::features::enhance::i18n::tr;
-use crate::service::Message;
 use crate::ui::components::{
     accent, action, card, danger_action, danger_soft, edge, field, mint, muted, primary_action,
     section_header, segment_button, surface_alt, tag, warn_color,
 };
+use clashlite::features::common::{FeatureCommand, RequestEnvelope};
+use clashlite::features::enhance::i18n::tr;
+use clashlite::service::Message;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -20,7 +20,7 @@ thread_local! {
     // the enhance panel is mounted.
     // The thread-local handle outlives any one mounted panel. Only polling
     // belongs to the panel and should stop when the user leaves the tab.
-    static UI_SNAP: Signal<Value> = Owner::detached().run(|| signal(crate::features::enhance::snapshot()));
+    static UI_SNAP: Signal<Value> = Owner::detached().run(|| signal(clashlite::features::enhance::snapshot()));
     static POLL_OWNER: Cell<Option<Owner>> = const { Cell::new(None) };
     // The library and the workbench are mounted by different owners. Carry the
     // clicked source across that handoff once, rather than deriving it from the
@@ -113,7 +113,7 @@ fn poll_tick(owner: Owner) {
     if !owner.is_live() {
         return;
     }
-    let fresh = crate::features::enhance::snapshot();
+    let fresh = clashlite::features::enhance::snapshot();
     refresh_ui_snapshot(fresh.clone());
     if !owner.is_live() {
         return;
@@ -151,16 +151,16 @@ fn arm_polling() {
 fn send(action: &str, payload: Value, profile_id: Option<&str>) {
     // Use the current backend snapshot for the envelope revision, not a value
     // that may be one timer tick old. All UI writes still go through session.
-    let snap = crate::features::enhance::snapshot();
+    let snap = clashlite::features::enhance::snapshot();
     let revision = snap["revision"].as_u64().unwrap_or(0);
     let id = format!("enhance-ui-{}", UI_REQUEST.fetch_add(1, Ordering::Relaxed));
     let envelope = RequestEnvelope::new(id, profile_id.map(str::to_owned), revision);
-    crate::session::send(Message::Feature(FeatureCommand::new(
+    clashlite::session::send(Message::Feature(FeatureCommand::new(
         "enhance", action, envelope, payload,
     )));
     // Dispatch can complete synchronously; start the reactive path immediately
     // while the owned chain still covers the asynchronous worker result.
-    refresh_ui_snapshot(crate::features::enhance::snapshot());
+    refresh_ui_snapshot(clashlite::features::enhance::snapshot());
 }
 
 fn pretty(value: &Value) -> String {
@@ -701,7 +701,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                                 move || scope.set("profile".to_owned()),
                             ));
                         if local {
-                            let status = crate::session::status();
+                            let status = clashlite::session::status();
                             let mut found = false;
                             for c in &status.library.cards {
                                 let key = format!("native-{}", c.id);
@@ -805,7 +805,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     return;
                 }
                 if scope.get() == "profile"
-                    && !crate::session::status()
+                    && !clashlite::session::status()
                         .library
                         .cards
                         .iter()
@@ -869,9 +869,11 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     Err(_) => local_msg.set(tr("enhance.ui.definition_invalid").to_owned()),
                 }
             }));
-        form.child(action(crate::i18n::t().common.cancel, true, move || {
-            editing.set(false)
-        }))
+        form.child(action(
+            clashlite::i18n::t().common.cancel,
+            true,
+            move || editing.set(false),
+        ))
         .into_element()
     });
     let editor = card(
@@ -892,7 +894,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .child(section_header(tr("enhance.ui.preview"), None, None));
         let status = p["status"].as_str().unwrap_or("");
         let pending_busy = matches!(status, "running" | "cancelling");
-        let service = crate::session::status();
+        let service = clashlite::session::status();
         let cards = &service.library.cards;
         let normal: Vec<(String, String, bool)> = service
             .library
@@ -972,7 +974,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         .text_size(px(12.))
                         .text_color(warn_color()),
                 )
-                .child(action(crate::i18n::t().studio.open_files, true, open));
+                .child(action(clashlite::i18n::t().studio.open_files, true, open));
         }
         col = col.child(action(
             tr("enhance.ui.preview_current"),

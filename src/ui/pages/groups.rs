@@ -1,6 +1,6 @@
 use super::*;
-use crate::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use crate::ui::regions::{node_flag, node_region, region_flag, without_flag};
+use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -513,7 +513,7 @@ fn group_card(
     g: Group,
     snapshot: Arc<Snapshot>,
     running: bool,
-    status: Arc<crate::service::Status>,
+    status: Arc<clashlite::service::Status>,
     is_custom: bool,
     global_q: String,
 ) -> impl IntoElement {

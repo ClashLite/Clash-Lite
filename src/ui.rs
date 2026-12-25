@@ -1,10 +1,10 @@
 //! NSH window and tray. Closing the window hides it. Quit is explicit.
-use crate::commands::{self, can_start};
-use crate::i18n::t;
-use crate::preferences::{Change, Page};
-use crate::service::{Action, Message, Phase};
-use crate::session;
-use crate::subscriptions::{Operation, Source};
+use clashlite::commands::{self, can_start};
+use clashlite::i18n::t;
+use clashlite::preferences::{Change, Page};
+use clashlite::service::{Action, Message, Phase};
+use clashlite::session;
+use clashlite::subscriptions::{Operation, Source};
 mod apps;
 mod components;
 mod dashboard;
@@ -17,7 +17,7 @@ mod macos_icon;
 mod pages;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
-pub(crate) use crate::mac_agent_tray as agent_tray;
+pub(crate) use clashlite::mac_agent_tray as agent_tray;
 mod motion;
 mod region_map;
 pub(crate) mod regions;
@@ -48,7 +48,7 @@ struct Inputs {
     catalog: Signal<std::rc::Rc<Vec<apps::Application>>>,
     scanning: Signal<bool>,
     route_open: Signal<bool>,
-    retarget: Signal<Option<crate::routing::Rule>>,
+    retarget: Signal<Option<clashlite::routing::Rule>>,
     url: Signal<String>,
     files: Editor,
     checks: Checks,
@@ -56,13 +56,13 @@ struct Inputs {
     proxy: Filter,
     home_tick: Signal<u64>,
     flow_rev: Signal<u64>,
-    flow_detail: Signal<Option<std::sync::Arc<crate::connections::Flow>>>,
-    link_rate: Signal<Option<crate::core::Rate>>,
+    flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
+    link_rate: Signal<Option<clashlite::core::Rate>>,
     links: Filter,
     rules: Filter,
     rules_view: Signal<usize>,
     rules_origin: Signal<usize>,
-    smart_draft: Signal<Option<(u64, Option<crate::smart::Settings>)>>,
+    smart_draft: Signal<Option<(u64, Option<clashlite::smart::Settings>)>>,
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
@@ -100,7 +100,7 @@ struct Inputs {
     links_tier: Signal<u8>,
     rules_wide: Signal<bool>,
     narrow: Signal<bool>,
-    dashboard: Signal<Option<crate::preferences::Dashboard>>,
+    dashboard: Signal<Option<clashlite::preferences::Dashboard>>,
     /// The page shown now; pages that need to navigate share this signal.
     page: Signal<Page>,
     /// Where the onboarding page returns to when it closes.
@@ -234,7 +234,7 @@ pub fn App() -> impl IntoElement {
             .iter()
             .map(|l| l.as_str().to_owned())
             .collect();
-        if crate::i18n::apply(language.get(), system.iter().map(String::as_str)) {
+        if clashlite::i18n::apply(language.get(), system.iter().map(String::as_str)) {
             rev.set(rev.get_untracked().wrapping_add(1));
             inputs
                 .locale_rev
@@ -290,7 +290,7 @@ pub fn App() -> impl IntoElement {
         }
         if session::is_helper() {
             #[cfg(target_os = "macos")]
-            crate::mac_lite::client_visible(visible, page.get());
+            clashlite::mac_lite::client_visible(visible, page.get());
         }
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
@@ -341,9 +341,9 @@ pub fn App() -> impl IntoElement {
     let rev_task = rev;
     spawn(async move {
         let mut started = false;
-        let mut previous: Option<(crate::preferences::Preferences, bool)> = None;
+        let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
-        let mut last_dns = crate::dns::Settings::default();
+        let mut last_dns = clashlite::dns::Settings::default();
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
@@ -364,7 +364,7 @@ pub fn App() -> impl IntoElement {
             }
             if session::quit_requested() {
                 #[cfg(debug_assertions)]
-                if session::data_dir().ends_with(crate::DEV_DIR) {
+                if session::data_dir().ends_with(clashlite::DEV_DIR) {
                     let visible = if open_task.get_untracked() {
                         b"1"
                     } else {
@@ -432,15 +432,15 @@ pub fn App() -> impl IntoElement {
             // where it continues. The page itself stays where the user left it.
             if started && !reminded && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
                 reminded = true;
-                if crate::features::onboarding::unfinished() {
+                if clashlite::features::onboarding::unfinished() {
                     inputs.notify(t().onboarding.unfinished_toast);
                 }
             }
             if started
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
-                && crate::features::window_presented()
+                && clashlite::features::window_presented()
                 && status.library.cards.is_empty()
-                && crate::features::other_clients_detected()
+                && clashlite::features::other_clients_detected()
             {
                 // The request is consumed once; closing or reopening later is user-owned.
                 inputs.welcome_from.set(Page::Home);
@@ -474,7 +474,7 @@ pub fn App() -> impl IntoElement {
                     status
                         .prefs
                         .accent
-                        .map(crate::preferences::format_accent_hex)
+                        .map(clashlite::preferences::format_accent_hex)
                         .unwrap_or_default(),
                 );
                 inputs.accent_error.set(false);
@@ -577,10 +577,11 @@ pub fn App() -> impl IntoElement {
             if s.update_prompt
                 && matches!(
                     s.update.as_ref(),
-                    crate::updater::State::Downloading { .. } | crate::updater::State::Verifying(_)
+                    clashlite::updater::State::Downloading { .. }
+                        | clashlite::updater::State::Verifying(_)
                 )
             {
-                session::send(Message::Update(crate::updater::Action::Dismiss));
+                session::send(Message::Update(clashlite::updater::Action::Dismiss));
             }
             if session::is_helper() {
                 #[cfg(target_os = "macos")]
@@ -639,17 +640,17 @@ fn main_window_attributes() -> WindowAttributes {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SidebarStatusSnapshot {
     phase: Phase,
-    network: crate::network::Mode,
+    network: clashlite::network::Mode,
     has_error: bool,
     has_network_error: bool,
-    proxy_owner: Option<crate::network::ProxyOwner>,
+    proxy_owner: Option<clashlite::network::ProxyOwner>,
     library_busy: bool,
     yaml_empty: bool,
     proxy_authorizing: bool,
     tun_authorizing: bool,
 }
 impl SidebarStatusSnapshot {
-    fn from(status: &crate::service::Status) -> Self {
+    fn from(status: &clashlite::service::Status) -> Self {
         Self {
             phase: status.phase,
             network: status.network,
@@ -668,10 +669,10 @@ impl SidebarStatusSnapshot {
 struct UpdateOverlaySnapshot {
     prompt: bool,
     confirm: bool,
-    update: Option<crate::updater::State>,
+    update: Option<clashlite::updater::State>,
 }
 impl UpdateOverlaySnapshot {
-    fn from(status: &crate::service::Status) -> Self {
+    fn from(status: &clashlite::service::Status) -> Self {
         let visible = status.update_prompt || status.update_confirm;
         Self {
             prompt: status.update_prompt,
@@ -684,9 +685,9 @@ impl UpdateOverlaySnapshot {
 #[derive(Clone, PartialEq)]
 struct SettingsSnapshot {
     phase: Phase,
-    network: crate::network::Mode,
-    prefs: crate::preferences::Preferences,
-    dns: crate::dns::Settings,
+    network: clashlite::network::Mode,
+    prefs: clashlite::preferences::Preferences,
+    dns: clashlite::dns::Settings,
     bypass: Vec<String>,
     http_port: Option<u16>,
     endpoint: String,
@@ -694,13 +695,13 @@ struct SettingsSnapshot {
     tun_authorizing: bool,
     recovery: bool,
     library_busy: bool,
-    geo: crate::service::GeoState,
+    geo: clashlite::service::GeoState,
     version: String,
-    update: crate::updater::State,
+    update: clashlite::updater::State,
     testing: bool,
 }
 impl SettingsSnapshot {
-    fn from(status: &crate::service::Status) -> Self {
+    fn from(status: &clashlite::service::Status) -> Self {
         Self {
             phase: status.phase,
             network: status.network,
@@ -942,7 +943,7 @@ impl Inputs {
                 session::status()
                     .prefs
                     .accent
-                    .map(crate::preferences::format_accent_hex)
+                    .map(clashlite::preferences::format_accent_hex)
                     .unwrap_or_default(),
             ),
             accent_error: signal(false),
@@ -1006,7 +1007,9 @@ fn navigate(page: Signal<Page>, id: Page) {
 fn refresh(id: Page) {
     match id {
         Page::Links => session::send(Message::Connections(0)),
-        Page::Proxy | Page::Test => session::send(Message::Proxy(crate::proxy::Request::Refresh)),
+        Page::Proxy | Page::Test => {
+            session::send(Message::Proxy(clashlite::proxy::Request::Refresh))
+        }
         _ => {}
     }
     if id == Page::Rules && session::rules().items.is_empty() {

@@ -151,7 +151,7 @@ pub(crate) fn fetch_remote(
     Ok((fetched.body, fetched.title, link))
 }
 
-pub(crate) fn curl() -> Result<Command> {
+pub fn curl() -> Result<Command> {
     #[cfg(windows)]
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").ok_or(io())?).join("System32/curl.exe"),
@@ -166,7 +166,7 @@ pub(crate) fn curl() -> Result<Command> {
     Ok(cmd)
 }
 
-pub(crate) fn sanitize_user_agent(ua: Option<String>) -> Result<Option<String>> {
+pub fn sanitize_user_agent(ua: Option<String>) -> Result<Option<String>> {
     let Some(raw) = ua else {
         return Ok(None);
     };
@@ -180,7 +180,7 @@ pub(crate) fn sanitize_user_agent(ua: Option<String>) -> Result<Option<String>> 
     Ok(Some(trimmed.to_owned()))
 }
 
-pub(crate) fn sanitize_timeout(secs: Option<u32>) -> Result<Option<u32>> {
+pub fn sanitize_timeout(secs: Option<u32>) -> Result<Option<u32>> {
     match secs {
         None => Ok(None),
         Some(n) if (5..=120).contains(&n) => Ok(Some(n)),

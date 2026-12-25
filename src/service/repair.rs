@@ -14,7 +14,7 @@ pub enum RepairStep {
 }
 
 impl RepairStep {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         let d = &t().diagnose;
         match self {
             Self::Dns => d.repair_step_dns,

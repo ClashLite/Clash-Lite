@@ -1,6 +1,6 @@
 //! Flags for proxy nodes, drawn from the shared region matcher.
 
-pub(super) use crate::regions::node_region;
+pub(super) use clashlite::regions::node_region;
 
 pub(super) const GLOBE: &str = "🌐";
 
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn every_region_flag_is_in_the_bundled_font() {
         let kept = include_str!("../../assets/emoji/emoji.txt");
-        for code in crate::regions::region_codes() {
+        for code in clashlite::regions::region_codes() {
             assert_eq!(code.len(), 2, "{code}");
             let flag = flag(code.clone());
             assert!(kept.contains(&flag), "{code}: {flag} is not in emoji.txt");

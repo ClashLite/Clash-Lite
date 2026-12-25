@@ -3,10 +3,6 @@ mod i18n;
 mod labels;
 mod steps;
 
-use crate::features::common::{FeatureCommand, RequestEnvelope};
-use crate::features::onboarding::{Category, ErrorView, Snapshot, SourceKind, Stage};
-#[cfg(not(test))]
-use crate::service::Message;
 #[cfg(test)]
 use crate::ui::components::action;
 use crate::ui::components::{
@@ -14,6 +10,10 @@ use crate::ui::components::{
     card, card_tinted, danger_color, dialog_footer, ink, muted, selected_edge, selected_fill,
     surface_alt, task_action,
 };
+use clashlite::features::common::{FeatureCommand, RequestEnvelope};
+use clashlite::features::onboarding::{Category, ErrorView, Snapshot, SourceKind, Stage};
+#[cfg(not(test))]
+use clashlite::service::Message;
 use i18n::{tr, trf};
 #[cfg(test)]
 use labels::input_problem;
@@ -88,7 +88,7 @@ fn view_state() -> ViewState {
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn snapshot_now() -> Option<Snapshot> {
-    let s = crate::features::onboarding::snapshot_typed();
+    let s = clashlite::features::onboarding::snapshot_typed();
     (s.schema != 0).then_some(s)
 }
 
@@ -113,7 +113,7 @@ fn dispatch(action: &'static str, payload: Value) {
     }
     #[cfg(not(test))]
     {
-        crate::session::send(Message::Feature(command));
+        clashlite::session::send(Message::Feature(command));
     }
 }
 

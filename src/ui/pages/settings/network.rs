@@ -8,9 +8,9 @@ fn proxy_hint() -> &'static str {
         n.proxy_windows
     } else if cfg!(target_os = "macos") {
         n.proxy_mac
-    } else if crate::network::experimental() {
+    } else if clashlite::network::experimental() {
         n.proxy_experimental
-    } else if crate::network::supported() {
+    } else if clashlite::network::supported() {
         n.proxy_linux
     } else {
         n.proxy_unsupported
@@ -29,7 +29,7 @@ fn tun_hint() -> &'static str {
 
 pub(super) fn network(
     i: Inputs,
-    s: &crate::service::Status,
+    s: &clashlite::service::Status,
     selected: Signal<Option<Tab>>,
 ) -> AnyElement {
     let st = &t().settings;
@@ -43,7 +43,7 @@ pub(super) fn network(
         ),
         ("tun", st.system.tun, s.network.tun(), tun_hint()),
     ] {
-        if key == "tun" && !crate::network::tun_supported() {
+        if key == "tun" && !clashlite::network::tun_supported() {
             continue;
         }
         takeover.push(
@@ -52,7 +52,10 @@ pub(super) fn network(
                 hint(detail).with_status(match key {
                     "tun" if !active && cfg!(windows) => Some(st.admin_needed),
                     "tun" if !active => Some(st.authorization),
-                    "system" if !crate::network::supported() || crate::network::experimental() => {
+                    "system"
+                        if !clashlite::network::supported()
+                            || clashlite::network::experimental() =>
+                    {
                         Some(detail)
                     }
                     "system" if !active && cfg!(target_os = "macos") => Some(st.authorization),
@@ -69,7 +72,7 @@ pub(super) fn network(
             .into_element(),
         );
     }
-    if crate::network::supported() {
+    if clashlite::network::supported() {
         takeover.push(bypass_row(i, s));
     }
     takeover.push(
@@ -194,7 +197,7 @@ pub(super) fn network(
 }
 
 /// Hosts that skip the system proxy; saving re-applies a system proxy that is on.
-fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
+fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let n = &t().settings.network;
     let value = i.bypass;
     let saved = s.bypass.join(", ");
@@ -230,7 +233,7 @@ fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
                             }
                         }))
                         .child(primary_action(t().common.save, ready, move || {
-                            match crate::network::parse_bypass(&value.get_untracked()) {
+                            match clashlite::network::parse_bypass(&value.get_untracked()) {
                                 Ok(list) => {
                                     i.bypass_error.set(false);
                                     session::send(Message::Bypass(list));
@@ -245,11 +248,11 @@ fn bypass_row(i: Inputs, s: &crate::service::Status) -> AnyElement {
         .into_element()
 }
 
-fn lan_hint(s: &crate::service::Status) -> String {
+fn lan_hint(s: &clashlite::service::Status) -> String {
     let lan = &t().settings.lan;
     let state = match (
         s.phase == Phase::Running,
-        crate::core::lan_address(),
+        clashlite::core::lan_address(),
         s.http_port,
     ) {
         (true, Some(ip), Some(port)) => lan.address(ip, port),
@@ -259,24 +262,28 @@ fn lan_hint(s: &crate::service::Status) -> String {
 }
 
 impl Inputs {
-    pub(in crate::ui) fn reset_dns(self, dns: &crate::dns::Settings) {
+    pub(in crate::ui) fn reset_dns(self, dns: &clashlite::dns::Settings) {
         self.dns_main
-            .set(crate::dns::format_servers(&dns.nameserver));
+            .set(clashlite::dns::format_servers(&dns.nameserver));
         self.dns_fallback
-            .set(crate::dns::format_servers(&dns.fallback));
-        self.dns_policy.set(crate::dns::format_policy(&dns.policy));
+            .set(clashlite::dns::format_servers(&dns.fallback));
+        self.dns_policy
+            .set(clashlite::dns::format_policy(&dns.policy));
         self.dns_filter
-            .set(crate::dns::format_filter(&dns.fake_ip_filter));
+            .set(clashlite::dns::format_filter(&dns.fake_ip_filter));
         self.dns_error.set(String::new());
     }
-    fn edited_dns(self, base: &crate::dns::Settings) -> Result<crate::dns::Settings, &'static str> {
-        let next = crate::dns::Settings {
+    fn edited_dns(
+        self,
+        base: &clashlite::dns::Settings,
+    ) -> Result<clashlite::dns::Settings, &'static str> {
+        let next = clashlite::dns::Settings {
             custom: base.custom,
-            nameserver: crate::dns::parse_servers(&self.dns_main.get_untracked())?,
-            fallback: crate::dns::parse_servers(&self.dns_fallback.get_untracked())?,
-            policy: crate::dns::parse_policy(&self.dns_policy.get_untracked())?,
+            nameserver: clashlite::dns::parse_servers(&self.dns_main.get_untracked())?,
+            fallback: clashlite::dns::parse_servers(&self.dns_fallback.get_untracked())?,
+            policy: clashlite::dns::parse_policy(&self.dns_policy.get_untracked())?,
             fake_ip: base.fake_ip,
-            fake_ip_filter: crate::dns::parse_filter(&self.dns_filter.get_untracked())?,
+            fake_ip_filter: clashlite::dns::parse_filter(&self.dns_filter.get_untracked())?,
             advanced: base.advanced.clone(),
         };
         next.validate()?;
@@ -297,7 +304,7 @@ fn labeled_field(
         .child(field(value, hint))
 }
 
-pub(super) fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
+pub(super) fn dns_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoElement {
     let saved = s.dns.clone();
     let running = s.phase == Phase::Running;
     let ready = !s.library.busy && s.phase != Phase::Starting;
@@ -323,13 +330,13 @@ pub(super) fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElemen
             let saved = saved.clone();
             move || {
                 if saved.custom {
-                    session::send(Message::Dns(crate::dns::Settings {
+                    session::send(Message::Dns(clashlite::dns::Settings {
                         custom: false,
                         ..saved.clone()
                     }));
                     return;
                 }
-                match i.edited_dns(&crate::dns::Settings {
+                match i.edited_dns(&clashlite::dns::Settings {
                     custom: true,
                     ..saved.clone()
                 }) {
@@ -359,7 +366,7 @@ pub(super) fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElemen
             i.dns_filter,
             "*.lan, +.local, time.*.com",
         ));
-    if crate::dns::FAKE_IP_SUPPORTED {
+    if clashlite::dns::FAKE_IP_SUPPORTED {
         let fake = saved.fake_ip;
         let base = saved.clone();
         body = body.child(setting_toggle(
@@ -374,17 +381,17 @@ pub(super) fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElemen
             fake,
             ready && saved.custom,
             move || {
-                session::send(Message::Dns(crate::dns::Settings {
+                session::send(Message::Dns(clashlite::dns::Settings {
                     fake_ip: !fake,
                     ..base.clone()
                 }))
             },
         ));
     }
-    let edited = i.dns_main.get() != crate::dns::format_servers(&saved.nameserver)
-        || i.dns_fallback.get() != crate::dns::format_servers(&saved.fallback)
-        || i.dns_policy.get() != crate::dns::format_policy(&saved.policy)
-        || i.dns_filter.get() != crate::dns::format_filter(&saved.fake_ip_filter);
+    let edited = i.dns_main.get() != clashlite::dns::format_servers(&saved.nameserver)
+        || i.dns_fallback.get() != clashlite::dns::format_servers(&saved.fallback)
+        || i.dns_policy.get() != clashlite::dns::format_policy(&saved.policy)
+        || i.dns_filter.get() != clashlite::dns::format_filter(&saved.fake_ip_filter);
     let error = i.dns_error.get();
     body.when(!error.is_empty(), |v| v.child(warning(error)))
         .child(
@@ -414,15 +421,15 @@ pub(super) fn dns_card(i: Inputs, s: &crate::service::Status) -> impl IntoElemen
         )
 }
 
-pub(super) fn geo_card(i: Inputs, s: &crate::service::Status) -> impl IntoElement {
-    use crate::service::GeoRequest;
+pub(super) fn geo_card(i: Inputs, s: &clashlite::service::Status) -> impl IntoElement {
+    use clashlite::service::GeoRequest;
     let g = &t().geo;
     let state = s.geo.clone();
     let meta = &state.meta;
     let status = if meta.updated == 0 {
         g.bundled.to_owned()
     } else {
-        let (y, m, d) = crate::logs::civil((meta.updated / 86400) as i64);
+        let (y, m, d) = clashlite::logs::civil((meta.updated / 86400) as i64);
         g.updated(format!("{y}-{m:02}-{d:02}"))
     };
     let (site, mmdb) = (meta.site_url.clone(), meta.mmdb_url.clone());
@@ -495,7 +502,7 @@ fn dns_draft_round_trips_through_reset_and_edit() {
     let runtime = nsh_core::element::Runtime::default();
     let _entered = runtime.enter();
     let (owner, i) = nsh_core::element::create_root(Inputs::new);
-    let saved = crate::dns::Settings {
+    let saved = clashlite::dns::Settings {
         custom: true,
         nameserver: vec!["223.5.5.5".into(), "https://dns.example/dns-query".into()],
         fallback: vec!["1.1.1.1".into()],
@@ -523,7 +530,7 @@ fn dns_draft_rejects_an_invalid_server() {
     let runtime = nsh_core::element::Runtime::default();
     let _entered = runtime.enter();
     let (owner, i) = nsh_core::element::create_root(Inputs::new);
-    let saved = crate::dns::Settings {
+    let saved = clashlite::dns::Settings {
         custom: true,
         nameserver: vec!["223.5.5.5".into()],
         ..Default::default()
@@ -538,5 +545,5 @@ fn dns_draft_rejects_an_invalid_server() {
 fn lan_hint_reports_pending_when_not_running() {
     let lan = &t().settings.lan;
     let expected = format!("{}{}", lan.pending, lan.private_only);
-    assert_eq!(lan_hint(&crate::service::Status::default()), expected);
+    assert_eq!(lan_hint(&clashlite::service::Status::default()), expected);
 }

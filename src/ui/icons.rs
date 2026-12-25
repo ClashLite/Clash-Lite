@@ -1,5 +1,5 @@
 use super::*;
-use crate::service::Status;
+use clashlite::service::Status;
 use nsh_core::element::ImageSrc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub(super) fn app_icon() -> ImageSrc {
 
 impl TrayIcon {
     pub(super) fn for_status(status: &Status) -> Self {
-        use crate::network::Mode;
+        use clashlite::network::Mode;
         if status.phase != Phase::Running {
             return Self::Stopped;
         }
@@ -153,7 +153,7 @@ mod native {
                     let _ = tx.send_blocking(result);
                 });
                 if let Ok(results) = done.recv().await
-                    && crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                    && clashlite::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 {
                     CACHE.with_borrow_mut(|cache| {
                         for (key, raw) in results {
@@ -254,13 +254,17 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
 }
 /// Fixed vendor mark for a connectivity test target, using the same cached
 /// offline asset and container as the Test page site tiles.
-pub(super) fn probe_mark(i: Inputs, target: crate::proxy::ProbeTarget, size: f32) -> AnyElement {
+pub(super) fn probe_mark(
+    i: Inputs,
+    target: clashlite::proxy::ProbeTarget,
+    size: f32,
+) -> AnyElement {
     mark(i, "", "", site_icons::probe_host(target), size)
 }
 
 #[test]
 fn tray_tracks_active_takeover_and_reuses_pixels() {
-    use crate::network::Mode;
+    use clashlite::network::Mode;
     let mut status = Status {
         network: Mode::Both,
         ..Default::default()

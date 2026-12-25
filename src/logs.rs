@@ -11,11 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const LOG_PAGE: usize = 200;
-pub(crate) type LogRow = (u64, String, String);
+pub const LOG_PAGE: usize = 200;
+pub type LogRow = (u64, String, String);
 
 /// Counts every matching record in source order, but owns messages only for rows on screen.
-pub(crate) fn visible_rows<'a>(
+pub fn visible_rows<'a>(
     entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
     level: Option<&str>,
     query: &str,
@@ -95,7 +95,7 @@ pub struct Entry {
 }
 
 // Days since 1970-01-01 to a proleptic Gregorian date, in UTC.
-pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
+pub fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719468;
     let era = z.div_euclid(146097);
     let doe = z.rem_euclid(146097);
@@ -108,7 +108,7 @@ pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
 }
 
 /// One line per entry in the order shown, stamped in UTC so a shared file reads the same anywhere.
-pub(crate) fn export<'a>(entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>) -> String {
+pub fn export<'a>(entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>) -> String {
     let mut out = String::new();
     for (time, level, text) in entries {
         let (y, m, d) = civil((time / 86400) as i64);

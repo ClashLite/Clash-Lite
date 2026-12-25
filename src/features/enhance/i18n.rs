@@ -2,7 +2,7 @@
 use crate::i18n::{feature_locales::ENHANCE, feature_tr};
 
 /// Uses the current interface language, falling back to English for a missing key.
-pub(crate) fn tr(key: &str) -> &'static str {
+pub fn tr(key: &str) -> &'static str {
     feature_tr(ENHANCE, key).unwrap_or("")
 }
 #[cfg(test)]
