@@ -910,7 +910,7 @@
     "confirm_remove": "确认移除",
     "remove_replaces_active": "移除后改用「{name}」。",
     "remove_keeps_active": "当前启用的配置不受影响。",
-    "remove_last_running": "这是最后一份配置。服务运行时不能移除，当前连接不受影响；停止服务后才能移除。",
+    "remove_last_running": "这是最后一份配置。系统代理或 TUN 开启时不能移除，当前连接不受影响；请先关闭系统代理和 TUN 后再移除。",
     "remove_last_stopped": "这是最后一份配置。移除后没有可启动的配置，再次连接前需要先导入。",
     "removed_line": "已移除「{name}」",
     "removed_hint": "撤销会放回原位置；下次导入、更新或编辑后无法再撤销。",

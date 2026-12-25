@@ -717,10 +717,8 @@ fn service_status(
         danger_color()
     } else if commands::takeover_warning(&status).is_some() {
         warn_color()
-    } else if running && (status.network.system() || status.network.tun()) {
+    } else if running && status.network.active() {
         mint()
-    } else if running {
-        accent()
     } else {
         muted()
     };

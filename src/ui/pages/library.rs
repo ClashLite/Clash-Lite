@@ -823,7 +823,11 @@ pub(in crate::ui) fn files(
     // Confirmation modal for removing a subscription card.
     let remove_modal = e.confirm.get().and_then(|target_id| {
         let p = s.library.cards.iter().find(|c| c.id == target_id)?;
-        let (impact, allowed) = remove_hint(p, &s.library.cards, s.phase == Phase::Running);
+        let (impact, allowed) = remove_hint(
+            p,
+            &s.library.cards,
+            s.phase == Phase::Running && s.network.active(),
+        );
         let title_text = p.name.clone();
         Some(
             popup(

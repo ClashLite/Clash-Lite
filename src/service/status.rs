@@ -32,6 +32,8 @@ pub struct Status {
     #[serde(default)]
     pub started_at: u64,
     #[serde(default)]
+    pub proxy_started_at: u64,
+    #[serde(default)]
     pub bandwidth: Box<crate::bandwidth::Report>,
     #[serde(default)]
     pub bandwidth_auto: bool,
@@ -101,6 +103,7 @@ impl Status {
     /// without cloning the previous status or its sample buffers.
     pub(crate) fn same_without_live_samples(&self, other: &Self) -> bool {
         self.started_at == other.started_at
+            && self.proxy_started_at == other.proxy_started_at
             && self.bandwidth == other.bandwidth
             && self.bandwidth_auto == other.bandwidth_auto
             && self.delay_group == other.delay_group
@@ -382,6 +385,7 @@ mod tests {
         }
 
         changed!(started_at = 1);
+        changed!(proxy_started_at = 1);
         changed!(bandwidth_auto = true);
         changed!(delay_group = Some("synthetic-group".into()));
         changed!(delay_node = Some("synthetic-node".into()));

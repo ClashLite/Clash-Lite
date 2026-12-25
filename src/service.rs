@@ -582,8 +582,24 @@ pub(crate) fn serve(
         let mut dns_pending: Option<Vec<String>> = None;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut dns_restart = false;
+        let proxy_started_at = std::cell::Cell::new(0u64);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
+            let proxy_active = status.phase == Phase::Running && status.network.active();
+            let since = if proxy_active {
+                let current = proxy_started_at.get();
+                if current != 0 {
+                    current
+                } else {
+                    let ts = crate::subscriptions::now();
+                    proxy_started_at.set(ts);
+                    ts
+                }
+            } else {
+                proxy_started_at.set(0);
+                0
+            };
+            status.proxy_started_at = since;
             status.traffic = traffic.borrow().clone();
             status.geo = geo.borrow().clone();
             status.library.busy = busy;
@@ -2133,18 +2149,31 @@ pub(crate) fn serve(
                             next.yaml = profiles.current();
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
-                                abort_onboarding_apply(
-                                    &mut native_apply_pending,
-                                    &mut onboarding_ack,
-                                    "host_no_active_config",
-                                );
-                                resolve_apply_waiters(
-                                    &mut apply_waiters,
-                                    Err(t().service.remove_last.into()),
-                                );
-                                view.library.result = Some(Err(t().service.remove_last.into()));
-                                publish(&view, false, &updater);
-                                continue;
+                                if session.mode.active() {
+                                    abort_onboarding_apply(
+                                        &mut native_apply_pending,
+                                        &mut onboarding_ack,
+                                        "host_no_active_config",
+                                    );
+                                    resolve_apply_waiters(
+                                        &mut apply_waiters,
+                                        Err(t().service.remove_last.into()),
+                                    );
+                                    view.library.result = Some(Err(t().service.remove_last.into()));
+                                    publish(&view, false, &updater);
+                                    continue;
+                                }
+                                // System proxy and TUN are both off: stop the idle background
+                                // core so removing the last profile succeeds directly.
+                                tasks.retire();
+                                drop(core.take());
+                                let saved_network = view.network;
+                                let saved_system_proxy = view.system_proxy.clone();
+                                let saved_recovery = view.recovery;
+                                view = Status::idle(&files);
+                                view.network = saved_network;
+                                view.system_proxy = saved_system_proxy;
+                                view.recovery = saved_recovery;
                             }
                         }
                         #[cfg(unix)]

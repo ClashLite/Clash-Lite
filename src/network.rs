@@ -136,6 +136,9 @@ pub enum Mode {
     Both,
 }
 impl Mode {
+    pub fn active(self) -> bool {
+        self.system() || self.tun()
+    }
     pub fn system(self) -> bool {
         matches!(self, Self::System | Self::Both)
     }

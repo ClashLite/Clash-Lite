@@ -910,7 +910,7 @@
     "confirm_remove": "Confirm removal",
     "remove_replaces_active": "“{name}” becomes the enabled configuration.",
     "remove_keeps_active": "The enabled configuration stays as it is.",
-    "remove_last_running": "This is the last configuration. It cannot be removed while the service runs; connections stay as they are. Stop the service first.",
+    "remove_last_running": "This is the last configuration. It cannot be removed while system proxy or TUN is on; connections stay as they are. Turn them off first.",
     "remove_last_stopped": "This is the last configuration. After removing it there is nothing to start until you import another.",
     "removed_line": "Removed “{name}”",
     "removed_hint": "Undo puts it back where it was. The next import, update or edit ends the undo.",

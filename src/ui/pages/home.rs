@@ -3,10 +3,12 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     let s = session::status();
     let dashboard = inputs.dashboard.get().unwrap_or(s.prefs.dashboard);
     let running = s.phase == Phase::Running;
+    let proxy_active = running && s.network.active();
     let warning = commands::takeover_warning(&s);
     let empty = s.yaml.is_empty();
     let phase = match s.phase {
-        Phase::Running => t().home.service,
+        Phase::Running if proxy_active => t().home.service,
+        Phase::Running => t().home.ready,
         Phase::Starting => t().home.starting,
         Phase::Idle if s.library.busy => t().phase.processing,
         Phase::Idle if empty => t().phase.no_profile,
@@ -31,7 +33,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     };
     let hero_color = if s.error.is_some() || s.network_error.is_some() {
         danger_color()
-    } else if running {
+    } else if proxy_active {
         mint()
     } else {
         muted()
@@ -66,8 +68,8 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ink()),
                 )
-                .when(running && s.started_at != 0, |v| {
-                    let started_at = s.started_at;
+                .when(proxy_active && s.proxy_started_at != 0, |v| {
+                    let started_at = s.proxy_started_at;
                     v.child(
                         text(move || {
                             let _ = inputs.home_tick.get();
