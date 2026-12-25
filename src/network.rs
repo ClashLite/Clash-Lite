@@ -2191,7 +2191,9 @@ mod tests {
     fn redundant_loopback_entry_does_not_strand_proxy() {
         for cold in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let old = Settings::local(7890);
+            // Keep the previous proxy live for both normal and orphan recovery.
+            let previous = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let old = Settings::local(previous.local_addr().unwrap().port());
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))
                 .unwrap()
                 .local_addr()
