@@ -282,6 +282,61 @@ fn take_current<T>(
     completed
 }
 
+fn format_startup_logs(
+    version: &str,
+    mode: &str,
+    profile: Option<&str>,
+    endpoint: &str,
+    api: std::net::SocketAddr,
+    tun: bool,
+) -> Vec<crate::logs::Entry> {
+    let now = crate::subscriptions::now();
+    let profile = profile.filter(|s| !s.is_empty()).unwrap_or("-");
+    let mut entries = vec![crate::logs::Entry {
+        time: now,
+        level: crate::logs::Level::Info,
+        text: format!(
+            "Concord {version} started (mode={mode}, profile={profile}, tun={})",
+            if tun { "on" } else { "off" }
+        ),
+    }];
+    if !endpoint.is_empty() {
+        entries.push(crate::logs::Entry {
+            time: now,
+            level: crate::logs::Level::Info,
+            text: format!("Listening on {endpoint} (api={api})"),
+        });
+    }
+    entries.push(crate::logs::Entry {
+        time: now,
+        level: crate::logs::Level::Debug,
+        text: "Core log stream subscribed (level=debug)".to_owned(),
+    });
+    entries
+}
+
+fn core_startup_logs(
+    core: &Core,
+    files: &Files,
+    mode: crate::proxy::ProxyMode,
+    tun: bool,
+) -> Vec<crate::logs::Entry> {
+    let profile = files
+        .profiles
+        .cards()
+        .into_iter()
+        .find(|card| card.active)
+        .map(|card| card.name);
+    format_startup_logs(
+        &core.version,
+        mode.as_str(),
+        profile.as_deref(),
+        &core.endpoint,
+        core.controller.address,
+        tun,
+    )
+}
+
 /// Re-bind the enhancer to every ordinary (non-enhanced) library snapshot.
 /// Source bindings are in-memory, so startup and every adopted catalog must
 /// refresh them; removed sources are forgotten so a future card id reuse
@@ -568,7 +623,15 @@ pub(crate) fn serve(
                 _ => true,
             };
             if restart {
+                let new_core = match (desired, &log_follow) {
+                    (Some(c), Some(f)) => f.secret != c.controller.secret,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
                 log_retry = std::time::Instant::now();
+                if new_core && let Some(c) = desired {
+                    logs(core_startup_logs(c, &files, view.mode, session.mode.tun()));
+                }
                 log_follow =
                     desired.and_then(|c| crate::logs::follow(&c.controller, level, logs.clone()));
             }

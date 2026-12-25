@@ -1548,6 +1548,28 @@ fn check_core_crash(auto_restart: bool, exhaust: bool) {
 }
 
 #[test]
+fn startup_logs_include_version_mode_profile_and_endpoints_without_secrets() {
+    let entries = format_startup_logs(
+        "v0.1.1+3",
+        "rule",
+        Some("Demo"),
+        "127.0.0.1:7897",
+        "127.0.0.1:9090".parse().unwrap(),
+        false,
+    );
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].level, crate::logs::Level::Info);
+    assert!(entries[0].text.contains("Concord v0.1.1+3 started"));
+    assert!(entries[0].text.contains("mode=rule"));
+    assert!(entries[0].text.contains("profile=Demo"));
+    assert!(entries[0].text.contains("tun=off"));
+    assert_eq!(entries[1].level, crate::logs::Level::Info);
+    assert!(entries[1].text.contains("127.0.0.1:7897"));
+    assert!(entries[1].text.contains("api=127.0.0.1:9090"));
+    assert_eq!(entries[2].level, crate::logs::Level::Debug);
+}
+
+#[test]
 fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     use crate::subscriptions::Source;
     let dir = tempfile::tempdir().unwrap();
