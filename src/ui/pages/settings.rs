@@ -586,7 +586,8 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
 }
 
 /// B4 two-column split section: ~22% left column with linear icon + title,
-/// ~78% right column with a single cardless, dividerless column of settings.
+/// ~78% right column with a single cardless column of settings. Consecutive
+/// groups are separated by one faint hairline; nothing divides a group inside.
 pub(super) fn split_section(
     icon: &'static str,
     heading: &'static str,
@@ -614,7 +615,17 @@ pub(super) fn split_section(
                 .number_of_lines(1),
         );
 
-    let outer = view().w_full().pt(px(if first { 10. } else { 30. }));
+    let outer = view().test_id("settings-group").w_full();
+    // A hairline belongs to the group that follows it and spans both columns.
+    let outer = if first {
+        outer.pt(px(10.))
+    } else {
+        outer
+            .mt(px(16.))
+            .pt(px(16.))
+            .border_t_1()
+            .border_color(group_rule())
+    };
     if narrow {
         outer.child(left).child(view().w_full().child(body))
     } else {

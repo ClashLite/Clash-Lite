@@ -10,6 +10,7 @@
 | 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
 | 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
+| 设置页分组：左侧图标与标题、右侧单列设置项，仅在大分组之间用一条淡横线分隔，组内不分割 | `split_section`、`b4_toggle`、`b4_row`、`b4_nav`、`b4_info_row`、`group_rule` | [设置](src/ui/pages/settings.rs) |
 | 状态开关 | `switch`、`switch_with_detail`、`switch_tile` | [代理服务](src/ui/pages/home.rs) |
 | 首页代理开关（三种样式） | `proxy_switch`（标准开关 / 小圆角按键 / 图标与状态），样式存于 `Dashboard.proxy_switch_style`，在「编辑卡片」中切换 | [代理服务](src/ui/pages/home.rs) |
 | 选项切换 | `sliding_segmented`（默认 32px 胶囊）、`sliding_segmented_sized`（含首页大号 `SegmentSize::Large`）、`segmented_bar`、`segment_button`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |

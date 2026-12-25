@@ -1037,6 +1037,119 @@ fn settings_cards_layout_and_fail_closed_dialog() {
 }
 
 #[test]
+fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    let tr = t();
+    app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+        .unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
+
+    // Top border width, its alpha, then the frame of each group, top to bottom.
+    let groups = |app: &nsh_testing::Headless| {
+        (0..app.screen().count("id:settings-group").unwrap())
+            .map(|index| {
+                let selector = format!("id:settings-group >> nth={index}");
+                let screen = app.screen();
+                let frame = screen.layout(&selector).unwrap().unwrap().bounds;
+                let style = screen.view_style(&selector).unwrap().unwrap();
+                (
+                    style.border_widths[0].0,
+                    (style.border_colors[0] & 0xff) as u8,
+                    frame.origin.x.0,
+                    frame.origin.y.0,
+                    frame.size.width.0,
+                    frame.size.height.0,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // Every group after the first carries one faint hairline across both
+    // columns, with the same air above and below it.
+    let check = |app: &nsh_testing::Headless, page: &str, expected: usize| {
+        let page = app.screen().layout(page).unwrap().unwrap().bounds;
+        let groups = groups(app);
+        assert_eq!(groups.len(), expected);
+        for (index, group) in groups.iter().enumerate() {
+            let (border, alpha, x, y, width, _) = *group;
+            assert!((x - page.origin.x.0).abs() <= 1., "group {index} at {x}");
+            assert!(
+                (width - page.size.width.0).abs() <= 1.,
+                "group {index} is {width} wide"
+            );
+            if index == 0 {
+                assert_eq!(border, 0., "the first group needs no hairline");
+                continue;
+            }
+            let (_, _, _, above, _, height) = groups[index - 1];
+            assert_eq!(border, 1., "group {index}");
+            assert_eq!(alpha, 36, "group {index}: 14% of the muted colour");
+            assert!(
+                (y - above - height - 16.).abs() <= 1.,
+                "group {index} starts {} below the previous one",
+                y - above - height
+            );
+        }
+        groups
+    };
+    let button_row = |app: &nsh_testing::Headless, label: &str| {
+        app.screen()
+            .layout(&format!("role:button[{label}]"))
+            .unwrap()
+            .unwrap()
+            .bounds
+    };
+
+    // Data: the backup group opens with its explanation and standard rows
+    // instead of a second copy of its heading.
+    app.press(tr.settings.tab_data).unwrap();
+    app.wait_for("id:settings-page-data").unwrap();
+    let data = check(&app, "id:settings-page-data", 3);
+    let headings = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .filter(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.visible_text().trim() == tr.files.backup.title)
+        })
+        .count();
+    assert_eq!(headings, 1);
+    let links = button_row(&app, tr.files.backup.links);
+    assert!((links.size.height.0 - 44.).abs() <= 1.);
+    assert!(links.origin.y.0 >= data[0].3 && links.origin.y.0 < data[0].3 + data[0].5);
+
+    // About: the update group follows the hero without a hairline of its own.
+    app.press(tr.settings.tab_about).unwrap();
+    app.wait_for("id:settings-page-about").unwrap();
+    let about = check(&app, "id:settings-page-about", 3);
+    let auto = button_row(&app, tr.update.auto_check);
+    assert!((auto.size.height.0 - 44.).abs() <= 1.);
+    let mirror = app
+        .screen()
+        .layout(&format!("text:{}", tr.update.mirror))
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(auto.origin.y.0 >= about[0].3);
+    assert!(mirror.origin.y.0 + mirror.size.height.0 <= about[0].3 + about[0].5 + 1.);
+
+    // Stacked layout keeps a hairline between the groups.
+    app.set_viewport(nsh_core::Size::new(px(640.), px(720.)))
+        .unwrap();
+    app.press(tr.settings.tab_data).unwrap();
+    app.wait_for("id:settings-page-data").unwrap();
+    check(&app, "id:settings-page-data", 3);
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
 fn proxy_links_rules_logs_and_probes_navigation() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();

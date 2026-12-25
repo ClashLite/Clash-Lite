@@ -1,15 +1,15 @@
+use super::super::settings::b4_toggle;
 use super::*;
 pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl IntoElement {
     let links = i.files.links;
     let restore = i.files.restore;
     let b = &t().files.backup;
+    // The group heading already names the section, so the body opens with its
+    // explanation and keeps the standard rows of the other settings groups.
     view()
-        .pt_3()
-        .pb_4()
-        .gap_3()
-        .child(title(b.title))
-        .child(text(b.hint).text_size(px(TEXT_CAPTION)).text_color(muted()))
-        .child(setting_switch(b.links, links.get(), ready, move || {
+        .gap_2()
+        .child(text(b.hint).text_size(px(TEXT_SMALL)).text_color(muted()))
+        .child(b4_toggle(b.links, None, links.get(), ready, move || {
             links.set(!links.get_untracked())
         }))
         .child(

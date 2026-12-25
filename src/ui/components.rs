@@ -337,6 +337,12 @@ pub(super) fn divider() -> View {
     view().h(px(1.)).w_full().bg(edge())
 }
 
+/// The hairline between two setting groups: the muted ink at 14%, so it
+/// separates neighbours without reading as the border of a surface.
+pub(super) fn group_rule() -> AdaptiveColor {
+    with_alpha(muted(), 36)
+}
+
 /// The service is changing state, so its status dot breathes until it settles.
 pub(super) fn busy_dot(s: &clashlite::service::Status) -> bool {
     s.phase == crate::ui::Phase::Starting

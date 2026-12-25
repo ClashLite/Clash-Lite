@@ -1,12 +1,13 @@
+use super::settings::{b4_row, b4_toggle};
 use super::*;
 use clashlite::updater::{Action as Update, Package, State};
 
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
-    let mut update = view()
-        .gap_3()
-        .child(setting_toggle(
+    let rows = view()
+        .gap(px(2.))
+        .child(b4_toggle(
             u.auto_check,
             None,
             s.prefs.auto_update_check,
@@ -17,20 +18,20 @@ pub(super) fn update_controls() -> impl IntoElement {
                 )))
             },
         ))
-        .child(setting_row(
+        .child(b4_row(
             u.channel,
             Some(u.channel_hint.to_owned()),
             update_channel(s.prefs.update_channel),
         ))
-        .child(setting_row(
+        .child(b4_row(
             u.mirror,
             Some(u.mirror_hint.to_owned()),
             update_mirror(s.prefs.update_mirror),
-        ))
-        .when(
-            matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
-            |v| v.child(subtle(update_label(&s.update))),
-        );
+        ));
+    let mut update = view().gap_3().child(rows).when(
+        matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
+        |v| v.child(subtle(update_label(&s.update))),
+    );
     update = match s.update.as_ref() {
         State::Available(pkg) => update
             .child(subtle(u.available(&pkg.version, bytes(pkg.size))))
