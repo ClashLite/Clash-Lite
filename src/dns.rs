@@ -159,6 +159,45 @@ pub fn format_filter(items: &[String]) -> String {
     items.join(", ")
 }
 
+fn json_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Converts a JSON subtree into the equivalent YAML value without going
+/// through serde's serializer/deserializer machinery or cloning the source.
+fn json_to_yaml(value: &serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        // Stored representation decides the YAML number kind, mirroring what
+        // serializing the JSON number into a YAML value would produce.
+        serde_json::Value::Number(n) => {
+            if n.is_f64() {
+                Value::from(n.as_f64().unwrap_or(0.0))
+            } else if n.is_u64() {
+                Value::from(n.as_u64().unwrap_or(0))
+            } else {
+                Value::from(n.as_i64().unwrap_or(0))
+            }
+        }
+        serde_json::Value::String(s) => Value::String(s.clone()),
+        serde_json::Value::Array(items) => {
+            Value::Sequence(items.iter().map(json_to_yaml).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_yaml::Mapping::new();
+            for (key, field) in map {
+                out.insert(key.clone().into(), json_to_yaml(field));
+            }
+            Value::Mapping(out)
+        }
+    }
+}
+
 impl Settings {
     // Ordinary DNS edits must invalidate the corresponding advanced preview
     // while retaining unrelated routing settings.
@@ -166,13 +205,29 @@ impl Settings {
         let Some(settings) = self.advanced.as_mut() else {
             return;
         };
+        let strings = |items: &[String]| {
+            serde_json::Value::Array(
+                items
+                    .iter()
+                    .map(|s| serde_json::Value::String(s.clone()))
+                    .collect(),
+            )
+        };
         let dns = &mut settings["dns"];
-        dns["nameserver"] = serde_json::json!(self.nameserver);
-        dns["fallback"] = serde_json::json!(self.fallback);
+        dns["nameserver"] = strings(&self.nameserver);
+        dns["fallback"] = strings(&self.fallback);
         dns["policy"] = serde_json::Value::Array(
             self.policy
                 .iter()
-                .map(|(pattern, servers)| serde_json::json!({"pattern":pattern,"servers":servers}))
+                .map(|(pattern, servers)| {
+                    let mut row = serde_json::Map::new();
+                    row.insert(
+                        "pattern".to_owned(),
+                        serde_json::Value::String(pattern.clone()),
+                    );
+                    row.insert("servers".to_owned(), strings(servers));
+                    serde_json::Value::Object(row)
+                })
                 .collect(),
         );
         dns["enhanced_mode"] = if self.fake_ip {
@@ -181,14 +236,16 @@ impl Settings {
             "redir-host"
         }
         .into();
-        dns["fake_ip_filter"] = serde_json::json!(if self.fake_ip_filter.is_empty() {
-            FAKE_IP_FILTER
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect::<Vec<_>>()
+        dns["fake_ip_filter"] = if self.fake_ip_filter.is_empty() {
+            serde_json::Value::Array(
+                FAKE_IP_FILTER
+                    .iter()
+                    .map(|s| serde_json::Value::String((*s).to_owned()))
+                    .collect(),
+            )
         } else {
-            self.fake_ip_filter.clone()
-        });
+            strings(&self.fake_ip_filter)
+        };
     }
 
     pub(crate) fn from_advanced(settings: serde_json::Value) -> Option<Self> {
@@ -200,16 +257,16 @@ impl Settings {
             .map(|row| {
                 Some((
                     row["pattern"].as_str()?.to_owned(),
-                    serde_json::from_value(row["servers"].clone()).ok()?,
+                    json_string_list(&row["servers"])?,
                 ))
             })
             .collect::<Option<Vec<_>>>()?;
         let fake_ip_filter: Vec<String> =
-            serde_json::from_value(dns["fake_ip_filter"].clone()).unwrap_or_default();
+            json_string_list(&dns["fake_ip_filter"]).unwrap_or_default();
         let value = Self {
             custom: true,
-            nameserver: serde_json::from_value(dns["nameserver"].clone()).ok()?,
-            fallback: serde_json::from_value(dns["fallback"].clone()).ok()?,
+            nameserver: json_string_list(&dns["nameserver"])?,
+            fallback: json_string_list(&dns["fallback"])?,
             policy,
             fake_ip: dns["enhanced_mode"] == "fake-ip",
             fake_ip_filter,
@@ -262,11 +319,16 @@ impl Settings {
         if !self.custom {
             return;
         }
+        // Moved out of the profile DNS section, which is replaced wholesale
+        // by the built mapping at the end of this function.
         let mut policy = v
-            .get("dns")
-            .and_then(|d| d.get("nameserver-policy"))
-            .and_then(Value::as_mapping)
-            .cloned()
+            .get_mut("dns")
+            .and_then(Value::as_mapping_mut)
+            .and_then(|m| m.remove("nameserver-policy"))
+            .and_then(|p| match p {
+                Value::Mapping(m) => Some(m),
+                _ => None,
+            })
             .unwrap_or_default();
         for (pattern, servers) in &self.policy {
             policy.insert(
@@ -289,7 +351,7 @@ impl Settings {
                 .chain(self.policy.iter().flat_map(|(_, s)| s))
         };
         if all().any(|s| needs_bootstrap(s)) {
-            dns["default-nameserver"] = list(&["system".to_owned()]);
+            dns["default-nameserver"] = Value::Sequence(vec!["system".into()]);
         }
         if !policy.is_empty() {
             dns["nameserver-policy"] = Value::Mapping(policy);
@@ -330,16 +392,11 @@ impl Settings {
                     continue;
                 }
                 let field = &tree["dns"][key];
-                if !field.is_null()
-                    && !field.as_array().is_some_and(Vec::is_empty)
-                    && let Ok(value) = serde_yaml::to_value(field)
-                {
-                    dns[key] = value;
+                if !field.is_null() && !field.as_array().is_some_and(Vec::is_empty) {
+                    dns[key] = json_to_yaml(field);
                 }
             }
-            if let Ok(tun) = serde_yaml::to_value(&tree["tun"]) {
-                v["tun"] = tun;
-            }
+            v["tun"] = json_to_yaml(&tree["tun"]);
             v["tun"]["enable"] = false.into();
             if let Some(ipv6) = tree["ipv6"].as_bool() {
                 v["ipv6"] = ipv6.into();
