@@ -117,12 +117,220 @@ fn matches_filter(filter: usize, assigned: bool, running: Option<bool>) -> bool 
         _ => true,
     }
 }
+
+const CROSSROADS_W: f32 = 332.;
+const CROSSROADS_H: f32 = 168.;
+const SCARF_MOTION_MS: f32 = 450.;
+
+fn crossroads_palette(
+    is_dark: bool,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+) {
+    if is_dark {
+        (
+            "#16171a", "#293544", "#324563", "#526d94", "#9dbde7", "#e2edff", "#498ff6",
+        )
+    } else {
+        (
+            "#f7f8fa", "#e0ebfb", "#cbdef9", "#abc9f5", "#243d64", "#ffffff", "#2376eb",
+        )
+    }
+}
+
+/// Crossroads empty-state backdrop, signposts, and Clash cat (excluding the
+/// animated scarf tail and collar overlay so the tail can flutter smoothly).
+fn crossroads_scene_svg(is_dark: bool) -> String {
+    let (surface, far, near, sky, pen, snow, cobalt) = crossroads_palette(is_dark);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 172" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+<linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".21" stop-color="white"/><stop offset=".79" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>
+<mask id="vista"><path fill="url(#fade)" d="M0 0h340v180H0z"/></mask>
+<path id="pine" d="M0 0l-5 12h2l-5 9h5l-7 10h20L4 21h4l-5-9h2z"/>
+<path id="grass" d="M0 0l-3-4m6 3 1-6m2 7 3-3"/>
+</defs>
+<g mask="url(#vista)">
+<circle cx="102" cy="61" r="23" fill="{far}"/>
+<path d="M36 57h28q1-7 9-6 9-16 20 1 8-1 10 5h11" fill="{surface}" stroke="{near}" stroke-width="1.1"/>
+<path d="M241 49h13q6-12 14-3 6-2 9 3h24M277 55h11M73 63h14" stroke="{near}" stroke-width="1.4"/>
+<path d="M0 97Q32 94 65 78L83 83 113 60Q116 57 120 60L148 80 161 73 193 89 246 65 287 85 308 76 340 85V117H0" fill="{far}"/>
+<path d="M93 75l21-16q2-2 6 1l15 11-13-5 4 6-12-7-8 7 2-5Z" fill="{surface}"/>
+<path d="M0 89Q46 80 117 94T230 90Q269 71 340 87v30H0" fill="{near}"/>
+<g fill="{sky}">
+<use href="#pine" transform="translate(65 78) scale(.68)"/><use href="#pine" transform="translate(79 68) scale(1.05)"/><use href="#pine" transform="translate(94 84) scale(.61)"/>
+<use href="#pine" transform="translate(260 73) scale(.76)"/><use href="#pine" transform="translate(273 65) scale(1.1)"/><use href="#pine" transform="translate(289 76) scale(.8)"/>
+</g>
+<path d="M0 100Q63 91 154 106Q244 95 340 92V170H0" fill="{surface}"/>
+<path d="M0 100Q63 91 154 106M185 103Q244 95 340 92" stroke="{sky}" stroke-width="1.3"/>
+<path d="M89 101Q24 104 94 116Q127 122 86 157Q158 125 104 115Q43 104 89 101M266 99Q315 103 254 113Q195 124 248 155Q178 126 241 112Q299 102 266 99" fill="{far}"/>
+<path d="M82 102Q53 105 101 112T112 139M267 101Q286 103 240 110T206 132" stroke="{near}" stroke-width="1.3"/>
+</g>
+<g stroke="{sky}" stroke-width="1.4"><use href="#grass" x="110" y="109"/><use href="#grass" x="73" y="131"/><use href="#grass" x="268" y="125"/><use href="#grass" x="200" y="145"/><path d="M47 124h11m33 0h7m159 10h13m-157 14h11m81-36h9"/></g>
+<path d="M124 34q5-1 8 4 0-5 6-7M146 22q4 0 5 3 1-4 4-4" stroke="{pen}" stroke-width="1.45"/>
+<ellipse cx="193" cy="117" rx="18" ry="2.6" fill="{near}"/>
+<path d="M188 23q0-4 3-4t3 4l-1 94h-5z" fill="{pen}"/>
+<g transform="rotate(-5 191 40)">
+<path d="M166 29h58l12 10-12 10h-58q-2 0-2-2V31q0-2 2-2" fill="{cobalt}"/>
+<path d="M176 39h42m-5-5 6 5-6 5" stroke="white" stroke-width="2.1"/>
+</g>
+<g transform="rotate(5 191 64)">
+<path d="M154 54h57v19h-57l-12-9.5Z" fill="{snow}" stroke="{pen}" stroke-width="1.65"/>
+<path d="M199 63.5h-40m5-4.5-6 4.5 6 4.5" stroke="#304b76" stroke-width="2"/>
+</g>
+<ellipse cx="156" cy="144" rx="36" ry="4" fill="{near}"/>
+<g stroke="#243d64" stroke-width="1.8" fill="{snow}">
+<path d="M156 137c-14 8-20-7-29-5s-5 10 0 7c7-3 14 13 32 3Z"/>
+<path d="M150 108q-2 9-9 20-5 12 5 15 13 3 25 0 8-2 4-14l-8-21Z"/>
+<path d="M149 113q-14-6-10-18l1-15q0-2 2-1l11 7q6-1 12 0l10-7q2-1 2 1l1 15q4 12-10 18Z"/>
+</g>
+<path d="M153 114q-2 7-6 14t1 13h-2q-8-3-3-13l8-15Z" fill="#c6dcfa"/>
+<path d="M145 85v6l5-3zm28 0v6l-5-3z" fill="#a3c5f5"/>
+</svg>"##
+    )
+}
+
+/// Animated scarf tail pivoted around (163, 112) in the 340x172 viewBox.
+fn crossroads_scarf_tail_svg(is_dark: bool) -> String {
+    let (_, _, _, _, _, _, cobalt) = crossroads_palette(is_dark);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 172" fill="none">
+<path d="M163 111c13-4 15 10 32 3l-4 6 6 3c-18 6-21-8-34-7Z" fill="{cobalt}"/>
+</svg>"##
+    )
+}
+
+/// Scarf collar and cat whiskers layered above the rotating scarf tail.
+fn crossroads_collar_svg(is_dark: bool) -> String {
+    let (_, _, _, _, pen, _, cobalt) = crossroads_palette(is_dark);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 172" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M147 109q11 4 23 0 5 2 0 7-11 4-23-1-3-3 0-6Z" fill="{cobalt}"/>
+<path d="M137 100l-6-2m6 5h-7m49-3 5-2m-5 5h5" stroke="{pen}" stroke-width="1.3"/>
+</svg>"##
+    )
+}
+
+fn no_subscription(page: Signal<Page>) -> impl IntoElement {
+    let r = &t().rules;
+    let scarf_origin = nsh_core::TransformOrigin {
+        x: nsh_core::geometry::DefiniteLength::Fraction(nsh_core::geometry::Percentage(
+            163. / 340.,
+        )),
+        y: nsh_core::geometry::DefiniteLength::Fraction(nsh_core::geometry::Percentage(
+            112. / 172.,
+        )),
+        z: nsh_core::Points::ZERO,
+    };
+    let illustration = dynamic(move || {
+        let is_dark = dark();
+        let scene = crossroads_scene_svg(is_dark);
+        let scarf = crossroads_scarf_tail_svg(is_dark);
+        let collar = crossroads_collar_svg(is_dark);
+        view()
+            .w(px(CROSSROADS_W))
+            .h(px(CROSSROADS_H))
+            .child(
+                svg(nsh_core::element::ImageSrc::svg_markup(&scene))
+                    .w(px(CROSSROADS_W))
+                    .h(px(CROSSROADS_H)),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .transform_origin(scarf_origin)
+                    .transition_transform()
+                    .duration(SCARF_MOTION_MS)
+                    .when(!reduce_motion(), |v| {
+                        v.group_hover(|s| s.rotate(nsh_core::geometry::deg(10.)))
+                    })
+                    .child(
+                        svg(nsh_core::element::ImageSrc::svg_markup(&scarf))
+                            .w(px(CROSSROADS_W))
+                            .h(px(CROSSROADS_H)),
+                    ),
+            )
+            .child(
+                view().absolute().inset_0().child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(&collar))
+                        .w(px(CROSSROADS_W))
+                        .h(px(CROSSROADS_H)),
+                ),
+            )
+    });
+    view()
+        .test_id("rules-empty-state")
+        .w_full()
+        .items_center()
+        .justify_center()
+        .pt(px(72.))
+        .pb(px(48.))
+        .child(
+            view()
+                .group()
+                .items_center()
+                .child(illustration)
+                .child(
+                    text(r.empty_title)
+                        .mt(px(19.))
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink()),
+                )
+                .child(
+                    text(r.empty)
+                        .mt(px(7.))
+                        .px_3()
+                        .text_center()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted()),
+                )
+                .child(
+                    button()
+                        .test_id("rules-empty-import")
+                        .mt(px(14.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(CONTROL_RADIUS))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .transition()
+                        .duration(MOTION_FAST)
+                        .hover(|s| s.bg(with_alpha(accent(), 16)))
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                        .on_press(move || navigate(page, Page::Files))
+                        .child(
+                            text(t().common.import_subscription)
+                                .text_size(px(TEXT_SMALL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(accent()),
+                        )
+                        .child(
+                            view()
+                                .transition_transform()
+                                .duration(MOTION_FAST)
+                                .group_hover(|s| s.translate_x(px(4.)))
+                                .child(symbol(ARROW_RIGHT, 15., accent())),
+                        ),
+                ),
+        )
+}
+
 pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let f = i.rules;
     let mut out = view().gap_4();
     let Some(profile) = s.library.cards.iter().find(|v| v.active) else {
-        return out.child(empty(page, t().rules.empty));
+        return out.child(no_subscription(page));
     };
     let id = profile.id;
     let missing = profile.missing_targets.clone();
@@ -678,6 +886,23 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossroads_empty_illustration_renders_in_light_and_dark() {
+        for is_dark in [false, true] {
+            for markup in [
+                crossroads_scene_svg(is_dark),
+                crossroads_scarf_tail_svg(is_dark),
+                crossroads_collar_svg(is_dark),
+            ] {
+                assert!(
+                    nsh_core::svg::drawing(&markup).is_ok(),
+                    "crossroads SVG failed to parse (dark={is_dark})"
+                );
+            }
+        }
+    }
+
     #[test]
     fn assignments_move_local_apps_and_removal_restores_them() {
         let app = |exe: &str| apps::Application {

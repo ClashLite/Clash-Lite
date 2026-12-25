@@ -1583,6 +1583,32 @@ fn empty_proxy_page_hides_controls_and_jumps_to_files() {
 }
 
 #[test]
+fn empty_rules_page_shows_crossroads_and_jumps_to_files() {
+    let _session = preview_session();
+    let original = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Idle,
+        available: true,
+        ..Default::default()
+    });
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().pages.rules).unwrap();
+    app.press(t().pages.rules).unwrap();
+    app.wait_for("id:rules-empty-state").unwrap();
+    app.wait_for("id:rules-empty-import").unwrap();
+    app.wait_for(t().rules.empty_title).unwrap();
+    app.wait_for(t().rules.empty).unwrap();
+    assert!(app.screen().layout("id:add-route").unwrap().is_none());
+    app.press("id:rules-empty-import").unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    session::note_status(original.as_ref().clone());
+}
+
+#[test]
 fn proxy_three_modes_keycaps_global_direct_and_state_persistence() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
