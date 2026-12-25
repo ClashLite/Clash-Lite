@@ -26,6 +26,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,8 +43,85 @@ _EXIT_PARTIAL = 2
 _EXIT_BLOCKED = 2
 _EXIT_EMPTY_TESTS = 1
 
-_RUST_RESULT_RE = re.compile(r"test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed")
+_RUST_RESULT_RE = re.compile(
+    r"test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored"
+)
 _SCRIPT_RAN_RE = re.compile(r"^Ran (\d+) tests?\b", re.MULTILINE)
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-]")
+_NEXTEST_SUMMARY_RE = re.compile(
+    r"Summary\s*\[[^\]]*\]\s*(\d+)\s+tests?\s+run:\s*([^\n\r]*)"
+)
+_NEXTEST_SUMMARY_LOOSE_RE = re.compile(
+    r"^\s*(\d+)\s+tests?\s+run:\s*([^\n\r]*)", re.MULTILINE
+)
+
+
+def strip_ansi(text):
+    """Remove ANSI escape sequences so summaries can be parsed reliably."""
+    return _ANSI_RE.sub("", text or "")
+
+
+def _count_in(segment, label):
+    match = re.search(r"(\d+)\s+" + label + r"\b", segment)
+    return int(match.group(1)) if match else 0
+
+
+def parse_nextest_summary(output):
+    """Parse the last cargo-nextest ``Summary`` line, or ``None``.
+
+    Accepts e.g. ``Summary [ 12.345s] 725 tests run: 725 passed, 49
+    skipped`` and the failure variant with a ``failed`` count in any
+    position. ``skipped`` maps to ``ignored`` (the ``cargo test`` term).
+    """
+    clean = strip_ansi(output)
+    matches = list(_NEXTEST_SUMMARY_RE.finditer(clean)) or list(
+        _NEXTEST_SUMMARY_LOOSE_RE.finditer(clean)
+    )
+    if not matches:
+        return None
+    match = matches[-1]
+    segment = match.group(2)
+    passed = _count_in(segment, "passed")
+    failed = _count_in(segment, "failed")
+    skipped = _count_in(segment, "skipped")
+    return {
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "ignored": skipped,
+        "tests_run": int(match.group(1)),
+        "tests": passed + failed,
+    }
+
+
+def parse_test_counts(output):
+    """Passed/failed/ignored counts for Rust output (cargo test or nextest).
+
+    A nextest ``Summary`` wins over per-target ``test result:`` lines so
+    counts are never double-counted when nextest echoes binary output.
+    Returns zeros for empty/unrecognisable output.
+    """
+    clean = strip_ansi(output)
+    nextest = parse_nextest_summary(clean)
+    if nextest is not None:
+        return {
+            "passed": nextest["passed"],
+            "failed": nextest["failed"],
+            "ignored": nextest["ignored"],
+            "tests": nextest["tests"],
+        }
+    passed = failed = ignored = 0
+    for p, f, i in _RUST_RESULT_RE.findall(clean):
+        passed += int(p)
+        failed += int(f)
+        ignored += int(i)
+    return {
+        "passed": passed,
+        "failed": failed,
+        "ignored": ignored,
+        "tests": passed + failed,
+    }
+
 
 # Offline script suites shared by the full gate, ``--scripts-only`` and CI.
 # The Linux recovery/egress scripts need system isolation and stay out.
@@ -65,9 +143,9 @@ def count_executed_tests(step_name, output):
     emptiness. Returns ``None`` for steps that run no tests.
     """
     if step_name.startswith("cargo-test"):
-        return sum(int(passed) + int(failed) for passed, failed in _RUST_RESULT_RE.findall(output))
+        return parse_test_counts(output)["tests"]
     if step_name.startswith("script:"):
-        match = _SCRIPT_RAN_RE.search(output)
+        match = _SCRIPT_RAN_RE.search(strip_ansi(output))
         return int(match.group(1)) if match else 0
     return None
 
@@ -305,7 +383,49 @@ def _script_steps(py, names=None):
     return steps
 
 
-def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts_only=False):
+def has_nextest():
+    """True when a ``cargo-nextest`` executable is on PATH (or XDG/bin)."""
+    return shutil.which("cargo-nextest") is not None
+
+
+def resolve_test_runner(test_runner="auto"):
+    """Effective runner: ``nextest`` or ``cargo-test``.
+
+    Explicit ``nextest`` resolves to ``nextest`` even when the binary is
+    missing so callers can report BLOCKED with a clear hint; ``auto``
+    falls back to ``cargo-test`` when nextest is unavailable.
+    """
+    if test_runner == "nextest":
+        return "nextest"
+    if test_runner == "cargo-test":
+        return "cargo-test"
+    if test_runner == "auto":
+        return "nextest" if has_nextest() else "cargo-test"
+    raise ValueError(f"unknown test runner: {test_runner!r}")
+
+
+def _rust_test_command(effective_runner, name_filter=None, test_target=None):
+    if effective_runner == "nextest":
+        if test_target:
+            return ["cargo", "nextest", "run", "--locked", "--test", test_target]
+        if name_filter is not None:
+            # nextest takes the substring filter as a positional argument.
+            return ["cargo", "nextest", "run", "--locked", "--workspace", name_filter]
+        return ["cargo", "nextest", "run", "--locked", "--workspace"]
+    if test_target:
+        return ["cargo", "test", "--locked", "--test", test_target]
+    if name_filter is not None:
+        return ["cargo", "test", "--locked", name_filter]
+    return ["cargo", "test", "--locked", "--workspace"]
+
+
+def build_steps(
+    skip_clippy=False,
+    skip_tests=False,
+    skip_scripts=False,
+    scripts_only=False,
+    test_runner="auto",
+):
     if scripts_only and (skip_clippy or skip_tests or skip_scripts):
         raise ValueError("--scripts-only cannot be combined with --skip-* flags")
     py = sys.executable or "python3"
@@ -326,7 +446,9 @@ def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts
             )
         )
     if not skip_tests:
-        steps.append(("cargo-test", ["cargo", "test", "--locked", "--workspace"]))
+        steps.append(
+            ("cargo-test", _rust_test_command(resolve_test_runner(test_runner)))
+        )
     if not skip_scripts:
         steps.extend(_script_steps(py))
     steps.extend(
@@ -345,12 +467,27 @@ def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts
     return steps
 
 
-def _step_record(name, cmd, duration_s, tests, exit_code, error, status, log_path=None):
+def _step_record(
+    name,
+    cmd,
+    duration_s,
+    tests,
+    exit_code,
+    error,
+    status,
+    log_path=None,
+    passed=None,
+    failed=None,
+    ignored=None,
+):
     return {
         "name": name,
         "command": [check_changes.redact_output(str(part)) for part in cmd],
         "duration_s": round(duration_s, 6) if duration_s is not None else None,
         "tests": tests,
+        "passed": passed,
+        "failed": failed,
+        "ignored": ignored,
         "exit_code": exit_code,
         "error_location": check_changes.redact_output(error)[:200] if error else None,
         "status": status,
@@ -370,7 +507,8 @@ def _write_redacted_log(name, text):
         return None
 
 
-def _targeted_steps(plan):
+def _targeted_steps(plan, test_runner="auto"):
+    effective = resolve_test_runner(test_runner)
     py = sys.executable or "python3"
     steps = _script_steps(py, plan.script_tests) if plan.script_tests else []
     for target in plan.cargo_targets:
@@ -378,12 +516,15 @@ def _targeted_steps(plan):
             steps.append(
                 (
                     f"cargo-test:test:{target.test_target}",
-                    ["cargo", "test", "--locked", "--test", target.test_target],
+                    _rust_test_command(effective, test_target=target.test_target),
                 )
             )
         else:
             steps.append(
-                (f"cargo-test:{target.filter}", ["cargo", "test", "--locked", target.filter])
+                (
+                    f"cargo-test:{target.filter}",
+                    _rust_test_command(effective, name_filter=target.filter),
+                )
             )
     return steps
 
@@ -406,6 +547,12 @@ def main(argv=None):
     )
     parser.add_argument("--base", metavar="REF", help="With --changed, also diff against REF")
     parser.add_argument("--json", action="store_true", help="Print exactly one JSON object to stdout")
+    parser.add_argument(
+        "--test-runner",
+        choices=("auto", "nextest", "cargo-test"),
+        default="auto",
+        help="Rust test runner: auto (nextest when installed), nextest, or cargo-test",
+    )
     parser.add_argument("--unsafe-safety-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.unsafe_safety_check:
@@ -418,6 +565,7 @@ def main(argv=None):
             or args.skip_clippy
             or args.skip_tests
             or args.skip_scripts
+            or args.test_runner != "auto"
         ):
             parser.error("--unsafe-safety-check cannot be combined with other modes")
         violations = find_unsafe_safety_violations()
@@ -478,24 +626,50 @@ def main(argv=None):
                 changes = tuple(check_changes.collect_changes(base=args.base))
             except Exception as exc:  # unknown diff -> safe full fallback
                 reasons = (f"git-error:{check_changes.redact_output(str(exc))}",)
-                steps = build_steps()
+                steps = build_steps(test_runner=args.test_runner)
             else:
                 plan = check_changes.plan_changes(
                     changes, script_tests=OFFLINE_SCRIPT_TESTS
                 )
                 mode, reasons = plan.mode, plan.reasons
-                steps = _targeted_steps(plan) if plan.mode == "targeted" else build_steps()
+                steps = (
+                    _targeted_steps(plan, test_runner=args.test_runner)
+                    if plan.mode == "targeted"
+                    else build_steps(test_runner=args.test_runner)
+                )
         else:
             steps = build_steps(
                 skip_clippy=args.skip_clippy,
                 skip_tests=args.skip_tests,
                 skip_scripts=args.skip_scripts,
                 scripts_only=args.scripts_only,
+                test_runner=args.test_runner,
             )
     except (OSError, UnicodeError) as exc:
         if not args.json:
             print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
         return finish("BLOCKED", _EXIT_BLOCKED)
+
+    has_cargo_test = any(name.startswith("cargo-test") for name, _cmd in steps)
+    if (
+        has_cargo_test
+        and not args.list
+        and args.test_runner == "nextest"
+        and not has_nextest()
+    ):
+        hint = (
+            "cargo-nextest not found; install cargo-nextest "
+            "(e.g. taiki-e/install-action@nextest) or use "
+            "--test-runner cargo-test"
+        )
+        print(f"BLOCKED: {hint}", file=sys.stderr)
+        return finish("BLOCKED", _EXIT_BLOCKED)
+    if has_cargo_test and args.test_runner == "auto" and not has_nextest():
+        notice = "cargo-nextest not found; falling back to cargo test"
+        if args.json:
+            print(notice, file=sys.stderr, flush=True)
+        else:
+            print(notice, flush=True)
 
     if args.list:
         if args.json:
@@ -544,6 +718,18 @@ def main(argv=None):
         stderr = getattr(result, "stderr", None) or ""
         combined = stdout + "\n" + stderr
         tests = count_executed_tests(name, combined) if is_test_step else None
+        rust_counts = (
+            parse_test_counts(combined) if name.startswith("cargo-test") else None
+        )
+        count_kwargs = (
+            {
+                "passed": rust_counts["passed"],
+                "failed": rust_counts["failed"],
+                "ignored": rust_counts["ignored"],
+            }
+            if rust_counts is not None
+            else {}
+        )
         log_path = _write_redacted_log(name, combined) if want_log else None
         if not args.json:
             if stdout:
@@ -557,7 +743,7 @@ def main(argv=None):
                 _step_record(
                     name, cmd, duration, tests, result.returncode,
                     check_changes.find_error_location(combined) or f"{name} exit {result.returncode}",
-                    "failed", log_path,
+                    "failed", log_path, **count_kwargs,
                 )
             )
             if not args.json:
@@ -574,7 +760,7 @@ def main(argv=None):
                 reasons = (*reasons, "zero-tests-fallback")
                 records.clear()
                 try:
-                    steps = build_steps()
+                    steps = build_steps(test_runner=args.test_runner)
                 except (OSError, UnicodeError) as exc:
                     if not args.json:
                         print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
@@ -589,14 +775,17 @@ def main(argv=None):
             records.append(
                 _step_record(
                     name, cmd, duration, tests, result.returncode,
-                    f"{name}: no tests executed", "failed", log_path,
+                    f"{name}: no tests executed", "failed", log_path, **count_kwargs,
                 )
             )
             if not args.json:
                 print(f"FAILED: {name} (no tests executed)", file=sys.stderr)
             return finish("FAIL", _EXIT_EMPTY_TESTS)
         records.append(
-            _step_record(name, cmd, duration, tests, result.returncode, None, "ok", log_path)
+            _step_record(
+                name, cmd, duration, tests, result.returncode, None, "ok", log_path,
+                **count_kwargs,
+            )
         )
 
     if args.scripts_only:

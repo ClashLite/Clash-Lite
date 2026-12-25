@@ -43,10 +43,12 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: python scripts/changelog.py check --base "$BASE"
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
+          sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang lld libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - run: rustup show active-toolchain
       # Platform-only code is not compiled on other hosts. Annotations make these
       # failures readable on the run page without downloading logs.
@@ -68,15 +70,19 @@ jobs:
             sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (error.*)$/::error file=\1,line=\2,col=\3::\4/p' clippy.log
             exit 1
           }
+      # Windows keeps the default MSVC linker: switching to lld-link risks
+      # breaking packaging/signing, so no RUSTFLAGS override there.
       - name: Unit tests
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked --workspace 2>&1 | tee test.log || {
+          cargo nextest run --locked --workspace 2>&1 | tee test.log || {
             awk '/ panicked at /{p=$0; getline m; print p " " m}' test.log |
               sed -nE "s/^thread '([^']+)'.* panicked at ([^:]+):([0-9]+):([0-9]+): (.*)$/::error file=\2,line=\3,col=\4::\1: \5/p"
             exit 1
           }
+      # Single-point --ignored/--exact system tests stay on `cargo test`:
+      # nextest equivalents would risk changing their isolation semantics.
       - name: Verify Linux proxy ownership in disposable desktop settings
         if: runner.os == 'Linux'
         run: |

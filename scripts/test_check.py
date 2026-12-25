@@ -25,6 +25,12 @@ def _ok_runner(cargo_stdout=None, script_stderr=None):
     """Fake subprocess.run returning success for every step."""
 
     def fake_run(cmd, cwd=None, **_kwargs):
+        if cmd[:3] == ["cargo", "nextest", "run"]:
+            if cargo_stdout is not None:
+                return _result(stdout=cargo_stdout)
+            return _result(
+                stderr="Summary [  0.123s] 7 tests run: 7 passed, 3 skipped\n"
+            )
         if cmd[:2] == ["cargo", "test"]:
             return _result(stdout=cargo_stdout or (
                 "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
@@ -40,12 +46,13 @@ def _ok_runner(cargo_stdout=None, script_stderr=None):
 
 
 class CheckScriptTests(unittest.TestCase):
-    def _run_main(self, argv, fake_run):
+    def _run_main(self, argv, fake_run, nextest_available=False):
         stdout = io.StringIO()
         stderr = io.StringIO()
-        with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                code = check.main(argv)
+        with patch.object(check, "has_nextest", return_value=nextest_available):
+            with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = check.main(argv)
         return code, stdout.getvalue(), stderr.getvalue(), run
 
     def test_build_steps_includes_all_required_precommit_gates(self):
@@ -70,7 +77,7 @@ class CheckScriptTests(unittest.TestCase):
     def test_build_steps_clippy_and_cargo_test_run_across_workspace(self):
         # --workspace keeps members such as crates/clashlite-regions in the
         # full gate; without it cargo would only check the root package.
-        steps = dict(check.build_steps())
+        steps = dict(check.build_steps(test_runner="cargo-test"))
         self.assertEqual(
             steps["clippy"],
             ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
@@ -264,7 +271,7 @@ class CheckScriptTests(unittest.TestCase):
 
     def test_undecodable_test_output_blocks_gate(self):
         def unreadable(cmd, **kwargs):
-            if cmd[:2] == ["cargo", "test"]:
+            if cmd[:2] == ["cargo", "test"] or cmd[:3] == ["cargo", "nextest", "run"]:
                 raise UnicodeError("invalid output")
             return _result()
 
@@ -634,12 +641,13 @@ class CheckChangesTests(unittest.TestCase):
 
 
 class ChangedMainTests(unittest.TestCase):
-    def _run_changed(self, argv, changes, fake_run):
+    def _run_changed(self, argv, changes, fake_run, nextest_available=False):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(check.check_changes, "collect_changes", return_value=changes):
-            with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
-                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                    code = check.main(argv)
+            with patch.object(check, "has_nextest", return_value=nextest_available):
+                with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = check.main(argv)
         return code, stdout.getvalue(), run
 
     def test_changed_targeted_script_never_reports_overall_pass(self):
@@ -797,6 +805,225 @@ class ChangedMainTests(unittest.TestCase):
         self.assertFalse(payload["overall_pass"])
         self.assertTrue(payload["steps"])
         self.assertTrue(all(s["log_path"] is None for s in payload["steps"]))
+
+
+class NextestRunnerTests(unittest.TestCase):
+    def _run_main(self, argv, fake_run, nextest_available=False):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(check, "has_nextest", return_value=nextest_available):
+            with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = check.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue(), run
+
+    def _run_changed(self, argv, changes, fake_run, nextest_available=False):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(check.check_changes, "collect_changes", return_value=changes):
+            with patch.object(check, "has_nextest", return_value=nextest_available):
+                with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = check.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue(), run
+
+    @staticmethod
+    def _commands(run):
+        return [call.args[0] for call in run.call_args_list]
+
+    def test_has_nextest_uses_shutil_which(self):
+        with patch.object(check.shutil, "which", return_value="/usr/bin/cargo-nextest") as which:
+            self.assertTrue(check.has_nextest())
+        which.assert_called_once_with("cargo-nextest")
+        with patch.object(check.shutil, "which", return_value=None):
+            self.assertFalse(check.has_nextest())
+
+    def test_auto_detected_nextest_builds_nextest_command(self):
+        with patch.object(check, "has_nextest", return_value=True):
+            self.assertEqual(check.resolve_test_runner("auto"), "nextest")
+            steps = dict(check.build_steps())
+        self.assertEqual(
+            steps["cargo-test"],
+            ["cargo", "nextest", "run", "--locked", "--workspace"],
+        )
+
+    def test_auto_detected_main_uses_nextest_without_fallback_notice(self):
+        code, out, err, run = self._run_main([], _ok_runner(), nextest_available=True)
+        self.assertEqual(code, 0)
+        self.assertIn("RESULT: PASS", out)
+        self.assertIn(
+            ["cargo", "nextest", "run", "--locked", "--workspace"], self._commands(run)
+        )
+        self.assertNotIn("falling back to cargo test", out + err)
+
+    def test_auto_missing_falls_back_to_cargo_test_and_logs(self):
+        with patch.object(check, "has_nextest", return_value=False):
+            steps = dict(check.build_steps())
+        self.assertEqual(
+            steps["cargo-test"], ["cargo", "test", "--locked", "--workspace"]
+        )
+        code, out, _err, run = self._run_main([], _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertIn("cargo-nextest not found; falling back to cargo test", out)
+        self.assertIn(
+            ["cargo", "test", "--locked", "--workspace"], self._commands(run)
+        )
+        self.assertNotIn(
+            ["cargo", "nextest", "run", "--locked", "--workspace"], self._commands(run)
+        )
+
+    def test_explicit_test_runner_switches_command(self):
+        with patch.object(check, "has_nextest", return_value=False):
+            self.assertEqual(
+                dict(check.build_steps(test_runner="nextest"))["cargo-test"],
+                ["cargo", "nextest", "run", "--locked", "--workspace"],
+            )
+        with patch.object(check, "has_nextest", return_value=True):
+            self.assertEqual(
+                dict(check.build_steps(test_runner="cargo-test"))["cargo-test"],
+                ["cargo", "test", "--locked", "--workspace"],
+            )
+        code, _out, _err, run = self._run_main(
+            ["--test-runner", "cargo-test"], _ok_runner(), nextest_available=True
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            ["cargo", "test", "--locked", "--workspace"], self._commands(run)
+        )
+        code, _out, _err, run = self._run_main(
+            ["--test-runner", "nextest"], _ok_runner(), nextest_available=True
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            ["cargo", "nextest", "run", "--locked", "--workspace"], self._commands(run)
+        )
+
+    def test_explicit_nextest_missing_is_blocked_before_running(self):
+        code, out, err, run = self._run_main(
+            ["--test-runner", "nextest"], _ok_runner(), nextest_available=False
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: BLOCKED", out)
+        self.assertIn("cargo-nextest not found", err)
+        run.assert_not_called()
+
+    def test_changed_nextest_filter_and_test_target_commands(self):
+        plan = check_changes.Plan(
+            "targeted",
+            (),
+            (),
+            (),
+            (
+                check_changes.CargoTarget(filter="features::x"),
+                check_changes.CargoTarget(test_target="mytest"),
+            ),
+        )
+        steps = dict(check._targeted_steps(plan, test_runner="nextest"))
+        self.assertEqual(
+            steps["cargo-test:features::x"],
+            ["cargo", "nextest", "run", "--locked", "--workspace", "features::x"],
+        )
+        self.assertEqual(
+            steps["cargo-test:test:mytest"],
+            ["cargo", "nextest", "run", "--locked", "--test", "mytest"],
+        )
+        cargo_steps = dict(check._targeted_steps(plan, test_runner="cargo-test"))
+        self.assertEqual(
+            cargo_steps["cargo-test:features::x"],
+            ["cargo", "test", "--locked", "features::x"],
+        )
+        changes = [check_changes.Change("M", "tests/mytest.rs")]
+        code, out, _err, run = self._run_changed(
+            ["--changed", "--test-runner", "nextest"],
+            changes,
+            _ok_runner(),
+            nextest_available=True,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("TARGETED-OK", out)
+        self.assertIn(
+            ["cargo", "nextest", "run", "--locked", "--test", "mytest"],
+            self._commands(run),
+        )
+
+    def test_parse_nextest_summary_counts(self):
+        cases = [
+            (
+                "Summary [ 12.345s] 725 tests run: 725 passed, 49 skipped\n",
+                {"passed": 725, "failed": 0, "ignored": 49, "tests": 725},
+            ),
+            (
+                "Summary [   1.000s] 10 tests run: 7 passed, 2 failed, 1 skipped\n",
+                {"passed": 7, "failed": 2, "ignored": 1, "tests": 9},
+            ),
+            (
+                "Summary [   0.001s] 0 tests run: 0 passed, 0 skipped\n",
+                {"passed": 0, "failed": 0, "ignored": 0, "tests": 0},
+            ),
+            (
+                "Summary [   0.100s] 1 test run: 1 passed\n",
+                {"passed": 1, "failed": 0, "ignored": 0, "tests": 1},
+            ),
+            (
+                "\x1b[32mSummary\x1b[0m [ 12.345s] \x1b[32m725 tests run: "
+                "725 passed, 49 skipped\x1b[0m\n",
+                {"passed": 725, "failed": 0, "ignored": 49, "tests": 725},
+            ),
+        ]
+        for output, expected in cases:
+            with self.subTest(output=output):
+                self.assertEqual(check.parse_test_counts(output), expected)
+                self.assertEqual(
+                    check.count_executed_tests("cargo-test", output), expected["tests"]
+                )
+                parsed = check.parse_nextest_summary(output)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed["passed"], expected["passed"])
+                self.assertEqual(parsed["failed"], expected["failed"])
+                self.assertEqual(parsed["skipped"], expected["ignored"])
+
+    def test_parse_nextest_summary_empty_and_cargo_fallback(self):
+        self.assertIsNone(check.parse_nextest_summary(""))
+        self.assertIsNone(check.parse_nextest_summary("no summary\n"))
+        self.assertEqual(
+            check.parse_test_counts(""),
+            {"passed": 0, "failed": 0, "ignored": 0, "tests": 0},
+        )
+        self.assertEqual(check.count_executed_tests("cargo-test", ""), 0)
+        cargo = (
+            "test result: ok. 5 passed; 0 failed; 3 ignored\n"
+            "test result: FAILED. 2 passed; 1 failed; 0 ignored\n"
+        )
+        self.assertEqual(
+            check.parse_test_counts(cargo),
+            {"passed": 7, "failed": 1, "ignored": 3, "tests": 8},
+        )
+
+    def test_nextest_zero_tests_fail_empty_gate(self):
+        code, out, _err, _run = self._run_main(
+            ["--test-runner", "nextest"],
+            _ok_runner(
+                cargo_stdout="Summary [  0.001s] 0 tests run: 0 passed, 0 skipped\n"
+            ),
+            nextest_available=True,
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: FAIL", out)
+
+    def test_json_nextest_counts_match_cargo_semantics(self):
+        code, out, _err, _run = self._run_main(
+            ["--test-runner", "nextest", "--json"],
+            _ok_runner(
+                cargo_stdout="Summary [ 12.345s] 725 tests run: 725 passed, 49 skipped\n"
+            ),
+            nextest_available=True,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip().count("\n"), 0)
+        payload = json.loads(out)
+        step = next(s for s in payload["steps"] if s["name"] == "cargo-test")
+        self.assertEqual(step["tests"], 725)
+        self.assertEqual(step["passed"], 725)
+        self.assertEqual(step["failed"], 0)
+        self.assertEqual(step["ignored"], 49)
 
 
 if __name__ == "__main__":
