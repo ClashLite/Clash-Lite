@@ -167,7 +167,6 @@ fn header_actions(
         .into_element(),
         Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
         Page::Links => pages::links::header_controls(inputs, rev).into_element(),
-        Page::Logs => pages::logs::header_controls(inputs).into_element(),
         _ => view().into_element(),
     }
 }
@@ -185,6 +184,10 @@ fn full_page_header(
             Page::Files => sections[0],
             _ => sections[1],
         };
+        // Logs draws its own header, search bar, and tabs over a subtle top gradient.
+        if current == Page::Logs {
+            return view().into_element();
+        }
         let title = match current {
             Page::Proxy => {
                 let _ = rev.get();
@@ -220,12 +223,9 @@ fn full_page_header(
             .when(current == Page::Links, |v| {
                 v.child(pages::links::live_status(inputs))
             })
-            .when(current == Page::Logs, |v| {
-                v.child(pages::logs::live_status(inputs, rev))
-            })
             .child(view().flex_1().min_w(px(0.)))
             .when(
-                matches!(current, Page::Home | Page::Proxy | Page::Links | Page::Logs)
+                matches!(current, Page::Home | Page::Proxy | Page::Links)
                     || (matches!(current, Page::Files | Page::Settings)
                         && active_section.get().is_none()),
                 |v| v.child(header_actions(current, rev, active_section, inputs)),
@@ -506,8 +506,6 @@ pub(super) fn shell(
             .child(
                 view()
                     .flex_1()
-                    .pb_5()
-                    .pt_1()
                     .bind_translate_x(&sidebar_anim.content_x)
                     .child(make_body_frame()),
             );
@@ -638,22 +636,24 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
     // Connections scrolls a virtualized table inside its card so the toolbar and
     // table header stay put.
     if current == Page::Links {
-        let frame = view().flex_1().px_5().pt_3().items_center();
+        let frame = view().flex_1().px_5().pt_3().pb_5().items_center();
         let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
         return frame
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
             .into_element();
     }
-    // Logs pins its filter toolbar at the top while keeping its scroll track flush
-    // with the right edge of the pane.
+    // Logs owns its full pane height so its top gradient reaches the pane edge
+    // and its footer pins cleanly to the bottom while the scroll track stays flush.
     if current == Page::Logs {
         return view()
             .flex_1()
-            .gap_3()
+            .rounded_tl(px(14.))
+            .overflow_hidden()
             .when(save_failed, |v| {
                 v.child(
                     view()
                         .px_5()
+                        .pt_3()
                         .items_center()
                         .child(banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)))),
                 )
@@ -676,7 +676,7 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
         .test_id(scroll_id)
         .flex_1()
         .scrollbar(true)
-        .child(view().px_5().items_center().child(
+        .child(view().px_5().pt_1().pb_5().items_center().child(
             banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
         ))
         .into_element()

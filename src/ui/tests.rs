@@ -198,11 +198,8 @@ fn loading_button_blocks_reentry_and_recovers() {
 #[component]
 fn LogPreview() -> impl IntoElement {
     let inputs = Inputs::new();
-    let rev = signal(0);
     view()
         .flex_1()
-        .child(pages::logs::live_status(inputs, rev))
-        .child(pages::logs::header_controls(inputs))
         .child(dynamic(move || pages::logs::logs(inputs)))
 }
 
@@ -217,6 +214,7 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for(tr.logs.updating).unwrap();
+    app.wait_for("id:logs-level-trigger").unwrap();
     let entry = |time, message: &str| clashlite::logs::Entry {
         time,
         level: clashlite::logs::Level::Info,
@@ -228,15 +226,15 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     app.wait_for("×2").unwrap();
     app.press("×2").unwrap();
     app.wait_for(&clashlite::traffic::clock(10)).unwrap();
-    app.press(tr.links.pause).unwrap();
+    app.press("id:logs-pause-btn").unwrap();
     app.wait_for(tr.logs.paused).unwrap();
     session::note_core_logs(vec![entry(12, "after pause")]);
-    app.press(tr.logs.col_time).unwrap();
+    app.press("id:logs-order-toggle").unwrap();
     app.wait_for(tr.logs.oldest).unwrap();
     assert!(!app.shows("after pause"));
-    app.press(tr.links.resume).unwrap();
+    app.press("id:logs-pause-btn").unwrap();
     app.wait_for("after pause").unwrap();
-    app.press(tr.links.pause).unwrap();
+    app.press("id:logs-pause-btn").unwrap();
     app.wait_for(tr.logs.paused).unwrap();
     app.press(tr.logs.clear).unwrap();
     app.wait_for(tr.common.no_records).unwrap();
@@ -999,9 +997,11 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 .unwrap()
                 .bounds;
             assert!((bounds.origin.x.0 + bounds.size.width.0 - 980.).abs() <= 1.);
+            app.press("id:logs-level-trigger").unwrap();
             app.press("ERROR").unwrap();
             app.wait_for(tr.common.no_records).unwrap();
-            app.press(tr.common.all).unwrap();
+            app.press("id:logs-level-trigger").unwrap();
+            app.press(tr.logs.all_levels).unwrap();
         }
         if page == p.rules {
             let scroll = app
