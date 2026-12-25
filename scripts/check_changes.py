@@ -5,6 +5,8 @@ targets paths whose test mapping is unambiguous. Anything unknown, shared,
 deleted, renamed, copied, type-changed, empty, or without a matching test
 falls back to the full gate. This module never runs tests itself.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 import re

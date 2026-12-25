@@ -75,6 +75,9 @@ jobs:
             sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (error.*)$/::error file=\1,line=\2,col=\3::\4/p' clippy.log
             exit 1
           }
+      - name: Clippy headless macOS agent
+        if: runner.os == 'macOS'
+        run: cargo clippy --locked --no-default-features --bin clashlite-agent -- -D warnings
       # Release packaging in release.yml keeps the default MSVC linker to avoid
       # any signing/installer regressions; CI checks above use lld-link when available.
       - name: Unit tests

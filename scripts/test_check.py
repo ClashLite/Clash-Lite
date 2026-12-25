@@ -58,6 +58,7 @@ class CheckScriptTests(unittest.TestCase):
     def test_build_steps_includes_all_required_precommit_gates(self):
         steps = dict(check.build_steps())
         self.assertIn("fmt", steps)
+        self.assertIn("ui-layer", steps)
         self.assertIn("unsafe-safety", steps)
         self.assertIn("clippy", steps)
         self.assertIn("cargo-test", steps)
@@ -278,7 +279,7 @@ class CheckScriptTests(unittest.TestCase):
         code, output, _, run = self._run_main([], unreadable)
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: BLOCKED", output)
-        self.assertEqual(run.call_count, 4)
+        self.assertEqual(run.call_count, 5)
 
     def test_empty_rust_tests_fail_even_when_exit_zero(self):
         cargo_stdout = (
@@ -290,8 +291,8 @@ class CheckScriptTests(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: FAIL", stdout)
-        # fmt, unsafe-safety, clippy, cargo-test ran; later steps must not run.
-        self.assertEqual(run.call_count, 4)
+        # fmt, ui-layer, unsafe-safety, clippy, cargo-test ran; later steps must not run.
+        self.assertEqual(run.call_count, 5)
 
     def test_empty_script_tests_fail_even_when_exit_zero(self):
         code, stdout, _stderr, _run = self._run_main(
@@ -622,6 +623,16 @@ class CheckChangesTests(unittest.TestCase):
                 self.assertEqual(
                     plan.cargo_targets[0],
                     check_changes.CargoTarget(package="clashlite-common"),
+                )
+                cargo_steps = check._targeted_steps(plan, test_runner="cargo-test")
+                self.assertEqual(
+                    cargo_steps,
+                    [("cargo-test:pkg:clashlite-common", ["cargo", "test", "--locked", "-p", "clashlite-common"])],
+                )
+                nextest_steps = check._targeted_steps(plan, test_runner="nextest")
+                self.assertEqual(
+                    nextest_steps,
+                    [("cargo-test:pkg:clashlite-common", ["cargo", "nextest", "run", "--locked", "-p", "clashlite-common"])],
                 )
 
     def test_redact_and_error_location(self):

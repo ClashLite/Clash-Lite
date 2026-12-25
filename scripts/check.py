@@ -402,14 +402,18 @@ def resolve_test_runner(test_runner="auto"):
     raise ValueError(f"unknown test runner: {test_runner!r}")
 
 
-def _rust_test_command(effective_runner, name_filter=None, test_target=None):
+def _rust_test_command(effective_runner, name_filter=None, test_target=None, package=None):
     if effective_runner == "nextest":
+        if package:
+            return ["cargo", "nextest", "run", "--locked", "-p", package]
         if test_target:
             return ["cargo", "nextest", "run", "--locked", "--test", test_target]
         if name_filter is not None:
             # nextest takes the substring filter as a positional argument.
             return ["cargo", "nextest", "run", "--locked", "--workspace", name_filter]
         return ["cargo", "nextest", "run", "--locked", "--workspace"]
+    if package:
+        return ["cargo", "test", "--locked", "-p", package]
     if test_target:
         return ["cargo", "test", "--locked", "--test", test_target]
     if name_filter is not None:
@@ -431,6 +435,10 @@ def build_steps(
         return _script_steps(py)
     steps = [
         ("fmt", ["cargo", "fmt", "--check"]),
+        (
+            "ui-layer",
+            [py, str(ROOT / "scripts" / "check.py"), "--ui-layer-check"],
+        ),
         (
             "unsafe-safety",
             [py, str(ROOT / "scripts" / "check.py"), "--unsafe-safety-check"],
@@ -510,7 +518,14 @@ def _targeted_steps(plan, test_runner="auto"):
     py = sys.executable or "python3"
     steps = _script_steps(py, plan.script_tests) if plan.script_tests else []
     for target in plan.cargo_targets:
-        if target.test_target:
+        if target.package:
+            steps.append(
+                (
+                    f"cargo-test:pkg:{target.package}",
+                    _rust_test_command(effective, package=target.package),
+                )
+            )
+        elif target.test_target:
             steps.append(
                 (
                     f"cargo-test:test:{target.test_target}",
@@ -552,10 +567,30 @@ def main(argv=None):
         help="Rust test runner: auto (nextest when installed), nextest, or cargo-test",
     )
     parser.add_argument("--unsafe-safety-check", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--ui-layer-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.ui_layer_check:
+        if (
+            args.unsafe_safety_check
+            or args.changed
+            or args.scripts_only
+            or args.list
+            or args.json
+            or args.base is not None
+            or args.skip_clippy
+            or args.skip_tests
+            or args.skip_scripts
+            or args.test_runner != "auto"
+        ):
+            parser.error("--ui-layer-check cannot be combined with other modes")
+        violations = find_ui_layer_violations()
+        for violation in violations:
+            print(violation, file=sys.stderr)
+        return 1 if violations else 0
     if args.unsafe_safety_check:
         if (
-            args.changed
+            args.ui_layer_check
+            or args.changed
             or args.scripts_only
             or args.list
             or args.json
