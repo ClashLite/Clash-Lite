@@ -66,3 +66,32 @@
 ## 验证边界
 
 关窗后检查窗口是否隐藏、后台服务是否保留、托盘能否再次打开、现有连接是否继续传输。网络恢复要核对实际占用的端口及当前代理归属。若其他软件已接管设置，不能写回过期备份。测试分层和提交要求见[贡献指南](../CONTRIBUTING.md)。
+
+## 双入口依赖图与共享库边界
+
+当前 Cargo 工作区包含主包（双二进制目标）与首个独立叶模块 `crates/clashlite-regions`：
+
+```mermaid
+flowchart TD
+    UI_BIN["clashlite (默认 ui 特性)"] --> UI["src/ui/* + NSH/image/resvg/qrcode"]
+    UI_BIN --> SVC["服务与业务层 (service/subscriptions/network/core/features)"]
+    AGENT_BIN["clashlite-agent (--no-default-features, macOS)"] --> SVC
+    UI --> REGIONS["crates/clashlite-regions (零外部依赖)"]
+    SVC --> REGIONS
+```
+
+- `clashlite` 默认启用 `ui` 特性，链接 NSH、图片/二维码/SVG 渲染与各平台图形库。
+- `clashlite-agent` 通过 `--no-default-features --bin clashlite-agent` 裁剪全部 UI 与图形依赖，仅复用服务、网络、订阅与无 UI 业务层。
+- `crates/clashlite-regions` 作为首个独立叶 crate，不依赖 NSH 或任何第三方 crate，支持独立 `cargo test --locked -p clashlite-regions` 与跨入口复用。
+
+## Windows NSH 本地补丁与升级步骤
+
+根目录 [Cargo.toml](../Cargo.toml) 通过 `[patch."https://github.com/longbridge/nsh.git"]` 将 `nsh-platform-windows` 指向 `vendor/nsh-platform-windows/`。
+
+- **相对上游 `longbridge/nsh@a0fceced` 的核心差异**：
+  1. 隐藏窗口 30 秒后释放空闲图形设备，降低 Windows 托盘常驻时的 GPU 与专用工作集占用（见 `c8f0ac3`、`25592f4`）。
+  2. `vendor/nsh-platform-windows/Cargo.toml` 补齐 `Win32_Networking_Connectivity` 特性以通过 Windows CI 编译（见 `8b03d12`）。
+- **升级上游 NSH 时的验证步骤**：
+  1. 同步更新根 `Cargo.toml` 中所有 `nsh-*` 依赖的 `rev` 及 `vendor/nsh-platform-windows/` 基线，将上述空闲设备释放补丁与特性项重新变基并核对最小差异。
+  2. 在 Windows x64（及条件允许时 ARM64）运行 `cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 与离屏截图核对（亮暗主题、100%/200% 缩放）。
+  3. 实测隐藏窗口超过 30 秒后再次打开窗口、拖动缩放及首页流量动画，确认无黑屏、崩溃或设备泄漏。
