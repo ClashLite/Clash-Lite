@@ -184,6 +184,32 @@ struct Backup {
     exceptions: Option<Exceptions>,
 }
 
+/// Pure recovery decision for one settings tuple: the only question restore
+/// asks before writing. Kept free of I/O so the whole discrete state space
+/// can be enumerated offline (see `recovery_tests`) and later modelled
+/// in Kani. Precedence matters when `before` itself equals our tuple:
+/// a matching current value is treated as ours and rewritten.
+/// - `RestoreBackup`: current still matches what we wrote; writing `before` is safe.
+/// - `AlreadyRestored`: current already equals `before`; nothing to write.
+/// - `ExternalChanged`: current is neither; another owner has it and
+///   `before` must never be written over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryDecision {
+    RestoreBackup,
+    AlreadyRestored,
+    ExternalChanged,
+}
+
+fn recovery_decision(current: &Settings, backup: &Backup) -> RecoveryDecision {
+    if current.matches_with(backup.port, &backup.extra) {
+        RecoveryDecision::RestoreBackup
+    } else if current == &backup.before {
+        RecoveryDecision::AlreadyRestored
+    } else {
+        RecoveryDecision::ExternalChanged
+    }
+}
+
 /// A Linux desktop's own list of hosts that skip the proxy. It is not part of
 /// the ownership check, so it is only ever extended and restored as a whole.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -625,15 +651,14 @@ impl<'a> Session<'a> {
         if backup.before.kde.is_some() != current.kde.is_some() {
             return Err(retry());
         }
-        let ours = current.matches_with(backup.port, &backup.extra);
-        let changed = !ours && current != &backup.before;
-        if ours {
+        let decision = recovery_decision(current, backup);
+        if decision == RecoveryDecision::RestoreBackup {
             b.replace(current, &backup.before).map_err(|_| retry())?;
             if b.read()? != backup.before {
                 return Err(retry());
             }
         }
-        Ok(changed)
+        Ok(decision == RecoveryDecision::ExternalChanged)
     }
     fn enable_proxy(&mut self, b: &impl Backend, port: u16) -> Result<()> {
         let before = b.read()?;
@@ -1121,6 +1146,9 @@ impl Session<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {
