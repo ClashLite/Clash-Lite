@@ -614,7 +614,7 @@
       "secure_dns": "Encrypted DNS",
       "secure_dns_hint": "Uses Cloudflare DoH / DoT and keeps the subscription's domain policies. Changing it restarts the service.",
       "startup_proxy": "Restore system proxy at startup",
-      "startup_proxy_hint": "Turning the system proxy on or off from Home or the tray updates this setting to match.",
+      "startup_proxy_hint": "Home and tray proxy switches update this setting. Reopening after quitting, updating or rebooting restores the previous service state. A manually stopped service stays stopped.",
       "auto_restart": "Restart the core after a crash",
       "auto_restart_hint": "When the core exits unexpectedly, restart it up to 3 times in 5 minutes and restore the previous system proxy or TUN."
     },

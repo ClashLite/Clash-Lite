@@ -363,7 +363,7 @@ pub(super) fn startup_section(
         ))
         .child(b4_toggle(
             sys.startup_proxy,
-            None,
+            Some(sys.startup_proxy_hint.into()),
             s.prefs.startup_proxy,
             clashlite::network::supported(),
             || {

@@ -614,7 +614,7 @@
       "secure_dns": "加密 DNS",
       "secure_dns_hint": "使用 Cloudflare DoH / DoT，保留订阅域名策略。修改会重启服务。",
       "startup_proxy": "启动时恢复系统代理",
-      "startup_proxy_hint": "在首页或托盘切换系统代理时，此项会同步为当时的状态。",
+      "startup_proxy_hint": "首页和托盘的系统代理开关会同步此设置。退出、更新或重启电脑后，下次打开会恢复上次的运行状态。手动停止服务后保持停止。",
       "auto_restart": "内核崩溃后自动重启",
       "auto_restart_hint": "内核意外退出时，5 分钟内最多自动重启 3 次，并恢复原来的系统代理或 TUN。"
     },

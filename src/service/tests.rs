@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn startup_checkpoint_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files.json");
+    for mode in [Mode::Local, Mode::System, Mode::Tun, Mode::Both] {
+        let mut files = Files::default();
+        files.prefs.startup_running = false;
+        files.prefs.startup_proxy = false;
+        let mut view = Status::idle(&files);
+        checkpoint_startup(&path, &mut files, &mut view, true, mode, false);
+        let (saved, error) = load_files(&path);
+        assert!(error.is_none() && !view.save_failed);
+        assert!(saved.prefs.startup_running);
+        assert_eq!(saved.prefs.startup_proxy, mode.system());
+        assert_eq!(saved.prefs.startup_tun, mode.tun());
+    }
+}
+
+#[test]
+fn startup_checkpoint_preserves_explicit_and_temporary_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files.json");
+    let mut files = Files::default();
+    files.prefs.startup_proxy = false;
+    let mut view = Status::idle(&files);
+    checkpoint_startup(&path, &mut files, &mut view, true, Mode::System, true);
+    assert!(!files.prefs.startup_proxy);
+    files.prefs.startup_proxy = true;
+    files.prefs.startup_tun = true;
+    checkpoint_startup(&path, &mut files, &mut view, true, Mode::Local, false);
+    assert!(files.prefs.startup_proxy && files.prefs.startup_tun);
+    files.prefs.startup_running = false;
+    view.save_failed = true;
+    checkpoint_startup(&path, &mut files, &mut view, false, Mode::Local, false);
+    assert!(!view.save_failed && !load_files(&path).0.prefs.startup_running);
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 #[ignore = "requires ordinary pinned Concord; simulates a refused TUN grant on loopback"]

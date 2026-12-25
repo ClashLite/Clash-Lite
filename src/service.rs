@@ -98,13 +98,38 @@ fn spawn_catalog(
     });
 }
 
+// A running service is positive evidence. A missing core or network mode may
+// just mean recovery, a blocked takeover, or --local-once. Only explicit
+// Stop / network switches clear the corresponding persisted intent.
+fn checkpoint_startup(
+    path: &std::path::Path,
+    files: &mut Files,
+    view: &mut Status,
+    running: bool,
+    mode: Mode,
+    proxy_override: bool,
+) {
+    let prefs = &mut files.prefs;
+    let previous = *prefs;
+    if running {
+        prefs.startup_running = true;
+        if !view.recovery && view.network_error.is_none() {
+            prefs.startup_proxy |= mode.system() && !proxy_override;
+            prefs.startup_tun |= mode.tun();
+        }
+    }
+    if previous != *prefs || view.save_failed {
+        save_state(path, files, view);
+    }
+}
+
 /// The host-side changes of a repair. Runs on the service thread, which owns the
 /// proxy session, the core and the settings file.
 struct LiveRepair<'a, 's> {
     session: &'a mut Session<'s>,
     core: &'a mut Option<Core>,
     tasks: &'a mut CoreTasks,
-    files: &'a Files,
+    files: &'a mut Files,
     dir: &'a Path,
     path: &'a Path,
     view: &'a mut Status,
@@ -123,6 +148,7 @@ impl RepairOps for LiveRepair<'_, '_> {
             Ok(next) => {
                 *self.view = Status::running(self.files, &next);
                 *self.core = Some(next);
+                self.files.prefs.startup_running = true;
                 Ok(())
             }
             Err(e) => {
@@ -554,6 +580,7 @@ pub(crate) fn serve(
         let mut native_apply_pending = false;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
+        let mut proxy_start_override = false;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
         updater.mirror = files.prefs.update_mirror;
         let mut history = crate::traffic::History::load(&dir);
@@ -1098,6 +1125,22 @@ pub(crate) fn serve(
                 _ => false,
             };
             if shutting_down {
+                // Stop records its own intent only after a successful release.
+                if !matches!(msg, Message::Run(Action::Stop)) {
+                    checkpoint_startup(
+                        &path,
+                        &mut files,
+                        &mut view,
+                        core.is_some(),
+                        session.mode,
+                        proxy_start_override,
+                    );
+                    if view.save_failed && !matches!(msg, Message::Quit) {
+                        view.notice = Some(t().service.save_failed.into());
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
                 history.save(true);
                 match session.prepare_shutdown(core.as_ref()) {
                     Ok(warning) => release_warning = warning,
@@ -1600,7 +1643,7 @@ pub(crate) fn serve(
                             session: &mut session,
                             core: &mut core,
                             tasks: &mut tasks,
-                            files: &files,
+                            files: &mut files,
                             dir: &dir,
                             path: &path,
                             view: &mut view,
@@ -1992,6 +2035,8 @@ pub(crate) fn serve(
                     view.error = net::dns_validation_error(settings);
                 }
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
+                    let sets_startup =
+                        matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
                     let background = view.library.automatic;
@@ -2157,6 +2202,7 @@ pub(crate) fn serve(
                         view.save_failed = true;
                     }
                     if saved {
+                        proxy_start_override |= sets_startup;
                         // The catalog that ended an undo is the one on disk now.
                         files.profiles.purge_removed(&dir);
                         crate::features::network::sync_host_dns(&files.dns);
@@ -2446,6 +2492,9 @@ pub(crate) fn serve(
                 let change = session.set(core.as_ref(), next);
                 view.network_error = change.err().map(String::from);
                 if view.network_error.is_none() {
+                    if core.is_some() {
+                        files.prefs.startup_running = true;
+                    }
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
                     remember_tun_network(&mut files.prefs, session.mode, tun_changed);
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

@@ -503,7 +503,10 @@ pub fn note_status(mut status: Status) {
             let _ = tx.send(Message::Connections(0));
         }
     }
-    if state.awaiting_profile && !status.yaml.is_empty() {
+    if state.awaiting_profile
+        && !status.yaml.is_empty()
+        && (status.available || !status.prefs.startup_running || status.phase != Phase::Idle)
+    {
         state.awaiting_profile = false;
         if status.phase == Phase::Idle && status.available && status.prefs.startup_running {
             let action = if state.local_once {
