@@ -82,8 +82,8 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--launch-proxy-guard")) {
-        network::launch_guard(dev);
+    if opts.launch_proxy_guard {
+        network::launch_guard(&dir);
         return;
     }
     std::fs::create_dir_all(&dir).expect("local storage");

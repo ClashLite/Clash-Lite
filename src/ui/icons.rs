@@ -12,7 +12,8 @@ pub(super) enum TrayIcon {
 }
 
 /// Monochrome cat silhouette derived from `icons/icon.svg` without the colored circle,
-/// used as a clean template tray icon across platforms.
+/// used as a template on non-Windows platforms.
+#[cfg(not(windows))]
 const TRAY_GLYPH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="48 64 304 282">
   <path fill="#ffffff" fill-rule="evenodd" d="
     M 82 184
@@ -63,32 +64,47 @@ impl TrayIcon {
         }
     }
 
+    #[cfg(not(windows))]
     pub(super) fn is_lit(self) -> bool {
         matches!(self, Self::System | Self::Tun)
     }
 
     pub(super) fn pixels(self) -> &'static image::RgbaImage {
         // NSH and the macOS speed overlay share the same decoded RGBA buffer.
-        // Monochrome template glyph: full opacity when system proxy or TUN is on,
-        // dimmed when neither takeover is active.
         static CACHE: [std::sync::OnceLock<image::RgbaImage>; 4] =
             [const { std::sync::OnceLock::new() }; 4];
-        CACHE[self as usize].get_or_init(|| {
-            let raster = nsh_core::svg::rasterize(TRAY_GLYPH_SVG.as_bytes(), 64)
-                .expect("bundled tray glyph");
-            let mut img = image::RgbaImage::from_raw(raster.width, raster.height, raster.pixels)
-                .expect("tray glyph dimensions");
-            let scale = if self.is_lit() { 1.0_f32 } else { 0.40_f32 };
-            for px in img.pixels_mut() {
-                if px[3] > 0 {
-                    px[0] = 255;
-                    px[1] = 255;
-                    px[2] = 255;
-                    px[3] = ((f32::from(px[3]) * scale).round()).clamp(0., 255.) as u8;
-                }
+        CACHE[self as usize].get_or_init(|| self.decode())
+    }
+
+    #[cfg(windows)]
+    fn decode(self) -> image::RgbaImage {
+        let png: &[u8] = match self {
+            Self::Stopped => include_bytes!("../../icons/tray-stopped.png"),
+            Self::Default => include_bytes!("../../icons/tray-default.png"),
+            Self::System => include_bytes!("../../icons/tray-system.png"),
+            Self::Tun => include_bytes!("../../icons/tray-tun.png"),
+        };
+        image::load_from_memory(png)
+            .expect("bundled tray icon")
+            .into_rgba8()
+    }
+
+    #[cfg(not(windows))]
+    fn decode(self) -> image::RgbaImage {
+        let raster =
+            nsh_core::svg::rasterize(TRAY_GLYPH_SVG.as_bytes(), 64).expect("bundled tray glyph");
+        let mut img = image::RgbaImage::from_raw(raster.width, raster.height, raster.pixels)
+            .expect("tray glyph dimensions");
+        let scale = if self.is_lit() { 1.0_f32 } else { 0.40_f32 };
+        for px in img.pixels_mut() {
+            if px[3] > 0 {
+                px[0] = 255;
+                px[1] = 255;
+                px[2] = 255;
+                px[3] = ((f32::from(px[3]) * scale).round()).clamp(0., 255.) as u8;
             }
-            img
-        })
+        }
+        img
     }
 
     pub(super) fn image(self) -> ImageSrc {
@@ -289,17 +305,32 @@ fn tray_tracks_active_takeover_and_reuses_pixels() {
         assert!(std::ptr::eq(pixels, icon.pixels()));
         assert_eq!(pixels.dimensions(), (64, 64));
         assert_eq!(pixels.get_pixel(0, 0)[3], 0);
+        #[cfg(windows)]
+        {
+            let [r, g, b, a] = pixels.get_pixel(32, 8).0;
+            assert_eq!(a, 255);
+            assert!(match icon {
+                TrayIcon::Stopped => b.abs_diff(r) < 50 && r < 210,
+                TrayIcon::Default => b > g && g > r,
+                TrayIcon::System => r > g && g > b,
+                TrayIcon::Tun => b > r && r > g,
+            });
+        }
         // Monochrome template: every visible pixel is pure white with state-based alpha.
+        #[cfg(not(windows))]
         for px in pixels.pixels() {
             if px[3] > 0 {
                 assert_eq!((px[0], px[1], px[2]), (255, 255, 255));
             }
         }
     }
-    let lit = TrayIcon::System.pixels().get_pixel(32, 32)[3];
-    let dim = TrayIcon::Default.pixels().get_pixel(32, 32)[3];
-    assert_eq!(lit, 255);
-    assert_eq!(TrayIcon::Tun.pixels().get_pixel(32, 32)[3], 255);
-    assert!(dim > 60 && dim < 160, "dimmed alpha should be muted: {dim}");
-    assert_eq!(TrayIcon::Stopped.pixels().get_pixel(32, 32)[3], dim);
+    #[cfg(not(windows))]
+    {
+        let lit = TrayIcon::System.pixels().get_pixel(32, 32)[3];
+        let dim = TrayIcon::Default.pixels().get_pixel(32, 32)[3];
+        assert_eq!(lit, 255);
+        assert_eq!(TrayIcon::Tun.pixels().get_pixel(32, 32)[3], 255);
+        assert!(dim > 60 && dim < 160, "dimmed alpha should be muted: {dim}");
+        assert_eq!(TrayIcon::Stopped.pixels().get_pixel(32, 32)[3], dim);
+    }
 }

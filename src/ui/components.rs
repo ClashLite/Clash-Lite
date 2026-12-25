@@ -1073,7 +1073,11 @@ pub(super) fn proxy_switch(
             .rounded(px(CONTROL_RADIUS))
             .border_1()
             .border_color(if active { selected_edge() } else { edge() })
-            .bg(if active { selected_fill() } else { surface() })
+            .bg(if active {
+                selected_fill()
+            } else {
+                surface_alt()
+            })
             .text_color(if active { accent() } else { ink() })
             .when(enabled, |b| {
                 if active {

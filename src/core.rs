@@ -859,7 +859,14 @@ impl Core {
     }
 
     pub fn start(files: &Files, dir: &Path) -> Result<Self> {
-        Self::start_with_mode(files, dir, None)
+        let started = Self::start_with_mode(files, dir, None);
+        // A crash during the initial /traffic handshake precedes the service's
+        // runtime restart monitor. Retry once with fresh port reservations.
+        #[cfg(windows)]
+        if files.prefs.auto_restart && matches!(&started, Err(e) if *e == lost()) {
+            return Self::start_with_mode(files, dir, None);
+        }
+        started
     }
     pub fn start_with_mode(
         files: &Files,

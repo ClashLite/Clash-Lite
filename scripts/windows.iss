@@ -144,6 +144,14 @@ begin
   if CompareText(ExpandFileName(AddBackslash(OldDir) + Name), Uninstaller) <> 0 then Exit;
   if not FileExists(Uninstaller) or not FileExists(ChangeFileExt(Uninstaller, '.dat')) then Exit;
 
+  { In-place upgrades use Setup's file rollback. Never uninstall the working
+    payload before its replacement has been copied successfully. }
+  if CompareText(AddBackslash(ExpandFileName(OldDir)), AddBackslash(ExpandConstant('{app}'))) = 0 then
+  begin
+    Result := '';
+    Exit;
+  end;
+
   Result := '旧版卸载未完成，已停止安装。请确认旧版已退出后重试。';
   HadLoginItem := RegQueryStringValue(HKCU, RunKey, RunName, LoginCommand) and
     (CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"') = 0);
