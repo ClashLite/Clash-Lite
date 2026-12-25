@@ -19,6 +19,50 @@ pub(super) fn region_flag(code: &str) -> String {
     }
 }
 
+/// Compact display label for a region filter pill (Chinese names for `zh-CN`,
+/// ISO codes for English).
+pub(super) fn region_pill_label(code: &str) -> String {
+    let zh = clashlite::i18n::t().groups.all_regions == "全部";
+    if code.is_empty() {
+        return if zh { "其他" } else { "Other" }.to_owned();
+    }
+    if zh {
+        match code {
+            "HK" => return "香港".into(),
+            "TW" => return "台湾".into(),
+            "JP" => return "日本".into(),
+            "SG" => return "新加坡".into(),
+            "US" => return "美国".into(),
+            "KR" => return "韩国".into(),
+            "GB" => return "英国".into(),
+            "DE" => return "德国".into(),
+            "FR" => return "法国".into(),
+            "NL" => return "荷兰".into(),
+            "AU" => return "澳大利亚".into(),
+            "CA" => return "加拿大".into(),
+            "IN" => return "印度".into(),
+            "RU" => return "俄罗斯".into(),
+            "TR" => return "土耳其".into(),
+            "AR" => return "阿根廷".into(),
+            "BR" => return "巴西".into(),
+            "MY" => return "马来西亚".into(),
+            "TH" => return "泰国".into(),
+            "VN" => return "越南".into(),
+            "PH" => return "菲律宾".into(),
+            "ID" => return "印尼".into(),
+            "CH" => return "瑞士".into(),
+            "SE" => return "瑞典".into(),
+            "IT" => return "意大利".into(),
+            "ES" => return "西班牙".into(),
+            "PL" => return "波兰".into(),
+            "IE" => return "爱尔兰".into(),
+            "AE" => return "阿联酋".into(),
+            _ => {}
+        }
+    }
+    code.to_owned()
+}
+
 /// The flag for an ISO 3166 code such as `US`.
 pub(super) fn country_flag(code: &str) -> Option<String> {
     (code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())).then(|| flag(code.to_owned()))

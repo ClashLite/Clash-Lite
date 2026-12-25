@@ -79,6 +79,7 @@ pub(super) fn group_regions(
     });
     (servers, regions)
 }
+#[cfg(test)]
 pub(super) fn matches_query(name: &str, meta: Option<&Node>, query: &str) -> bool {
     // ASCII queries match without allocating; non-ASCII queries are lowercased
     // once here (loop callers use lower_query + matches_query_lowered instead).

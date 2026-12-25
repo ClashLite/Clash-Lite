@@ -229,6 +229,14 @@ pub(super) const SLIDERS: &str = include_str!("../../assets/ui/sliders-horizonta
 pub(super) const EMPTY_SUBSCRIPTIONS: &str =
     include_str!("../../assets/ui/empty-subscriptions.svg");
 pub(super) const LINK: &str = include_str!("../../assets/ui/link.svg");
+pub(super) const ROUTE: &str = include_str!("../../assets/ui/route.svg");
+pub(super) const EARTH: &str = include_str!("../../assets/ui/earth.svg");
+pub(super) const LAYERS: &str = include_str!("../../assets/ui/layers.svg");
+pub(super) const STAR: &str = include_str!("../../assets/ui/star.svg");
+pub(super) const STAR_FILLED: &str = include_str!("../../assets/ui/star-filled.svg");
+pub(super) const SELECT_CURSOR: &str = include_str!("../../assets/ui/select-cursor.svg");
+pub(super) const AUTO_GAUGE: &str = include_str!("../../assets/ui/auto-gauge.svg");
+pub(super) const MEDIA_PLAY: &str = include_str!("../../assets/ui/media-play.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
 pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
@@ -1235,7 +1243,7 @@ impl From<Option<String>> for SettingHint {
     }
 }
 
-pub(super) fn icon_tooltip(label: &'static str) -> View {
+pub(super) fn icon_tooltip(label: impl Into<String>) -> View {
     view()
         .px_2()
         .py_1()
@@ -1243,7 +1251,11 @@ pub(super) fn icon_tooltip(label: &'static str) -> View {
         .bg(surface_alt())
         .border_1()
         .border_color(edge())
-        .child(text(label).text_size(px(TEXT_CAPTION)).text_color(ink()))
+        .child(
+            text(label.into())
+                .text_size(px(TEXT_CAPTION))
+                .text_color(ink()),
+        )
 }
 
 pub(super) fn setting_tip(help: &'static str) -> nsh_base::TooltipElement {
@@ -1588,6 +1600,14 @@ mod tests {
         check_svg("sliders", SLIDERS);
         check_svg("empty-subscriptions", EMPTY_SUBSCRIPTIONS);
         check_svg("link", LINK);
+        check_svg("route", ROUTE);
+        check_svg("earth", EARTH);
+        check_svg("layers", LAYERS);
+        check_svg("star", STAR);
+        check_svg("star-filled", STAR_FILLED);
+        check_svg("select-cursor", SELECT_CURSOR);
+        check_svg("auto-gauge", AUTO_GAUGE);
+        check_svg("media-play", MEDIA_PLAY);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

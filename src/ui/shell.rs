@@ -186,7 +186,24 @@ fn full_page_header(
             _ => sections[1],
         };
         let title = match current {
-            Page::Proxy => t().groups.title,
+            Page::Proxy => {
+                let _ = rev.get();
+                let status = session::status();
+                if status.yaml.is_empty() {
+                    t().groups.title
+                } else {
+                    let mode = if status.phase == Phase::Running {
+                        status.mode
+                    } else {
+                        session::groups().map_or(status.mode, |g| g.mode)
+                    };
+                    match mode {
+                        clashlite::proxy::ProxyMode::Rule => t().groups.title,
+                        clashlite::proxy::ProxyMode::Global => t().groups.global_title,
+                        clashlite::proxy::ProxyMode::Direct => t().groups.direct_title,
+                    }
+                }
+            }
             _ => pages().iter().find(|p| p.0 == current).map_or("", |p| p.1),
         };
         let row = view()
@@ -213,16 +230,7 @@ fn full_page_header(
                         && active_section.get().is_none()),
                 |v| v.child(header_actions(current, rev, active_section, inputs)),
             );
-        let header = if current == Page::Proxy {
-            let _ = rev.get();
-            if session::status().yaml.is_empty() {
-                row.into_element()
-            } else {
-                view().gap_3().child(row).child(divider()).into_element()
-            }
-        } else {
-            row.into_element()
-        };
+        let header = row.into_element();
         view()
             .items_center()
             .px_5()

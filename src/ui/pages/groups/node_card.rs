@@ -142,6 +142,122 @@ pub(super) fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::Button
         .active(|v| v.opacity(PRESSED_OPACITY))
 }
 
+/// Direct-mode route diagram: Clash Lite cat laptop -> dashed path + blue paper
+/// plane -> tilted globe. Light and dark palettes match the preview specification.
+pub(super) fn direct_route_svg(is_dark: bool) -> String {
+    let (ghost, path, panel, silk, blue, surface, plane, light, fold) = if is_dark {
+        (
+            "#354257", "#7595ba", "#272b30", "#29394f", "#68afff", "#16171a", "#499fff", "#c6e2ff",
+            "#2371c6",
+        )
+    } else {
+        (
+            "#dae4ef", "#90aacc", "#ffffff", "#e6effc", "#106fe1", "#f7f8fa", "#2586f9", "#81bcff",
+            "#185ab4",
+        )
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 372 124" fill="none" stroke-linejoin="round" stroke-linecap="round">
+  <g stroke="{ghost}" stroke-width="1.4">
+    <path d="M30 28h10m-5-5v10M330 15h8m-4-4v8M254 100h8m-4-4v8M131 38h7m-3.5-3.5v7"/>
+    <circle cx="110" cy="99" r="2.5"/>
+    <circle cx="351" cy="81" r="2.4"/>
+    <circle cx="237" cy="24" r="2"/>
+  </g>
+  <g stroke="{path}" stroke-width="1.65">
+    <rect x="47" y="40" width="63" height="43" rx="5" fill="{panel}"/>
+    <path d="M40 83H117Q115 89 109 89H48Q42 89 40 83Z" fill="{silk}"/>
+    <path d="M64 83h28"/>
+  </g>
+  <path d="M65 62Q64 53 66 51Q67 50 69 52L74 56Q79 55 84 56L90 51Q92 50 92 53L93 62C101 79 57 79 65 62" fill="{path}"/>
+  <g stroke="{panel}" stroke-width="2">
+    <path d="M72 65v2m10 0q2-4 5 0"/>
+  </g>
+  <g transform="translate(297 62) rotate(-18)" stroke="{path}" stroke-width="1.55">
+    <circle r="34" fill="{silk}"/>
+    <ellipse rx="16" ry="34"/>
+    <path d="M-34 0h68M-28-19q28 9 56 0M-28 19q28-9 56 0M0-34v68"/>
+  </g>
+  <path d="M110 62H263" stroke="{blue}" stroke-width="1.8" stroke-dasharray="3 5"/>
+  <g stroke="{surface}" stroke-width="2" fill="{blue}">
+    <circle cx="110" cy="62" r="4.6"/>
+    <circle cx="263" cy="62" r="4.6"/>
+  </g>
+  <g transform="translate(187 62) rotate(9)">
+    <path d="M-21-16 24 0-21 16-12 0Z" fill="{blue}" stroke="{surface}" stroke-width="6"/>
+    <path d="M-21-16 24 0-21 16-12 0Z" fill="{plane}"/>
+    <path d="M-21-16 24 0-12-3Z" fill="{light}"/>
+    <path d="M-12-3 24 0-12 2-15 8Z" fill="{fold}"/>
+  </g>
+</svg>"##
+    )
+}
+
+pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
+    let gt = &t().groups;
+    let diagram = dynamic(move || {
+        let markup = direct_route_svg(dark());
+        svg(nsh_core::element::ImageSrc::svg_markup(&markup))
+            .w(px(372.))
+            .h(px(124.))
+    });
+    let switch_btn = button()
+        .test_id("proxy-direct-to-rule")
+        .group()
+        .mt(px(17.))
+        .px(px(10.))
+        .h(px(32.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .disabled(!running)
+        .on_press(|| session::send(Message::Proxy(Request::Mode(ProxyMode::Rule))))
+        .transition()
+        .duration(MOTION_FAST)
+        .when(!running, |b| b.opacity(DISABLED_OPACITY))
+        .when(running, |b| {
+            b.cursor_pointer()
+                .hover(|s| s.bg(selected_fill()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+        })
+        .child(
+            text(gt.switch_to_rule)
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(accent()),
+        )
+        .child(
+            view()
+                .transition_transform()
+                .duration(MOTION_FAST)
+                .group_hover(|s| s.translate_x(px(3.)))
+                .child(symbol(ARROW_RIGHT, 15., accent())),
+        );
+    view()
+        .test_id("proxy-direct-view")
+        .w_full()
+        .items_center()
+        .justify_center()
+        .pt(px(88.))
+        .pb(px(64.))
+        .child(diagram)
+        .child(
+            text(gt.direct_heading)
+                .mt(px(25.))
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink()),
+        )
+        .child(
+            text(gt.direct_desc)
+                .mt(px(8.))
+                .text_size(px(13.))
+                .text_color(muted()),
+        )
+        .child(switch_btn)
+}
+
 pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
     let gt = &t().groups;
     let map_visual = dynamic(move || {
@@ -549,4 +665,28 @@ pub(super) fn node(
                 custom::new_group(i, Some((*ctx_custom_id).to_owned()))
             })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_route_illustration_renders_in_light_and_dark() {
+        for is_dark in [false, true] {
+            let markup = direct_route_svg(is_dark);
+            let drawing = nsh_core::svg::drawing(&markup).expect("direct route SVG must parse");
+            assert!(!drawing.ops.is_empty());
+            let pixels = nsh_core::svg::rasterize(markup.as_bytes(), 372).unwrap();
+            assert!(
+                pixels
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] > 0),
+                "direct route SVG (dark={is_dark}) is invisible"
+            );
+        }
+    }
 }

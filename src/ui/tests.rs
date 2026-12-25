@@ -975,32 +975,21 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             // Subscription URL/file badge and legacy toolbar controls are removed.
             assert!(!app.shows("demo.yaml"));
             assert!(!app.shows(tr.groups.probe_settings));
-            assert!(!app.shows("id:proxy-global-search"));
-            // Collapsed card shows status (active latency) without action clutter.
-            app.wait_for("48 ms").unwrap();
-            assert!(!app.shows(tr.groups.sort_delay));
-            assert!(!app.shows(&tr.groups.all(2)));
-            // Clicking the group expands the smart action toolbar, region filters, and nodes.
-            app.press("HENET").unwrap();
-            app.wait_for(tr.groups.sort_delay).unwrap();
-            app.wait_for(&tr.groups.all(2)).unwrap();
+            // Rule mode shows independent keycaps and immediately opens the active group's board.
+            app.wait_for("id:proxy-keycap-0").unwrap();
+            app.wait_for("id:proxy-node-search").unwrap();
+            app.wait_for("id:proxy-region-bar").unwrap();
             app.wait_for("HK-01").unwrap();
             app.wait_for("SG-01").unwrap();
-            app.press(tr.groups.test_delay).unwrap();
+            app.press("id:proxy-test-delay").unwrap();
             // Per-group hide-timeouts filters out timed-out nodes without hiding the group.
-            app.press(tr.groups.hide_timeouts).unwrap();
+            app.press("id:proxy-filter-hide").unwrap();
             app.wait_for_gone("HK-01", std::time::Duration::from_secs(2))
                 .unwrap();
             assert!(app.shows("HENET"));
             assert!(app.shows("SG-01"));
-            app.press(tr.groups.show_timeouts).unwrap();
+            app.press("id:proxy-filter-hide").unwrap();
             app.wait_for("HK-01").unwrap();
-            // Global search opens on Ctrl+F (Cmd+F on macOS) and closes on Escape.
-            app.press_key("mod+f").unwrap();
-            app.wait_for("id:proxy-global-search").unwrap();
-            app.press_key("escape").unwrap();
-            app.wait_for_gone("id:proxy-global-search", std::time::Duration::from_secs(2))
-                .unwrap();
         }
         if page == p.logs {
             let bounds = app
@@ -1591,6 +1580,154 @@ fn empty_proxy_page_hides_controls_and_jumps_to_files() {
     app.press("id:proxy-empty-import").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     session::note_status(original.as_ref().clone());
+}
+
+#[test]
+fn proxy_three_modes_keycaps_global_direct_and_state_persistence() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(800.)))
+        .unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+
+    let group_profile = dir.path().join("three-modes.yaml");
+    std::fs::write(
+        &group_profile,
+        concat!(
+            "proxies:\n",
+            "  - {name: '🇭🇰 HK-01', type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p}\n",
+            "  - {name: '🇯🇵 JP-01', type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p}\n",
+            "  - {name: '🇸🇬 SG-01', type: ss, server: 198.51.100.3, port: 443, cipher: aes-128-gcm, password: p}\n",
+            "proxy-groups:\n",
+            "  - {name: 节点选择, type: select, proxies: ['🇭🇰 HK-01', '🇯🇵 JP-01', '🇸🇬 SG-01']}\n",
+            "  - {name: 流媒体, type: select, proxies: ['🇯🇵 JP-01', '🇸🇬 SG-01']}\n",
+        ),
+    )
+    .unwrap();
+    let mut snap = clashlite::proxy::read_profile(&group_profile, false).unwrap();
+    snap.groups.push(clashlite::proxy::Group {
+        name: clashlite::proxy::GLOBAL.into(),
+        kind: "Selector".into(),
+        now: "🇭🇰 HK-01".into(),
+        fixed: false,
+        members: vec!["🇭🇰 HK-01".into(), "🇯🇵 JP-01".into(), "🇸🇬 SG-01".into()],
+    });
+    if let Some(n) = snap.nodes.get_mut("🇯🇵 JP-01") {
+        n.delay = Some(0);
+    }
+    if let Some(n) = snap.nodes.get_mut("🇸🇬 SG-01") {
+        n.delay = Some(38);
+    }
+    if let Some(n) = snap.nodes.get_mut("🇭🇰 HK-01") {
+        n.delay = Some(22);
+    }
+    session::note_groups(Ok(snap.clone()));
+
+    let mut running_status = session::status().as_ref().clone();
+    running_status.phase = Phase::Running;
+    running_status.mode = clashlite::proxy::ProxyMode::Rule;
+    session::note_status(running_status.clone());
+
+    let tr = t();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for("id:proxy-keycaps").unwrap();
+    app.wait_for("id:proxy-keycap-0").unwrap();
+    app.wait_for("id:proxy-keycap-1").unwrap();
+    app.wait_for("id:proxy-chains-btn").unwrap();
+    app.wait_for("id:proxy-custom-groups-btn").unwrap();
+
+    // Select second group keycap ("流媒体") and enable hide-timeouts (hides timed-out JP-01).
+    app.press("id:proxy-keycap-1").unwrap();
+    app.wait_for("JP-01").unwrap();
+    app.press("id:proxy-filter-hide").unwrap();
+    app.wait_for_gone("JP-01", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(app.shows("SG-01"));
+
+    // Switch to Global mode: keycaps disappear completely, board moves directly to top.
+    while rx.try_recv().is_ok() {}
+    app.press("id:proxy-mode-global").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        Message::Proxy(clashlite::proxy::Request::Mode(
+            clashlite::proxy::ProxyMode::Global
+        ))
+    )));
+    running_status.mode = clashlite::proxy::ProxyMode::Global;
+    session::note_status(running_status.clone());
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.dashboard.traffic).unwrap();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for(tr.groups.global_title).unwrap();
+    app.wait_for("id:proxy-node-search").unwrap();
+    app.wait_for("id:proxy-region-bar").unwrap();
+    app.wait_for("id:proxy-filter-fav").unwrap();
+    app.wait_for("id:proxy-test-delay").unwrap();
+    assert!(app.screen().layout("id:proxy-keycaps").unwrap().is_none());
+    assert!(app.shows("HK-01"));
+
+    // Switch to Direct mode: tools, keycaps and board hide; direct visual & Rule switch button appear.
+    while rx.try_recv().is_ok() {}
+    app.press("id:proxy-mode-direct").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        Message::Proxy(clashlite::proxy::Request::Mode(
+            clashlite::proxy::ProxyMode::Direct
+        ))
+    )));
+    running_status.mode = clashlite::proxy::ProxyMode::Direct;
+    session::note_status(running_status.clone());
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.dashboard.traffic).unwrap();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for("id:proxy-direct-view").unwrap();
+    app.wait_for(tr.groups.direct_heading).unwrap();
+    assert!(
+        app.screen()
+            .layout("id:proxy-chains-btn")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.screen()
+            .layout("id:proxy-custom-groups-btn")
+            .unwrap()
+            .is_none()
+    );
+    assert!(app.screen().layout("id:proxy-keycaps").unwrap().is_none());
+    assert!(
+        app.screen()
+            .layout("id:proxy-node-search")
+            .unwrap()
+            .is_none()
+    );
+
+    while rx.try_recv().is_ok() {}
+    app.press("id:proxy-direct-to-rule").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        Message::Proxy(clashlite::proxy::Request::Mode(
+            clashlite::proxy::ProxyMode::Rule
+        ))
+    )));
+
+    // Switch back to Rule mode: previously chosen group ("流媒体") and hide-timeouts filter persist.
+    running_status.mode = clashlite::proxy::ProxyMode::Rule;
+    session::note_status(running_status);
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.dashboard.traffic).unwrap();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for("id:proxy-keycaps").unwrap();
+    assert!(app.shows("SG-01"));
+    assert!(!app.shows("JP-01"));
+
+    session::note_status(initial.as_ref().clone());
 }
 
 #[test]
