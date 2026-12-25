@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   # 只由 push 触发：同仓库分支的 PR 检查随 head 分支推送运行，PR 事件会与之重复。
   push:
-    branches: [main, Dev, refactor/agent-workflow]
+    branches: [main, Dev, perf/arch-perf]
     paths: ['src/**', 'tests/**', 'crates/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -31,11 +31,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ runner.os == 'Linux' && 0 || 1 }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install Pillow
       - run: python scripts/check.py --scripts-only
       - name: Check release entries
         if: runner.os == 'Linux'
@@ -48,8 +47,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig-dev clang lld libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
-          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig-dev clang mold libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - run: rustup show active-toolchain
       - if: runner.os != 'Windows'
         run: cargo fmt --check
