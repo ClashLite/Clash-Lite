@@ -1,11 +1,11 @@
 //! Build-time-compiled bilingual strings for the migration module.
 use crate::i18n::{feature_locales::MIGRATION, feature_tr};
 
-pub(crate) fn tr_static(key: &'static str) -> &'static str {
+pub fn tr_static(key: &'static str) -> &'static str {
     feature_tr(MIGRATION, key).unwrap_or(key)
 }
 
-pub(crate) fn tr(key: &str) -> String {
+pub fn tr(key: &str) -> String {
     feature_tr(MIGRATION, key).unwrap_or(key).to_owned()
 }
 

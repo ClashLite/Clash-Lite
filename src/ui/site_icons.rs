@@ -56,6 +56,7 @@ const MARKS: [(&str, &[u8], Option<u32>); 9] = [
 
 thread_local! {
     static CACHE: [std::cell::OnceCell<Option<ImageSrc>>; MARKS.len()] = Default::default();
+    static DARK_CACHE: [std::cell::OnceCell<Option<ImageSrc>>; MARKS.len()] = Default::default();
 }
 
 pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
@@ -67,8 +68,23 @@ pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
     })
 }
 
-pub(super) fn probe_host(target: crate::proxy::ProbeTarget) -> &'static str {
-    use crate::proxy::ProbeTarget::*;
+/// Offline vendor mark adapted for dark surfaces: monochrome black marks render
+/// crisp light ink in dark mode while multi-color and colored brand marks keep
+/// their original brand palette.
+pub(super) fn lookup_adaptive(host: &str, dark: bool) -> Option<ImageSrc> {
+    if !dark {
+        return lookup(host);
+    }
+    let id = MARKS.iter().position(|(target, ..)| *target == host)?;
+    let tint = match MARKS[id].2 {
+        Some(0x19191c | 0x18181b | 0x101114) => Some(0xf1f3f6),
+        other => other,
+    };
+    DARK_CACHE.with(|cache| cache[id].get_or_init(|| raster(MARKS[id].1, tint)).clone())
+}
+
+pub(super) fn probe_host(target: clashlite::proxy::ProbeTarget) -> &'static str {
+    use clashlite::proxy::ProbeTarget::*;
     match target {
         Google => "www.google.com",
         Cloudflare => "cloudflare.com",
@@ -121,7 +137,7 @@ mod tests {
 
     #[test]
     fn probe_targets_map_to_their_vendor_marks() {
-        use crate::proxy::ProbeTarget;
+        use clashlite::proxy::ProbeTarget;
         for (target, expected) in [
             (ProbeTarget::Google, "www.google.com"),
             (ProbeTarget::Cloudflare, "cloudflare.com"),

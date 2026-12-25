@@ -12,27 +12,41 @@ fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
 }
 
+// take_wake hands out the wake receiver once per process, so split tests
+// sharing one cargo-test process poll the home-sample flag instead (80 ms,
+// like the probe polling in pages::probes). The generation guards against
+// pollers left behind by a dropped preview.
+static LIVE_PREVIEW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn poll_home_samples(generation: u64, i: Inputs) {
+    if LIVE_PREVIEW_GEN.load(std::sync::atomic::Ordering::Relaxed) != generation {
+        return;
+    }
+    if session::take_home_sample() {
+        i.home_tick.set(i.home_tick.get_untracked().wrapping_add(1));
+    }
+    i.owner.run(|| {
+        set_timeout(std::time::Duration::from_millis(80), move || {
+            poll_home_samples(generation, i);
+        })
+    });
+}
+
 #[component]
 fn LivePreview() -> impl IntoElement {
     let i = Inputs::new();
-    let wake = session::take_wake();
-    spawn(async move {
-        while wake.recv().await.is_ok() {
-            if session::take_home_sample() {
-                i.home_tick.set(i.home_tick.get_untracked().wrapping_add(1));
-            }
-        }
-    });
+    let generation = LIVE_PREVIEW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    poll_home_samples(generation, i);
     preview_shell(i)
 }
 
 fn preview_shell(mut i: Inputs) -> impl IntoElement {
     i.ip.fetch = |route| {
         let ip = match route {
-            crate::ipinfo::Route::Local => "203.0.113.4",
-            crate::ipinfo::Route::Proxy(_) => "198.51.100.8",
+            clashlite::ipinfo::Route::Local => "203.0.113.4",
+            clashlite::ipinfo::Route::Proxy(_) => "198.51.100.8",
         };
-        Ok(crate::ipinfo::IpInfo {
+        Ok(clashlite::ipinfo::IpInfo {
             ip: ip.parse().unwrap(),
             city: "Shanghai".into(),
             country: "CN".into(),
@@ -107,12 +121,14 @@ fn desktop_brand_sits_in_sidebar_and_collapses_to_logo() {
     let brand = app.screen().layout("id:sidebar-brand").unwrap().unwrap();
     assert!(brand.bounds.origin.y.0 >= bar.bounds.origin.y.0 + bar.bounds.size.height.0 - 1.);
     assert!(app.shows("Clash Lite"));
+    let expanded = app.screen().layout("id:brand-logo").unwrap().unwrap();
 
     app.press("id:sidebar-toggle").unwrap();
     app.wait_for_gone("Clash Lite", std::time::Duration::from_secs(2))
         .unwrap();
     app.wait_for("id:brand-logo").unwrap();
     let collapsed = app.screen().layout("id:brand-logo").unwrap().unwrap();
+    assert_eq!(expanded.bounds.origin.x, collapsed.bounds.origin.x);
     assert!(collapsed.bounds.size.width.0 >= 27. && collapsed.bounds.size.height.0 >= 27.);
 }
 
@@ -121,10 +137,10 @@ fn ProxyStatusPreview() -> impl IntoElement {
     view()
         .gap_2()
         .child(system_proxy_status(
-            Some(&crate::network::SystemProxy {
+            Some(&clashlite::network::SystemProxy {
                 active: true,
                 managed_by_us: false,
-                owner: crate::network::ProxyOwner::External,
+                owner: clashlite::network::ProxyOwner::External,
                 endpoints: vec!["127.0.0.1:7893".into()],
                 automatic: false,
                 incomplete: false,
@@ -132,10 +148,10 @@ fn ProxyStatusPreview() -> impl IntoElement {
             false,
         ))
         .child(system_proxy_status(
-            Some(&crate::network::SystemProxy {
+            Some(&clashlite::network::SystemProxy {
                 active: true,
                 managed_by_us: false,
-                owner: crate::network::ProxyOwner::Unknown,
+                owner: clashlite::network::ProxyOwner::Unknown,
                 endpoints: vec!["127.0.0.1:7894".into()],
                 automatic: false,
                 incomplete: false,
@@ -182,11 +198,8 @@ fn loading_button_blocks_reentry_and_recovers() {
 #[component]
 fn LogPreview() -> impl IntoElement {
     let inputs = Inputs::new();
-    let rev = signal(0);
     view()
         .flex_1()
-        .child(pages::logs::live_status(inputs, rev))
-        .child(pages::logs::header_controls(inputs))
         .child(dynamic(move || pages::logs::logs(inputs)))
 }
 
@@ -201,44 +214,70 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for(tr.logs.updating).unwrap();
-    let entry = |time, message: &str| crate::logs::Entry {
+    app.wait_for("id:logs-level-trigger").unwrap();
+    let entry = |time, message: &str| clashlite::logs::Entry {
         time,
-        level: crate::logs::Level::Info,
+        level: clashlite::logs::Level::Info,
         text: message.to_owned(),
     };
     session::note_core_logs(vec![entry(10, "repeat"), entry(11, "repeat")]);
     app.press(tr.logs.core_logs).unwrap();
+    assert!(!app.shows(tr.logs.record_level));
     app.wait_for("×2").unwrap();
     app.press("×2").unwrap();
-    app.wait_for(&crate::traffic::clock(10)).unwrap();
-    app.press(tr.links.pause).unwrap();
+    app.wait_for(&clashlite::traffic::clock(10)).unwrap();
+    app.press("id:logs-pause-btn").unwrap();
     app.wait_for(tr.logs.paused).unwrap();
     session::note_core_logs(vec![entry(12, "after pause")]);
-    app.press(tr.logs.col_time).unwrap();
+    app.press("id:logs-order-toggle").unwrap();
     app.wait_for(tr.logs.oldest).unwrap();
     assert!(!app.shows("after pause"));
-    app.press(tr.links.resume).unwrap();
+    app.press("id:logs-pause-btn").unwrap();
     app.wait_for("after pause").unwrap();
-    app.press(tr.links.pause).unwrap();
+    app.press("id:logs-pause-btn").unwrap();
     app.wait_for(tr.logs.paused).unwrap();
     app.press(tr.logs.clear).unwrap();
     app.wait_for(tr.common.no_records).unwrap();
     app.press(tr.logs.app_events).unwrap();
 }
 
-#[test]
-fn edit_local_and_navigate() {
-    let _session = preview_session();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("demo.yaml");
+fn install_demo_session() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        // session::install sets a process-wide OnceLock wake sender, so it
+        // can run only once per process. Nextest gives each test its own
+        // process; cargo test shares one, so later split tests reuse the
+        // first install. The leaked directory keeps the session data dir
+        // valid after the first test's own tempdir is dropped.
+        let dir = tempfile::tempdir().unwrap();
+        session::install(dir.path().to_owned(), true, true);
+        std::mem::forget(dir);
+    });
+}
+
+/// Starts the live shell on a fresh `demo.yaml` card in `dir`.
+/// Returns the app, the card file path, the running status that was
+/// installed, and the status captured before it.
+fn start_demo_app(
+    dir: &std::path::Path,
+) -> (
+    nsh_testing::Headless,
+    std::path::PathBuf,
+    clashlite::service::Status,
+    std::sync::Arc<clashlite::service::Status>,
+) {
+    let path = dir.join("demo.yaml");
     std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
-    session::install(dir.path().to_owned(), true, true);
+    install_demo_session();
     let initial = session::status();
     let mut state = initial.as_ref().clone();
     state.phase = Phase::Running;
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
-    state.library.cards.push(crate::subscriptions::Card {
+    // Earlier split tests in a shared cargo-test process leave their card in
+    // the status; drop it so this preview shows exactly one demo card.
+    state.library.cards.clear();
+    state.library.cards.push(clashlite::subscriptions::Card {
         draft: None,
         missing_targets: vec![],
         id: 1,
@@ -266,6 +305,17 @@ fn edit_local_and_navigate() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.wait_for("Clash Lite").unwrap();
+    let saved = session::status().as_ref().clone();
+    (app, path, saved, initial)
+}
+
+#[test]
+fn shell_sidebar_and_home_status_states() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
     let rows = [
         "sidebar-system",
         "sidebar-tun",
@@ -289,7 +339,7 @@ fn edit_local_and_navigate() {
     app.wait_for(t().nav.expand).unwrap();
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
-    // Wait for the 180ms sidebar expand glide to finish so the opaque pane no longer covers Home.
+    // Wait for the sidebar expand glide to finish so the opaque pane no longer covers Home.
     app.wait_until(
         "sidebar expand to settle",
         std::time::Duration::from_secs(2),
@@ -305,17 +355,18 @@ fn edit_local_and_navigate() {
     let tr = t();
     app.wait_for("id:library-card-menu-1").unwrap();
     let saved = session::status().as_ref().clone();
-    session::note_status(crate::service::Status {
+    session::note_status(clashlite::service::Status {
         phase: Phase::Idle,
         available: true,
         ..Default::default()
     });
     app.press(tr.pages.home).unwrap();
-    app.wait_for(tr.home.hint_empty).unwrap();
+    app.wait_for("id:home-import-jump").unwrap();
+    app.wait_for(tr.groups.empty_title).unwrap();
     app.wait_for("203.0.113.4").unwrap();
-    app.press(tr.common.import_subscription).unwrap();
+    app.press("id:home-import-jump").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
-    session::note_status(crate::service::Status {
+    session::note_status(clashlite::service::Status {
         phase: Phase::Idle,
         available: true,
         yaml: "demo.yaml".into(),
@@ -328,8 +379,8 @@ fn edit_local_and_navigate() {
     app.press(tr.home.retry_now).unwrap();
     session::clear(); // The simulated crash adds an event to the shared log.
     app.press(tr.pages.files).unwrap();
-    session::note_status(crate::service::Status {
-        network: crate::network::Mode::System,
+    session::note_status(clashlite::service::Status {
+        network: clashlite::network::Mode::System,
         http_port: Some(7891),
         ..saved.clone()
     });
@@ -340,7 +391,7 @@ fn edit_local_and_navigate() {
     session::note_flows((
         0,
         Ok((0..5000)
-            .map(|n| crate::connections::Flow {
+            .map(|n| clashlite::connections::Flow {
                 id: n.to_string(),
                 host: format!("row-{n}.test"),
                 down: n,
@@ -351,6 +402,22 @@ fn edit_local_and_navigate() {
     app.press(tr.pages.home).unwrap();
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.pages.files).unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    let commands: Vec<_> = rx.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|m| matches!(m, Message::Run(clashlite::service::Action::Start)))
+    );
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn library_card_menu_copy_edit_and_missing_file() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
     app.wait_for("id:library-card-menu-1").unwrap();
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.studio.copy_custom).unwrap();
@@ -376,7 +443,26 @@ fn edit_local_and_navigate() {
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
+    session::note_status(initial.as_ref().clone());
+}
+
+/// Visits the given pages through the sidebar in the original loop order,
+/// running each page's checks. The shared flow snapshot is installed up
+/// front, as the original test did before the loop.
+fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, targets: &[&str]) {
+    let tr = t();
     let p = &tr.pages;
+    session::note_flows((
+        0,
+        Ok((0..5000)
+            .map(|n| clashlite::connections::Flow {
+                id: n.to_string(),
+                host: format!("row-{n}.test"),
+                down: n,
+                ..Default::default()
+            })
+            .collect()),
+    ));
     for (page, expected) in [
         (p.home, tr.dashboard.traffic),
         (p.proxy, tr.groups.title),
@@ -384,20 +470,23 @@ fn edit_local_and_navigate() {
         (p.rules, tr.rules.title),
         (p.logs, tr.logs.clear),
         (p.test, tr.probes.sites),
-        (p.settings, tr.settings.network.title),
+        (p.settings, tr.settings.section_appearance),
         (p.files, "id:library-card-menu-1"),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(page, _)| targets.contains(page))
+    {
         if page == p.home || page == p.settings {
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                 .unwrap();
         } else if page == p.proxy {
-            let group_profile = dir.path().join("groups.yaml");
+            let group_profile = dir.join("groups.yaml");
             std::fs::write(
                 &group_profile,
                 "proxies:\n  - {name: '🇭🇰 HK-01', type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '🇸🇬 SG-01', type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p}\nproxy-groups:\n  - {name: HENET, type: select, proxies: ['🇸🇬 SG-01', '🇭🇰 HK-01']}\n",
             )
             .unwrap();
-            let mut snap = crate::proxy::read_profile(&group_profile, false).unwrap();
+            let mut snap = clashlite::proxy::read_profile(&group_profile, false).unwrap();
             if let Some(g) = snap.groups.first_mut() {
                 g.kind = "Selector".into();
                 g.now = "🇸🇬 SG-01".into();
@@ -445,56 +534,51 @@ fn edit_local_and_navigate() {
             app.wait_for(tr.smart.abroad_hint).unwrap();
             app.press(tr.smart.original).unwrap();
             app.wait_for(tr.smart.off).unwrap();
-            app.press(tr.studio.back).unwrap();
             app.press(tr.custom.rules_title).unwrap();
+            app.wait_for(tr.custom.match_title).unwrap();
             app.press(tr.custom.sets_title).unwrap();
-            app.press(tr.studio.back).unwrap();
+            app.press(tr.custom.rules_title).unwrap();
             app.wait_for(tr.custom.match_title).unwrap();
             app.press(tr.rules.title).unwrap();
         }
         if page == p.test {
-            app.wait_for("x.com").unwrap();
+            app.wait_for("ChatGPT").unwrap();
+            app.wait_for("id:probes-strip").unwrap();
+            app.wait_for("id:probes-run-all").unwrap();
             assert!(!app.shows("Wikipedia"));
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                 .unwrap();
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen().layout(label).unwrap().unwrap().bounds
             };
-            assert!(bounds(&app, tr.probes.scope).size.width.0 < CONTENT_MAX_WIDTH);
             let first = bounds(&app, "id:site-tile-0").size.width.0;
             assert!(first <= 281.);
             for tile in ["id:site-tile-1", "id:site-tile-7"] {
                 assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
             }
-            app.press(tr.probes.tab_speed).unwrap();
-            app.wait_for(tr.probes.speed_title).unwrap();
+            app.press("id:probes-filter-bad").unwrap();
+            app.wait_for(tr.probes.empty_bad).unwrap();
+            app.press("id:probes-filter-all").unwrap();
+            app.wait_for("id:site-tile-0").unwrap();
+            app.press("id:probes-tool-speed").unwrap();
+            app.wait_for(tr.probes.speed_hint).unwrap();
             assert!(!app.shows(tr.probes.local_title));
-            app.press(tr.probes.tab_diagnose).unwrap();
+            app.press("id:probes-tool-diagnose").unwrap();
             app.wait_for(tr.probes.local_title).unwrap();
+            app.press("id:probes-tool-privacy").unwrap();
+            app.wait_for(tr.probes.scope).unwrap();
+            assert!(bounds(&app, tr.probes.scope).size.width.0 < CONTENT_MAX_WIDTH);
             app.press(p.home).unwrap();
             app.press(tr.dashboard.sites).unwrap();
             app.wait_for(tr.probes.sites).unwrap();
         }
         if page == p.settings {
+            app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+                .unwrap();
+            app.wait_for("id:settings-page-general").unwrap();
             assert!(app.shows(tr.language.title));
-            assert!(app.shows(tr.settings.about.license));
-            let about = app
-                .screen()
-                .layout(tr.settings.about.title)
-                .unwrap()
-                .unwrap()
-                .bounds;
-            let update = app
-                .screen()
-                .layout(tr.update.title)
-                .unwrap()
-                .unwrap()
-                .bounds;
-            assert!(about.origin.y.0 > update.origin.y.0);
-            assert!(!app.shows(tr.settings.system.login));
+            assert!(app.shows(tr.settings.system.login));
             assert!(!app.shows(tr.settings.system.fail_closed));
-            app.press(tr.settings.startup.title).unwrap();
-            app.wait_for(tr.settings.system.login).unwrap();
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen().layout(label).unwrap().unwrap().bounds
             };
@@ -502,57 +586,16 @@ fn edit_local_and_navigate() {
             assert!(
                 (settings_scroll.origin.x.0 + settings_scroll.size.width.0 - 1450.).abs() <= 1.
             );
-            let card = bounds(&app, "id:settings-card-0");
-            let divider = bounds(&app, "id:settings-header-divider");
-            assert!((divider.size.width.0 - (card.size.width.0 - 2.)).abs() <= 1.);
-            assert!((divider.origin.x.0 - card.origin.x.0 - 1.).abs() <= 1.);
-            // Wide windows used to cap settings at 760px; cards now follow the page width.
-            assert!(card.size.width.0 > 900.);
-            app.press(tr.settings.view_cards).unwrap();
-            app.wait_for(tr.settings.system.login).unwrap();
-            // Version/update and About stay side by side at the bottom of the two columns
-            // without a horizontal barrier leaving an empty gap above the shorter column.
-            let update_card = bounds(&app, "id:settings-card-8");
-            let about_card = bounds(&app, "id:settings-card-9");
-            assert!(update_card.origin.x.0 < about_card.origin.x.0);
-            let folders_card = bounds(&app, "id:settings-card-7");
-            let adv_card = bounds(&app, "id:settings-card-6");
-            assert!(
-                (update_card.origin.y.0 - (folders_card.origin.y.0 + folders_card.size.height.0))
-                    <= 24.
-            );
-            assert!(
-                (about_card.origin.y.0 - (adv_card.origin.y.0 + adv_card.size.height.0)) <= 24.
-            );
-            // Both columns finish at about the same height. Update and About are
-            // anchored to the bottoms of their columns, so include them here:
-            // measuring only the cards above them can report a large gap that
-            // those two cards close.
-            let mut columns: Vec<(f32, f32)> = Vec::new();
-            for k in 0..SETTINGS_SECTIONS {
-                let b = bounds(&app, &format!("id:settings-card-{k}"));
-                let bottom = b.origin.y.0 + b.size.height.0;
-                if let Some((_, end)) = columns
-                    .iter_mut()
-                    .find(|(x, _)| (*x - b.origin.x.0).abs() <= 1.)
-                {
-                    *end = end.max(bottom);
-                } else {
-                    columns.push((b.origin.x.0, bottom));
-                }
-            }
-            assert_eq!(columns.len(), 2);
-            assert!((columns[0].1 - columns[1].1).abs() <= 200., "{columns:?}");
-            // Fold expansion survives switching to cards and back; the fold view
-            // still shows the previously expanded Startup group.
-            app.press(tr.settings.view_fold).unwrap();
-            app.wait_for(tr.settings.system.login).unwrap();
-            app.press(tr.settings.startup.title).unwrap();
-            app.wait_for_gone(tr.settings.system.login, std::time::Duration::from_secs(2))
-                .unwrap();
-            app.press(tr.settings.security.title).unwrap();
+            // Network tab omits System Proxy and TUN toggles (they live on Home and Tray).
+            app.press(tr.settings.tab_network).unwrap();
+            app.wait_for("id:settings-page-network").unwrap();
+            assert!(app.shows(tr.settings.network.port));
+            assert!(!app.shows(tr.settings.system.tun));
+            // Security & DNS tab hosts Fail Closed with explicit confirmation.
+            app.press(tr.settings.tab_security).unwrap();
+            app.wait_for("id:settings-page-security").unwrap();
             app.wait_for(tr.settings.system.fail_closed).unwrap();
-            if crate::network::supported() {
+            if clashlite::network::supported() {
                 app.press(tr.settings.system.fail_closed).unwrap();
                 app.wait_for(tr.settings.system.fail_closed_disable)
                     .unwrap();
@@ -568,6 +611,9 @@ fn edit_local_and_navigate() {
                     .unwrap();
                 app.press(tr.settings.system.fail_closed_disable).unwrap();
             }
+            app.press(tr.settings.tab_about).unwrap();
+            app.wait_for("id:settings-page-about").unwrap();
+            assert!(app.shows(tr.settings.about.license));
         }
         if page == p.home {
             session::set_page(Page::Home);
@@ -578,10 +624,11 @@ fn edit_local_and_navigate() {
                 (3_994_320_000u64, 1_718_000_000u64),
                 (12_702_000_000u64, 4_059_000_000u64),
             );
-            sample.traffic = std::sync::Arc::new(crate::traffic::Summary {
+            // A summary the service computed lists its days; the default does not.
+            sample.traffic = std::sync::Arc::new(clashlite::traffic::Summary {
                 today: amounts.0,
                 month: amounts.1,
-                days: Vec::new(),
+                days: (0..30).map(|day| (day, 0, 0)).collect(),
             });
             let figures = [
                 pages::bytes(amounts.0.0),
@@ -605,8 +652,8 @@ fn edit_local_and_navigate() {
             assert!(!mounted.is_empty());
             for n in 1..=2 {
                 let down = n * 101;
-                sample.samples.push_back((down, 0));
-                sample.rate = Some(crate::core::Rate { down, up: 0 });
+                std::sync::Arc::make_mut(&mut sample.samples).push_back((down, 0));
+                sample.rate = Some(clashlite::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
                 app.wait_for(&dashboard::rate(down)).unwrap();
                 app.wait_for(&figures[0]).unwrap();
@@ -747,28 +794,60 @@ fn edit_local_and_navigate() {
                 },
             )
             .unwrap();
+            let same = |a: f32, b: f32| (a - b).abs() <= 0.5;
             let with_data = bounds(&app, "id:home-traffic").size.height.0;
+            let with_data_chart = bounds(&app, "id:home-traffic-chart");
             let samples = sample.samples.clone();
-            sample.samples.clear();
+            let computed = sample.traffic.clone();
+            std::sync::Arc::make_mut(&mut sample.samples).clear();
             sample.rate = None;
             session::note_status(sample.clone());
-            app.wait_for(tr.dashboard.waiting).unwrap();
+            app.wait_for_gone(&dashboard::rate(202), std::time::Duration::from_secs(2))
+                .unwrap();
+            // Without samples the chart keeps its grid and its size instead of
+            // shrinking around a waiting label, so the card stays put.
+            assert!(same(
+                bounds(&app, "id:home-traffic").size.height.0,
+                with_data
+            ));
+            let chart = bounds(&app, "id:home-traffic-chart");
+            assert!(same(chart.size.height.0, with_data_chart.size.height.0));
+            assert!(same(chart.size.width.0, with_data_chart.size.width.0));
+            assert_eq!(
+                app.screen()
+                    .layout_nodes()
+                    .into_iter()
+                    .filter(|node| {
+                        node.text.is_some()
+                            && node.bounds.origin.y.0 >= chart.origin.y.0
+                            && node.bounds.origin.y.0 < chart.origin.y.0 + chart.size.height.0
+                            && node.bounds.origin.x.0 >= chart.origin.x.0
+                            && node.bounds.origin.x.0 < chart.origin.x.0 + chart.size.width.0
+                    })
+                    .count(),
+                0,
+                "the empty chart carries no label"
+            );
+            // Totals the service has not computed yet are unknown, not zero.
+            sample.traffic = std::sync::Arc::new(Default::default());
+            session::note_status(sample.clone());
             app.wait_until(
-                "empty chart stays compact",
+                "unknown totals read as dashes",
                 std::time::Duration::from_secs(2),
-                |screen| {
-                    screen
-                        .layout("id:home-traffic")
-                        .ok()
-                        .flatten()
-                        .is_some_and(|t| t.bounds.size.height.0 <= with_data + 1.)
-                },
+                |screen| screen.count("id:home-traffic-summary >> text:—").ok() == Some(4),
             )
             .unwrap();
+            assert!(!app.shows(&figures[0]));
+            assert!(same(
+                bounds(&app, "id:home-traffic").size.height.0,
+                with_data
+            ));
+            sample.traffic = computed;
             sample.samples = samples;
-            sample.rate = Some(crate::core::Rate { down: 202, up: 0 });
+            sample.rate = Some(clashlite::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
             app.wait_for(&dashboard::rate(202)).unwrap();
+            app.wait_for(&figures[0]).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
             assert!(session::take_shell_change());
@@ -884,32 +963,21 @@ fn edit_local_and_navigate() {
             // Subscription URL/file badge and legacy toolbar controls are removed.
             assert!(!app.shows("demo.yaml"));
             assert!(!app.shows(tr.groups.probe_settings));
-            assert!(!app.shows("id:proxy-global-search"));
-            // Collapsed card shows status (active latency) without action clutter.
-            app.wait_for("48 ms").unwrap();
-            assert!(!app.shows(tr.groups.sort_delay));
-            assert!(!app.shows(&tr.groups.all(2)));
-            // Clicking the group expands the smart action toolbar, region filters, and nodes.
-            app.press("HENET").unwrap();
-            app.wait_for(tr.groups.sort_delay).unwrap();
-            app.wait_for(&tr.groups.all(2)).unwrap();
+            // Rule mode shows independent keycaps and immediately opens the active group's board.
+            app.wait_for("id:proxy-keycap-0").unwrap();
+            app.wait_for("id:proxy-node-search").unwrap();
+            app.wait_for("id:proxy-region-bar").unwrap();
             app.wait_for("HK-01").unwrap();
             app.wait_for("SG-01").unwrap();
-            app.press(tr.groups.test_delay).unwrap();
+            app.press("id:proxy-test-delay").unwrap();
             // Per-group hide-timeouts filters out timed-out nodes without hiding the group.
-            app.press(tr.groups.hide_timeouts).unwrap();
+            app.press("id:proxy-filter-hide").unwrap();
             app.wait_for_gone("HK-01", std::time::Duration::from_secs(2))
                 .unwrap();
             assert!(app.shows("HENET"));
             assert!(app.shows("SG-01"));
-            app.press(tr.groups.show_timeouts).unwrap();
+            app.press("id:proxy-filter-hide").unwrap();
             app.wait_for("HK-01").unwrap();
-            // Global search opens on Ctrl+F (Cmd+F on macOS) and closes on Escape.
-            app.press_key("mod+f").unwrap();
-            app.wait_for("id:proxy-global-search").unwrap();
-            app.press_key("escape").unwrap();
-            app.wait_for_gone("id:proxy-global-search", std::time::Duration::from_secs(2))
-                .unwrap();
         }
         if page == p.logs {
             let bounds = app
@@ -919,9 +987,11 @@ fn edit_local_and_navigate() {
                 .unwrap()
                 .bounds;
             assert!((bounds.origin.x.0 + bounds.size.width.0 - 980.).abs() <= 1.);
+            app.press("id:logs-level-trigger").unwrap();
             app.press("ERROR").unwrap();
             app.wait_for(tr.common.no_records).unwrap();
-            app.press(tr.common.all).unwrap();
+            app.press("id:logs-level-trigger").unwrap();
+            app.press(tr.logs.all_levels).unwrap();
         }
         if page == p.rules {
             let scroll = app
@@ -932,9 +1002,9 @@ fn edit_local_and_navigate() {
                 .bounds;
             assert!((scroll.origin.x.0 + scroll.size.width.0 - 980.).abs() <= 1.);
             assert!(!app.shows("指定网站节点"));
-            let profile = dir.path().join("targets.yaml");
+            let profile = dir.join("targets.yaml");
             std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
-            session::note_groups(crate::proxy::read_profile(&profile, true));
+            session::note_groups(clashlite::proxy::read_profile(&profile, true));
             app.press("id:add-route").unwrap();
             let r = &tr.rules;
             let combobox = format!("role:combobox[{}]", r.target);
@@ -943,6 +1013,8 @@ fn edit_local_and_navigate() {
             assert!(!app.shows("GitHub"));
             app.press(&combobox).unwrap();
             app.press("role:option[测试组]").unwrap();
+            app.wait_for_gone("role:option[测试组]", std::time::Duration::from_secs(2))
+                .unwrap();
             app.wait_for("测试组").unwrap();
             app.press(tr.common.close).unwrap();
             app.press(r.retarget).unwrap();
@@ -957,44 +1029,208 @@ fn edit_local_and_navigate() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn home_dashboard_layout_live_rates_and_switch_styles() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    navigate_demo_pages(app, dir.path(), &[t().pages.home]);
+    session::note_status(initial.as_ref().clone());
     let commands: Vec<_> = rx.try_iter().collect();
     assert!(
         commands
             .iter()
-            .any(|m| matches!(m, Message::Run(crate::service::Action::Start)))
+            .any(|m| matches!(m, Message::Set(Change::Dashboard(layout)) if !layout.protection))
     );
-    assert!(commands.iter().any(|m| matches!(
-        m, Message::Set(Change::Dashboard(layout)) if !layout.protection
-    )));
-    assert!(
-        commands
-            .iter()
-            .any(|m| matches!(m, Message::Set(Change::SettingsCards(true))))
-    );
-    assert!(
-        commands
-            .iter()
-            .any(|m| matches!(m, Message::Set(Change::SettingsCards(false))))
-    );
-    assert!(
-        commands
-            .iter()
-            .any(|m| matches!(m, Message::Set(Change::SettingsOpen(_))))
-    );
+}
+
+#[test]
+fn settings_cards_layout_and_fail_closed_dialog() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    navigate_demo_pages(app, dir.path(), &[t().pages.settings]);
+    session::note_status(initial.as_ref().clone());
+    let commands: Vec<_> = rx.try_iter().collect();
     assert_eq!(
         commands
             .iter()
             .filter(|m| matches!(m, Message::Set(Change::FailClosed(false))))
             .count(),
-        usize::from(crate::network::supported())
+        usize::from(clashlite::network::supported())
     );
-    assert!(
-        commands.into_iter().any(
-            |m| matches!(m, Message::Proxy(crate::proxy::Request::Delay(ref g)) if g == "HENET")
-        )
+}
+
+#[test]
+fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    let tr = t();
+    app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+        .unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
+
+    // Top border width, its alpha, then the frame of each group, top to bottom.
+    let groups = |app: &nsh_testing::Headless| {
+        (0..app.screen().count("id:settings-group").unwrap())
+            .map(|index| {
+                let selector = format!("id:settings-group >> nth={index}");
+                let screen = app.screen();
+                let frame = screen.layout(&selector).unwrap().unwrap().bounds;
+                let style = screen.view_style(&selector).unwrap().unwrap();
+                (
+                    style.border_widths[0].0,
+                    (style.border_colors[0] & 0xff) as u8,
+                    frame.origin.x.0,
+                    frame.origin.y.0,
+                    frame.size.width.0,
+                    frame.size.height.0,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // Every group after the first carries one faint hairline across both
+    // columns, with the same air above and below it.
+    let check = |app: &nsh_testing::Headless, page: &str, expected: usize| {
+        let page = app.screen().layout(page).unwrap().unwrap().bounds;
+        let groups = groups(app);
+        assert_eq!(groups.len(), expected);
+        for (index, group) in groups.iter().enumerate() {
+            let (border, alpha, x, y, width, _) = *group;
+            assert!((x - page.origin.x.0).abs() <= 1., "group {index} at {x}");
+            assert!(
+                (width - page.size.width.0).abs() <= 1.,
+                "group {index} is {width} wide"
+            );
+            if index == 0 {
+                assert_eq!(border, 0., "the first group needs no hairline");
+                continue;
+            }
+            let (_, _, _, above, _, height) = groups[index - 1];
+            assert_eq!(border, 1., "group {index}");
+            assert_eq!(alpha, 36, "group {index}: 14% of the muted colour");
+            assert!(
+                (y - above - height - 16.).abs() <= 1.,
+                "group {index} starts {} below the previous one",
+                y - above - height
+            );
+        }
+        groups
+    };
+    let button_row = |app: &nsh_testing::Headless, label: &str| {
+        app.screen()
+            .layout(&format!("role:button[{label}]"))
+            .unwrap()
+            .unwrap()
+            .bounds
+    };
+
+    // Data: the backup group opens with its explanation and standard rows
+    // instead of a second copy of its heading.
+    app.press(tr.settings.tab_data).unwrap();
+    app.wait_for("id:settings-page-data").unwrap();
+    let data = check(&app, "id:settings-page-data", 3);
+    let headings = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .filter(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.visible_text().trim() == tr.files.backup.title)
+        })
+        .count();
+    assert_eq!(headings, 1);
+    let links = button_row(&app, tr.files.backup.links);
+    assert!((links.size.height.0 - 44.).abs() <= 1.);
+    assert!(links.origin.y.0 >= data[0].3 && links.origin.y.0 < data[0].3 + data[0].5);
+
+    // About: the update group follows the hero without a hairline of its own.
+    app.press(tr.settings.tab_about).unwrap();
+    app.wait_for("id:settings-page-about").unwrap();
+    let about = check(&app, "id:settings-page-about", 3);
+    let auto = button_row(&app, tr.update.auto_check);
+    assert!((auto.size.height.0 - 44.).abs() <= 1.);
+    let mirror = app
+        .screen()
+        .layout(&format!("text:{}", tr.update.mirror))
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(auto.origin.y.0 >= about[0].3);
+    assert!(mirror.origin.y.0 + mirror.size.height.0 <= about[0].3 + about[0].5 + 1.);
+
+    // Stacked layout keeps a hairline between the groups.
+    app.set_viewport(nsh_core::Size::new(px(640.), px(720.)))
+        .unwrap();
+    app.press(tr.settings.tab_data).unwrap();
+    app.wait_for("id:settings-page-data").unwrap();
+    check(&app, "id:settings-page-data", 3);
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn proxy_links_rules_logs_and_probes_navigation() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    let mut status = session::status().as_ref().clone();
+    status.library.cards[0].routes.overrides.push((
+        clashlite::routing::Rule {
+            scope: String::new(),
+            index: 1,
+            line: "MATCH,DIRECT".into(),
+            category: 0,
+        },
+        "DIRECT".into(),
+    ));
+    session::note_status(status);
+    app.wait_for("id:library-card-menu-1").unwrap();
+    navigate_demo_pages(
+        app,
+        dir.path(),
+        &[
+            t().pages.proxy,
+            t().pages.links,
+            t().pages.rules,
+            t().pages.logs,
+            t().pages.test,
+            t().pages.files,
+        ],
     );
+    session::note_status(initial.as_ref().clone());
+    let commands: Vec<_> = rx.try_iter().collect();
+    assert!(commands.into_iter().any(
+        |m| matches!(&m, Message::Proxy(clashlite::proxy::Request::Delay(g)) if g == "HENET")
+    ));
+}
+
+#[test]
+fn local_editor_save_and_update_dialogs() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
+    std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    rx.try_iter().for_each(drop);
     let ed = &tr.files.editor;
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
@@ -1018,8 +1254,8 @@ fn edit_local_and_navigate() {
         panic!("missing save request")
     };
     assert_eq!(id, 1);
-    use crate::updater::{Action, State};
-    let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
+    use clashlite::updater::{Action, State};
+    let pkg: clashlite::updater::Package = serde_json::from_value(serde_json::json!({
       "version":"9.0.0","size":1024,"notes":"测试版本\n".repeat(80),"installer":true,"tag":"v9.0.0","sha256":""
     }))
     .unwrap();
@@ -1056,33 +1292,33 @@ fn edit_local_and_navigate() {
     app.set_viewport(nsh_core::Size::new(px(1200.), px(800.)))
         .unwrap();
     app.press(tr.pages.settings).unwrap();
-    app.wait_for(tr.settings.view_fold).unwrap();
-    // Collapse About so the Releases link there does not duplicate the card's button.
-    app.press(tr.settings.about.title).unwrap();
-    app.wait_for_gone(tr.settings.about.license, std::time::Duration::from_secs(2))
-        .unwrap();
-    app.press(tr.update.title).unwrap();
+    app.wait_for(tr.settings.tab_about).unwrap();
+    app.press(tr.settings.tab_about).unwrap();
     app.wait_for(tr.update.notes).unwrap();
-    let row_y = |app: &nsh_testing::Headless, label: &str| {
-        app.screen()
-            .layout(label)
-            .unwrap()
-            .unwrap_or_else(|| panic!("missing {label}"))
-            .bounds
-            .origin
-            .y
-            .0
-    };
+    let first = app
+        .screen()
+        .layout(tr.update.notes)
+        .unwrap()
+        .unwrap()
+        .bounds
+        .origin
+        .y
+        .0;
     let labels = [
         tr.update.notes,
         tr.update.check,
         tr.update.releases,
         tr.update.repository,
     ];
-    let first = row_y(&app, labels[0]);
+    let nodes = app.screen().layout_nodes();
     for label in labels {
         assert!(
-            (row_y(&app, label) - first).abs() <= 1.,
+            nodes.iter().any(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.visible_text().trim() == label)
+                    && (n.bounds.origin.y.0 - first).abs() <= 2.
+            }),
             "{label} is not on the same row"
         );
     }
@@ -1174,7 +1410,7 @@ fn edit_local_and_navigate() {
     assert_eq!(text, "new-rules:\r\n  - MATCH,DIRECT\r\n");
     assert_eq!(
         original,
-        crate::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
+        clashlite::subscriptions::file_hash("rules:\r\n  - MATCH,DIRECT\r\n")
     );
 }
 /// Opens the real update dialog with release notes far taller than the window.
@@ -1198,7 +1434,7 @@ fn preview_update_dialog_long_notes() {
         }
         notes.push_str(&format!("{n}. 更新项 {n}：{}", details[n % details.len()]));
     }
-    let pkg: crate::updater::Package = serde_json::from_value(serde_json::json!({
+    let pkg: clashlite::updater::Package = serde_json::from_value(serde_json::json!({
         "version": "0.6.0",
         "size": 12_345_678,
         "notes": notes,
@@ -1207,9 +1443,9 @@ fn preview_update_dialog_long_notes() {
         "sha256": ""
     }))
     .unwrap();
-    let status = crate::service::Status {
+    let status = clashlite::service::Status {
         update_prompt: true,
-        update: Box::new(crate::updater::State::Available(pkg)),
+        update: Box::new(clashlite::updater::State::Available(pkg)),
         ..Default::default()
     };
     session::note_status(status);
@@ -1267,7 +1503,7 @@ fn history_bars_skip_empty_days_and_scale_to_peak() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_dock_policy_hides_on_close_by_default_and_respects_toggle() {
-    assert!(!crate::preferences::Preferences::default().keep_in_dock);
+    assert!(!clashlite::preferences::Preferences::default().keep_in_dock);
     assert!(should_show_in_dock(true, false));
     assert!(should_show_in_dock(true, true));
     assert!(!should_show_in_dock(false, false));
@@ -1299,30 +1535,20 @@ fn macos_settings_shows_dock_toggle_on_default_general_tab() {
 }
 
 #[test]
-fn welcome_is_transient_and_not_a_navigation_destination() {
+fn legacy_studio_page_falls_back_to_home() {
     assert_eq!(pages().len(), 8);
-    assert!(!pages().iter().any(|(page, _)| *page == Page::Welcome));
     assert_eq!(
         serde_json::from_str::<Page>(r#""Studio""#).unwrap(),
         Page::Home
     );
-    assert!(serde_json::to_string(&Page::Welcome).is_err());
-}
-
-#[component]
-fn WelcomePreview() -> impl IntoElement {
-    let mut inputs = Inputs::new();
-    inputs.page = signal(Page::Welcome);
-    inputs.welcome_from = signal(Page::Home);
-    shell(signal(true), inputs.page, signal(0), signal(false), inputs)
 }
 
 #[test]
-fn isolated_welcome_opens_native_library_and_settings() {
+fn library_and_settings_open_feature_panels() {
     let _session = preview_session();
     let original = session::status();
     let mut state = original.as_ref().clone();
-    state.library.cards = vec![crate::subscriptions::Card {
+    state.library.cards = vec![clashlite::subscriptions::Card {
         draft: None,
         missing_targets: vec![],
         id: 1,
@@ -1341,28 +1567,16 @@ fn isolated_welcome_opens_native_library_and_settings() {
         timeout_secs: None,
     }];
     session::note_status(state);
-    let _guard = crate::features::onboarding::engine_tests::lock();
-    let dir = tempfile::tempdir().unwrap();
-    crate::features::onboarding::set_observer(None);
-    crate::features::onboarding::init(dir.path());
     let config = nsh_engine::EngineConfig {
         viewport: nsh_core::Size::new(px(1100.), px(780.)),
         ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WelcomePreview>())
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    // The guide is a page of its own: the sidebar is hidden until it closes.
-    app.wait_for("id:onboarding-begin").unwrap();
-    app.wait_for("id:onboarding-page-close").unwrap();
-    app.wait_for_gone(t().pages.settings, std::time::Duration::from_secs(1))
-        .unwrap();
-    app.press("id:onboarding-page-close").unwrap();
-    app.wait_for(t().pages.settings).unwrap();
-    app.press(t().pages.files).unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
-    let tr = crate::features::enhance::i18n::tr;
+    let tr = clashlite::features::enhance::i18n::tr;
     app.wait_for(tr("enhance.ui.new_script")).unwrap();
     assert!(!app.shows("id:enhance-editor"));
     app.press(tr("enhance.ui.new_script")).unwrap();
@@ -1372,53 +1586,260 @@ fn isolated_welcome_opens_native_library_and_settings() {
     app.wait_for(t().studio.enhance_global).unwrap();
     session::note_status(original.as_ref().clone());
     app.press(t().pages.settings).unwrap();
-    if !app.shows(t().studio.network) {
-        app.press(t().settings.network.title).unwrap();
-    }
-    if !app.shows(t().studio.migration) {
-        app.press(t().settings.folders.title).unwrap();
-    }
+    app.wait_for("id:settings-search-open").unwrap();
+    app.press(t().settings.tab_network).unwrap();
     app.wait_for(t().studio.network).unwrap();
-    app.wait_for(t().studio.migration).unwrap();
-    app.wait_for("id:settings-search").unwrap();
     app.press(t().studio.network).unwrap();
-    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
-        .unwrap();
+    app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
-    app.wait_for("id:settings-search").unwrap();
+    app.wait_for_gone(t().studio.back, std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press(t().settings.tab_data).unwrap();
+    app.wait_for(t().studio.migration).unwrap();
     app.press(t().studio.migration).unwrap();
     app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
-    // Reopened from settings, the guide returns to settings when it closes.
-    app.wait_for(t().onboarding.reopen).unwrap();
-    app.press(t().onboarding.reopen).unwrap();
-    app.wait_for("id:onboarding-page-done").unwrap();
-    app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(2))
+    app.wait_for_gone(t().studio.back, std::time::Duration::from_secs(2))
         .unwrap();
-    app.press("id:onboarding-page-done").unwrap();
-    app.wait_for("id:settings-search").unwrap();
+    app.wait_for("id:settings-search-open").unwrap();
     app.wait_for(t().pages.settings).unwrap();
 }
 
 #[test]
-fn empty_library_offers_the_guide_next_to_a_direct_import() {
+fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     let _session = preview_session();
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
     };
-    let _guard = crate::features::onboarding::engine_tests::lock();
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.wait_for("id:library-onboarding-begin").unwrap();
-    app.press("id:library-onboarding-begin").unwrap();
-    app.wait_for("id:onboarding-page-done").unwrap();
-    app.wait_for_gone(
-        "id:library-onboarding-begin",
-        std::time::Duration::from_secs(2),
+    app.wait_for("id:library-empty").unwrap();
+    app.wait_for(t().files.empty).unwrap();
+    app.wait_for("id:library-url-input").unwrap();
+    app.wait_for("id:library-paste").unwrap();
+    app.wait_for("id:library-import").unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    assert!(!app.shows("id:library-onboarding-begin"));
+    // Pressing import with an empty input shows the inline validation hint.
+    app.press("id:library-import").unwrap();
+    app.wait_for(t().files.link_required).unwrap();
+    // Pressing paste with a link fills the input, clears the hint, and reveals clear.
+    app.set_clipboard(Some("https://example.invalid/sub".into()));
+    app.press("id:library-paste").unwrap();
+    app.wait_for("id:library-clear").unwrap();
+    app.wait_for_gone(t().files.link_required, std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press("id:library-clear").unwrap();
+    app.wait_for_gone("id:library-clear", std::time::Duration::from_secs(2))
+        .unwrap();
+    // Pressing paste with an empty clipboard leaves the input empty.
+    app.set_clipboard(None);
+    app.press("id:library-paste").unwrap();
+    assert!(!app.shows("id:library-clear"));
+    // Opening the + menu still exposes local file, QR and custom nodes.
+    app.press("id:library-new-menu").unwrap();
+    app.wait_for(t().files.local_file).unwrap();
+    app.wait_for(t().studio.nodes).unwrap();
+}
+
+#[test]
+fn empty_proxy_page_hides_controls_and_jumps_to_files() {
+    let _session = preview_session();
+    let original = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Idle,
+        available: true,
+        ..Default::default()
+    });
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().pages.proxy).unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-empty-import").unwrap();
+    app.wait_for(t().groups.empty_title).unwrap();
+    assert!(!app.shows("id:proxy-chains-btn"));
+    assert!(!app.shows("id:proxy-custom-groups-btn"));
+    assert!(!app.shows(t().groups.empty));
+    app.press("id:proxy-empty-import").unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    session::note_status(original.as_ref().clone());
+}
+
+#[test]
+fn empty_rules_page_shows_crossroads_and_jumps_to_files() {
+    let _session = preview_session();
+    let original = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Idle,
+        available: true,
+        ..Default::default()
+    });
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().pages.rules).unwrap();
+    app.press(t().pages.rules).unwrap();
+    app.wait_for("id:rules-empty-state").unwrap();
+    app.wait_for("id:rules-empty-import").unwrap();
+    app.wait_for(t().rules.empty_title).unwrap();
+    app.wait_for(t().rules.empty).unwrap();
+    assert!(app.screen().layout("id:add-route").unwrap().is_none());
+    app.press("id:rules-empty-import").unwrap();
+    app.wait_for("id:library-new-menu").unwrap();
+    session::note_status(original.as_ref().clone());
+}
+
+#[test]
+fn proxy_three_modes_keycaps_global_direct_and_state_persistence() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(800.)))
+        .unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+
+    let group_profile = dir.path().join("three-modes.yaml");
+    std::fs::write(
+        &group_profile,
+        concat!(
+            "proxies:\n",
+            "  - {name: '🇭🇰 HK-01', type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p}\n",
+            "  - {name: '🇯🇵 JP-01', type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p}\n",
+            "  - {name: '🇸🇬 SG-01', type: ss, server: 198.51.100.3, port: 443, cipher: aes-128-gcm, password: p}\n",
+            "proxy-groups:\n",
+            "  - {name: 节点选择, type: select, proxies: ['🇭🇰 HK-01', '🇯🇵 JP-01', '🇸🇬 SG-01']}\n",
+            "  - {name: 流媒体, type: select, proxies: ['🇯🇵 JP-01', '🇸🇬 SG-01']}\n",
+        ),
     )
     .unwrap();
-    app.press("id:onboarding-page-files").unwrap();
-    app.wait_for("id:library-onboarding-begin").unwrap();
+    let mut snap = clashlite::proxy::read_profile(&group_profile, false).unwrap();
+    snap.groups.push(clashlite::proxy::Group {
+        name: clashlite::proxy::GLOBAL.into(),
+        kind: "Selector".into(),
+        now: "🇭🇰 HK-01".into(),
+        fixed: false,
+        members: vec!["🇭🇰 HK-01".into(), "🇯🇵 JP-01".into(), "🇸🇬 SG-01".into()],
+    });
+    if let Some(n) = snap.nodes.get_mut("🇯🇵 JP-01") {
+        n.delay = Some(0);
+    }
+    if let Some(n) = snap.nodes.get_mut("🇸🇬 SG-01") {
+        n.delay = Some(38);
+    }
+    if let Some(n) = snap.nodes.get_mut("🇭🇰 HK-01") {
+        n.delay = Some(22);
+    }
+    session::note_groups(Ok(snap.clone()));
+
+    let mut running_status = session::status().as_ref().clone();
+    running_status.phase = Phase::Running;
+    running_status.mode = clashlite::proxy::ProxyMode::Rule;
+    session::note_status(running_status.clone());
+
+    let tr = t();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for("id:proxy-keycaps").unwrap();
+    app.wait_for("id:proxy-keycap-0").unwrap();
+    app.wait_for("id:proxy-keycap-1").unwrap();
+    app.wait_for("id:proxy-chains-btn").unwrap();
+    app.wait_for("id:proxy-custom-groups-btn").unwrap();
+
+    // Select second group keycap ("流媒体") and enable hide-timeouts (hides timed-out JP-01).
+    app.press("id:proxy-keycap-1").unwrap();
+    app.wait_for("JP-01").unwrap();
+    app.press("id:proxy-filter-hide").unwrap();
+    app.wait_for_gone("JP-01", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(app.shows("SG-01"));
+
+    // Switch to Global mode: keycaps disappear completely, board moves directly to top.
+    while rx.try_recv().is_ok() {}
+    app.press("id:proxy-mode-global").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        Message::Proxy(clashlite::proxy::Request::Mode(
+            clashlite::proxy::ProxyMode::Global
+        ))
+    )));
+    running_status.mode = clashlite::proxy::ProxyMode::Global;
+    session::note_status(running_status.clone());
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.dashboard.traffic).unwrap();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for(tr.groups.global_title).unwrap();
+    app.wait_for("id:proxy-node-search").unwrap();
+    app.wait_for("id:proxy-region-bar").unwrap();
+    app.wait_for("id:proxy-filter-fav").unwrap();
+    app.wait_for("id:proxy-test-delay").unwrap();
+    assert!(app.screen().layout("id:proxy-keycaps").unwrap().is_none());
+    assert!(app.shows("HK-01"));
+
+    // Switch to Direct mode: tools, keycaps and board hide; direct visual & Rule switch button appear.
+    while rx.try_recv().is_ok() {}
+    app.press("id:proxy-mode-direct").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        Message::Proxy(clashlite::proxy::Request::Mode(
+            clashlite::proxy::ProxyMode::Direct
+        ))
+    )));
+    running_status.mode = clashlite::proxy::ProxyMode::Direct;
+    session::note_status(running_status.clone());
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.dashboard.traffic).unwrap();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for("id:proxy-direct-view").unwrap();
+    app.wait_for(tr.groups.direct_heading).unwrap();
+    assert!(
+        app.screen()
+            .layout("id:proxy-chains-btn")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.screen()
+            .layout("id:proxy-custom-groups-btn")
+            .unwrap()
+            .is_none()
+    );
+    assert!(app.screen().layout("id:proxy-keycaps").unwrap().is_none());
+    assert!(
+        app.screen()
+            .layout("id:proxy-node-search")
+            .unwrap()
+            .is_none()
+    );
+
+    while rx.try_recv().is_ok() {}
+    app.press("id:proxy-direct-to-rule").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        Message::Proxy(clashlite::proxy::Request::Mode(
+            clashlite::proxy::ProxyMode::Rule
+        ))
+    )));
+
+    // Switch back to Rule mode: previously chosen group ("流媒体") and hide-timeouts filter persist.
+    running_status.mode = clashlite::proxy::ProxyMode::Rule;
+    session::note_status(running_status);
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.dashboard.traffic).unwrap();
+    app.press(tr.pages.proxy).unwrap();
+    app.wait_for("id:proxy-keycaps").unwrap();
+    assert!(app.shows("SG-01"));
+    assert!(!app.shows("JP-01"));
+
+    session::note_status(initial.as_ref().clone());
 }
 
 #[test]
@@ -1433,38 +1854,19 @@ fn settings_fold_toggle_keeps_other_sections_mounted() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.press(t().pages.settings).unwrap();
-    app.wait_for(t().settings.basic.title).unwrap();
-    let node_id = |app: &nsh_testing::Headless, text: &str| -> nsh_core::NodeId {
-        app.screen()
-            .layout_nodes()
-            .into_iter()
-            .find(|n| {
-                n.text
-                    .as_ref()
-                    .is_some_and(|t| t.text.visible_text().trim() == text)
-            })
-            .map(|n| n.id)
-            .unwrap_or_else(|| panic!("missing text {text}"))
-    };
-    let about = node_id(&app, t().settings.about.title);
-    let license = node_id(&app, t().settings.about.license);
-    let general = node_id(&app, t().settings.basic.title);
-    app.press(t().settings.startup.title).unwrap();
-    app.wait_for(t().settings.system.login).unwrap();
-    // Expanding Startup must not remount General or About (nor their rows).
-    assert_eq!(node_id(&app, t().settings.about.title), about);
-    assert_eq!(node_id(&app, t().settings.about.license), license);
-    assert_eq!(node_id(&app, t().settings.basic.title), general);
-    app.press(t().settings.startup.title).unwrap();
-    app.wait_for_gone(t().settings.system.login, std::time::Duration::from_secs(2))
-        .unwrap();
-    assert_eq!(node_id(&app, t().settings.about.title), about);
-    assert_eq!(node_id(&app, t().settings.about.license), license);
+    app.wait_for("id:settings-page-general").unwrap();
+    app.press(t().settings.tab_network).unwrap();
+    app.wait_for("id:settings-page-network").unwrap();
+    app.press("id:settings-search-open").unwrap();
+    app.wait_for("id:settings-search").unwrap();
+    app.press("id:settings-search-close").unwrap();
+    app.wait_for("id:settings-search-open").unwrap();
+    app.wait_for("id:settings-page-network").unwrap();
 }
 
 #[test]
 fn settings_snapshot_only_marks_changed_sections() {
-    let base = crate::service::Status::default();
+    let base = clashlite::service::Status::default();
     let a = SettingsSnapshot::from(&base);
     let mut next = base.clone();
     next.prefs.fail_closed = !next.prefs.fail_closed;
@@ -1498,7 +1900,7 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
     let saved = session::status().as_ref().clone();
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
-    let mut initial = crate::service::Status::default();
+    let mut initial = clashlite::service::Status::default();
     initial.prefs.silent_start = false;
     initial.prefs.page = Page::Proxy;
     initial.prefs.auto_restart = true;
@@ -1513,36 +1915,18 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.press(t().pages.settings).unwrap();
-    app.wait_for(t().settings.startup.title).unwrap();
-    // Theme visual thumbnails are rendered in General.
+    app.wait_for("id:settings-page-general").unwrap();
+    // Theme visual thumbnails and Startup controls are both rendered on General.
     app.wait_for("id:theme-choice-light").unwrap();
     app.wait_for("id:theme-choice-dark").unwrap();
     app.wait_for("id:theme-choice-system").unwrap();
-
-    // Expand Startup section and verify visual choices + left-aligned switches.
-    app.press(t().settings.startup.title).unwrap();
-    app.wait_for("id:startup-choice-window").unwrap();
-    app.wait_for("id:startup-choice-tray").unwrap();
     assert!(app.shows(t().settings.startup.default_open));
     assert!(app.shows(t().settings.system.auto_restart_hint));
 
     // Drain navigation messages before checking clicks.
     while rx.try_recv().is_ok() {}
 
-    // Clicking the already-selected window choice must not emit SilentStart.
-    app.press("id:startup-choice-window").unwrap();
-    assert!(
-        rx.try_recv().is_err(),
-        "re-selecting current startup mode should not emit a message"
-    );
-
-    // Clicking the tray choice emits exactly one SilentStart(true) and preserves page.
-    app.press("id:startup-choice-tray").unwrap();
-    let msg = rx.try_recv().expect("SilentStart(true) sent");
-    assert!(matches!(msg, Message::Set(Change::SilentStart(true))));
-    assert!(rx.try_recv().is_err(), "single click must send one message");
-
-    // Verify left-aligned auto-restart toggle sends a single AutoRestart(false).
+    // Verify right-aligned auto-restart toggle sends a single AutoRestart(false).
     app.press(t().settings.system.auto_restart).unwrap();
     let msg = rx.try_recv().expect("AutoRestart(false) sent");
     assert!(matches!(msg, Message::Set(Change::AutoRestart(false))));
@@ -1559,11 +1943,11 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
     for width in [640., 860., 1100.] {
         app.set_viewport(nsh_core::Size::new(px(width), px(840.)))
             .unwrap();
-        app.wait_for("id:startup-choice-window").unwrap();
-        let win_b = layout_bounds(&app, "id:startup-choice-window");
-        let tray_b = layout_bounds(&app, "id:startup-choice-tray");
-        assert!(win_b.size.width.0 > 100. && win_b.size.height.0 > 60.);
-        assert!(tray_b.size.width.0 > 100. && tray_b.size.height.0 > 60.);
+        app.wait_for("id:theme-choice-light").unwrap();
+        let light_b = layout_bounds(&app, "id:theme-choice-light");
+        let dark_b = layout_bounds(&app, "id:theme-choice-dark");
+        assert!(light_b.size.width.0 > 70. && light_b.size.height.0 > 40.);
+        assert!(dark_b.size.width.0 > 70. && dark_b.size.height.0 > 40.);
     }
     session::note_status(saved);
 }
@@ -1580,7 +1964,7 @@ fn settings_theme_switch_keeps_controls_mounted() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.press(t().pages.settings).unwrap();
-    app.wait_for(t().settings.basic.title).unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
     let node_id = |app: &nsh_testing::Headless, text: &str| -> nsh_core::NodeId {
         app.screen()
             .layout_nodes()
@@ -1593,9 +1977,8 @@ fn settings_theme_switch_keeps_controls_mounted() {
             .map(|n| n.id)
             .unwrap_or_else(|| panic!("missing text {text}"))
     };
-    let about = node_id(&app, t().settings.about.title);
-    let license = node_id(&app, t().settings.about.license);
-    let general = node_id(&app, t().settings.basic.title);
+    let startup = node_id(&app, t().settings.startup.title);
+    let appearance = node_id(&app, t().settings.section_appearance);
     let light = app
         .screen()
         .view_style("id:content-pane")
@@ -1611,9 +1994,8 @@ fn settings_theme_switch_keeps_controls_mounted() {
         .background_color;
     assert_ne!(light, dark);
     // Adaptive colors switch natively; the settings tree is not rebuilt.
-    assert_eq!(node_id(&app, t().settings.about.title), about);
-    assert_eq!(node_id(&app, t().settings.about.license), license);
-    assert_eq!(node_id(&app, t().settings.basic.title), general);
+    assert_eq!(node_id(&app, t().settings.startup.title), startup);
+    assert_eq!(node_id(&app, t().settings.section_appearance), appearance);
 }
 
 #[component]
@@ -1668,28 +2050,27 @@ fn shell_controls_stay_mounted_across_service_revisions() {
             .unwrap_or_else(|| panic!("missing text {label}"))
     };
     let toggle = id_of(&app, "sidebar-toggle");
-    let search = id_of(&app, "settings-search");
+    let search = id_of(&app, "settings-search-open");
     let sidebar_tun = id_of(&app, "sidebar-tun");
     let sidebar_sys = id_of(&app, "sidebar-system");
     let nav_settings = id_of(&app, "nav-settings");
-    let cards = text_id(&app, t().settings.view_cards);
-    let fold = text_id(&app, t().settings.view_fold);
+    let tab_general = text_id(&app, t().settings.tab_general);
+    let tab_network = text_id(&app, t().settings.tab_network);
 
     // Service status ticks bump `rev`; unrelated shell chrome must not remount.
     app.press("id:bump-rev").unwrap();
     app.press("id:bump-rev").unwrap();
     assert_eq!(id_of(&app, "sidebar-toggle"), toggle);
-    assert_eq!(id_of(&app, "settings-search"), search);
+    assert_eq!(id_of(&app, "settings-search-open"), search);
     assert_eq!(id_of(&app, "sidebar-tun"), sidebar_tun);
     assert_eq!(id_of(&app, "sidebar-system"), sidebar_sys);
     assert_eq!(id_of(&app, "nav-settings"), nav_settings);
-    assert_eq!(text_id(&app, t().settings.view_cards), cards);
-    assert_eq!(text_id(&app, t().settings.view_fold), fold);
+    assert_eq!(text_id(&app, t().settings.tab_general), tab_general);
+    assert_eq!(text_id(&app, t().settings.tab_network), tab_network);
 
-    // Switching Cards/Fold updates only the segmented bar and settings body.
-    app.press(t().settings.view_cards).unwrap();
+    // Switching Settings tabs updates only the settings body and active pill.
+    app.press(t().settings.tab_network).unwrap();
     assert_eq!(id_of(&app, "sidebar-toggle"), toggle);
-    assert_eq!(id_of(&app, "settings-search"), search);
     assert_eq!(id_of(&app, "sidebar-tun"), sidebar_tun);
     assert_eq!(id_of(&app, "sidebar-system"), sidebar_sys);
     assert_eq!(id_of(&app, "nav-settings"), nav_settings);
@@ -1697,7 +2078,7 @@ fn shell_controls_stay_mounted_across_service_revisions() {
 
 #[test]
 fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
-    let base = crate::service::Status::default();
+    let base = clashlite::service::Status::default();
     let sidebar_a = SidebarStatusSnapshot::from(&base);
     let overlay_a = UpdateOverlaySnapshot::from(&base);
 
@@ -1705,56 +2086,17 @@ fn sidebar_and_overlay_snapshots_ignore_unrelated_prefs() {
     prefs_only.prefs.settings_cards = !prefs_only.prefs.settings_cards;
     prefs_only.prefs.settings_open ^= 1 << 1;
     prefs_only.prefs.global_shortcuts = !prefs_only.prefs.global_shortcuts;
-    *prefs_only.update = crate::updater::State::Checking;
+    *prefs_only.update = clashlite::updater::State::Checking;
     assert!(SidebarStatusSnapshot::from(&prefs_only) == sidebar_a);
     assert!(UpdateOverlaySnapshot::from(&prefs_only) == overlay_a);
 
     let mut net_changed = base.clone();
-    net_changed.network = crate::network::Mode::Tun;
+    net_changed.network = clashlite::network::Mode::Tun;
     assert!(SidebarStatusSnapshot::from(&net_changed) != sidebar_a);
 
     let mut modal_shown = base.clone();
     modal_shown.update_prompt = true;
     assert!(UpdateOverlaySnapshot::from(&modal_shown) != overlay_a);
-}
-
-#[test]
-fn settings_help_appears_on_hover_without_reflow() {
-    let _session = preview_session();
-    let mut config = nsh_engine::EngineConfig {
-        viewport: nsh_core::Size::new(px(980.), px(900.)),
-        ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
-    };
-    config.environment.os = nsh_core::platform::Os::Windows;
-    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-    let mut app = nsh_testing::Headless::start(config).unwrap();
-    let st = &t().settings;
-    app.wait_for(st.view_cards).unwrap();
-    app.press(st.view_cards).unwrap();
-    app.wait_for(st.basic.shortcuts).unwrap();
-    let help = if cfg!(target_os = "linux") {
-        st.basic.shortcuts_hint_linux
-    } else {
-        st.basic.shortcuts_hint
-    };
-    assert!(!app.shows(help));
-    assert!(!app.shows(st.system.fail_closed_hint));
-    assert!(!app.shows(st.dns.custom_off));
-    let card = |a: &nsh_testing::Headless| {
-        a.screen()
-            .layout("id:settings-card-0")
-            .unwrap()
-            .unwrap()
-            .bounds
-    };
-    let before = card(&app);
-    app.hover(st.basic.shortcuts).unwrap();
-    app.wait_for(help).unwrap();
-    assert_eq!(before, card(&app));
-    app.hover(st.basic.title).unwrap();
-    app.wait_for_gone(help, std::time::Duration::from_secs(2))
-        .unwrap();
 }
 
 #[test]
@@ -1768,8 +2110,7 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
     app.set_viewport(nsh_core::Size::new(px(980.), px(900.)))
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
-    app.press(t().settings.view_cards).unwrap();
-    app.wait_for("id:settings-card-9").unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
 
     // Settings scroll track must sit flush with the right edge of the window.
     let scroll_bounds = app
@@ -1780,10 +2121,16 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
         .bounds;
     assert!((scroll_bounds.origin.x.0 + scroll_bounds.size.width.0 - 980.).abs() <= 1.);
 
-    // Probe target segmented bar must stay inside the Advanced card even at narrow 2-column widths.
-    let adv = app.screen().layout("id:settings-card-6").unwrap().unwrap();
+    // Probe target segmented bar must stay inside the Advanced tab content without overflow.
+    app.press(t().settings.tab_advanced).unwrap();
+    app.wait_for("id:settings-page-advanced").unwrap();
+    let adv = app
+        .screen()
+        .layout("id:settings-page-advanced")
+        .unwrap()
+        .unwrap();
     let adv_right = adv.bounds.origin.x.0 + adv.bounds.size.width.0;
-    for target in crate::proxy::ProbeTarget::ALL {
+    for target in clashlite::proxy::ProbeTarget::ALL {
         let label = target.label();
         let node = app
             .screen()
@@ -1798,29 +2145,198 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
         let right = node.bounds.origin.x.0 + node.bounds.size.width.0;
         assert!(
             right <= adv_right + 1.,
-            "probe target {label} overflows card right edge: {right} > {adv_right}"
+            "probe target {label} overflows settings right edge: {right} > {adv_right}"
         );
     }
+}
 
-    // Update (8) and About (9) must sit directly beneath the last card in each column with no empty hole.
-    let folders = app.screen().layout("id:settings-card-7").unwrap().unwrap();
-    let update = app.screen().layout("id:settings-card-8").unwrap().unwrap();
-    let about = app.screen().layout("id:settings-card-9").unwrap().unwrap();
-    assert_ne!(
-        update.bounds.origin.x.0.round() as i32,
-        about.bounds.origin.x.0.round() as i32,
-        "Update and About should sit in separate columns in wide card view"
-    );
-    let adv_bottom = adv.bounds.origin.y.0 + adv.bounds.size.height.0;
-    let about_gap = about.bounds.origin.y.0 - adv_bottom;
+#[test]
+fn segmented_bar_stays_compact_and_library_cards_equalize_height() {
+    let _session = preview_session();
+    let initial = session::status();
+    let mut state = clashlite::service::Status {
+        phase: Phase::Running,
+        available: true,
+        yaml: "clash.yaml".into(),
+        ..Default::default()
+    };
+    state.library.cards.push(clashlite::subscriptions::Card {
+        id: 1,
+        name: "clash.yaml".into(),
+        origin: "clash.yaml".into(),
+        local: None,
+        active: true,
+        updated: clashlite::subscriptions::now().saturating_sub(3600),
+        remote: false,
+        nodes: Some(5),
+        usage: Some(clashlite::subscriptions::Usage {
+            upload: 1024,
+            download: 2048,
+            total: 10_240,
+            expire: None,
+        }),
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+        draft: None,
+        missing_targets: Vec::new(),
+    });
+    state.library.cards.push(clashlite::subscriptions::Card {
+        id: 2,
+        name: "remote-sub".into(),
+        origin: "example.test".into(),
+        local: None,
+        active: false,
+        updated: clashlite::subscriptions::now().saturating_sub(60),
+        remote: true,
+        nodes: Some(79),
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+        draft: None,
+        missing_targets: Vec::new(),
+    });
+    session::note_status(state);
+
+    #[component]
+    fn LayoutChecksPreview() -> impl IntoElement {
+        let inputs = Inputs::new();
+        inputs.profile_cols.set(2);
+        let page = inputs.page;
+        let selected = signal(None::<features::Tab>);
+        view()
+            .w_full()
+            .gap_4()
+            .p_4()
+            .child(
+                sliding_segmented(
+                    "test-compact-seg",
+                    vec![
+                        SegmentSpec::new("应用事件", true, true, || {}),
+                        SegmentSpec::new("内核日志", false, true, || {}),
+                    ],
+                )
+                .test_id("compact-seg"),
+            )
+            .child(dynamic(move || pages::library::files(inputs, selected)))
+            .when(false, move |v| {
+                let _ = page;
+                v
+            })
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LayoutChecksPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(800.)))
+        .unwrap();
+    app.wait_for("id:compact-seg").unwrap();
+    app.wait_for("id:library-card-1").unwrap();
+    app.wait_for("id:library-card-2").unwrap();
+
+    let seg = app
+        .screen()
+        .layout("id:compact-seg")
+        .unwrap()
+        .unwrap()
+        .bounds;
     assert!(
-        (0.0..=24.0).contains(&about_gap),
-        "unexpected vertical gap between Advanced and About: {about_gap:.1}px"
+        seg.size.width.0 < 240.,
+        "segmented bar stretched inside column: width={}",
+        seg.size.width.0
     );
-    let folders_bottom = folders.bounds.origin.y.0 + folders.bounds.size.height.0;
-    let update_gap = update.bounds.origin.y.0 - folders_bottom;
+
+    let c1 = app
+        .screen()
+        .layout("id:library-card-1")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let c2 = app
+        .screen()
+        .layout("id:library-card-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
     assert!(
-        (0.0..=24.0).contains(&update_gap),
-        "unexpected vertical gap between Folders and Update: {update_gap:.1}px"
+        (c1.size.width.0 - c2.size.width.0).abs() <= 1.5,
+        "sibling library cards have unequal widths: {} vs {}",
+        c1.size.width.0,
+        c2.size.width.0
+    );
+    assert!(
+        (c1.size.height.0 - c2.size.height.0).abs() <= 1.5,
+        "sibling library cards have unequal heights: {} vs {}",
+        c1.size.height.0,
+        c2.size.height.0
+    );
+
+    // Opening Manage Subscription must display the scrollable form body (never collapsed to 0px).
+    app.press("id:library-manage-2").unwrap();
+    app.wait_for("id:library-manage-form").unwrap();
+    let form = app
+        .screen()
+        .layout("id:library-manage-form")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        form.size.height.0 > 150.,
+        "manage modal form body collapsed: height={}",
+        form.size.height.0
+    );
+
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
+    let _session = preview_session();
+
+    #[component]
+    fn LogsRowPreview() -> impl IntoElement {
+        let inputs = Inputs::new();
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .child(pages::logs::logs(inputs))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogsRowPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
+        .unwrap();
+    app.wait_for("id:logs-pause-btn").unwrap();
+    app.wait_for("id:logs-level-trigger").unwrap();
+    app.wait_for("id:logs-order-toggle").unwrap();
+
+    let app_tab = app
+        .screen()
+        .layout(t().logs.app_events)
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let level_btn = app
+        .screen()
+        .layout("id:logs-level-trigger")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        (app_tab.origin.y.0 - level_btn.origin.y.0).abs() <= 10.,
+        "logs tab row and level dropdown misaligned: tab_y={}, level_y={}",
+        app_tab.origin.y.0,
+        level_btn.origin.y.0,
     );
 }

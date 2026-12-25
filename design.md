@@ -10,9 +10,10 @@
 | 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
 | 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
+| 设置页分组：左侧图标与标题、右侧单列设置项，仅在大分组之间用一条淡横线分隔，组内不分割 | `split_section`、`b4_toggle`、`b4_row`、`b4_nav`、`b4_info_row`、`group_rule` | [设置](src/ui/pages/settings.rs) |
 | 状态开关 | `switch`、`switch_with_detail`、`switch_tile` | [代理服务](src/ui/pages/home.rs) |
 | 首页代理开关（三种样式） | `proxy_switch`（标准开关 / 小圆角按键 / 图标与状态），样式存于 `Dashboard.proxy_switch_style`，在「编辑卡片」中切换 | [代理服务](src/ui/pages/home.rs) |
-| 选项切换 | `segmented_bar`、`segment_button`、`segment_button_with_icon`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |
+| 选项切换 | `sliding_segmented`（默认 32px 胶囊）、`sliding_segmented_sized`（含首页大号 `SegmentSize::Large`）、`segmented_bar`、`segment_button`、`dropdown` | [设置选项](src/ui/pages/settings.rs) |
 | 文本、敏感信息、搜索 | `field`、`masked_field`、`search_field` | [订阅](src/ui/pages/library.rs) |
 | 弹窗与底部操作 | `modal_shell`、`dialog_footer` | [更新弹窗](src/ui/pages/update.rs) |
 | 状态与标签 | `status_dot`、`status_badge`、`tag`、`info_row` | [设置状态](src/ui/pages/settings.rs) |
@@ -89,6 +90,7 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 3. **禁止纯装饰插画**：业务卡片内不放置无信息量的背景插画或与整体几何语言割裂的拟物大按钮（空状态与首次引导页除外）。
 4. **禁止同屏重复强调**：已在主内容区展示的状态与速率，不在侧栏用高饱和色彩重复抢夺焦点。
 5. **禁止满屏彩色胶囊**：表格、节点卡和属性行中的常规元信息（协议、类型、端口、地区）采用中性文本或淡灰标签，保留单屏最多 1–2 处高饱和焦点。
+6. **禁止控件异常拉伸与大片留白**：胶囊分段条（`sliding_segmented` / `segmented_bar`）、次级按钮和紧凑操作项必须按内容宽度排版，禁止被父级纵向容器横向拉满形成大片空白底框；同一网格行中的兄弟卡片保持统一结构与等高对齐（`items_stretch()` + 统一底栏）；配置校验/应用等瞬时反馈走 `Inputs::notify` 顶部胶囊 Toast，不在列表上方插入挤动卡片布局的常驻文字行。
 
 ## 交互与验收
 

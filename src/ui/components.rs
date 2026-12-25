@@ -1,5 +1,5 @@
 //! Shared NSH controls, layout components, and color tokens. No service or network calls here.
-use crate::preferences::Page;
+use clashlite::preferences::Page;
 use nsh_base::button;
 use nsh_core::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -42,7 +42,7 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, ease_out_expo,
+    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, SIDEBAR_EASING,
     pill_spring, toast_enter_spec, toast_text_enter_spec,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
@@ -64,7 +64,7 @@ pub(super) const TEXT_PAGE: f32 = 20.;
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(day, night)
 }
-fn fixed(hex: u32) -> AdaptiveColor {
+pub(super) fn fixed(hex: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(hex, hex)
 }
 /// An appearance-aware color with `alpha` applied in both palettes.
@@ -223,10 +223,24 @@ pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
 pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
 pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
 pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
+pub(super) const CLIPBOARD: &str = include_str!("../../assets/ui/clipboard.svg");
+pub(super) const DOWNLOAD: &str = include_str!("../../assets/ui/download.svg");
+pub(super) const SLIDERS: &str = include_str!("../../assets/ui/sliders-horizontal.svg");
+pub(super) const EMPTY_SUBSCRIPTIONS: &str =
+    include_str!("../../assets/ui/empty-subscriptions.svg");
+pub(super) const LINK: &str = include_str!("../../assets/ui/link.svg");
+pub(super) const ROUTE: &str = include_str!("../../assets/ui/route.svg");
+pub(super) const EARTH: &str = include_str!("../../assets/ui/earth.svg");
+pub(super) const LAYERS: &str = include_str!("../../assets/ui/layers.svg");
+pub(super) const STAR: &str = include_str!("../../assets/ui/star.svg");
+pub(super) const STAR_FILLED: &str = include_str!("../../assets/ui/star-filled.svg");
+pub(super) const SELECT_CURSOR: &str = include_str!("../../assets/ui/select-cursor.svg");
+pub(super) const AUTO_GAUGE: &str = include_str!("../../assets/ui/auto-gauge.svg");
+pub(super) const MEDIA_PLAY: &str = include_str!("../../assets/ui/media-play.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
 pub(super) const SEARCH: &str = include_str!("../../assets/ui/search.svg");
-const PLUS: &str = include_str!("../../assets/ui/plus.svg");
+pub(super) const PLUS: &str = include_str!("../../assets/ui/plus.svg");
 const CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
 pub(super) const CHEVRON_RIGHT: &str = include_str!("../../assets/ui/chevron-right.svg");
 #[cfg(not(target_os = "macos"))]
@@ -277,11 +291,10 @@ fn glyph_markup(id: Page) -> &'static str {
         Page::Home => include_str!("../../assets/ui/home.svg"),
         Page::Proxy => include_str!("../../assets/ui/wifi.svg"),
         Page::Files => include_str!("../../assets/ui/rss.svg"),
-        Page::Links => include_str!("../../assets/ui/link.svg"),
+        Page::Links => LINK,
         Page::Rules => include_str!("../../assets/ui/route.svg"),
         Page::Logs => include_str!("../../assets/ui/scroll-text.svg"),
         Page::Test => include_str!("../../assets/ui/activity.svg"),
-        Page::Welcome => include_str!("../../assets/ui/route.svg"),
         Page::Settings => include_str!("../../assets/ui/settings.svg"),
     }
 }
@@ -324,8 +337,14 @@ pub(super) fn divider() -> View {
     view().h(px(1.)).w_full().bg(edge())
 }
 
+/// The hairline between two setting groups: the muted ink at 14%, so it
+/// separates neighbours without reading as the border of a surface.
+pub(super) fn group_rule() -> AdaptiveColor {
+    with_alpha(muted(), 36)
+}
+
 /// The service is changing state, so its status dot breathes until it settles.
-pub(super) fn busy_dot(s: &crate::service::Status) -> bool {
+pub(super) fn busy_dot(s: &clashlite::service::Status) -> bool {
     s.phase == crate::ui::Phase::Starting
         || s.library.busy
         || s.proxy_authorizing
@@ -488,7 +507,7 @@ pub(super) fn task_action(
     let fill = if primary { primary_fill() } else { control() };
     button()
         .disabled(true)
-        .accessibility_label(crate::i18n::t().common.busy(label))
+        .accessibility_label(clashlite::i18n::t().common.busy(label))
         .test_id("task-spinner")
         .px_3()
         .h(px(BTN_H))
@@ -541,7 +560,7 @@ pub(super) fn action(
     if !enabled {
         return b.opacity(DISABLED_OPACITY);
     }
-    if label == crate::i18n::t().common.stop {
+    if label == clashlite::i18n::t().common.stop {
         danger_style(b)
     } else {
         interactive(b)
@@ -624,7 +643,6 @@ pub(super) fn ghost_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
-#[allow(dead_code)]
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     let mut bar = view()
         .flex_row()
@@ -634,7 +652,7 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
         .items_center()
         .gap(px(2.))
         .p(px(2.))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .bg(control())
         .border_1()
         .border_color(edge());
@@ -644,14 +662,24 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     bar
 }
 
-/// One-line sliding segmented bar: computes exact button & pill geometry
-/// `on_layout` and animates a single shared accent pill underneath using
-/// GPU compositor `translate_x` + restrained single spring overshoot.
+/// Visual size preset for [`sliding_segmented_sized`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SegmentSize {
+    /// Standard 32px-tall pill bar used across Rules, Logs, Test, Settings,
+    /// Connections, and the Proxy header.
+    Default,
+    /// Prominent 44px-tall equal-width pill bar used for the Home outbound mode.
+    Large,
+}
+
+/// One-line sliding pill segmented bar: animates a single shared accent pill
+/// underneath using GPU compositor `translate_x` + restrained spring overshoot.
 pub(super) struct SegmentSpec {
     pub label: String,
     pub icon: Option<AnyElement>,
     pub active: bool,
     pub enabled: bool,
+    pub test_id: Option<&'static str>,
     pub press: Box<dyn Fn()>,
 }
 
@@ -667,6 +695,7 @@ impl SegmentSpec {
             icon: None,
             active,
             enabled,
+            test_id: None,
             press: Box::new(press),
         }
     }
@@ -675,9 +704,17 @@ impl SegmentSpec {
         self.icon = icon;
         self
     }
+
+    pub(super) fn test_id(mut self, id: &'static str) -> Self {
+        self.test_id = Some(id);
+        self
+    }
 }
 
-fn segment_width(label: &str, has_icon: bool) -> f32 {
+fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
+    if size == SegmentSize::Large {
+        return 88.;
+    }
     let text_w: f32 = label
         .chars()
         .map(|c| if c.is_ascii() { 6.7 } else { 12.6 })
@@ -686,11 +723,24 @@ fn segment_width(label: &str, has_icon: bool) -> f32 {
     (text_w + pad).ceil()
 }
 
-pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> impl IntoElement {
+pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> View {
+    sliding_segmented_sized(key, SegmentSize::Default, items)
+}
+
+pub(super) fn sliding_segmented_sized(
+    key: &'static str,
+    size: SegmentSize,
+    items: Vec<SegmentSpec>,
+) -> View {
+    let seg_h = match size {
+        SegmentSize::Default => BTN_H - 6.,
+        SegmentSize::Large => 38.,
+    };
     let active_idx = items.iter().position(|it| it.active);
+    let active_enabled = active_idx.is_some_and(|idx| items[idx].enabled);
     let widths: Vec<f32> = items
         .iter()
-        .map(|it| segment_width(&it.label, it.icon.is_some()))
+        .map(|it| segment_width(&it.label, it.icon.is_some(), size))
         .collect();
     let (pill_left, pill_w, pill_visible) = match active_idx {
         Some(idx) => {
@@ -699,6 +749,8 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
         }
         None => (2., 0., 0_f32),
     };
+    let row_w: f32 = widths.iter().sum::<f32>() + (widths.len().saturating_sub(1) as f32) * 2.;
+    let bar_w = row_w + 6.;
 
     let mut row = view().flex_row().items_center().gap(px(2.));
     for (idx, item) in items.into_iter().enumerate() {
@@ -707,14 +759,19 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
         let enabled = item.enabled;
         let w = widths[idx];
         let b = button()
+            .when_some(item.test_id, |b, id| b.test_id(id))
             .disabled(!enabled)
             .on_press(item.press)
             .w(px(w))
-            .h(px(BTN_H - 6.))
+            .h(px(seg_h))
             .items_center()
             .justify_center()
-            .rounded(px(CONTROL_RADIUS - 2.))
-            .text_size(px(TEXT_SMALL))
+            .rounded(px(PILL_RADIUS))
+            .text_size(px(if size == SegmentSize::Large {
+                TEXT_BODY
+            } else {
+                TEXT_SMALL
+            }))
             .transition_colors()
             .duration(MOTION_CONTROL)
             .flex_row()
@@ -730,7 +787,7 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
                 .text_color(if active { accent() } else { muted() })
         } else if active {
             b.cursor_pointer()
-                .text_color(accent())
+                .text_color(rgb(0xffffff))
                 .active(|s| s.scale(PRESSED_SCALE))
         } else {
             let hover = hover_fill();
@@ -749,10 +806,14 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
         .absolute()
         .top(px(2.))
         .left(px(0.))
-        .h(px(BTN_H - 6.))
+        .h(px(seg_h))
         .w(px(pill_w))
-        .rounded(px(CONTROL_RADIUS - 2.))
-        .bg(selected_fill())
+        .rounded(px(PILL_RADIUS))
+        .bg(if active_enabled {
+            primary_fill()
+        } else {
+            selected_fill()
+        })
         .pointer_events(PointerEvents::None)
         .opacity(pill_visible)
         .transition_transform()
@@ -761,11 +822,13 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
 
     view()
         .flex_row()
+        .flex_shrink(0.)
+        .when(!widths.is_empty(), |v| v.w(px(bar_w)))
         .max_w_full()
         .min_w(px(0.))
         .items_center()
         .p(px(2.))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .bg(control())
         .border_1()
         .border_color(edge())
@@ -797,7 +860,7 @@ pub(super) fn segment_button_with_icon(
         .h(px(BTN_H - 6.))
         .items_center()
         .justify_center()
-        .rounded(px(CONTROL_RADIUS - 2.))
+        .rounded(px(PILL_RADIUS))
         .text_size(px(TEXT_SMALL))
         .transition()
         .duration(MOTION_CONTROL)
@@ -816,8 +879,8 @@ pub(super) fn segment_button_with_icon(
     }
     if active {
         b.cursor_pointer()
-            .bg(selected_fill())
-            .text_color(accent())
+            .bg(primary_fill())
+            .text_color(rgb(0xffffff))
             .active(|s| s.scale(PRESSED_SCALE))
     } else {
         let hover = hover_fill();
@@ -829,20 +892,23 @@ pub(super) fn segment_button_with_icon(
 }
 
 pub(super) fn top_sidebar_toggle(
-    small: bool,
+    small: impl Fn() -> bool + 'static,
+    locale_rev: Signal<u64>,
     enabled: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let hint = if small {
-        crate::i18n::t().nav.expand
-    } else {
-        crate::i18n::t().nav.collapse
-    };
     let hover = rail_hover();
     let b = button()
         .test_id("sidebar-toggle")
         .disabled(!enabled)
-        .accessibility_label(hint)
+        .accessibility_label(move || {
+            let _ = locale_rev.get();
+            Some(SharedString::from(if small() {
+                clashlite::i18n::t().nav.expand
+            } else {
+                clashlite::i18n::t().nav.collapse
+            }))
+        })
         .on_press(on_press)
         .w(px(28.))
         .h(px(28.))
@@ -870,7 +936,7 @@ pub(super) fn nav_button_bare(
     id: Page,
     label: &'static str,
     selected: bool,
-    small: bool,
+    small: Signal<bool>,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = rail_hover();
@@ -881,9 +947,9 @@ pub(super) fn nav_button_bare(
         .cursor_pointer()
         .flex_row()
         .items_center()
-        .justify_center()
-        .gap_3()
-        .when(!small, |v| v.px_3())
+        // Keep the 18px glyph centered on the same 42px rail in both states.
+        .gap(px(20.))
+        .px(px(12.))
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
         .transition_colors()
@@ -898,8 +964,9 @@ pub(super) fn nav_button_bare(
                 .text_color(if selected { accent() } else { muted() })
                 .child(glyph(id)),
         )
-        .when(!small, |v| {
-            v.child(
+        .child(when(
+            move || !small.get(),
+            move || {
                 text(label)
                     .w(px(82.))
                     .number_of_lines(1)
@@ -907,9 +974,9 @@ pub(super) fn nav_button_bare(
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
-                    }),
-            )
-        })
+                    })
+            },
+        ))
 }
 
 pub(super) fn switch(
@@ -921,9 +988,9 @@ pub(super) fn switch(
     switch_with_detail(
         label,
         if active {
-            crate::i18n::t().common.on
+            clashlite::i18n::t().common.on
         } else {
-            crate::i18n::t().common.off
+            clashlite::i18n::t().common.off
         },
         active,
         enabled,
@@ -1013,7 +1080,7 @@ pub(super) fn switch_tile(
 /// the detailed style always shows `detail` instead.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn proxy_switch(
-    style: crate::preferences::ProxySwitchStyle,
+    style: clashlite::preferences::ProxySwitchStyle,
     id: &'static str,
     icon: Page,
     label: &'static str,
@@ -1024,7 +1091,7 @@ pub(super) fn proxy_switch(
     tip: Option<&'static str>,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    use crate::preferences::ProxySwitchStyle;
+    use clashlite::preferences::ProxySwitchStyle;
     let mut b = button()
         .test_id(id)
         .accessibility_label(label)
@@ -1182,6 +1249,21 @@ impl From<Option<String>> for SettingHint {
     }
 }
 
+pub(super) fn icon_tooltip(label: impl Into<String>) -> View {
+    view()
+        .px_2()
+        .py_1()
+        .rounded(px(CHIP_RADIUS))
+        .bg(surface_alt())
+        .border_1()
+        .border_color(edge())
+        .child(
+            text(label.into())
+                .text_size(px(TEXT_CAPTION))
+                .text_color(ink()),
+        )
+}
+
 pub(super) fn setting_tip(help: &'static str) -> nsh_base::TooltipElement {
     nsh_base::tooltip().child(
         view()
@@ -1257,14 +1339,6 @@ pub(super) fn setting_toggle(
         .child(toggle_track(active))
 }
 
-pub(super) fn setting_nav(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
-    row_button(true)
-        .on_press(press)
-        .child(text(label))
-        .child(view().flex_1())
-        .child(chevron(false))
-}
-
 pub(super) fn info_row(
     label: impl Into<String>,
     value: impl Into<String>,
@@ -1332,7 +1406,7 @@ pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::Select
                 .hover(move |s| s.bg(hover))
                 .child(text(e.title.clone()).text_color(ink()).number_of_lines(1))
         })
-        .empty(text(crate::i18n::t().common.no_match).text_color(muted()))
+        .empty(text(clashlite::i18n::t().common.no_match).text_color(muted()))
 }
 
 pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
@@ -1377,31 +1451,6 @@ pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl In
         .masked(true)
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
-        .placeholder(hint)
-        .flex_1()
-        .min_w(px(180.))
-        .h(px(BTN_H))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-        .px_3()
-}
-
-pub(super) fn masked_field_submit(
-    value: Signal<String>,
-    hint: &'static str,
-    on_submit: impl Fn() + 'static,
-) -> impl IntoElement {
-    nsh_base::input()
-        .masked(true)
-        .value(move || value.get())
-        .on_change(move |v: &str| value.set(v.to_owned()))
-        .on_key_press(move |k: &str| {
-            if k == "Enter" {
-                on_submit();
-            }
-        })
         .placeholder(hint)
         .flex_1()
         .min_w(px(180.))
@@ -1544,6 +1593,19 @@ mod tests {
         check_svg("check", CHECK);
         check_svg("arrow-right", ARROW_RIGHT);
         check_svg("copy", COPY);
+        check_svg("clipboard", CLIPBOARD);
+        check_svg("download", DOWNLOAD);
+        check_svg("sliders", SLIDERS);
+        check_svg("empty-subscriptions", EMPTY_SUBSCRIPTIONS);
+        check_svg("link", LINK);
+        check_svg("route", ROUTE);
+        check_svg("earth", EARTH);
+        check_svg("layers", LAYERS);
+        check_svg("star", STAR);
+        check_svg("star-filled", STAR_FILLED);
+        check_svg("select-cursor", SELECT_CURSOR);
+        check_svg("auto-gauge", AUTO_GAUGE);
+        check_svg("media-play", MEDIA_PLAY);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

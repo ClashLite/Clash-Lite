@@ -2,13 +2,13 @@
 //! setting-row primitives. Reads the network snapshot and emits `Message::Feature`
 //! intents only; every edit and transition goes through the backend state machine.
 
-use crate::features::common::{FeatureCommand, RequestEnvelope};
-use crate::service::Message;
 use crate::ui::components::{
     CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, accent, action, card, compact, control,
     danger_action, danger_color, divider, edge, ink, mint, muted, primary_action, section_header,
     setting_row, setting_toggle, sliding_segmented, status_badge, surface_alt, warn_color,
 };
+use clashlite::features::common::{FeatureCommand, RequestEnvelope};
+use clashlite::service::Message;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn loc(key: &'static str) -> &'static str {
-    crate::i18n::feature_tr(crate::i18n::feature_locales::NETWORK, key).unwrap_or(key)
+    clashlite::i18n::feature_tr(clashlite::i18n::feature_locales::NETWORK, key).unwrap_or(key)
 }
 
 #[derive(Clone)]
@@ -86,7 +86,7 @@ fn next_request_id() -> String {
 }
 
 fn send(ctx: &Ctx, action_name: &str, payload: Value) {
-    let fresh = crate::features::network::snapshot();
+    let fresh = clashlite::features::network::snapshot();
     let same_profile = fresh["profile"]["id"].as_str() == ctx.profile_id.as_deref();
     let revision = if same_profile {
         fresh["profile"]["revision"]
@@ -97,7 +97,7 @@ fn send(ctx: &Ctx, action_name: &str, payload: Value) {
     };
     let envelope = RequestEnvelope::new(next_request_id(), ctx.profile_id.clone(), revision);
     let cmd = FeatureCommand::new("network", action_name, envelope, payload);
-    crate::session::send(Message::Feature(cmd));
+    clashlite::session::send(Message::Feature(cmd));
 }
 
 fn get<'a>(v: &'a Value, path: &str) -> &'a Value {
@@ -252,10 +252,10 @@ fn atomic_button(
 }
 
 fn summary_badge(snap: &Value) -> (&'static str, AdaptiveColor) {
-    let status = crate::session::status();
+    let status = clashlite::session::status();
     let applied = status.dns.custom
         && status.dns.advanced.as_ref().is_some_and(|s| {
-            crate::features::network::model_digest(s) == snap["preview"]["settings_digest"]
+            clashlite::features::network::model_digest(s) == snap["preview"]["settings_digest"]
         });
     if snap["valid"].as_bool() == Some(false) {
         (loc("status_invalid"), danger_color())
@@ -361,7 +361,7 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
     actions = actions.child(view().flex_1());
     actions = actions.child(
         action(
-            crate::i18n::t().studio.load_current,
+            clashlite::i18n::t().studio.load_current,
             current_profile.is_some() && snap["is_dirty"] != true,
             move || send(&load_ctx, "load_native", json!({ "id": current_profile })),
         )
@@ -393,10 +393,10 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         .child(actions);
 
     // Only surface active alerts, host errors, or failure messages when present.
-    let status = crate::session::status();
+    let status = clashlite::session::status();
     if status.save_failed {
         body = body.child(
-            text(crate::i18n::t().service.save_failed)
+            text(clashlite::i18n::t().service.save_failed)
                 .text_size(px(TEXT_CAPTION))
                 .text_color(warn_color()),
         );
@@ -694,7 +694,7 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
                     "fake-ip" => loc("mode_fake_ip"),
                     _ => loc("mode_redir_host"),
                 };
-                let enabled = mode != "fake-ip" || crate::dns::FAKE_IP_SUPPORTED;
+                let enabled = mode != "fake-ip" || clashlite::dns::FAKE_IP_SUPPORTED;
                 SegmentSpec::new(label, current_mode == mode, enabled, move || {
                     let mut d = d2.clone();
                     d["dns"]["enhanced_mode"] = json!(mode);
@@ -706,7 +706,7 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
     rows.push(
         setting_row(
             loc("dns_enhanced"),
-            (!crate::dns::FAKE_IP_SUPPORTED).then(|| loc("fake_ip_unsupported").to_owned()),
+            (!clashlite::dns::FAKE_IP_SUPPORTED).then(|| loc("fake_ip_unsupported").to_owned()),
             mode_bar,
         )
         .into_element(),
@@ -1547,7 +1547,7 @@ fn sim_section(ctx: &Ctx, snap: &Value) -> AnyElement {
 
 /// Entry point for the DNS & TUN advanced settings tab.
 pub(crate) fn panel() -> AnyElement {
-    let snap = crate::features::network::snapshot();
+    let snap = clashlite::features::network::snapshot();
     if !snap["initialized"].as_bool().unwrap_or(false) {
         return card(
             view()
@@ -1568,7 +1568,7 @@ pub(crate) fn panel() -> AnyElement {
     }
     let ctx = Ctx::from_snapshot(&snap);
     let draft = snap["draft"].clone();
-    let current = crate::session::status()
+    let current = clashlite::session::status()
         .library
         .cards
         .iter()
@@ -1692,10 +1692,10 @@ mod tests {
 
     #[test]
     fn ui_locale_tables_are_parseable_and_have_identical_keys() {
-        let table = crate::i18n::feature_locales::NETWORK;
+        let table = clashlite::i18n::feature_locales::NETWORK;
         assert!(!table.is_empty());
         assert_eq!(
-            crate::i18n::feature_lookup(table, "en", "title"),
+            clashlite::i18n::feature_lookup(table, "en", "title"),
             Some("DNS and TUN advanced settings")
         );
         assert!(

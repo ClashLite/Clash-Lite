@@ -5,7 +5,44 @@ edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/ClashLite/Clash-Lite"
 
+[workspace]
+members = [
+    ".",
+    "crates/clashlite-common",
+    "crates/clashlite-compat",
+    "crates/clashlite-regions",
+    "crates/clashlite-yaml",
+    "crates/clashlite-js",
+    "crates/clashlite-enhance",
+    "crates/clashlite-nodes",
+    "crates/clashlite-migration",
+]
+
+[workspace.package]
+version = "0.6.0-rc.3"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+url = "2"
+tempfile = "3"
+sha2 = "0.11"
+crc32fast = "1.5"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+libc = "0.2"
+
 [dependencies]
+clashlite-common = { path = "crates/clashlite-common" }
+clashlite-compat = { path = "crates/clashlite-compat" }
+clashlite-regions = { path = "crates/clashlite-regions" }
+clashlite-yaml = { path = "crates/clashlite-yaml" }
+clashlite-js = { path = "crates/clashlite-js" }
+clashlite-enhance = { path = "crates/clashlite-enhance" }
+clashlite-nodes = { path = "crates/clashlite-nodes" }
+clashlite-migration = { path = "crates/clashlite-migration" }
 image = { version="0.25", default-features=false, features=["png","ico","jpeg","bmp"], optional = true }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }
@@ -72,9 +109,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["b
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, optional = true }
 windows = { version = "0.101", features = ["Win32_Graphics_Imaging","Win32_UI_WindowsAndMessaging","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_Shell"] }
-windows-sys = { version = "0.101", features = ["Win32_Graphics_Dwm","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time","Win32_System_Registry", "Win32_Security","Win32_Security_Cryptography"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time","Win32_System_Registry", "Win32_Security","Win32_Security_Cryptography"] }
 
 [build-dependencies]
+sha2 = "0.11"
 serde_json = "1"
 
 [target.'cfg(windows)'.build-dependencies]
@@ -87,20 +125,28 @@ panic = "abort"
 codegen-units = 1
 lto = true
 
-[profile.release-test]
-# Skip fat LTO and single-unit codegen for CI test harnesses while keeping
-# release optimizations; shipped binaries still use [profile.release].
+[profile.preview]
 inherits = "release"
-opt-level = 2
+opt-level = 1
 strip = "none"
 codegen-units = 16
 lto = "off"
+incremental = true
+debug = 0
+
+[profile.release-test]
+# Keep CI test harnesses unoptimized (opt-level = 0, debug = 0) so release.yml
+# does not recompile the entire dependency graph at opt-level = 2 just to run
+# unit and smoke tests; shipped binaries still use [profile.release].
+inherits = "dev"
+debug = 0
 
 [profile.dev]
 # Keep incremental UI builds small. Override with CARGO_PROFILE_DEV_DEBUG if needed.
 debug = 0
 
 [dev-dependencies]
+clashlite-migration = { path = "crates/clashlite-migration", features = ["test-support"] }
 nsh-testing = {git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features=false}
 nsh-engine = {git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features=false}
 

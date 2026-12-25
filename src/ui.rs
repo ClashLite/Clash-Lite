@@ -1,10 +1,10 @@
 //! NSH window and tray. Closing the window hides it. Quit is explicit.
-use crate::commands::{self, can_start};
-use crate::i18n::t;
-use crate::preferences::{Change, Page};
-use crate::service::{Action, Message, Phase};
-use crate::session;
-use crate::subscriptions::{Operation, Source};
+use clashlite::commands::{self, can_start};
+use clashlite::i18n::t;
+use clashlite::preferences::{Change, Page};
+use clashlite::service::{Action, Message, Phase};
+use clashlite::session;
+use clashlite::subscriptions::{Operation, Source};
 mod apps;
 mod components;
 mod dashboard;
@@ -15,9 +15,11 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
+#[cfg(windows)]
+mod windows_icons;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
-pub(crate) use crate::mac_agent_tray as agent_tray;
+pub(crate) use clashlite::mac_agent_tray as agent_tray;
 mod motion;
 mod region_map;
 pub(crate) mod regions;
@@ -96,21 +98,26 @@ struct Inputs {
     catalog: Signal<std::rc::Rc<Vec<apps::Application>>>,
     scanning: Signal<bool>,
     route_open: Signal<bool>,
-    retarget: Signal<Option<crate::routing::Rule>>,
+    retarget: Signal<Option<clashlite::routing::Rule>>,
     url: Signal<String>,
     files: Editor,
     checks: Checks,
     ip: dashboard::IpLookup,
     proxy: Filter,
     home_tick: Signal<u64>,
+    live_rate: Signal<Option<clashlite::core::Rate>>,
     flow_rev: Signal<u64>,
-    flow_detail: Signal<Option<std::sync::Arc<crate::connections::Flow>>>,
-    link_rate: Signal<Option<crate::core::Rate>>,
+    flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
+    link_rate: Signal<Option<clashlite::core::Rate>>,
     links: Filter,
+    links_counts: Signal<(usize, usize)>,
+    links_filtered: Signal<bool>,
+    links_paused: Signal<bool>,
+    links_frozen: Signal<Option<session::TrafficSamples>>,
+    links_close_confirm: Signal<bool>,
     rules: Filter,
     rules_view: Signal<usize>,
-    rules_origin: Signal<usize>,
-    smart_draft: Signal<Option<(u64, Option<crate::smart::Settings>)>>,
+    smart_draft: Signal<Option<(u64, Option<clashlite::smart::Settings>)>>,
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
@@ -119,7 +126,7 @@ struct Inputs {
     log_expanded: Signal<Option<(u64, String, String)>>,
     proxy_search_open: Signal<bool>,
     proxy_search_focus: Signal<u64>,
-    group_open: Signal<std::collections::HashSet<String>>,
+    selected_group: Signal<String>,
     group_sort: Signal<std::collections::HashSet<String>>,
     group_hide_timeouts: Signal<std::collections::HashSet<String>>,
     group_only_favorites: Signal<std::collections::HashSet<String>>,
@@ -148,11 +155,9 @@ struct Inputs {
     links_tier: Signal<u8>,
     rules_wide: Signal<bool>,
     narrow: Signal<bool>,
-    dashboard: Signal<Option<crate::preferences::Dashboard>>,
+    dashboard: Signal<Option<clashlite::preferences::Dashboard>>,
     /// The page shown now; pages that need to navigate share this signal.
     page: Signal<Page>,
-    /// Where the onboarding page returns to when it closes.
-    welcome_from: Signal<Page>,
     /// Incremented when translations change, independently of service updates.
     locale_rev: Signal<u64>,
     /// Incremented only when the sidebar service-status card's inputs change.
@@ -163,6 +168,10 @@ struct Inputs {
     /// across service updates instead of waiting for `rev`.
     save_failed: Signal<bool>,
     settings_query: Signal<String>,
+    /// Active top tab on the Settings page (0..6).
+    settings_tab: Signal<usize>,
+    /// Whether the inline Settings search bar is currently expanded.
+    settings_search_open: Signal<bool>,
     /// Bitmask of expanded Settings sections; persisted like the other choices.
     settings_open: Signal<u16>,
     /// `true` shows every settings group as an open card, like the home dashboard.
@@ -214,8 +223,9 @@ const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// Below this window width the sidebar folds to icons so pages keep room for their content.
 const NARROW_WINDOW: f32 = 860.;
-/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI.
-const MIN_WINDOW_WIDTH: f32 = 680.;
+/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI
+/// or wrap the home proxy controls onto a second row.
+const MIN_WINDOW_WIDTH: f32 = 740.;
 const MIN_WINDOW_HEIGHT: f32 = 520.;
 const CONTENT_MAX_WIDTH: f32 = 1160.;
 /// Sections on the Settings page: general, startup, network, security, DNS, geo,
@@ -282,7 +292,7 @@ pub fn App() -> impl IntoElement {
             .iter()
             .map(|l| l.as_str().to_owned())
             .collect();
-        if crate::i18n::apply(language.get(), system.iter().map(String::as_str)) {
+        if clashlite::i18n::apply(language.get(), system.iter().map(String::as_str)) {
             rev.set(rev.get_untracked().wrapping_add(1));
             inputs
                 .locale_rev
@@ -330,15 +340,21 @@ pub fn App() -> impl IntoElement {
         if visible {
             request_animation_frame(|_| {});
         }
-        // App-icon scanning serves only the connections page; starting it
-        // there keeps its process snapshot and worker off every other page.
+        // App-icon scanning serves Connections and Rules pages.
         #[cfg(any(windows, target_os = "macos"))]
-        if page.get() == Page::Links {
-            icons::init(inputs.icon_rev);
+        {
+            let needs_icons = visible && matches!(page.get(), Page::Links | Page::Rules);
+            icons::set_native_active(needs_icons);
+            if needs_icons {
+                icons::init(inputs.owner, inputs.icon_rev);
+            }
         }
         if session::is_helper() {
             #[cfg(target_os = "macos")]
-            crate::mac_lite::client_visible(visible, page.get());
+            clashlite::mac_lite::client_visible(visible, page.get());
+        }
+        if !visible || page.get() != Page::Links {
+            inputs.links_close_confirm.set(false);
         }
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
@@ -370,6 +386,7 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
+            region_map::clear_cache();
             session::release_ui_caches();
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
@@ -389,9 +406,9 @@ pub fn App() -> impl IntoElement {
     let rev_task = rev;
     spawn(async move {
         let mut started = false;
-        let mut previous: Option<(crate::preferences::Preferences, bool)> = None;
+        let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
-        let mut last_dns = crate::dns::Settings::default();
+        let mut last_dns = clashlite::dns::Settings::default();
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
@@ -399,7 +416,7 @@ pub fn App() -> impl IntoElement {
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
-        let mut reminded = false;
+        let mut last_library_busy = session::status().library.busy;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -412,7 +429,7 @@ pub fn App() -> impl IntoElement {
             }
             if session::quit_requested() {
                 #[cfg(debug_assertions)]
-                if session::data_dir().ends_with(crate::DEV_DIR) {
+                if session::data_dir().ends_with(clashlite::DEV_DIR) {
                     let visible = if open_task.get_untracked() {
                         b"1"
                     } else {
@@ -452,9 +469,14 @@ pub fn App() -> impl IntoElement {
             let sample = session::take_home_sample();
             if !session::take_shell_change() {
                 if sample && open_task.get_untracked() {
-                    inputs
-                        .home_tick
-                        .set(inputs.home_tick.get_untracked().wrapping_add(1));
+                    // `Signal<Option<Rate>>` checks equality, so repeated idle
+                    // `0 B/s` samples never invalidate sidebar or dashboard rates.
+                    inputs.live_rate.set(session::rate());
+                    if page_task.get_untracked() == Page::Home {
+                        inputs
+                            .home_tick
+                            .set(inputs.home_tick.get_untracked().wrapping_add(1));
+                    }
                 }
                 if !session::is_helper()
                     && session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed)
@@ -466,33 +488,15 @@ pub fn App() -> impl IntoElement {
                 }
                 continue;
             }
+            if open_task.get_untracked() {
+                inputs.live_rate.set(session::rate());
+            }
             let status = session::status();
             if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
                 started = true;
                 if !session::is_helper() {
                     page_task.set(status.prefs.page);
                 }
-            }
-            // The service initializes onboarding before its first status publish. Only open
-            // the onboarding page when no subscriptions exist yet AND another proxy
-            // client's config files are detected on this machine.
-            // Once the window is first seen with an import that stopped halfway, say
-            // where it continues. The page itself stays where the user left it.
-            if started && !reminded && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
-                reminded = true;
-                if crate::features::onboarding::unfinished() {
-                    inputs.notify(t().onboarding.unfinished_toast);
-                }
-            }
-            if started
-                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
-                && crate::features::window_presented()
-                && status.library.cards.is_empty()
-                && crate::features::other_clients_detected()
-            {
-                // The request is consumed once; closing or reopening later is user-owned.
-                inputs.welcome_from.set(Page::Home);
-                page_task.set(Page::Welcome);
             }
             // A restored backup changes these outside the controls that normally edit them.
             if started && last_port != Some(status.prefs.mixed_port) {
@@ -522,7 +526,7 @@ pub fn App() -> impl IntoElement {
                     status
                         .prefs
                         .accent
-                        .map(crate::preferences::format_accent_hex)
+                        .map(clashlite::preferences::format_accent_hex)
                         .unwrap_or_default(),
                 );
                 inputs.accent_error.set(false);
@@ -574,6 +578,13 @@ pub fn App() -> impl IntoElement {
             }
             if let Some(msg) = session::take_toast() {
                 inputs.notify(&msg);
+            } else if started
+                && status.library.busy
+                && !last_library_busy
+                && !status.library.automatic
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                inputs.notify(t().files.applying);
             } else if let Some((prefs, failed)) = previous {
                 if status.save_failed && !failed {
                     inputs.notify(t().shell.settings_save_failed);
@@ -581,6 +592,7 @@ pub fn App() -> impl IntoElement {
                     inputs.notify(t().shell.settings_saved);
                 }
             }
+            last_library_busy = status.library.busy;
             previous = Some((status.prefs, status.save_failed));
             inputs
                 .files
@@ -625,10 +637,11 @@ pub fn App() -> impl IntoElement {
             if s.update_prompt
                 && matches!(
                     s.update.as_ref(),
-                    crate::updater::State::Downloading { .. } | crate::updater::State::Verifying(_)
+                    clashlite::updater::State::Downloading { .. }
+                        | clashlite::updater::State::Verifying(_)
                 )
             {
-                session::send(Message::Update(crate::updater::Action::Dismiss));
+                session::send(Message::Update(clashlite::updater::Action::Dismiss));
             }
             if session::is_helper() {
                 #[cfg(target_os = "macos")]
@@ -687,17 +700,17 @@ fn main_window_attributes() -> WindowAttributes {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SidebarStatusSnapshot {
     phase: Phase,
-    network: crate::network::Mode,
+    network: clashlite::network::Mode,
     has_error: bool,
     has_network_error: bool,
-    proxy_owner: Option<crate::network::ProxyOwner>,
+    proxy_owner: Option<clashlite::network::ProxyOwner>,
     library_busy: bool,
     yaml_empty: bool,
     proxy_authorizing: bool,
     tun_authorizing: bool,
 }
 impl SidebarStatusSnapshot {
-    fn from(status: &crate::service::Status) -> Self {
+    fn from(status: &clashlite::service::Status) -> Self {
         Self {
             phase: status.phase,
             network: status.network,
@@ -716,10 +729,10 @@ impl SidebarStatusSnapshot {
 struct UpdateOverlaySnapshot {
     prompt: bool,
     confirm: bool,
-    update: Option<crate::updater::State>,
+    update: Option<clashlite::updater::State>,
 }
 impl UpdateOverlaySnapshot {
-    fn from(status: &crate::service::Status) -> Self {
+    fn from(status: &clashlite::service::Status) -> Self {
         let visible = status.update_prompt || status.update_confirm;
         Self {
             prompt: status.update_prompt,
@@ -732,9 +745,9 @@ impl UpdateOverlaySnapshot {
 #[derive(Clone, PartialEq)]
 struct SettingsSnapshot {
     phase: Phase,
-    network: crate::network::Mode,
-    prefs: crate::preferences::Preferences,
-    dns: crate::dns::Settings,
+    network: clashlite::network::Mode,
+    prefs: clashlite::preferences::Preferences,
+    dns: clashlite::dns::Settings,
     bypass: Vec<String>,
     http_port: Option<u16>,
     endpoint: String,
@@ -742,13 +755,13 @@ struct SettingsSnapshot {
     tun_authorizing: bool,
     recovery: bool,
     library_busy: bool,
-    geo: crate::service::GeoState,
+    geo: clashlite::service::GeoState,
     version: String,
-    update: crate::updater::State,
+    update: clashlite::updater::State,
     testing: bool,
 }
 impl SettingsSnapshot {
-    fn from(status: &crate::service::Status) -> Self {
+    fn from(status: &clashlite::service::Status) -> Self {
         Self {
             phase: status.phase,
             network: status.network,
@@ -857,18 +870,6 @@ fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
     window_open || keep_in_dock
 }
 impl Inputs {
-    pub(in crate::ui) fn set_settings_cards(self, next: bool) {
-        if next == self.settings_cards.get_untracked() {
-            return;
-        }
-        self.settings_cards.set(next);
-        session::send(Message::Set(Change::SettingsCards(next)));
-    }
-    pub(in crate::ui) fn toggle_settings_section(self, k: usize) {
-        let next = self.settings_open.get_untracked() ^ (1 << k);
-        self.settings_open.set(next);
-        session::send(Message::Set(Change::SettingsOpen(next)));
-    }
     fn notify(self, msg: &str) {
         let id = self.toast.get_untracked().0.wrapping_add(1);
         animate_next(false);
@@ -914,13 +915,18 @@ impl Inputs {
             ip: dashboard::IpLookup::new(),
             proxy: Filter::new(),
             home_tick: signal(0),
+            live_rate: signal(session::rate()),
             flow_rev: signal(0),
             flow_detail: signal(None),
             link_rate: signal(session::rate()),
             links: Filter::new(),
+            links_counts: signal((0, 0)),
+            links_filtered: signal(false),
+            links_paused: signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)),
+            links_frozen: signal(None),
+            links_close_confirm: signal(false),
             rules: Filter::new(),
             rules_view: signal(0),
-            rules_origin: signal(0),
             smart_draft: signal(None),
             custom: CustomForm::new(),
             logs: Filter::new(),
@@ -930,7 +936,7 @@ impl Inputs {
             log_expanded: signal(None),
             proxy_search_open: signal(false),
             proxy_search_focus: signal(0),
-            group_open: signal(Default::default()),
+            selected_group: signal(String::new()),
             group_sort: signal(Default::default()),
             group_hide_timeouts: signal(Default::default()),
             group_only_favorites: signal(Default::default()),
@@ -957,12 +963,13 @@ impl Inputs {
             narrow: signal(false),
             dashboard: signal(None),
             page: signal(session::initial_page(session::status().prefs.page)),
-            welcome_from: signal(Page::Home),
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
+            settings_tab: signal(0),
+            settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),
             settings_section_rev: std::array::from_fn(|_| signal(0)),
@@ -990,7 +997,7 @@ impl Inputs {
                 session::status()
                     .prefs
                     .accent
-                    .map(crate::preferences::format_accent_hex)
+                    .map(clashlite::preferences::format_accent_hex)
                     .unwrap_or_default(),
             ),
             accent_error: signal(false),
@@ -1054,7 +1061,9 @@ fn navigate(page: Signal<Page>, id: Page) {
 fn refresh(id: Page) {
     match id {
         Page::Links => session::send(Message::Connections(0)),
-        Page::Proxy | Page::Test => session::send(Message::Proxy(crate::proxy::Request::Refresh)),
+        Page::Proxy | Page::Test => {
+            session::send(Message::Proxy(clashlite::proxy::Request::Refresh))
+        }
         _ => {}
     }
     if id == Page::Rules && session::rules().items.is_empty() {
@@ -1081,6 +1090,210 @@ fn appearance(value: Option<bool>) -> Appearance {
         Some(false) => Appearance::Light,
     }
 }
+pub(in crate::ui) fn color_rgba(rgb: u32, alpha: f32) -> nsh_core::Color {
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    nsh_core::Color::rgba(r, g, b, a)
+}
+
+pub(in crate::ui) fn view_box_drawing(w: f32, h: f32, stretch: bool) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, Drawing, Num, ViewBoxFit, ViewPaint};
+    let size = nsh_core::Size::new(px(w), px(h));
+    let fit = ViewBoxFit {
+        view_box: nsh_core::Bounds::new(nsh_core::Point::default(), size),
+        align: (!stretch).then_some((Percentage(0.5), Percentage(0.5))),
+        slice: false,
+        size,
+    };
+    let mut drawing = Drawing::default();
+    drawing.view_paints.push((0, ViewPaint::Fit(fit)));
+    drawing.ops.push(CanvasOp::Transform([Num::Const(0.0); 6]));
+    drawing
+}
+
+fn smooth_path_ops(points: &[(f64, f64)]) -> Option<Vec<nsh_core::canvas::PathOp>> {
+    use nsh_core::canvas::{Num, PathOp};
+    let mut rest = points.iter().rev();
+    let &(x, y) = rest.next()?;
+    let mut ops = Vec::with_capacity(points.len() + 3);
+    ops.push(PathOp::MoveTo(Num::Const(x as f32), Num::Const(y as f32)));
+    let mut last = (x, y);
+    for &(x, y) in rest {
+        let mid = ((last.0 + x) / 2., (last.1 + y) / 2.);
+        ops.push(PathOp::QuadTo([
+            Num::Const(last.0 as f32),
+            Num::Const(last.1 as f32),
+            Num::Const(mid.0 as f32),
+            Num::Const(mid.1 as f32),
+        ]));
+        last = (x, y);
+    }
+    ops.push(PathOp::LineTo(
+        Num::Const(last.0 as f32),
+        Num::Const(last.1 as f32),
+    ));
+    Some(ops)
+}
+
+/// Builds the live traffic chart directly as canvas vector operations without
+/// per-second SVG XML formatting or `usvg` parsing.
+pub(in crate::ui) fn traffic_drawing(
+    samples: &std::collections::VecDeque<(u64, u64)>,
+    window_secs: usize,
+    grid: u32,
+    download: u32,
+    upload: u32,
+) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, FillRule, LineCap, LineJoin, Num, Paint, PathOp};
+    use std::sync::Arc;
+    let window = window_secs.max(1);
+    let visible = window + 1;
+    let step = 600. / window as f64;
+    let mut drawing = view_box_drawing(600., 120., true);
+    let grid_dashed: Arc<[Points]> = Arc::from([px(3.), px(5.)]);
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(grid, 0.7))));
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.)));
+    drawing.ops.push(CanvasOp::LineDash(grid_dashed));
+    for y in [16.5_f32, 64.5_f32] {
+        let path: Arc<[PathOp]> = Arc::from([
+            PathOp::MoveTo(Num::Const(0.), Num::Const(y)),
+            PathOp::LineTo(Num::Const(600.), Num::Const(y)),
+        ]);
+        drawing.ops.push(CanvasOp::Stroke(Some(path)));
+    }
+    drawing.ops.push(CanvasOp::LineDash(Arc::from([])));
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(grid, 1.0))));
+    drawing.ops.push(CanvasOp::Stroke(Some(Arc::from([
+        PathOp::MoveTo(Num::Const(0.), Num::Const(119.5)),
+        PathOp::LineTo(Num::Const(600.), Num::Const(119.5)),
+    ]))));
+
+    let peak = samples
+        .iter()
+        .rev()
+        .take(visible)
+        .map(|(d, u)| (*d).max(*u))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(2.)));
+    drawing.ops.push(CanvasOp::LineJoin(LineJoin::Round));
+    drawing.ops.push(CanvasOp::LineCap(LineCap::Round));
+    let mut points = Vec::with_capacity(visible + 1);
+    // Upload first so the download area, usually larger, stays on top.
+    for (down, color, fill) in [(false, upload, 0.12_f32), (true, download, 0.22_f32)] {
+        points.clear();
+        points.extend(
+            samples
+                .iter()
+                .rev()
+                .take(visible)
+                .enumerate()
+                .map(|(i, (d, u))| {
+                    let value = if down { *d } else { *u };
+                    (600. - i as f64 * step, 117. - 101. * value as f64 / peak)
+                }),
+        );
+        // Until the window fills, the chart rises from the baseline instead of a wall.
+        if let Some(&(x, _)) = points.last().filter(|p| p.0 > 0.) {
+            points.push(((x - step).max(0.), 117.));
+        }
+        let Some(stroke_ops) = smooth_path_ops(&points) else {
+            continue;
+        };
+        let (left, right) = (points[points.len() - 1].0 as f32, points[0].0 as f32);
+        let newest_y = points[0].1 as f32;
+        let mut fill_ops = stroke_ops.clone();
+        fill_ops.push(PathOp::LineTo(Num::Const(right), Num::Const(120.)));
+        fill_ops.push(PathOp::LineTo(Num::Const(left), Num::Const(120.)));
+        fill_ops.push(PathOp::Close);
+        drawing
+            .ops
+            .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, fill))));
+        drawing
+            .ops
+            .push(CanvasOp::Fill(Some(Arc::from(fill_ops)), FillRule::NonZero));
+        drawing
+            .ops
+            .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(color, 1.0))));
+        drawing
+            .ops
+            .push(CanvasOp::Stroke(Some(Arc::from(stroke_ops))));
+        // End-of-series beacon (outer halo + solid dot).
+        for (radius, alpha) in [(5.0_f32, 0.28_f32), (2.6_f32, 1.0_f32)] {
+            drawing
+                .ops
+                .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, alpha))));
+            let circle: Arc<[PathOp]> = Arc::from([PathOp::Arc {
+                x: Num::Const(right),
+                y: Num::Const(newest_y),
+                radius: Num::Const(radius),
+                start: Num::Const(0.),
+                end: Num::Const(std::f32::consts::TAU),
+                ccw: false,
+            }]);
+            drawing
+                .ops
+                .push(CanvasOp::Fill(Some(circle), FillRule::NonZero));
+        }
+    }
+    drawing
+}
+
+/// Daily bars drawn directly as canvas vector operations without SVG parsing.
+pub(in crate::ui) fn history_drawing(
+    days: &[(i64, u64, u64)],
+    grid: u32,
+    download: u32,
+    upload: u32,
+) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, Num, Paint, PathOp};
+    use std::sync::Arc;
+    let mut drawing = view_box_drawing(600., 96., true);
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(grid, 1.0))));
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.)));
+    drawing.ops.push(CanvasOp::Stroke(Some(Arc::from([
+        PathOp::MoveTo(Num::Const(0.), Num::Const(95.5)),
+        PathOp::LineTo(Num::Const(600.), Num::Const(95.5)),
+    ]))));
+    let peak = days
+        .iter()
+        .map(|(_, d, u)| (*d).max(*u))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+    let slot = 600. / days.len().max(1) as f64;
+    let bar_w = (slot * 0.35) as f32;
+    for (color, is_down, offset) in [(download, true, 0.15), (upload, false, 0.5)] {
+        drawing
+            .ops
+            .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, 1.0))));
+        for (k, (_, down, up)) in days.iter().enumerate() {
+            let value = if is_down { *down } else { *up };
+            let h = (90. * value as f64 / peak) as f32;
+            if h > 0. {
+                let x = (slot * (k as f64 + offset)) as f32;
+                drawing.ops.push(CanvasOp::FillRect([
+                    Num::Const(x),
+                    Num::Const(95. - h),
+                    Num::Const(bar_w),
+                    Num::Const(h),
+                ]));
+            }
+        }
+    }
+    drawing
+}
+
+#[cfg(test)]
 fn traffic_plot(
     samples: &std::collections::VecDeque<(u64, u64)>,
     window_secs: usize,
@@ -1133,6 +1346,7 @@ fn traffic_plot(
 
 /// A path through `points` (newest first), curved through the midpoints so
 /// one-second steps read as a flow instead of spikes. It ends at the newest point.
+#[cfg(test)]
 fn smooth(points: &[(f64, f64)]) -> Option<String> {
     let mut rest = points.iter().rev();
     let &(x, y) = rest.next()?;
@@ -1150,6 +1364,7 @@ fn smooth(points: &[(f64, f64)]) -> Option<String> {
     Some(d)
 }
 /// Daily bars, download left and upload right within each day, scaled to the busiest day.
+#[cfg(test)]
 fn history_plot(days: &[(i64, u64, u64)], grid: u32, download: u32, upload: u32) -> String {
     let mut plot = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 96" preserveAspectRatio="none"><path stroke="#{grid:06x}" fill="none" d="M0 95.5H600"/>"##

@@ -61,6 +61,16 @@ fn measure(mut f: impl FnMut()) -> Cost {
     }
 }
 
+/// Counter snapshot without resetting: deltas stay meaningful next to
+/// parallel tests (exact per-call baselines still need `--test-threads=1`).
+pub(crate) fn alloc_snapshot() -> (u64, u64, u64) {
+    (
+        ALLOCS.load(Ordering::Relaxed),
+        REALLOCS.load(Ordering::Relaxed),
+        BYTES.load(Ordering::Relaxed),
+    )
+}
+
 fn report(name: &str, calls: u64, c: Cost) {
     println!(
         "{name}: calls={calls} allocs={} reallocs={} bytes={} ns_per_call={}",
@@ -421,4 +431,73 @@ fn synthetic_alloc_probe() {
             || total(shared_events_screen(None, query, 200)),
         );
     }
+}
+
+/// P2 guardrail: `home_traffic()` snapshot read. The traffic summary and
+/// the 301-entry sample deque are both shared through `Arc`, so a snapshot
+/// read must not allocate. Seeding mutates process-wide session state,
+/// so like `synthetic_alloc_probe` this is env-gated and must run
+/// single-threaded:
+/// `CLASH_LITE_ALLOC_PROBE=1 cargo test --locked --lib session::alloc_probe::home_traffic_alloc_baseline -- --exact --test-threads=1 --nocapture`
+#[test]
+fn home_traffic_alloc_baseline() {
+    if std::env::var_os("CLASH_LITE_ALLOC_PROBE").is_none() {
+        return;
+    }
+    let samples: VecDeque<(u64, u64)> = (0..301).map(|i| (i * 1024, i * 512)).collect();
+    let shared_samples = std::sync::Arc::new(samples.clone());
+    let summary = std::sync::Arc::new(crate::traffic::Summary {
+        today: (1_000_000, 2_000_000),
+        month: (3_000_000, 4_000_000),
+        days: (0..30i64)
+            .map(|day| (20_000 + day, (day as u64) * 1000, (day as u64) * 500))
+            .collect(),
+    });
+    {
+        let mut state = super::state().lock().expect("session state");
+        state.status = std::sync::Arc::new(Status {
+            phase: Phase::Running,
+            rate: Some(crate::core::Rate { down: 111, up: 222 }),
+            samples: std::sync::Arc::clone(&shared_samples),
+            traffic: std::sync::Arc::clone(&summary),
+            ..Default::default()
+        });
+    }
+
+    let snap = super::home_traffic();
+    assert_eq!(snap.rate.map(|rate| (rate.down, rate.up)), Some((111, 222)));
+    assert_eq!(&*snap.samples, &samples);
+    assert!(std::sync::Arc::ptr_eq(&snap.samples, &shared_samples));
+    assert!(std::sync::Arc::ptr_eq(&snap.traffic, &summary));
+    assert_eq!(snap.traffic.today, (1_000_000, 2_000_000));
+
+    const CALLS: u64 = 200;
+    let (allocs0, reallocs0, bytes0) = alloc_snapshot();
+    let start = Instant::now();
+    let mut sink = 0u64;
+    for _ in 0..CALLS {
+        let snap = super::home_traffic();
+        sink = sink.wrapping_add(snap.samples.len() as u64 + snap.traffic.today.0);
+        assert!(std::sync::Arc::ptr_eq(&snap.samples, &shared_samples));
+        assert!(std::sync::Arc::ptr_eq(&snap.traffic, &summary));
+    }
+    let elapsed_ms = start.elapsed().as_millis();
+    let (allocs1, reallocs1, bytes1) = alloc_snapshot();
+    let (allocs, reallocs, bytes) = (allocs1 - allocs0, reallocs1 - reallocs0, bytes1 - bytes0);
+    eprintln!(
+        "home_traffic_alloc_baseline: calls={CALLS} allocs_per_call={:.2} \
+         reallocs_per_call={:.2} bytes_per_call={:.1} ms={elapsed_ms} sink={sink}",
+        allocs as f64 / CALLS as f64,
+        reallocs as f64 / CALLS as f64,
+        bytes as f64 / CALLS as f64,
+    );
+    // P2: samples are shared via Arc, so home_traffic() must not allocate.
+    assert_eq!(
+        allocs, 0,
+        "expected zero allocs, got {allocs} for {CALLS} calls"
+    );
+    assert_eq!(
+        bytes, 0,
+        "expected zero bytes, got {bytes} for {CALLS} calls"
+    );
 }

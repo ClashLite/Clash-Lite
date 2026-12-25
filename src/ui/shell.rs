@@ -1,20 +1,45 @@
 use super::*;
-#[derive(Clone, Copy)]
-struct SidebarMotion {
-    id: u64,
-    from: f32,
-    target: f32,
-    small: bool,
-    start: std::time::Instant,
-    duration_ms: f32,
+
+const SIDEBAR_DELTA: f32 = SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH;
+
+/// Horizontal shift of the centered content container between expanded and
+/// collapsed sidebar widths for a window of `shell_width` DIPs.
+fn sidebar_content_shift(shell_width: f32) -> f32 {
+    if shell_width <= 0. {
+        return SIDEBAR_DELTA * 0.5;
+    }
+    let content_box = CONTENT_MAX_WIDTH + 40.;
+    let expanded_left = SIDEBAR_WIDTH + ((shell_width - SIDEBAR_WIDTH - content_box).max(0.) * 0.5);
+    let collapsed_left = SIDEBAR_COLLAPSED_WIDTH
+        + ((shell_width - SIDEBAR_COLLAPSED_WIDTH - content_box).max(0.) * 0.5);
+    (expanded_left - collapsed_left).clamp(0., SIDEBAR_DELTA)
 }
 
 #[derive(Clone, Copy)]
 struct SidebarAnim {
-    width: Signal<f32>,
+    /// UI-thread animated curtain offset in `[0.0, SIDEBAR_DELTA]`:
+    /// `0.0` = collapsed (`left = 66`), `SIDEBAR_DELTA` = expanded (`left = 176`).
+    curtain_x: nsh_core::element::AnimatedValue,
+    /// Instant offset `-target_curtain` so derived `content_x` starts smoothly
+    /// from the exact pre-toggle position even on rapid mid-flight reversals.
+    content_offset: nsh_core::element::AnimatedValue,
+    /// Scale factor `content_shift / SIDEBAR_DELTA` for the current window width.
+    content_scale: nsh_core::element::AnimatedValue,
+    /// Derived UI-thread translation bound to the content pane:
+    /// `(curtain_x + content_offset) * content_scale`.
+    content_x: nsh_core::element::AnimatedNode,
+    /// Latest measured shell width in DIPs (updated without reactive invalidation).
+    shell_width: Signal<f32>,
     /// Visual collapsed state kept in sync with the curtain glide so labels
     /// slide out/in cleanly under the opaque content pane.
     shown_small: Signal<bool>,
+    /// Keeps `content-pane` transparent during the glide so
+    /// sidebar labels remain visible under the sliding curtain; at rest
+    /// `content-pane` carries `bg(backdrop())` natively.
+    pane_transparent: Signal<bool>,
+    /// Committed spacer width. Keep it stable during motion even on narrow
+    /// windows, where changing width remeasures every row in the active list.
+    layout_small: Signal<bool>,
     target_small: Signal<bool>,
     generation: Signal<u64>,
     owner: Owner,
@@ -22,16 +47,34 @@ struct SidebarAnim {
 
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
+        let initial_curtain = if initial_small { 0. } else { SIDEBAR_DELTA };
+        let curtain_x = nsh_core::element::animated_value(initial_curtain);
+        let content_offset = nsh_core::element::animated_value(-initial_curtain);
+        let content_scale = nsh_core::element::animated_value(0.5);
+        let content_x = curtain_x.add(&content_offset).mul(&content_scale);
         Self {
-            width: signal(if initial_small {
-                SIDEBAR_COLLAPSED_WIDTH
-            } else {
-                SIDEBAR_WIDTH
-            }),
+            curtain_x,
+            content_offset,
+            content_scale,
+            content_x,
+            shell_width: signal(0.),
             shown_small: signal(initial_small),
+            pane_transparent: signal(false),
+            layout_small: signal(initial_small),
             target_small: signal(initial_small),
             generation: signal(0),
             owner: Owner::current(),
+        }
+    }
+
+    fn set_shell_width(self, width: f32) {
+        if (width - self.shell_width.get_untracked()).abs() >= 0.5 {
+            self.shell_width.set(width);
+            // Track the centered content while the window is resized mid-glide.
+            if self.pane_transparent.get_untracked() {
+                self.content_scale
+                    .set(sidebar_content_shift(width) / SIDEBAR_DELTA);
+            }
         }
     }
 
@@ -40,16 +83,17 @@ impl SidebarAnim {
             return;
         }
         self.target_small.set(small);
-        let target = if small {
-            SIDEBAR_COLLAPSED_WIDTH
-        } else {
-            SIDEBAR_WIDTH
-        };
-        let from = self.width.get_untracked();
+        let target_curtain = if small { 0. } else { SIDEBAR_DELTA };
         let id = self.generation.get_untracked().wrapping_add(1);
         self.generation.set(id);
-        if !animate || reduce_motion() || (target - from).abs() < 0.5 {
-            self.width.set(target);
+        let width = self.shell_width.get_untracked();
+        let ratio = sidebar_content_shift(width) / SIDEBAR_DELTA;
+        self.content_scale.set(ratio);
+        if !animate || reduce_motion() {
+            self.pane_transparent.set(false);
+            self.layout_small.set(small);
+            self.content_offset.set(-target_curtain);
+            self.curtain_x.set(target_curtain);
             self.shown_small.set(small);
             return;
         }
@@ -59,45 +103,24 @@ impl SidebarAnim {
         if !small {
             self.shown_small.set(false);
         }
-        self.schedule_frame(SidebarMotion {
-            id,
-            from,
-            target,
-            small,
-            start: std::time::Instant::now(),
-            duration_ms: MOTION_PANEL,
-        });
-    }
-
-    /// Drives one vsync step without a self-referential Rc closure so both
-    /// completion and generation cancellation drop the callback immediately.
-    fn schedule_frame(self, motion: SidebarMotion) {
-        self.owner.run(|| {
-            request_animation_frame(move |now| {
-                if self.advance_frame(motion, now) {
-                    self.schedule_frame(motion);
+        // Translate relative to the last committed layout. Reversing direction
+        // before completion leaves the offset intact and cancels the old commit.
+        self.pane_transparent.set(true);
+        let end = self
+            .curtain_x
+            .timing(target_curtain, MOTION_PANEL, SIDEBAR_EASING);
+        run_task(self.owner, async move {
+            if end.await && self.generation.get_untracked() == id {
+                if self.layout_small.get_untracked() != small {
+                    self.layout_small.set(small);
+                    self.content_offset.set(-target_curtain);
                 }
-            });
+                self.pane_transparent.set(false);
+                if small {
+                    self.shown_small.set(true);
+                }
+            }
         });
-    }
-
-    fn advance_frame(self, motion: SidebarMotion, now: std::time::Instant) -> bool {
-        if self.generation.get_untracked() != motion.id {
-            return false;
-        }
-        let t = (now.saturating_duration_since(motion.start).as_secs_f32() * 1000.
-            / motion.duration_ms)
-            .min(1.);
-        let eased = ease_out_expo(t);
-        self.width
-            .set(motion.from + (motion.target - motion.from) * eased);
-        if t < 1. {
-            return true;
-        }
-        if motion.small {
-            self.shown_small.set(true);
-        }
-        false
     }
 }
 
@@ -109,33 +132,6 @@ fn header_actions(
 ) -> AnyElement {
     match current {
         Page::Proxy => pages::groups::header_controls(inputs, rev).into_element(),
-        Page::Settings => view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(dynamic(move || {
-                let _ = inputs.locale_rev.get();
-                let cards = inputs.settings_cards.get();
-                sliding_segmented(
-                    "settings-view-mode",
-                    vec![
-                        SegmentSpec::new(t().settings.view_cards, cards, true, move || {
-                            inputs.set_settings_cards(true);
-                        }),
-                        SegmentSpec::new(t().settings.view_fold, !cards, true, move || {
-                            inputs.set_settings_cards(false);
-                        }),
-                    ],
-                )
-            }))
-            .child(
-                view()
-                    .test_id("settings-search")
-                    .w(px(240.))
-                    .flex_row()
-                    .child(field(inputs.settings_query, t().shell.search_settings)),
-            )
-            .into_element(),
         Page::Home => compact(t().shell.edit_cards, true, move || {
             inputs
                 .dashboard
@@ -143,7 +139,7 @@ fn header_actions(
         })
         .into_element(),
         Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
-        Page::Logs => pages::logs::header_controls(inputs).into_element(),
+        Page::Links => pages::links::header_controls(inputs, rev).into_element(),
         _ => view().into_element(),
     }
 }
@@ -161,17 +157,32 @@ fn full_page_header(
             Page::Files => sections[0],
             _ => sections[1],
         };
-        // The Links page draws its own header (count, pause and more actions)
-        // so the unified title would only duplicate it.
-        if current == Page::Links {
+        // Logs, Test, and main Settings draw their own headers.
+        if matches!(current, Page::Logs | Page::Test)
+            || (current == Page::Settings && active_section.get().is_none())
+        {
             return view().into_element();
         }
         let title = match current {
-            Page::Proxy => t().groups.title,
-            _ => pages()
-                .iter()
-                .find(|p| p.0 == current)
-                .map_or(t().studio.onboarding, |p| p.1),
+            Page::Proxy => {
+                let _ = rev.get();
+                let status = session::status();
+                if status.yaml.is_empty() {
+                    t().groups.title
+                } else {
+                    let mode = if status.phase == Phase::Running {
+                        status.mode
+                    } else {
+                        session::groups().map_or(status.mode, |g| g.mode)
+                    };
+                    match mode {
+                        clashlite::proxy::ProxyMode::Rule => t().groups.title,
+                        clashlite::proxy::ProxyMode::Global => t().groups.global_title,
+                        clashlite::proxy::ProxyMode::Direct => t().groups.direct_title,
+                    }
+                }
+            }
+            _ => pages().iter().find(|p| p.0 == current).map_or("", |p| p.1),
         };
         let row = view()
             .flex_row()
@@ -184,21 +195,24 @@ fn full_page_header(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(TEXT_PAGE)),
             )
-            .when(current == Page::Logs, |v| {
-                v.child(pages::logs::live_status(inputs, rev))
+            .when(current == Page::Links, |v| {
+                v.child(pages::links::live_status(inputs))
             })
             .child(view().flex_1().min_w(px(0.)))
             .when(
-                matches!(current, Page::Home | Page::Proxy | Page::Logs)
+                matches!(current, Page::Home | Page::Proxy | Page::Links)
                     || (matches!(current, Page::Files | Page::Settings)
                         && active_section.get().is_none()),
                 |v| v.child(header_actions(current, rev, active_section, inputs)),
             );
-        if current == Page::Proxy {
-            view().gap_3().child(row).child(divider()).into_element()
-        } else {
-            row.into_element()
-        }
+        let header = row.into_element();
+        view()
+            .items_center()
+            .px_5()
+            .pt_4()
+            .pb_2()
+            .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(header))
+            .into_element()
     })
 }
 
@@ -210,6 +224,10 @@ pub(super) fn shell(
     inputs: Inputs,
 ) -> impl IntoElement {
     let _ = &open;
+    effect(move || {
+        let _ = inputs.home_tick.get();
+        inputs.live_rate.set(session::rate());
+    });
     effect(move || {
         let pages = [
             ("mod+1", Page::Home),
@@ -280,7 +298,6 @@ pub(super) fn shell(
             && inputs.proxy_search_open.get()
             && !inputs.custom.modal_open()
             && inputs.node_detail.get().is_none()
-            && page.get() != Page::Welcome
         {
             on_key_with(
                 "escape",
@@ -295,11 +312,22 @@ pub(super) fn shell(
             );
         }
     });
-    // Esc on the onboarding page is a close: it counts as skipping and returns to the
-    // page the user came from.
-    let escape_inputs = inputs;
     effect(move || {
-        if page.get() == Page::Welcome {
+        if page.get() == Page::Settings {
+            on_key_with(
+                "mod+f",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| inputs.settings_search_open.set(true),
+            );
+        }
+    });
+    effect(move || {
+        if page.get() == Page::Settings
+            && (inputs.settings_search_open.get() || !inputs.settings_query.get().is_empty())
+        {
             on_key_with(
                 "escape",
                 KeyOptions {
@@ -307,7 +335,8 @@ pub(super) fn shell(
                     ..Default::default()
                 },
                 move |_| {
-                    features::close_onboarding(&escape_inputs, page);
+                    inputs.settings_query.set(String::new());
+                    inputs.settings_search_open.set(false);
                 },
             );
         }
@@ -355,10 +384,11 @@ pub(super) fn shell(
                 })
                 .child(dynamic(move || {
                     let current = page.get();
-                    // Settings has its own per-section revisions and keeps its
-                    // mounted controls across service updates; rebuilding the
-                    // whole page here would make every label flicker.
-                    if current != Page::Settings || sections[1].get().is_some() {
+                    // Settings and Logs manage their own targeted revisions and
+                    // keep their mounted search/scroll controls across service updates.
+                    if (current != Page::Settings || sections[1].get().is_some())
+                        && current != Page::Logs
+                    {
                         let _ = rev.get();
                     }
                     let _ = inputs.locale_rev.get();
@@ -377,35 +407,34 @@ pub(super) fn shell(
         // sit at the left with the sidebar toggle right beside them; on every
         // desktop the brand row sits underneath in the sidebar, aligned with
         // the nav items instead of competing with the window controls.
-        let toggle = view().window_drag(false).child(dynamic(move || {
-            let _ = inputs.locale_rev.get();
-            let is_narrow = inputs.narrow.get();
-            if page.get() == Page::Welcome {
-                return view().into_element();
-            }
-            let small = collapsed.get() || is_narrow;
-            top_sidebar_toggle(small, true, move || {
-                let was_small = collapsed.get_untracked() || inputs.narrow.get_untracked();
-                if was_small {
-                    collapsed.set(false);
-                    if inputs.narrow.get_untracked() {
-                        desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
-                            x: None,
-                            y: None,
-                            width: Some(px(NARROW_WINDOW)),
-                            height: None,
-                            animated: Some(true),
-                        });
-                        inputs.narrow.set(false);
+        let toggle = view().window_drag(false).child(
+            top_sidebar_toggle(
+                move || collapsed.get() || inputs.narrow.get(),
+                inputs.locale_rev,
+                true,
+                move || {
+                    let was_small = collapsed.get_untracked() || inputs.narrow.get_untracked();
+                    if was_small {
+                        collapsed.set(false);
+                        if inputs.narrow.get_untracked() {
+                            desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                                x: None,
+                                y: None,
+                                width: Some(px(NARROW_WINDOW)),
+                                height: None,
+                                animated: Some(true),
+                            });
+                            inputs.narrow.set(false);
+                        }
+                        sidebar_anim.set_small(false, true);
+                    } else {
+                        collapsed.set(true);
+                        sidebar_anim.set_small(true, true);
                     }
-                    sidebar_anim.set_small(false, true);
-                } else {
-                    collapsed.set(true);
-                    sidebar_anim.set_small(true, true);
-                }
-            })
-            .into_element()
-        }));
+                },
+            )
+            .into_element(),
+        );
         #[cfg(target_os = "macos")]
         let top_bar = title_bar()
             .test_id("content-title-bar")
@@ -430,23 +459,60 @@ pub(super) fn shell(
                 let _ = inputs.locale_rev.get();
                 window_buttons()
             }));
+        let pane_backdrop = dynamic(move || {
+            if !sidebar_anim.pane_transparent.get() {
+                view().into_element()
+            } else {
+                view()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(SIDEBAR_COLLAPSED_WIDTH))
+                    .right(px(-SIDEBAR_DELTA))
+                    .bg(backdrop())
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(edge())
+                    .rounded_tl(px(14.))
+                    .pointer_events(PointerEvents::None)
+                    .bind_translate_x(&sidebar_anim.curtain_x)
+                    .into_element()
+            }
+        });
         let pane = view()
             .test_id("content-pane")
             .flex_1()
-            .bg(backdrop())
+            .min_w(px(0.))
+            .bg(move || {
+                if sidebar_anim.pane_transparent.get() {
+                    AdaptiveColor::from(rgba(0))
+                } else {
+                    backdrop()
+                }
+            })
             .border_t_1()
             .border_l_1()
-            .border_color(edge())
+            .border_color(move || {
+                if sidebar_anim.pane_transparent.get() {
+                    AdaptiveColor::from(rgba(0))
+                } else {
+                    edge()
+                }
+            })
             .rounded_tl(px(14.))
             .child(
-                view().items_center().px_5().pt_4().pb_2().child(
-                    view()
-                        .w_full()
-                        .max_w(px(CONTENT_MAX_WIDTH))
-                        .child(full_page_header(sections, page, rev, inputs)),
-                ),
+                view()
+                    .bind_translate_x(&sidebar_anim.content_x)
+                    .child(full_page_header(sections, page, rev, inputs)),
             )
-            .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
+            // Move the viewport with its contents. A transform inside a scroll
+            // view would clip the leftmost columns while the rail retracts.
+            .child(
+                view()
+                    .flex_1()
+                    .bind_translate_x(&sidebar_anim.content_x)
+                    .child(make_body_frame()),
+            );
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
         let frame = view().flex_1().bg(rail()).test_id("shell-frame");
@@ -462,6 +528,7 @@ pub(super) fn shell(
                 if frame.size.width.0 <= 0. {
                     return;
                 }
+                sidebar_anim.set_shell_width(frame.size.width.0);
                 let first = !laid_out.get_untracked();
                 if first {
                     laid_out.set(true);
@@ -469,9 +536,6 @@ pub(super) fn shell(
                 let narrow = frame.size.width.0 < NARROW_WINDOW;
                 if narrow != inputs.narrow.get_untracked() {
                     inputs.narrow.set(narrow);
-                    // Drive the sidebar width directly via vsync ticks instead of a
-                    // global LayoutAnimation, which OS resize events immediately
-                    // cancel (causing the content pane and hero button to snap).
                     sidebar_anim.set_small(collapsed.get_untracked() || narrow, !first);
                 }
             })
@@ -480,26 +544,16 @@ pub(super) fn shell(
                 view()
                     .flex_1()
                     .flex_row()
-                    .child({
-                        let is_welcome = signal(page.get_untracked() == Page::Welcome);
-                        effect(move || {
-                            let w = page.get() == Page::Welcome;
-                            if w != is_welcome.get_untracked() {
-                                is_welcome.set(w);
-                            }
-                        });
-                        dynamic(move || {
-                            if is_welcome.get() {
-                                view().into_element()
-                            } else {
-                                view()
-                                    .flex_row()
-                                    .child(dynamic(move || view().w(px(sidebar_anim.width.get()))))
-                                    .child(sidebar_overlay(page, sidebar_anim, inputs))
-                                    .into_element()
-                            }
+                    .overflow_hidden()
+                    .child(sidebar_overlay(page, sidebar_anim, inputs))
+                    .child(pane_backdrop)
+                    .child(view().pointer_events(PointerEvents::None).w(move || {
+                        px(if sidebar_anim.layout_small.get() {
+                            SIDEBAR_COLLAPSED_WIDTH
+                        } else {
+                            SIDEBAR_WIDTH
                         })
-                    })
+                    }))
                     .child(pane),
             )
     };
@@ -586,22 +640,24 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
     // Connections scrolls a virtualized table inside its card so the toolbar and
     // table header stay put.
     if current == Page::Links {
-        let frame = view().flex_1().px_5().items_center();
+        let frame = view().flex_1().px_5().pt_3().pb_5().items_center();
         let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
         return frame
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
             .into_element();
     }
-    // Logs pins its filter toolbar at the top while keeping its scroll track flush
-    // with the right edge of the pane.
+    // Logs owns its full pane height so its top gradient reaches the pane edge
+    // and its footer pins cleanly to the bottom while the scroll track stays flush.
     if current == Page::Logs {
         return view()
             .flex_1()
-            .gap_3()
+            .rounded_tl(px(14.))
+            .overflow_hidden()
             .when(save_failed, |v| {
                 v.child(
                     view()
                         .px_5()
+                        .pt_3()
                         .items_center()
                         .child(banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)))),
                 )
@@ -617,7 +673,6 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
         Page::Files => "files-scroll",
         Page::Rules => "rules-scroll",
         Page::Test => "test-scroll",
-        Page::Welcome => "welcome-scroll",
         Page::Settings => "settings-scroll",
         Page::Links | Page::Logs => unreachable!(),
     };
@@ -625,23 +680,25 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
         .test_id(scroll_id)
         .flex_1()
         .scrollbar(true)
-        .child(view().px_5().items_center().child(
+        .child(view().px_5().pt_1().pb_5().items_center().child(
             banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
         ))
         .into_element()
 }
 /// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
-fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> impl IntoElement {
+fn service_status(
+    page: Signal<Page>,
+    small: bool,
+    live_rate: Signal<Option<clashlite::core::Rate>>,
+) -> impl IntoElement {
     let status = session::status();
     let running = status.phase == Phase::Running;
     let color = if status.error.is_some() || status.network_error.is_some() {
         danger_color()
     } else if commands::takeover_warning(&status).is_some() {
         warn_color()
-    } else if running && (status.network.system() || status.network.tun()) {
+    } else if running && status.network.active() {
         mint()
-    } else if running {
-        accent()
     } else {
         muted()
     };
@@ -672,14 +729,9 @@ fn service_status(page: Signal<Page>, small: bool, home_tick: Signal<u64>) -> im
     };
     let speed = |id, label, down: bool| {
         row(id, label).child(
-            text(move || {
-                let _ = home_tick.get();
-                match session::rate() {
-                    Some(rate) if running => {
-                        dashboard::rate(if down { rate.down } else { rate.up })
-                    }
-                    _ => "—".to_owned(),
-                }
+            text(move || match live_rate.get() {
+                Some(rate) if running => dashboard::rate(if down { rate.down } else { rate.up }),
+                _ => "—".to_owned(),
             })
             .number_of_lines(1)
             .text_size(px(TEXT_CAPTION))
@@ -743,17 +795,21 @@ fn sidebar_pill_y(current: Page) -> Option<f32> {
     None
 }
 
+/// Resting y coordinate at the bottom edge of the primary nav list (just below
+/// the last item, toward the footer Settings button) so leaving/returning from
+/// Settings glides smoothly from the bottom instead of flashing out of Home.
+fn sidebar_pill_bottom_y() -> f32 {
+    sidebar_pill_y(Page::Test).unwrap_or(0.) + 40.
+}
+
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
-    let last_pill_y = signal(sidebar_pill_y(page.get_untracked()).unwrap_or(0.));
-    let nav_items = move |small: bool| {
+    let small = anim.shown_small;
+    let nav_items = {
         let pill = dynamic(move || {
             let current = page.get();
             let (ty, visible) = match sidebar_pill_y(current) {
-                Some(y) => {
-                    last_pill_y.set(y);
-                    (y, 1_f32)
-                }
-                None => (last_pill_y.get_untracked(), 0_f32),
+                Some(y) => (y, 1_f32),
+                None => (sidebar_pill_bottom_y(), 0_f32),
             };
             view()
                 .key("sidebar-nav-pill")
@@ -796,14 +852,12 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         });
         view().child(pill).child(rows)
     };
-    let footer_status = move |small: bool| {
-        dynamic(move || {
-            let _ = inputs.sidebar_status_rev.get();
-            let _ = inputs.locale_rev.get();
-            service_status(page, small, inputs.home_tick)
-        })
-    };
-    let settings_item = move |small: bool| {
+    let footer_status = dynamic(move || {
+        let _ = inputs.sidebar_status_rev.get();
+        let _ = inputs.locale_rev.get();
+        service_status(page, small.get(), inputs.live_rate)
+    });
+    let settings_item = {
         let pill = dynamic(move || {
             let active = page.get() == Page::Settings;
             view()
@@ -835,8 +889,9 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         });
         view().child(pill).child(row)
     };
-    // Rendered behind `pane` with `position: absolute` so `pane` smoothly
-    // curtains over/away from the sidebar labels as the empty spacer glides.
+    // Rendered behind `pane_backdrop` with `position: absolute` so the curtain
+    // smoothly glides over/away from the sidebar labels without tearing down or
+    // rebuilding the sidebar tree on toggle.
     view()
         .absolute()
         .top_0()
@@ -844,58 +899,60 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         .left_0()
         .overflow_hidden()
         .bg(rail())
-        .child(dynamic(move || {
-            let small = anim.shown_small.get();
-            let body = view()
-                .w(px(if small {
-                    SIDEBAR_COLLAPSED_WIDTH
-                } else {
-                    SIDEBAR_WIDTH
-                }))
+        .child(
+            view()
+                .w(move || {
+                    px(if small.get() {
+                        SIDEBAR_COLLAPSED_WIDTH
+                    } else {
+                        SIDEBAR_WIDTH
+                    })
+                })
                 .h_full()
                 .px_3()
                 .pt_2()
                 .pb_3()
                 .gap_3()
-                .bg(rail());
-            let body = body.child(
-                view()
-                    .test_id("sidebar-brand")
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .h(px(44.))
-                    .child(
-                        view()
-                            .w(px(28.))
-                            .h(px(28.))
-                            .items_center()
-                            .justify_center()
-                            .text_color(accent())
-                            .child(
-                                image(icons::app_icon())
-                                    .w(px(28.))
-                                    .h(px(28.))
-                                    .test_id("brand-logo"),
-                            ),
-                    )
-                    .when(!small, |v| {
-                        v.child(
-                            text("Clash Lite")
-                                .number_of_lines(1)
-                                .text_size(px(18.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ink()),
+                .bg(rail())
+                .child(
+                    view()
+                        .test_id("sidebar-brand")
+                        .flex_row()
+                        .items_center()
+                        .pl(px(7.))
+                        .gap(move || px(if small.get() { 0. } else { 8. }))
+                        .h(px(44.))
+                        .child(
+                            view()
+                                .w(px(28.))
+                                .h(px(28.))
+                                .items_center()
+                                .justify_center()
+                                .text_color(accent())
+                                .child(
+                                    image(icons::app_icon())
+                                        .w(px(28.))
+                                        .h(px(28.))
+                                        .test_id("brand-logo"),
+                                ),
                         )
-                    }),
-            );
-            body.child(scroll().flex_1().child(nav_items(small)))
+                        .child(when(
+                            move || !small.get(),
+                            || {
+                                text("Clash Lite")
+                                    .number_of_lines(1)
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink())
+                            },
+                        )),
+                )
+                .child(scroll().flex_1().child(nav_items))
                 .child(divider())
-                .child(footer_status(small))
+                .child(footer_status)
                 .child(divider())
-                .child(settings_item(small))
-        }))
+                .child(settings_item),
+        )
 }
 
 fn page_body(
@@ -912,9 +969,8 @@ fn page_body(
         }),
         Page::Links => links(inputs, page).into_element(),
         Page::Rules => rules(inputs, page).into_element(),
-        Page::Logs => logs(inputs).into_element(),
+        Page::Logs => pages::logs::logs_with(inputs, rev).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Welcome => features::welcome(inputs, page),
         Page::Settings => features::section(Page::Settings, page, sections[1], move || {
             settings(inputs, rev, sections[1]).into_element()
         }),
@@ -973,49 +1029,33 @@ fn window_buttons() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[component]
     fn SidebarAnimProbe() -> impl IntoElement {
         let anim = SidebarAnim::new(false);
-        let start = Instant::now();
-        anim.generation.set(1);
+        anim.set_shell_width(1560.);
+        assert_eq!(sidebar_content_shift(1560.), SIDEBAR_DELTA * 0.5);
+        assert_eq!(sidebar_content_shift(1100.), SIDEBAR_DELTA);
 
-        let first = SidebarMotion {
-            id: 1,
-            from: SIDEBAR_WIDTH,
-            target: SIDEBAR_COLLAPSED_WIDTH,
-            small: true,
-            start,
-            duration_ms: MOTION_ENTER,
-        };
-
-        // Mid-collapse: continues scheduling while keeping labels visible.
-        assert!(anim.advance_frame(
-            first,
-            start + Duration::from_millis((MOTION_ENTER / 2.) as u64),
-        ));
-        let mid = anim.width.get_untracked();
-        assert!(mid < SIDEBAR_WIDTH && mid > SIDEBAR_COLLAPSED_WIDTH);
+        // Collapse starts UI-thread animation while keeping labels drawn until covered.
+        anim.set_small(true, true);
+        assert!(anim.target_small.get_untracked());
         assert!(!anim.shown_small.get_untracked());
+        assert!(!anim.layout_small.get_untracked());
+        anim.set_shell_width(1100.);
+        assert!(!anim.layout_small.get_untracked());
+        anim.set_shell_width(1560.);
+        let g1 = anim.generation.get_untracked();
 
-        // Stale generation (cancelled mid-flight): stops without mutating state.
-        anim.generation.set(2);
-        assert!(!anim.advance_frame(first, start + Duration::from_millis(MOTION_ENTER as u64)));
-        assert_eq!(anim.width.get_untracked(), mid);
+        // Rapid expand mid-flight increments generation, retargets, keeps labels visible.
+        anim.set_small(false, true);
+        assert!(!anim.target_small.get_untracked());
         assert!(!anim.shown_small.get_untracked());
+        assert!(anim.generation.get_untracked() > g1);
 
-        // Completion on active generation: snaps to target, hides labels, stops.
-        let second = SidebarMotion {
-            id: 2,
-            from: mid,
-            ..first
-        };
-        assert!(!anim.advance_frame(
-            second,
-            start + Duration::from_millis(MOTION_ENTER as u64 + 10),
-        ));
-        assert_eq!(anim.width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
+        // Immediate (non-animated) collapse updates visual collapsed state at once.
+        anim.set_small(true, false);
+        assert!(anim.target_small.get_untracked());
         assert!(anim.shown_small.get_untracked());
 
         text("sidebar-anim-ok")

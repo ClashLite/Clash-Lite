@@ -92,7 +92,7 @@ pub(crate) fn host_adopt_final(
 
 /// Pure read. With no backend yet it returns a navigable empty description
 /// so the workbench can render before the first context request.
-pub(crate) fn snapshot() -> serde_json::Value {
+pub fn snapshot() -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Some(snapshot) = super::remote_snapshot("network") {
         return snapshot;
@@ -149,8 +149,8 @@ pub(crate) fn native_settings(cmd: &FeatureCommand) -> Option<crate::dns::Settin
     let unchanged = (profile.saved.is_none() && profile.host_baseline.is_none())
         || (profile.saved.is_some() && profile.saved == profile.host_baseline);
     if unchanged
-        && let Some(raw) = profile.host_settings.clone()
-        && let Ok(settings) = serde_json::from_value(raw)
+        && let Some(raw) = profile.host_settings.as_ref()
+        && let Ok(settings) = clashlite_common::from_json_value(raw)
     {
         return Some(settings);
     }
@@ -171,4 +171,8 @@ pub(crate) fn sync_host_dns(settings: &crate::dns::Settings) {
     }
 }
 
-pub(crate) use model::digest as model_digest;
+#[allow(
+    unused_imports,
+    reason = "consumed by the ui module, unused in headless builds"
+)]
+pub use model::digest as model_digest;

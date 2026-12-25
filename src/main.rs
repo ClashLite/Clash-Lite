@@ -1,39 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod backup;
-mod bandwidth;
-mod cli;
-mod commands;
-mod connections;
-mod core;
-mod delay_cache;
-mod diagnose;
-mod dns;
-mod features;
-mod geo;
-mod i18n;
-mod ipinfo;
-mod legacy_store;
-mod logs;
-#[cfg(target_os = "macos")]
-mod mac_agent_tray;
-#[cfg(target_os = "macos")]
-mod mac_lite;
-#[cfg(test)]
-#[global_allocator]
-static ALLOC: session::alloc_probe::Counting = session::alloc_probe::Counting;
-mod network;
-mod platform;
-mod preferences;
-mod proxy;
-mod qr;
-mod routing;
-mod service;
-mod session;
-mod smart;
-mod subscriptions;
-mod traffic;
+
+use clashlite::{DEV_DIR, cli, delay_cache, features, network, platform, service, session};
+
 mod ui;
-mod updater;
+#[cfg(target_os = "macos")]
+use clashlite::{mac_agent_tray, mac_lite};
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -42,8 +13,6 @@ use nsh_platform_linux as nsh_platform;
 use nsh_platform_macos as nsh_platform;
 #[cfg(target_os = "windows")]
 use nsh_platform_windows as nsh_platform;
-
-const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
 
 #[allow(unreachable_code)]
 fn main() {
@@ -136,9 +105,15 @@ fn main() {
         if mac_lite::initial_checks() {
             session::request_checks();
         }
-        features::set_window_open(true);
         if mac_lite::connect(&dir).is_err() {
             return;
+        }
+        if dev && watched {
+            // Dev watcher restart closes this pipe; exiting the local helper
+            // lets it relaunch us. The agent process is left running.
+            std::thread::spawn(|| {
+                wait_watch_pipe_eof(std::io::stdin(), session::request_local_quit);
+            });
         }
         nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
         let _ = nsh_platform::run_app(
@@ -163,8 +138,6 @@ fn main() {
     }
     // A watched reload resumes saved controls after the initial local-only launch.
     session::install(dir.clone(), local_once && !reloading, visible);
-    // Let startup distinguish a first-run window from a tray-only launch.
-    crate::features::set_window_open(visible);
     let tx = service::start(
         dir,
         session::note_status,
@@ -230,7 +203,6 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
         return;
     }
     session::install(dir.clone(), local_once, false);
-    features::set_window_open(false);
     let tx = service::start(
         dir.clone(),
         session::note_status,
@@ -246,5 +218,66 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
     if !session::quit_requested() {
         session::send(service::Message::Quit);
         session::wait_quit(std::time::Duration::from_secs(30));
+    }
+}
+
+/// Blocks until the watch pipe reaches EOF, then runs `on_eof`. The watcher
+/// holds the pipe open without writing, so EOF means it exited or is about to
+/// restart this process. A read failure is treated like EOF: the pipe is gone
+/// either way and waiting longer cannot recover it.
+#[cfg(target_os = "macos")]
+fn wait_watch_pipe_eof<R: std::io::Read>(mut pipe: R, on_eof: impl FnOnce()) {
+    let mut buf = [0u8; 1];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    on_eof();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+
+    fn spawn_watcher() -> (
+        UnixStream,
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            wait_watch_pipe_eof(reader, move || {
+                let _ = tx.send(());
+            });
+        });
+        (writer, handle, rx)
+    }
+
+    #[test]
+    fn watch_pipe_eof_fires_when_watcher_closes_pipe() {
+        let (writer, handle, rx) = spawn_watcher();
+        drop(writer);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn watch_pipe_eof_fires_after_buffered_byte_then_close() {
+        let (mut writer, handle, rx) = spawn_watcher();
+        writer.write_all(&[7]).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(writer);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
     }
 }

@@ -110,13 +110,13 @@ pub(super) fn compare_lines(
     source: &std::path::Path,
     draft: &str,
 ) -> std::result::Result<Vec<String>, ()> {
-    use crate::features::compat::yaml::{self, Limits};
+    use clashlite::features::compat::yaml::{self, Limits};
     let disk = std::fs::read_to_string(source).map_err(|_| ())?;
     let parse = |text: &str| yaml::parse_with(text, Limits::default()).value;
     let (Some(before), Some(after)) = (parse(&disk), parse(draft)) else {
         return Err(());
     };
-    let diffs = crate::features::compat::diff::diff_trees(
+    let diffs = clashlite::features::compat::diff::diff_trees(
         "edit",
         "compare",
         "source_changed",
@@ -200,10 +200,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                 .text_color(muted()),
         )
         .when(!loading, |v| {
-            v.child(ghost_action(ed.fold_all, !saving, move || {
+            v.child(compact(ed.fold_all, !saving, move || {
                 fold(EditorCommand::FoldAll)
             }))
-            .child(ghost_action(ed.unfold_all, !saving, move || {
+            .child(compact(ed.unfold_all, !saving, move || {
                 fold(EditorCommand::UnfoldAll)
             }))
         })
@@ -438,7 +438,7 @@ mod tests {
         // The value of a secret field never reaches the list, on either side.
         let secret = line("password");
         assert!(
-            secret.contains(crate::features::compat::redact::REDACTED),
+            secret.contains(clashlite::features::compat::redact::REDACTED),
             "{secret}"
         );
         assert!(
@@ -463,7 +463,7 @@ mod tests {
             e.id.set(Some(4));
             e.name.set("demo".into());
             e.hash
-                .set(Some(crate::subscriptions::file_hash("mode: rule\n")));
+                .set(Some(clashlite::subscriptions::file_hash("mode: rule\n")));
             e.body.set(SharedString::from("mode: global\n"));
             assert!(e.dirty());
             // As on the page: built inside a dynamic view, shown while a document is open.

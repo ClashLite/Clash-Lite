@@ -32,6 +32,8 @@ pub struct Status {
     #[serde(default)]
     pub started_at: u64,
     #[serde(default)]
+    pub proxy_started_at: u64,
+    #[serde(default)]
     pub bandwidth: Box<crate::bandwidth::Report>,
     #[serde(default)]
     pub bandwidth_auto: bool,
@@ -83,7 +85,7 @@ pub struct Status {
     pub http_port: Option<u16>,
     pub rate: Option<Rate>,
     #[serde(skip)]
-    pub samples: std::collections::VecDeque<(u64, u64)>,
+    pub samples: std::sync::Arc<std::collections::VecDeque<(u64, u64)>>,
     /// Bytes down and up since this core started, summed from its once-a-second rates.
     #[serde(skip)]
     pub totals: (u64, u64),
@@ -101,6 +103,7 @@ impl Status {
     /// without cloning the previous status or its sample buffers.
     pub(crate) fn same_without_live_samples(&self, other: &Self) -> bool {
         self.started_at == other.started_at
+            && self.proxy_started_at == other.proxy_started_at
             && self.bandwidth == other.bandwidth
             && self.bandwidth_auto == other.bandwidth_auto
             && self.delay_group == other.delay_group
@@ -195,56 +198,11 @@ pub enum Action {
     Restart,
 }
 
-/// Work the onboarding adapter needs the live `Files` for. The service loop runs it
-/// and answers on the request's channel; the adapter waits for that answer, so the
-/// loop itself must never wait on the feature worker.
-#[derive(Default)]
-pub(crate) enum OnboardingJob {
-    /// The library cards with the kernel and policy facts the adapter checks against.
-    #[default]
-    Cards,
-    /// `preview_native`, `apply_native` or `undo_native` with the live `Files`.
-    Migration(crate::features::common::FeatureCommand),
-    /// Validate one configuration with the kernel the service would run.
-    Kernel { yaml: String },
-    /// Make one card the enabled configuration.
-    Select { id: u64 },
-}
-
-pub(crate) struct OnboardingRequest {
-    pub(crate) job: OnboardingJob,
-    /// Only the serde default value has no channel to answer on.
-    pub(crate) ack: Option<std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,
-}
-
-impl Default for OnboardingRequest {
-    fn default() -> Self {
-        Self {
-            job: OnboardingJob::Cards,
-            ack: None,
-        }
-    }
-}
-
-impl OnboardingRequest {
-    pub(crate) fn new(
-        job: OnboardingJob,
-        ack: std::sync::mpsc::Sender<Result<serde_json::Value, String>>,
-    ) -> Self {
-        Self {
-            job,
-            ack: Some(ack),
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub enum Message {
     #[cfg(test)]
     #[serde(skip)]
     CrashTestCore,
-    #[serde(skip)]
-    Onboarding(OnboardingRequest),
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
     Network(Mode),
@@ -293,9 +251,6 @@ pub enum Message {
     Restore(PathBuf),
     #[serde(skip)]
     RestoreBundle(crate::backup::Bundle),
-    /// Onboarding's no-kernel import: the same restore, stored unverified and unenabled.
-    #[serde(skip)]
-    RestoreBundleUnverified(crate::backup::Bundle),
     Geo(GeoRequest),
     Quit,
 }
@@ -359,7 +314,7 @@ mod tests {
         let base = Status::default();
         let mut live = base.clone();
         live.rate = Some(crate::core::Rate { down: 10, up: 20 });
-        live.samples.push_back((10, 20));
+        std::sync::Arc::make_mut(&mut live.samples).push_back((10, 20));
         live.totals = (30, 40);
         live.traffic = std::sync::Arc::new(Default::default());
 
@@ -382,6 +337,7 @@ mod tests {
         }
 
         changed!(started_at = 1);
+        changed!(proxy_started_at = 1);
         changed!(bandwidth_auto = true);
         changed!(delay_group = Some("synthetic-group".into()));
         changed!(delay_node = Some("synthetic-node".into()));

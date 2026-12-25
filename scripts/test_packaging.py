@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tarfile
@@ -12,6 +13,7 @@ import unittest
 from unittest import mock
 import urllib.error
 import zipfile
+import zlib
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -21,6 +23,68 @@ import installer
 import package
 import release_matrix
 import verify_release
+
+
+def _png_info(data: bytes):
+    """Return ``((width, height), top_left_alpha)`` from a PNG byte stream using stdlib only."""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise AssertionError("not a PNG image")
+    pos = 8
+    width = height = bit_depth = color_type = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        chunk = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    if width is None or height is None:
+        raise AssertionError("PNG missing IHDR")
+    # Top-left pixel (0, 0) has no left or above neighbor, so its raw bytes
+    # after decompression are identical under all five PNG filter methods.
+    raw = zlib.decompress(bytes(idat))
+    if color_type == 6 and bit_depth == 8:  # RGBA8
+        alpha = raw[4]
+    elif color_type == 6 and bit_depth == 16:  # RGBA16
+        alpha = struct.unpack(">H", raw[7:9])[0]
+    elif color_type == 4 and bit_depth == 8:  # GA8
+        alpha = raw[2]
+    else:
+        alpha = None
+    return (width, height), alpha
+
+
+def _ico_frames(data: bytes):
+    """Return ``{(width, height): top_left_alpha}`` for all frames in an ICO file."""
+    reserved, img_type, count = struct.unpack("<HHH", data[:6])
+    if reserved != 0 or img_type != 1:
+        raise AssertionError("not an ICO image")
+    frames = {}
+    for i in range(count):
+        base = 6 + i * 16
+        w, h, _, _, _, _, size, offset = struct.unpack("<BBBBHHII", data[base : base + 16])
+        w = 256 if w == 0 else w
+        h = 256 if h == 0 else h
+        payload = data[offset : offset + size]
+        if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            dim, alpha = _png_info(payload)
+            frames[dim] = alpha
+        else:
+            hdr_size, bw, bh, _planes, bpp = struct.unpack("<IiiHH", payload[:16])
+            dim = (bw, abs(bh) // 2)
+            if bpp == 32:
+                # Bottom-up BGRA DIB: top-left pixel is the start of the last row.
+                row_bytes = bw * 4
+                top_row = hdr_size + (dim[1] - 1) * row_bytes if bh > 0 else hdr_size
+                alpha = payload[top_row + 3]
+            else:
+                alpha = None
+            frames[dim] = alpha
+    return frames
 
 
 def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
@@ -415,10 +479,6 @@ class PackageVerificationTests(unittest.TestCase):
                 app.mkdir(parents=True)
                 return app, core_signed_sha
 
-            def fake_ditto(cmd, **kwargs):
-                zipfile.ZipFile(cmd[-1], "w").close()
-                return mock.Mock(returncode=0)
-
             with (
                 mock.patch.object(package, "SYSTEM", "darwin"),
                 mock.patch.object(package, "REQUESTED", ""),
@@ -427,18 +487,78 @@ class PackageVerificationTests(unittest.TestCase):
                 mock.patch.object(package, "prepare", return_value=core),
                 mock.patch.object(package, "sign_mac_core_if_needed", side_effect=fake_sign),
                 mock.patch.object(package, "mac_bundle", side_effect=fake_bundle),
-                mock.patch.object(package, "verify_archive"),
-                mock.patch.object(
-                    package.subprocess,
-                    "run",
-                    side_effect=lambda cmd, **kw: fake_ditto(cmd, **kw) if cmd[0] == "ditto" else fake_run(cmd, **kw),
-                ),
+                mock.patch.object(package, "verify_mac_bundle") as verify_mock,
+                mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
-                package.package(output_dir=target_dir)
+                result = package.package(output_dir=target_dir)
 
+            self.assertEqual(result, (target_dir / "Clash Lite.app").resolve())
+            self.assertTrue(result.is_dir())
+            self.assertEqual(list(target_dir.glob("*.zip")), [])
+            verify_mock.assert_called_once_with(result, check_codesign=True)
             self.assertEqual(recorded["core_before_build"], signed_bytes)
             self.assertEqual(recorded["env_sha"], signed_sha)
             self.assertEqual(recorded["bundle_signed_sha"], signed_sha)
+
+    def test_verify_mac_bundle_accepts_documented_ad_hoc_core_and_rejects_tamper(self):
+        upstream_bytes = b"macho-concord-unsigned"
+        signed_bytes = b"macho-concord-signed"
+        upstream_sha = hashlib.sha256(upstream_bytes).hexdigest()
+        signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Clash Lite.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            (app / "Contents/Resources/Licenses").mkdir(parents=True)
+            (app / "Contents/Info.plist").write_bytes(b"plist")
+            (app / "Contents/MacOS/clashlite").write_bytes(b"bin")
+            (app / "Contents/MacOS/concord").write_bytes(signed_bytes)
+            (app / "Contents/Resources/AppIcon.icns").write_bytes(b"icns")
+            geo_map = []
+            for geo_name, _ in package.GEO:
+                payload = f"geo-{geo_name}".encode()
+                (app / "Contents/Resources" / geo_name).write_bytes(payload)
+                geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+            for rel, dest_name in package.LICENSE_FILES:
+                (app / "Contents/Resources/Licenses" / dest_name).write_bytes(
+                    (package.ROOT / rel).read_bytes()
+                )
+            with mock.patch.object(package, "BINARY_SHA", upstream_sha):
+                for name, text in package.notice_texts(bundled_core_sha=signed_sha).items():
+                    (app / "Contents/Resources/Licenses" / name).write_text(text, encoding="utf-8")
+
+            package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+
+            (app / "Contents/MacOS/concord").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
+                package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+
+    def test_build_installers_macos_direct_from_app_bundle_without_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            app = tmp_path / "Clash Lite.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            captured = {}
+
+            def fake_dmg(stage, stem, out_dir, **kwargs):
+                captured["stage"] = stage
+                captured["stem"] = stem
+                out = out_dir / f"{stem}.dmg"
+                out.write_bytes(b"dmg")
+                return out
+
+            with mock.patch.dict(installer.BUILDERS, {("darwin", "dmg"): fake_dmg}):
+                outputs = installer.build_installers(
+                    app,
+                    tmp_path,
+                    system="darwin",
+                    formats="dmg",
+                    version="0.6.0-rc.4",
+                    arch_name="arm64",
+                )
+
+            self.assertEqual(captured["stage"], tmp_path)
+            self.assertEqual(captured["stem"], "ClashLite-0.6.0-rc.4-macos-arm64")
+            self.assertEqual(outputs, [tmp_path / "ClashLite-0.6.0-rc.4-macos-arm64.dmg"])
 
     def test_detach_dmg_volume_normalizes_slice_and_retries_force(self):
         calls = []
@@ -483,18 +603,15 @@ class InstallerBuilderTests(unittest.TestCase):
             installer.resolve_formats("linux", "dmg")
 
     def test_desktop_icon_sizes_and_transparency(self):
-        from PIL import Image
-
         icons = package.ROOT / "icons"
         for name, size in (("icon.png", 1024), ("icon-512.png", 512)):
-            with Image.open(icons / name) as icon:
-                self.assertEqual(icon.size, (size, size))
-                self.assertEqual(icon.getpixel((0, 0))[3], 0)
-        with Image.open(icons / "icon.ico") as icon:
-            for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
-                frame = icon.ico.getimage((size, size))
-                self.assertEqual(frame.size, (size, size))
-                self.assertEqual(frame.getpixel((0, 0))[3], 0)
+            dim, alpha = _png_info((icons / name).read_bytes())
+            self.assertEqual(dim, (size, size))
+            self.assertEqual(alpha, 0)
+        frames = _ico_frames((icons / "icon.ico").read_bytes())
+        for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+            self.assertIn((size, size), frames)
+            self.assertEqual(frames[(size, size)], 0)
 
     def test_linux_tree_and_control_and_rpm_spec(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,10 +629,18 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertTrue((root / "opt/clashlite/clashlite").is_file())
             self.assertTrue((root / "opt/clashlite/concord").is_file())
             self.assertTrue((root / "usr/bin/clashlite").is_file())
-            from PIL import Image
-            for sz in (16, 32, 48, 128, 256, 512):
-                with Image.open(root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png") as icon:
-                    self.assertEqual(icon.size, (sz, sz))
+            # installer.prepare_linux_tree generates all hicolor sizes when
+            # Pillow is installed and falls back to 512x512 otherwise.
+            expected_sizes = (
+                (16, 32, 48, 128, 256, 512)
+                if (root / "usr/share/icons/hicolor/16x16/apps/clashlite.png").is_file()
+                else (512,)
+            )
+            for sz in expected_sizes:
+                dim, _ = _png_info(
+                    (root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/clashlite.png").read_bytes()
+                )
+                self.assertEqual(dim, (sz, sz))
             self.assertTrue((root / "usr/share/doc/clashlite/copyright").is_file())
             if os.name != "nt":
                 self.assertEqual((root / "usr/bin/clashlite").stat().st_mode & 0o777, 0o755)

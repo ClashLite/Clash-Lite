@@ -14,6 +14,15 @@ pub struct Summary {
     pub days: Vec<(i64, u64, u64)>,
 }
 
+impl Summary {
+    /// Whether a [`History`] computed this summary. A computed one lists every
+    /// day it shows; the default lists none, and its zero totals are unknown
+    /// rather than empty.
+    pub fn is_computed(&self) -> bool {
+        !self.days.is_empty()
+    }
+}
+
 pub struct History {
     path: PathBuf,
     days: BTreeMap<i64, (u64, u64)>,
@@ -154,5 +163,10 @@ mod tests {
         assert_eq!(again.summary(19782), s);
         again.add(19782 + 90, 1, 1);
         assert_eq!(again.days.len(), 1);
+        // An empty history still yields known zero totals; the default does not.
+        assert!(s.is_computed());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(History::load(empty.path()).summary(19782).is_computed());
+        assert!(!Summary::default().is_computed());
     }
 }

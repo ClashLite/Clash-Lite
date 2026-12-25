@@ -477,7 +477,7 @@ pub(crate) fn store_remote(request_id: String, outcome: CheckOutcome) {
 }
 
 /// The result of one request, if it has arrived.
-pub(crate) fn take(request_id: &str) -> Option<CheckOutcome> {
+pub fn take(request_id: &str) -> Option<CheckOutcome> {
     let mut results = RESULTS.lock().unwrap_or_else(|e| e.into_inner());
     let index = results.iter().position(|(id, _)| id == request_id)?;
     Some(results.remove(index)?.1)

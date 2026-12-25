@@ -2864,6 +2864,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> Fra
     let Some(chain) = swap.as_mut() else {
         return FrameResult::Done;
     };
+    let was_shown = chain.shows_a_frame();
     let resized = chain.size != (size.0.max(1), size.1.max(1));
     // Wait for the previous frame before replacing its buffers. If the
     // compositor is busy, the old buffers stay available while we defer.
@@ -2878,16 +2879,22 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> Fra
     let backdrops = base.is_some_and(Composition::has_backdrops);
     let window = Some((root, size));
     let fps = surface.fps();
-    let started = fps.as_ref().map(|_| std::time::Instant::now());
+    let started = fps.is_some().then(std::time::Instant::now);
     // A plain window that changed size draws its new frame offscreen first,
     // while its swap chain still shows the last one: `ResizeBuffers` discards
     // that frame at once, so drawing after it leaves the blank new buffer on
     // screen whenever drawing and Present overrun one refresh. Between the
     // resize and Present then only a GPU copy stands.
+    let old_pixels = u64::from(chain.size.0) * u64::from(chain.size.1);
+    let new_pixels = u64::from(size.0.max(1)) * u64::from(size.1.max(1));
+    let major_resize = resized && old_pixels.abs_diff(new_pixels) * 5 >= old_pixels.max(new_pixels);
+    // Avoid duplicating a full-screen offscreen bitmap on major size jumps
+    // (maximize/restore) where the new back buffer alone already takes tens of
+    // MiB; draw directly into the resized back buffer instead.
     let mut prepainted: Option<ID2D1Bitmap1> = None;
     let mut offscreen_drawn: Option<Drawn> = None;
     let mut painted: Option<std::time::Duration> = None;
-    if resized && composition.is_none() && !backdrops {
+    if resized && !major_resize && composition.is_none() && !backdrops {
         match resize_target(&gfx, chain, scale, size) {
             Ok(offscreen) => {
                 match draw_into(surface, &gfx, &offscreen, scale, false, None, None, window) {
@@ -3033,7 +3040,14 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> Fra
                     drawn_share(redraw.as_deref(), size),
                 );
             }
+            drop(prepainted);
             drop(swap);
+            if major_resize {
+                gfx::trim_device(&gfx);
+            }
+            if !was_shown || resized {
+                gfx::schedule_settle_trim(surface.hwnd());
+            }
             crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
             crate::surface::composed_placed(
                 hwnd,

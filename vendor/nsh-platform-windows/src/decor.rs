@@ -41,6 +41,13 @@ pub(crate) fn clear_caches() {
     layer::clear();
 }
 
+/// Drops stale decoration bitmaps from prior passes and transient offscreen
+/// layer contexts once a layout or page-switch burst settles.
+pub(crate) fn prune_unused() {
+    cache::prune_unused();
+    layer::clear();
+}
+
 /// Drops every thread-local Direct2D resource cached by decoration drawing.
 pub(crate) fn clear_thread_cache() {
     clear_caches();

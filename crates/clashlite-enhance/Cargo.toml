@@ -1,0 +1,24 @@
+[package]
+name = "clashlite-enhance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clashlite-common = { path = "../clashlite-common" }
+clashlite-js = { path = "../clashlite-js" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+# Pre-existing worker backstops moved with runtime.rs: the Windows Job Object
+# and the Linux address-space rlimit for the isolated script worker. Both
+# crates/versions already exist in the workspace lockfile for these targets.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

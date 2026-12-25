@@ -118,8 +118,6 @@ pub enum Page {
     Rules,
     Logs,
     Test,
-    #[serde(skip)]
-    Welcome,
     Settings,
 }
 

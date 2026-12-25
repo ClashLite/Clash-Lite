@@ -4,7 +4,7 @@ on:
   # 只由 push 触发：同仓库分支的 PR 检查随 head 分支推送运行，PR 事件会与之重复。
   push:
     branches: [main, Dev]
-    paths: ['src/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+    paths: ['src/**', 'tests/**', 'crates/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -19,10 +19,13 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: linux
+            fetch_depth: 0
           - os: macos-15
             name: macos-arm64
+            fetch_depth: 1
           - os: windows-latest
             name: windows
+            fetch_depth: 1
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -31,77 +34,85 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.fetch_depth }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install Pillow
-      - run: python -m unittest scripts/test_changelog.py scripts/test_packaging.py scripts/test_update_manifest.py scripts/test_site_notes.py
+      - run: python scripts/check.py --scripts-only
       - name: Check release entries
         if: runner.os == 'Linux'
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: python scripts/changelog.py check --base "$BASE"
       - uses: Swatinem/rust-cache@v2
-      - if: runner.os == 'Linux'
+      - uses: taiki-e/install-action@nextest
+      - name: Install Linux build & test dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libfontconfig-dev clang libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
-      - run: rustup show active-toolchain
-      # Platform-only code is not compiled on other hosts. Annotations make these
-      # failures readable on the run page without downloading logs.
-      - name: Cargo check
-        shell: bash
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig-dev clang mold libkf5config-bin dbus-x11 gsettings-desktop-schemas xvfb xauth libsecret-tools gnome-keyring python3-gi glib-networking iproute2 openssl
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Configure Windows lld-link for CI checks
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          set -o pipefail
-          cargo check --all-targets --locked --message-format=short 2>&1 | tee check.log || {
-            sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (error.*)$/::error file=\1,line=\2,col=\3::\4/p' check.log
-            exit 1
+          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
+            "RUSTFLAGS=-C linker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
+      - run: rustup show active-toolchain
       - if: runner.os != 'Windows'
         run: cargo fmt --check
+      # Platform-only code is not compiled on other hosts. Clippy covers full
+      # type/borrow checking across all workspace targets, so no separate check step.
       - name: Clippy
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --all-targets --locked --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (error.*)$/::error file=\1,line=\2,col=\3::\4/p' clippy.log
             exit 1
           }
+      - name: Clippy headless macOS agent
+        if: runner.os == 'macOS'
+        run: cargo clippy --locked --no-default-features --bin clashlite-agent -- -D warnings
+      # Release packaging in release.yml keeps the default MSVC linker to avoid
+      # any signing/installer regressions; CI checks above use lld-link when available.
       - name: Unit tests
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked 2>&1 | tee test.log || {
+          cargo nextest run --locked --workspace 2>&1 | tee test.log || {
             awk '/ panicked at /{p=$0; getline m; print p " " m}' test.log |
               sed -nE "s/^thread '([^']+)'.* panicked at ([^:]+):([0-9]+):([0-9]+): (.*)$/::error file=\2,line=\3,col=\4::\1: \5/p"
             exit 1
           }
+      # Single-point --ignored/--exact system tests stay on `cargo test`:
+      # nextest equivalents would risk changing their isolation semantics.
       - name: Verify Windows proxy guard launch and host loss
         if: runner.os == 'Windows'
         run: |
           cargo build --locked --bin clashlite
           $env:CLASHLITE_TEST_HOST = (Resolve-Path target/debug/clashlite.exe).Path
-          cargo test --locked --bin clashlite -- --ignored --exact network::tests::live_guard_launch_and_host_loss
+          cargo test --lib --locked -- --ignored --exact network::tests::live_guard_launch_and_host_loss
       - name: Verify Linux proxy ownership in disposable desktop settings
         if: runner.os == 'Linux'
         run: |
           export XDG_CONFIG_HOME="$(mktemp -d)" XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile
-          cargo test --locked -- --ignored --exact network::linux::isolated_gnome_restore
+          cargo test --lib --locked -- --ignored --exact network::linux::isolated_gnome_restore
           export XDG_CONFIG_HOME="$(mktemp -d)" XDG_CURRENT_DESKTOP=KDE LITE_TEST_BUS=isolated
           export XDG_CONFIG_DIRS="$XDG_CONFIG_HOME"
-          dbus-run-session -- cargo test --locked -- --ignored --exact network::kde::isolated_restore
+          dbus-run-session -- cargo test --lib --locked -- --ignored --exact network::kde::isolated_restore
       - name: Verify Linux secret storage across processes
         if: runner.os == 'Linux'
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
           export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
-          cargo test --locked --no-run
+          cargo test --lib --locked --no-run
           dbus-run-session -- bash -ec '
             export HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"
             printf synthetic | gnome-keyring-daemon --unlock
             gnome-keyring-daemon --start --components=secrets
-            cargo test --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
+            cargo test --lib --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
           '
       - name: Kill isolated Linux host and verify proxy recovery
         if: runner.os == 'Linux'
@@ -133,10 +144,9 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           export XDG_DATA_HOME="$(mktemp -d)" LITE_TEST_BUS=isolated
-          cargo test --bin clashlite --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
-      - name: Test macOS title bar, proxy detection and recovery
+          cargo test --lib --locked -- --ignored --exact subscriptions::vault::isolated_secret_service
+      - name: Test macOS live Concord connections
         if: runner.os == 'macOS'
         run: |
-          cargo test --locked -- ui::tests:: commands::tests:: subscriptions::vault:: network::macos::tests:: network::tests::mac_service_backup_recovery
           python3 scripts/package.py --prepare "$RUNNER_TEMP/lite-core"
-          CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --locked -- --ignored --exact core::tests::live_connections
+          CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --lib --locked -- --ignored --exact core::tests::live_connections

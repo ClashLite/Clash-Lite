@@ -80,7 +80,7 @@ def main(argv=None):
             hint = f"in {delay}s" if delay and delay.isdigit() else "later"
             print(f"Rate limited, retry {hint}", file=sys.stderr)
             return 2
-        print(f"HTTP {exc.code} at {exc.url}", file=sys.stderr)
+        print(f"HTTP {exc.code} at {exc.filename}", file=sys.stderr)
         return 1
     except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
         print(f"Release check failed: {exc}", file=sys.stderr)

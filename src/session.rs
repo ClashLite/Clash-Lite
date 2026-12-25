@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct RuleList {
+pub struct RuleList {
     pub items: Vec<crate::routing::Rule>,
     pub processes: std::collections::HashSet<String>,
 }
@@ -109,17 +109,40 @@ static CH_LOGS: AtomicU64 = AtomicU64::new(0);
 static CH_FLOWS: AtomicU64 = AtomicU64::new(0);
 static CH_FEATURES: AtomicU64 = AtomicU64::new(0);
 
+/// Per-channel revision for the macOS agent IPC. The payload stays
+/// private so only `from_atomic`, `Default` (the counters' initial
+/// value), and `NEVER_SENT` mint one; a bare `u64` cannot be passed
+/// where a channel revision is expected, or vice versa.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChannelRev(u64);
+
+#[cfg(target_os = "macos")]
+impl ChannelRev {
+    /// Sentinel initial state differing from every counter value a
+    /// fresh connection can observe, so the first sync always sends.
+    pub(crate) const NEVER_SENT: Self = Self(u64::MAX);
+
+    pub(crate) fn from_atomic(counter: &AtomicU64) -> Self {
+        Self(counter.load(Ordering::Acquire))
+    }
+
+    pub(crate) const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChannelRevs {
-    pub status: u64,
-    pub rate: u64,
-    pub groups: u64,
-    pub providers: u64,
-    pub rules: u64,
-    pub logs: u64,
-    pub flows: u64,
-    pub features: u64,
+    pub status: ChannelRev,
+    pub rate: ChannelRev,
+    pub groups: ChannelRev,
+    pub providers: ChannelRev,
+    pub rules: ChannelRev,
+    pub logs: ChannelRev,
+    pub flows: ChannelRev,
+    pub features: ChannelRev,
 }
 
 #[cfg(target_os = "macos")]
@@ -128,14 +151,14 @@ impl ChannelRevs {
     /// connection receives a full first sync.
     pub(crate) fn never_sent() -> Self {
         Self {
-            status: u64::MAX,
-            rate: u64::MAX,
-            groups: u64::MAX,
-            providers: u64::MAX,
-            rules: u64::MAX,
-            logs: u64::MAX,
-            flows: u64::MAX,
-            features: u64::MAX,
+            status: ChannelRev::NEVER_SENT,
+            rate: ChannelRev::NEVER_SENT,
+            groups: ChannelRev::NEVER_SENT,
+            providers: ChannelRev::NEVER_SENT,
+            rules: ChannelRev::NEVER_SENT,
+            logs: ChannelRev::NEVER_SENT,
+            flows: ChannelRev::NEVER_SENT,
+            features: ChannelRev::NEVER_SENT,
         }
     }
 }
@@ -143,14 +166,14 @@ impl ChannelRevs {
 #[cfg(target_os = "macos")]
 pub(crate) fn channel_revisions() -> ChannelRevs {
     ChannelRevs {
-        status: CH_STATUS.load(Ordering::Acquire),
-        rate: CH_RATE.load(Ordering::Acquire),
-        groups: CH_GROUPS.load(Ordering::Acquire),
-        providers: CH_PROVIDERS.load(Ordering::Acquire),
-        rules: CH_RULES.load(Ordering::Acquire),
-        logs: CH_LOGS.load(Ordering::Acquire),
-        flows: CH_FLOWS.load(Ordering::Acquire),
-        features: CH_FEATURES.load(Ordering::Acquire),
+        status: ChannelRev::from_atomic(&CH_STATUS),
+        rate: ChannelRev::from_atomic(&CH_RATE),
+        groups: ChannelRev::from_atomic(&CH_GROUPS),
+        providers: ChannelRev::from_atomic(&CH_PROVIDERS),
+        rules: ChannelRev::from_atomic(&CH_RULES),
+        logs: ChannelRev::from_atomic(&CH_LOGS),
+        flows: ChannelRev::from_atomic(&CH_FLOWS),
+        features: ChannelRev::from_atomic(&CH_FEATURES),
     }
 }
 
@@ -161,7 +184,7 @@ static SHOW_PAGE: Mutex<Option<crate::preferences::Page>> = Mutex::new(None);
 static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 static WAKE_RX: Mutex<Option<async_channel::Receiver<()>>> = Mutex::new(None);
 
-pub(crate) fn install(dir: PathBuf, local_once: bool, open_window: bool) {
+pub fn install(dir: PathBuf, local_once: bool, open_window: bool) {
     HELPER.store(false, Ordering::Release);
     let (tx, rx) = async_channel::bounded(32);
     WAKE.set(tx).expect("session wake");
@@ -173,7 +196,7 @@ pub(crate) fn install(dir: PathBuf, local_once: bool, open_window: bool) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn install_helper(
+pub fn install_helper(
     dir: PathBuf,
     local_once: bool,
     open_window: bool,
@@ -184,7 +207,7 @@ pub(crate) fn install_helper(
     *SHOW_PAGE.lock().expect("show page") = Some(page);
 }
 
-pub(crate) fn is_helper() -> bool {
+pub fn is_helper() -> bool {
     HELPER.load(Ordering::Acquire)
 }
 
@@ -198,15 +221,15 @@ pub(crate) fn remote_visible_page() -> (bool, crate::preferences::Page) {
     )
 }
 
-pub(crate) fn start_open() -> bool {
+pub fn start_open() -> bool {
     START_OPEN.load(Ordering::Relaxed)
 }
 
-pub(crate) fn take_wake() -> async_channel::Receiver<()> {
+pub fn take_wake() -> async_channel::Receiver<()> {
     WAKE_RX.lock().expect("wake").take().expect("session wake")
 }
 
-pub(crate) fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     state().lock().expect("session").dir.clone()
 }
 
@@ -214,39 +237,41 @@ fn wake_sender() -> &'static async_channel::Sender<()> {
     WAKE.get().expect("session wake")
 }
 
+pub type TrafficSamples = Arc<std::collections::VecDeque<(u64, u64)>>;
+
 static FLOWS_DIRTY: AtomicBool = AtomicBool::new(false);
-pub(crate) fn take_flow_change() -> bool {
+pub fn take_flow_change() -> bool {
     FLOWS_DIRTY.swap(false, Ordering::AcqRel)
 }
-pub(crate) fn rate() -> Option<crate::core::Rate> {
+pub fn rate() -> Option<crate::core::Rate> {
     state().lock().unwrap().status.rate
 }
 // Keep subscription cards, settings and update notes out of the per-second UI path.
-pub(crate) struct HomeTraffic {
+pub struct HomeTraffic {
     pub rate: Option<crate::core::Rate>,
-    pub samples: std::collections::VecDeque<(u64, u64)>,
+    pub samples: TrafficSamples,
     pub traffic: Arc<crate::traffic::Summary>,
 }
 
-pub(crate) fn home_traffic() -> HomeTraffic {
+pub fn home_traffic() -> HomeTraffic {
     let state = state().lock().expect("session");
     let s = &state.status;
     HomeTraffic {
         rate: s.rate,
-        samples: s.samples.clone(),
+        samples: Arc::clone(&s.samples),
         traffic: s.traffic.clone(),
     }
 }
 
 static HOME_DIRTY: AtomicBool = AtomicBool::new(false);
-pub(crate) fn take_home_sample() -> bool {
+pub fn take_home_sample() -> bool {
     HOME_DIRTY.swap(false, Ordering::AcqRel)
 }
 static SHELL_DIRTY: AtomicBool = AtomicBool::new(true);
-pub(crate) fn take_shell_change() -> bool {
+pub fn take_shell_change() -> bool {
     SHELL_DIRTY.swap(false, Ordering::AcqRel)
 }
-pub(crate) fn poke() {
+pub fn poke() {
     SHELL_DIRTY.store(true, Ordering::Release);
     // Any non-traffic mutation may carry feature-state changes, so the
     // features channel resyncs with it. Traffic-only updates bypass
@@ -259,7 +284,7 @@ pub(crate) fn poke() {
     }
 }
 
-pub(crate) fn bind_commands(tx: Sender<Message>) {
+pub fn bind_commands(tx: Sender<Message>) {
     let mut state = state().lock().expect("session");
     let pending = std::mem::take(&mut state.pending);
     state.tx = Some(tx.clone());
@@ -269,7 +294,7 @@ pub(crate) fn bind_commands(tx: Sender<Message>) {
     }
 }
 
-pub(crate) fn send(msg: Message) {
+pub fn send(msg: Message) {
     let mut state = state().lock().expect("session");
     if HELPER.load(Ordering::Acquire) {
         drop(state);
@@ -287,7 +312,7 @@ pub(crate) fn send(msg: Message) {
     }
 }
 
-pub(crate) fn set_page(page: crate::preferences::Page) {
+pub fn set_page(page: crate::preferences::Page) {
     use crate::preferences::Page;
     let mut state = state().lock().expect("session");
     state.page = page;
@@ -332,16 +357,16 @@ impl State {
 
 /// Drops UI-only snapshots once the window closes so idle/tray mode does not
 /// retain connection lists, parsed rules, or provider lists.
-pub(crate) fn release_ui_caches() {
+pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
 }
-pub(crate) static INITIALIZED: AtomicBool = AtomicBool::new(false);
-pub(crate) fn take_toast() -> Option<String> {
+pub static INITIALIZED: AtomicBool = AtomicBool::new(false);
+pub fn take_toast() -> Option<String> {
     state().lock().expect("session").toast.take()
 }
 
 /// How many manual library operations have finished so far.
-pub(crate) fn library_results() -> u64 {
+pub fn library_results() -> u64 {
     state().lock().expect("session").library_results
 }
 
@@ -379,7 +404,7 @@ fn finished_library_operation(old: &Status, new: &Status) -> bool {
         && (old.library.busy || old.library.result != new.library.result)
 }
 
-pub(crate) fn note_status(mut status: Status) {
+pub fn note_status(mut status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
     let changed =
@@ -536,9 +561,9 @@ pub(crate) fn note_status(mut status: Status) {
     poke();
 }
 
-pub(crate) static TRAY_SPEED: AtomicBool = AtomicBool::new(false);
-pub(crate) static PAUSED: AtomicBool = AtomicBool::new(false);
-pub(crate) static VISIBLE: AtomicBool = AtomicBool::new(false);
+pub static TRAY_SPEED: AtomicBool = AtomicBool::new(false);
+pub static PAUSED: AtomicBool = AtomicBool::new(false);
+pub static VISIBLE: AtomicBool = AtomicBool::new(false);
 impl State {
     fn log(&mut self, level: &'static str, msg: String) {
         let events = Arc::make_mut(&mut self.events);
@@ -562,10 +587,10 @@ impl State {
         }
     }
 }
-pub(crate) fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
+pub fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
     Arc::clone(&state().lock().unwrap().events)
 }
-pub(crate) fn clear() {
+pub fn clear() {
     #[cfg(target_os = "macos")]
     if HELPER.load(Ordering::Acquire) {
         crate::mac_lite::client_clear_logs();
@@ -578,7 +603,7 @@ pub(crate) fn clear() {
     poke();
 }
 const CORE_LOG_LIMIT: usize = 1000;
-pub(crate) fn note_core_logs(entries: Vec<crate::logs::Entry>) {
+pub fn note_core_logs(entries: Vec<crate::logs::Entry>) {
     let mut state = state().lock().unwrap();
     state.push_core_logs(entries);
     let shown = state.page == crate::preferences::Page::Logs && VISIBLE.load(Ordering::Relaxed);
@@ -587,19 +612,19 @@ pub(crate) fn note_core_logs(entries: Vec<crate::logs::Entry>) {
         poke();
     }
 }
-pub(crate) fn core_logs() -> Arc<std::collections::VecDeque<crate::logs::Entry>> {
+pub fn core_logs() -> Arc<std::collections::VecDeque<crate::logs::Entry>> {
     Arc::clone(&state().lock().unwrap().core_logs)
 }
-pub(crate) fn route_targets() -> Arc<Vec<(String, bool)>> {
+pub fn route_targets() -> Arc<Vec<(String, bool)>> {
     Arc::clone(&state().lock().unwrap().route_targets)
 }
-pub(crate) fn rules() -> Arc<RuleList> {
+pub fn rules() -> Arc<RuleList> {
     Arc::clone(&state().lock().unwrap().rules)
 }
-pub(crate) fn error() -> Option<String> {
+pub fn error() -> Option<String> {
     state().lock().unwrap().error.clone()
 }
-pub(crate) fn groups_stale() -> bool {
+pub fn groups_stale() -> bool {
     let s = state().lock().unwrap();
     s.error.is_some() && s.groups.is_some()
 }
@@ -638,7 +663,7 @@ impl State {
     }
 }
 
-pub(crate) fn note_groups(reply: crate::proxy::Reply) {
+pub fn note_groups(reply: crate::proxy::Reply) {
     // Build the index before taking the session lock shared with UI readers.
     let notify = match reply {
         Ok(Snapshot {
@@ -681,7 +706,7 @@ pub(crate) fn note_groups(reply: crate::proxy::Reply) {
     }
 }
 /// The list is read once per running core; returns `None` until it arrives.
-pub(crate) fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
+pub fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
     let mut s = state().lock().unwrap();
     let mut request = false;
     if s.providers.is_none() && !s.providers_requested && s.status.phase == Phase::Running {
@@ -696,7 +721,7 @@ pub(crate) fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
     }
     result
 }
-pub(crate) fn reload_providers() {
+pub fn reload_providers() {
     let mut s = state().lock().unwrap();
     s.providers = None;
     s.providers_requested = false;
@@ -704,10 +729,10 @@ pub(crate) fn reload_providers() {
     bump(&CH_PROVIDERS);
     poke();
 }
-pub(crate) fn provider_busy() -> Option<String> {
+pub fn provider_busy() -> Option<String> {
     state().lock().unwrap().provider_busy.clone()
 }
-pub(crate) fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
+pub fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
     let mut s = state().lock().unwrap();
     if s.provider_busy.is_some() {
         return;
@@ -755,7 +780,7 @@ fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
         })
         .collect()
 }
-pub(crate) fn note_flows(reply: crate::connections::Response) {
+pub fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
     if s.status.phase != Phase::Running || PAUSED.load(Ordering::Relaxed) {
         return;
@@ -1147,17 +1172,68 @@ fn remote_visibility_keeps_rules_channel_revision() {
     assert_eq!(CH_RULES.load(Ordering::Acquire), rev_before);
 }
 
-pub(crate) fn note_quit() {
+#[cfg(target_os = "macos")]
+#[test]
+fn channel_rev_never_sent_differs_from_normal_revisions() {
+    assert_ne!(ChannelRev::default(), ChannelRev::NEVER_SENT);
+    for raw in [0, 1, 2, 41] {
+        let counter = AtomicU64::new(raw);
+        assert_ne!(
+            ChannelRev::from_atomic(&counter),
+            ChannelRev::NEVER_SENT,
+            "initial revision {raw}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn channel_rev_bump_changes_revision_and_reads_are_stable() {
+    let counter = AtomicU64::new(0);
+    let before = ChannelRev::from_atomic(&counter);
+    bump(&counter);
+    let after = ChannelRev::from_atomic(&counter);
+    assert_eq!(before.as_u64(), 0);
+    assert_eq!(after.as_u64(), before.as_u64() + 1);
+    assert_ne!(before, after);
+    assert_eq!(after, ChannelRev::from_atomic(&counter));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn channel_revs_never_sent_triggers_first_send_on_every_channel() {
+    let sent = ChannelRevs::never_sent();
+    assert_eq!(sent.status, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.rate, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.groups, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.providers, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.rules, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.logs, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.flows, ChannelRev::NEVER_SENT);
+    assert_eq!(sent.features, ChannelRev::NEVER_SENT);
+
+    let current = channel_revisions();
+    assert_ne!(current.status, sent.status);
+    assert_ne!(current.rate, sent.rate);
+    assert_ne!(current.groups, sent.groups);
+    assert_ne!(current.providers, sent.providers);
+    assert_ne!(current.rules, sent.rules);
+    assert_ne!(current.logs, sent.logs);
+    assert_ne!(current.flows, sent.flows);
+    assert_ne!(current.features, sent.features);
+}
+
+pub fn note_quit() {
     QUIT.store(true, Ordering::Relaxed);
     poke();
 }
 
-pub(crate) fn quit_requested() -> bool {
+pub fn quit_requested() -> bool {
     QUIT.load(Ordering::Relaxed)
 }
 
 /// Waits for the service thread to finish its teardown. Returns false on timeout.
-pub(crate) fn wait_quit(limit: std::time::Duration) -> bool {
+pub fn wait_quit(limit: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + limit;
     while !quit_requested() {
         if std::time::Instant::now() >= deadline {
@@ -1168,15 +1244,15 @@ pub(crate) fn wait_quit(limit: std::time::Duration) -> bool {
     true
 }
 
-pub(crate) fn take_show() -> bool {
+pub fn take_show() -> bool {
     SHOW.swap(false, Ordering::Relaxed)
 }
 
-pub(crate) fn take_show_page() -> Option<crate::preferences::Page> {
+pub fn take_show_page() -> Option<crate::preferences::Page> {
     SHOW_PAGE.lock().expect("show page").take()
 }
 
-pub(crate) fn initial_page(default: crate::preferences::Page) -> crate::preferences::Page {
+pub fn initial_page(default: crate::preferences::Page) -> crate::preferences::Page {
     SHOW_PAGE
         .lock()
         .expect("show page")
@@ -1184,7 +1260,7 @@ pub(crate) fn initial_page(default: crate::preferences::Page) -> crate::preferen
         .unwrap_or(default)
 }
 
-pub(crate) fn ask_show() {
+pub fn ask_show() {
     SHOW.store(true, Ordering::Relaxed);
     poke();
 }
@@ -1196,21 +1272,21 @@ pub(crate) fn show_page(page: crate::preferences::Page) {
     poke();
 }
 
-pub(crate) fn request_local_quit() {
+pub fn request_local_quit() {
     LOCAL_QUIT.store(true, Ordering::Release);
     poke();
 }
 
-pub(crate) fn take_local_quit() -> bool {
+pub fn take_local_quit() -> bool {
     LOCAL_QUIT.swap(false, Ordering::AcqRel)
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn request_checks() {
+pub fn request_checks() {
     RUN_CHECKS.store(true, Ordering::Release);
 }
 
-pub(crate) fn take_run_checks() -> bool {
+pub fn take_run_checks() -> bool {
     RUN_CHECKS.swap(false, Ordering::AcqRel)
 }
 
@@ -1240,12 +1316,12 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
 }
 
-pub(crate) fn status() -> Arc<Status> {
+pub fn status() -> Arc<Status> {
     Arc::clone(&state().lock().expect("session").status)
 }
 
 // The dashboard repaints on every traffic sample. Only copy the visible labels.
-pub(crate) fn group_preview() -> Vec<(String, String)> {
+pub fn group_preview() -> Vec<(String, String)> {
     let state = state().lock().expect("session");
     state
         .groups
@@ -1257,129 +1333,34 @@ pub(crate) fn group_preview() -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn groups() -> Option<Arc<Snapshot>> {
+pub fn groups() -> Option<Arc<Snapshot>> {
     state().lock().expect("session").groups.clone()
 }
 
-pub(crate) fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
+pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
     let state = state().lock().expect("session");
     (Arc::clone(&state.flows), state.flow_error.clone())
 }
 
 #[cfg(target_os = "macos")]
-fn encode_flows(flows: &[Arc<Flow>]) -> serde_json::Value {
-    serde_json::Value::Array(
-        flows
-            .iter()
-            .map(|flow| {
-                let mut value = serde_json::to_value(flow.as_ref()).expect("flow");
-                let fields = value.as_object_mut().expect("flow object");
-                fields.insert(
-                    "download_rate".into(),
-                    serde_json::to_value(flow.download_rate).expect("rate"),
-                );
-                fields.insert(
-                    "upload_rate".into(),
-                    serde_json::to_value(flow.upload_rate).expect("rate"),
-                );
-                value
-            })
-            .collect(),
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn decode_flows(value: serde_json::Value) -> Option<Vec<Arc<Flow>>> {
-    let serde_json::Value::Array(items) = value else {
-        return None;
-    };
-    items
-        .into_iter()
-        .map(|mut item| {
-            let fields = item.as_object_mut()?;
-            let download_rate = fields
-                .remove("download_rate")
-                .and_then(|value| serde_json::from_value(value).ok())?;
-            let upload_rate = fields
-                .remove("upload_rate")
-                .and_then(|value| serde_json::from_value(value).ok())?;
-            let mut flow: Flow = serde_json::from_value(item).ok()?;
-            flow.download_rate = download_rate;
-            flow.upload_rate = upload_rate;
-            Some(Arc::new(flow))
-        })
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn encode_status(status: &Status) -> serde_json::Value {
-    let mut value = serde_json::to_value(status).expect("status");
-    let fields = value.as_object_mut().expect("status object");
-    for (key, field) in [
-        (
-            "bandwidth_auto",
-            serde_json::to_value(status.bandwidth_auto),
-        ),
-        ("delay_group", serde_json::to_value(&status.delay_group)),
-        ("delay_node", serde_json::to_value(&status.delay_node)),
-        (
-            "tun_authorizing",
-            serde_json::to_value(status.tun_authorizing),
-        ),
-        (
-            "proxy_authorizing",
-            serde_json::to_value(status.proxy_authorizing),
-        ),
-        ("samples", serde_json::to_value(&status.samples)),
-        ("totals", serde_json::to_value(status.totals)),
-        ("traffic", serde_json::to_value(&*status.traffic)),
-        (
-            "geo",
-            Ok::<_, serde_json::Error>(serde_json::json!({
-                "meta": status.geo.meta,
-                "busy": status.geo.busy,
-                "result": status.geo.result,
-            })),
-        ),
-    ] {
-        fields.insert(key.into(), field.expect("status field"));
-    }
-    value
-}
-
-#[cfg(target_os = "macos")]
-#[derive(serde::Deserialize)]
-struct RemoteGeo {
-    meta: crate::geo::Meta,
-    busy: bool,
-    result: Option<Result<String, String>>,
-}
-
-#[cfg(target_os = "macos")]
-fn decode_status(value: serde_json::Value) -> Option<Status> {
-    let mut status: Status = serde_json::from_value(value.clone()).ok()?;
-    let fields = value.as_object()?;
-    status.bandwidth_auto = fields.get("bandwidth_auto")?.as_bool()?;
-    status.delay_group = serde_json::from_value(fields.get("delay_group")?.clone()).ok()?;
-    status.delay_node = serde_json::from_value(fields.get("delay_node")?.clone()).ok()?;
-    status.tun_authorizing = fields.get("tun_authorizing")?.as_bool()?;
-    status.proxy_authorizing = fields.get("proxy_authorizing")?.as_bool()?;
-    status.samples = serde_json::from_value(fields.get("samples")?.clone()).ok()?;
-    status.totals = serde_json::from_value(fields.get("totals")?.clone()).ok()?;
-    status.traffic = Arc::new(serde_json::from_value(fields.get("traffic")?.clone()).ok()?);
-    let geo: RemoteGeo = serde_json::from_value(fields.get("geo")?.clone()).ok()?;
-    status.geo = crate::service::GeoState {
-        meta: geo.meta,
-        busy: geo.busy,
-        result: geo.result,
-    };
-    Some(status)
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WireFlow {
+    flow: Flow,
+    // `Flow` marks per-second rates `#[serde(skip)]`; carry them explicitly so
+    // the IPC wire format stays strongly typed without intermediate JSON Values.
+    download_rate: Option<u64>,
+    upload_rate: Option<u64>,
 }
 
 #[cfg(target_os = "macos")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct StatusMsg {
-    status: serde_json::Value,
+    status: Status,
+    // `Status` skips live sample buffers on its own serde impl; carry them
+    // explicitly here without going through an intermediate `serde_json::Value`.
+    samples: std::collections::VecDeque<(u64, u64)>,
+    totals: (u64, u64),
+    traffic: crate::traffic::Summary,
     toast: Option<String>,
 }
 
@@ -1387,6 +1368,8 @@ pub(crate) struct StatusMsg {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RateMsg {
     rate: Option<crate::core::Rate>,
+    // Wire copy of the shared deque; `apply_remote_rate` re-wraps it in
+    // an Arc. (serde has no Arc impl without its `rc` feature.)
     samples: std::collections::VecDeque<(u64, u64)>,
     totals: (u64, u64),
     traffic: crate::traffic::Summary,
@@ -1424,7 +1407,7 @@ pub(crate) struct LogsMsg {
 #[cfg(target_os = "macos")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct FlowsMsg {
-    flows: serde_json::Value,
+    flows: Vec<WireFlow>,
     flow_error: Option<String>,
     quiet: u8,
 }
@@ -1438,8 +1421,15 @@ pub(crate) struct FeaturesMsg {
 #[cfg(target_os = "macos")]
 pub(crate) fn status_channel() -> StatusMsg {
     let mut state = state().lock().expect("session");
+    let status = (*state.status).clone();
+    let samples = (*state.status.samples).clone();
+    let totals = state.status.totals;
+    let traffic = (*state.status.traffic).clone();
     StatusMsg {
-        status: encode_status(&state.status),
+        status,
+        samples,
+        totals,
+        traffic,
         // Toasts are one-shot: whichever send takes one must not repeat it.
         toast: state.toast.take(),
     }
@@ -1451,7 +1441,7 @@ pub(crate) fn rate_channel() -> RateMsg {
     let status = &state.status;
     RateMsg {
         rate: status.rate,
-        samples: status.samples.clone(),
+        samples: (*status.samples).clone(),
         totals: status.totals,
         traffic: (*status.traffic).clone(),
     }
@@ -1498,7 +1488,15 @@ pub(crate) fn logs_channel() -> LogsMsg {
 pub(crate) fn flows_channel() -> FlowsMsg {
     let state = state().lock().expect("session");
     FlowsMsg {
-        flows: encode_flows(&state.flows),
+        flows: state
+            .flows
+            .iter()
+            .map(|flow| WireFlow {
+                flow: (**flow).clone(),
+                download_rate: flow.download_rate,
+                upload_rate: flow.upload_rate,
+            })
+            .collect(),
         flow_error: state.flow_error.clone(),
         quiet: state.quiet,
     }
@@ -1520,12 +1518,12 @@ fn wake_ui() {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn apply_remote_status(msg: StatusMsg) {
-    let Some(status) = decode_status(msg.status) else {
-        return;
-    };
+pub(crate) fn apply_remote_status(mut msg: StatusMsg) {
+    msg.status.samples = Arc::new(msg.samples);
+    msg.status.totals = msg.totals;
+    msg.status.traffic = Arc::new(msg.traffic);
     let mut state = state().lock().expect("session");
-    state.status = Arc::new(status);
+    state.status = Arc::new(msg.status);
     if let Some(toast) = msg.toast {
         state.toast = Some(toast);
     }
@@ -1540,7 +1538,7 @@ pub(crate) fn apply_remote_rate(msg: RateMsg) {
     let mut state = state().lock().expect("session");
     let status = Arc::make_mut(&mut state.status);
     status.rate = msg.rate;
-    status.samples = msg.samples;
+    status.samples = Arc::new(msg.samples);
     status.totals = msg.totals;
     status.traffic = Arc::new(msg.traffic);
     drop(state);
@@ -1592,7 +1590,15 @@ pub(crate) fn apply_remote_logs(msg: LogsMsg) {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_remote_flows(msg: FlowsMsg) {
-    let flows = decode_flows(msg.flows).unwrap_or_default();
+    let flows: Vec<Arc<Flow>> = msg
+        .flows
+        .into_iter()
+        .map(|mut wire| {
+            wire.flow.download_rate = wire.download_rate;
+            wire.flow.upload_rate = wire.upload_rate;
+            Arc::new(wire.flow)
+        })
+        .collect();
     let mut state = state().lock().expect("session");
     state.flows = Arc::new(flows);
     state.flow_error = msg.flow_error;
@@ -1626,6 +1632,58 @@ fn remote_rate_updates_only_live_fields() {
     assert_eq!(status().yaml, yaml_before);
 }
 
-#[cfg(all(test, feature = "ui"))]
+#[cfg(target_os = "macos")]
+#[test]
+fn remote_status_and_flows_roundtrip_skipped_fields() {
+    let mut samples = std::collections::VecDeque::new();
+    samples.push_back((128, 256));
+    let status_msg = StatusMsg {
+        status: Status {
+            yaml: "demo.yaml".into(),
+            ..Status::default()
+        },
+        samples: samples.clone(),
+        totals: (1024, 2048),
+        traffic: crate::traffic::Summary {
+            today: (11, 22),
+            month: (33, 44),
+            days: vec![(1, 2, 3)],
+        },
+        toast: Some("ok".into()),
+    };
+    let wire_status = serde_json::to_string(&status_msg).expect("encode status");
+    let decoded_status: StatusMsg = serde_json::from_str(&wire_status).expect("decode status");
+    assert_eq!(decoded_status.status.yaml, "demo.yaml");
+    assert_eq!(decoded_status.samples, samples);
+    assert_eq!(decoded_status.totals, (1024, 2048));
+    assert_eq!(decoded_status.traffic.today, (11, 22));
+    assert_eq!(decoded_status.traffic.month, (33, 44));
+    assert_eq!(decoded_status.traffic.days, vec![(1, 2, 3)]);
+    assert_eq!(decoded_status.toast.as_deref(), Some("ok"));
+
+    let flows_msg = FlowsMsg {
+        flows: vec![WireFlow {
+            flow: Flow {
+                id: "f1".into(),
+                host: "example.com".into(),
+                down: 500,
+                up: 100,
+                ..Flow::default()
+            },
+            download_rate: Some(42),
+            upload_rate: Some(7),
+        }],
+        flow_error: None,
+        quiet: 2,
+    };
+    let wire_flows = serde_json::to_string(&flows_msg).expect("encode flows");
+    let decoded_flows: FlowsMsg = serde_json::from_str(&wire_flows).expect("decode flows");
+    assert_eq!(decoded_flows.flows.len(), 1);
+    assert_eq!(decoded_flows.flows[0].flow.id, "f1");
+    assert_eq!(decoded_flows.flows[0].download_rate, Some(42));
+    assert_eq!(decoded_flows.flows[0].upload_rate, Some(7));
+}
+
+#[cfg(test)]
 #[path = "alloc_probe.rs"]
 pub(crate) mod alloc_probe;

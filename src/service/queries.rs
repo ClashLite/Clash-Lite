@@ -1,0 +1,208 @@
+//! Read-only queries answered from the live `Files` without touching the core,
+//! the session or the saved state. The service loop delegates these variants
+//! here in one match and keeps publishing every other message itself.
+use super::{Files, Message};
+use std::{
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::SystemTime,
+};
+
+type RulesCacheEntry = (PathBuf, u64, Option<SystemTime>, crate::proxy::Snapshot);
+static RULES_CACHE: LazyLock<Mutex<Option<RulesCacheEntry>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Handles one read-only query, returning `None` when it was answered. Any
+/// other message comes back unchanged so the loop routes it exactly once.
+pub(super) fn handle(
+    msg: Message,
+    files: &Files,
+    dir: &Path,
+    groups: &impl Fn(crate::proxy::Reply),
+) -> Option<Message> {
+    match msg {
+        Message::ReadLink(id, tx) => {
+            let _ = tx.try_send(files.profiles.link(id));
+            None
+        }
+        Message::ReadHistory(id, tx) => {
+            let _ = tx.try_send(files.profiles.history(dir, id));
+            None
+        }
+        Message::ReadVersion { id, version, tx } => {
+            // A kept version is as large as the configuration it came from.
+            let version_dir = dir.to_path_buf();
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(
+                    crate::subscriptions::Catalog::version_text(&version_dir, id, &version)
+                        .map_err(String::from),
+                );
+            });
+            None
+        }
+        Message::RenderConfig(tx) => {
+            let rendered =
+                crate::core::render_redacted_config(files, dir).map_err(|e| e.to_owned());
+            let _ = tx.try_send(rendered);
+            None
+        }
+        Message::ReadRules => {
+            groups(read_rules(files));
+            None
+        }
+        other => Some(other),
+    }
+}
+
+fn read_rules(files: &Files) -> crate::proxy::Reply {
+    let meta = std::fs::metadata(&files.yaml).ok();
+    let key_len = meta.as_ref().map_or(0, |m| m.len());
+    let key_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let cache = &*RULES_CACHE;
+    let cached = {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|(path, len, mtime, _)| {
+                *path == files.yaml && *len == key_len && *mtime == key_mtime
+            })
+            .map(|(_, _, _, snap)| snap.clone())
+    };
+    match cached {
+        Some(snap) => Ok(snap),
+        None => {
+            let parsed = crate::proxy::read_profile(&files.yaml, true);
+            if let Ok(snap) = &parsed {
+                *cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((files.yaml.clone(), key_len, key_mtime, snap.clone()));
+            }
+            parsed
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Files;
+    use std::time::Duration;
+
+    fn recv<T>(rx: &async_channel::Receiver<T>) -> T {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.try_recv() {
+                Ok(value) => return value,
+                Err(async_channel::TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline, "no reply");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("reply dropped"),
+            }
+        }
+    }
+
+    #[test]
+    fn read_link_and_history_answer_from_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles: crate::subscriptions::Catalog = serde_json::from_value(serde_json::json!({
+            "items": [{
+                "id": 7,
+                "name": "synthetic",
+                "source": {"Remote": "https://example.invalid/sub"},
+                "path": "/synthetic/profile.yaml",
+                "updated": 0,
+                "nodes": null,
+            }],
+            "active": 7,
+        }))
+        .unwrap();
+        let files = Files {
+            profiles,
+            ..Default::default()
+        };
+        let noop = |_reply: crate::proxy::Reply| {};
+
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(handle(Message::ReadLink(7, tx), &files, dir.path(), &noop).is_none());
+        assert_eq!(recv(&rx).as_deref(), Some("https://example.invalid/sub"));
+
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(handle(Message::ReadLink(99, tx), &files, dir.path(), &noop).is_none());
+        assert_eq!(recv(&rx), None);
+
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(handle(Message::ReadHistory(7, tx), &files, dir.path(), &noop).is_none());
+        assert!(recv(&rx).is_empty());
+    }
+
+    #[test]
+    fn read_version_of_a_missing_version_is_an_error_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::default();
+        let noop = |_reply: crate::proxy::Reply| {};
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(
+            handle(
+                Message::ReadVersion {
+                    id: 7,
+                    version: "0".repeat(64),
+                    tx,
+                },
+                &files,
+                dir.path(),
+                &noop,
+            )
+            .is_none()
+        );
+        assert!(recv(&rx).is_err());
+    }
+
+    #[test]
+    fn render_config_answers_with_the_redacted_text_or_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("profile.yaml");
+        std::fs::write(&yaml, "mode: rule\nrules:\n  - MATCH,DIRECT\n").unwrap();
+        let files = Files {
+            yaml,
+            ..Default::default()
+        };
+        let noop = |_reply: crate::proxy::Reply| {};
+
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(handle(Message::RenderConfig(tx), &files, dir.path(), &noop).is_none());
+        let rendered = recv(&rx).unwrap();
+        assert!(rendered.contains("rule"), "{rendered}");
+
+        let missing = Files::default();
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(handle(Message::RenderConfig(tx), &missing, dir.path(), &noop).is_none());
+        assert!(recv(&rx).is_err());
+    }
+
+    #[test]
+    fn read_rules_publishes_the_parsed_profile_and_other_messages_pass_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("profile.yaml");
+        std::fs::write(&yaml, "mode: rule\nrules:\n  - MATCH,DIRECT\n").unwrap();
+        let files = Files {
+            yaml,
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let groups = |reply: crate::proxy::Reply| {
+            let _ = tx.send(reply);
+        };
+        assert!(handle(Message::ReadRules, &files, dir.path(), &groups).is_none());
+        let snap = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(snap.rules.as_ref().map_or(0, Vec::len), 1);
+
+        // A second read of the unchanged file is answered from the cache.
+        assert!(handle(Message::ReadRules, &files, dir.path(), &groups).is_none());
+        let cached = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(cached.rules.as_ref().map_or(0, Vec::len), 1);
+
+        assert!(matches!(
+            handle(Message::DismissRemoval, &files, dir.path(), &groups),
+            Some(Message::DismissRemoval)
+        ));
+    }
+}

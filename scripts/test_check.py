@@ -1,28 +1,150 @@
 """Offline unit tests for scripts/check.py."""
+import contextlib
+import io
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import check
+import check_changes
+
+
+def _result(returncode=0, stdout="", stderr=""):
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _ok_runner(cargo_stdout=None, script_stderr=None):
+    """Fake subprocess.run returning success for every step."""
+
+    def fake_run(cmd, cwd=None, **_kwargs):
+        if cmd[:3] == ["cargo", "nextest", "run"]:
+            if cargo_stdout is not None:
+                return _result(stdout=cargo_stdout)
+            return _result(
+                stderr="Summary [  0.123s] 7 tests run: 7 passed, 3 skipped\n"
+            )
+        if cmd[:2] == ["cargo", "test"]:
+            return _result(stdout=cargo_stdout or (
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+                "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+                "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            ))
+        if "unittest" in cmd:
+            # unittest writes its summary to stderr.
+            return _result(stderr=script_stderr or "Ran 2 tests in 0.001s\n\nOK\n")
+        return _result()
+
+    return fake_run
 
 
 class CheckScriptTests(unittest.TestCase):
+    def _run_main(self, argv, fake_run, nextest_available=False):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch.object(check, "has_nextest", return_value=nextest_available):
+            with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = check.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue(), run
+
     def test_build_steps_includes_all_required_precommit_gates(self):
         steps = dict(check.build_steps())
         self.assertIn("fmt", steps)
+        self.assertIn("ui-layer", steps)
+        self.assertIn("unsafe-safety", steps)
         self.assertIn("clippy", steps)
         self.assertIn("cargo-test", steps)
         self.assertIn("changelog-check", steps)
+        self.assertIn("changelog-audit", steps)
         self.assertIn("changelog-preview", steps)
         self.assertIn("changelog-stable", steps)
         self.assertIn("diff-check", steps)
+        self.assertIn("diff-check-staged", steps)
         self.assertIn("script:test_changelog.py", steps)
+        self.assertIn("script:test_check.py", steps)
+        for name in check.OFFLINE_SCRIPT_TESTS:
+            self.assertIn(f"script:{name}", steps)
         self.assertNotIn("script:test_linux_egress.py", steps)
         self.assertNotIn("script:test_linux_recovery.py", steps)
+
+    def test_build_steps_clippy_and_cargo_test_run_across_workspace(self):
+        # --workspace keeps members such as crates/clashlite-regions in the
+        # full gate; without it cargo would only check the root package.
+        steps = dict(check.build_steps(test_runner="cargo-test"))
+        self.assertEqual(
+            steps["clippy"],
+            ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+        )
+        self.assertEqual(
+            steps["cargo-test"], ["cargo", "test", "--locked", "--workspace"]
+        )
+
+    def test_offline_script_list_is_explicit_and_excludes_system_scripts(self):
+        self.assertEqual(
+            check.OFFLINE_SCRIPT_TESTS,
+            (
+                "test_changelog.py",
+                "test_check.py",
+                "test_packaging.py",
+                "test_site_notes.py",
+                "test_task_tree.py",
+                "test_update_manifest.py",
+            ),
+        )
+
+    def test_build_steps_scripts_only_returns_only_offline_script_steps(self):
+        steps = check.build_steps(scripts_only=True)
+        names = [name for name, _cmd in steps]
+        self.assertEqual(
+            names, [f"script:{name}" for name in check.OFFLINE_SCRIPT_TESTS]
+        )
+        for _name, cmd in steps:
+            self.assertEqual(cmd[1:3], ["-m", "unittest"])
+            self.assertTrue(cmd[-1].endswith(tuple(check.OFFLINE_SCRIPT_TESTS)))
+        # The full gate carries unsafe-safety as its own step; under
+        # --scripts-only the suite itself enforces it via the real-tree
+        # test in UnsafeSafetyTests below.
+        self.assertNotIn("unsafe-safety", names)
+
+    def test_scripts_only_rejects_any_skip_flag(self):
+        with self.assertRaises(ValueError):
+            check.build_steps(scripts_only=True, skip_tests=True)
+        for flag in ("--skip-clippy", "--skip-tests", "--skip-scripts"):
+            with self.subTest(flag=flag):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        check.main(["--scripts-only", flag])
+
+    def test_script_membership_does_not_depend_on_file_content(self):
+        with patch.object(Path, "read_text", return_value=""):
+            steps = dict(check.build_steps())
+        for name in check.OFFLINE_SCRIPT_TESTS:
+            self.assertIn(f"script:{name}", steps)
+
+    def test_build_steps_preserves_relative_order_of_existing_steps(self):
+        names = [name for name, _cmd in check.build_steps()]
+        existing = [
+            "fmt",
+            "clippy",
+            "cargo-test",
+            "changelog-check",
+            "changelog-preview",
+            "changelog-stable",
+            "diff-check",
+        ]
+        positions = [names.index(name) for name in existing]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(names.index("changelog-check"), names.index("changelog-audit"))
+        self.assertLess(names.index("changelog-audit"), names.index("changelog-preview"))
+        self.assertLess(names.index("diff-check"), names.index("diff-check-staged"))
 
     def test_skip_flags_remove_only_requested_steps(self):
         steps = dict(check.build_steps(skip_clippy=True, skip_tests=True, skip_scripts=True))
@@ -31,6 +153,938 @@ class CheckScriptTests(unittest.TestCase):
         self.assertFalse(any(k.startswith("script:") for k in steps))
         self.assertIn("fmt", steps)
         self.assertIn("diff-check", steps)
+        self.assertIn("diff-check-staged", steps)
+
+    def test_ui_layer_violations_flag_business_references(self):
+        cases = {
+            "use crate::ui::regions::node_region;": [1],
+            "pub(crate) use crate::ui::components::*;": [1],
+            "pub(in crate::ui) fn f() {}": [1],
+            "mod ui { pub(crate) mod regions; }": [1],
+            "let f = ui::regions::node_flag;": [1],
+            "use crate::regions::node_region;\nuse crate::ui::x;": [2],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(check.ui_layer_violations(source), lines)
+
+    def test_ui_layer_violations_ignore_comments_strings_and_lifetimes(self):
+        source = (
+            "//! Reuses (`crate::ui::regions`) mention.\n"
+            "// crate::ui::x\n"
+            "/* crate::ui::y /* nested mod ui; */ still comment */\n"
+            "let s = \"crate::ui::regions\";\n"
+            "let raw = r#\"mod ui;\"#;\n"
+            "let quote = '\"';\n"
+            "fn f<'a>(x: &'a str) -> &'a str { x }\n"
+            "use crate::regions::node_region;\n"
+        )
+        self.assertEqual(check.ui_layer_violations(source), [])
+
+    def test_ui_layer_real_tree_is_clean(self):
+        self.assertEqual(check.find_ui_layer_violations(), [])
+
+    def test_count_executed_tests_sums_rust_targets(self):
+        output = (
+            "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+            "test result: ok. 5 passed; 0 failed; 0 ignored\n"
+            "test result: FAILED. 2 passed; 1 failed; 0 ignored\n"
+        )
+        self.assertEqual(check.count_executed_tests("cargo-test", output), 8)
+        self.assertEqual(
+            check.count_executed_tests(
+                "cargo-test", "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+            ),
+            0,
+        )
+        self.assertEqual(check.count_executed_tests("cargo-test", "no summary"), 0)
+
+    def test_count_executed_tests_for_script_and_non_test_steps(self):
+        self.assertEqual(
+            check.count_executed_tests("script:test_x.py", "Ran 3 tests in 0.001s\nOK\n"), 3
+        )
+        self.assertEqual(
+            check.count_executed_tests("script:test_x.py", "Ran 0 tests in 0.000s\nOK\n"), 0
+        )
+        self.assertIsNone(check.count_executed_tests("fmt", "Ran 0 tests"))
+
+    def test_pass_only_on_complete_success(self):
+        # The 0-test Rust target must not fail this: the summed count is 8.
+        code, stdout, _stderr, run = self._run_main([], _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertIn("RESULT: PASS", stdout)
+        self.assertIn("ALL CHECKS PASSED.", stdout)
+        self.assertEqual(run.call_count, len(check.build_steps()))
+
+    def test_partial_when_any_skip_flag_given(self):
+        for argv in (
+            ["--skip-clippy"],
+            ["--skip-tests"],
+            ["--skip-scripts"],
+            ["--skip-clippy", "--skip-tests", "--skip-scripts"],
+        ):
+            with self.subTest(argv=argv):
+                code, stdout, _stderr, _run = self._run_main(argv, _ok_runner())
+                self.assertNotEqual(code, 0)
+                self.assertIn("RESULT: PARTIAL", stdout)
+                self.assertNotIn("RESULT: PASS", stdout)
+                self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+    def test_fail_stops_at_first_failure_and_preserves_exit_code(self):
+        def fake_run(cmd, cwd=None, **_kwargs):
+            return _result(returncode=3, stderr="boom\n")
+
+        code, stdout, _stderr, run = self._run_main([], fake_run)
+        self.assertEqual(code, 3)
+        self.assertIn("RESULT: FAIL", stdout)
+        self.assertEqual(run.call_count, 1)
+
+    def test_blocked_when_tool_missing(self):
+        def fake_run(cmd, cwd=None, **_kwargs):
+            raise FileNotFoundError(2, "No such file or directory", "cargo")
+
+        code, stdout, _stderr, run = self._run_main([], fake_run)
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: BLOCKED", stdout)
+        self.assertEqual(run.call_count, 1)
+
+    def test_blocked_when_script_listing_cannot_be_read(self):
+        def fake_read_text(self, *args, **kwargs):
+            if self.name.startswith("test_"):
+                raise OSError("read failed")
+            raise AssertionError("unexpected read")
+
+        stdout = io.StringIO()
+        with patch.object(Path, "read_text", fake_read_text):
+            with patch.object(check.subprocess, "run") as run:
+                with contextlib.redirect_stdout(stdout):
+                    code = check.main([])
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: BLOCKED", stdout.getvalue())
+        run.assert_not_called()
+
+    def test_missing_script_suite_blocks_before_execution(self):
+        with patch.object(check, "OFFLINE_SCRIPT_TESTS", ("test_no_such_suite.py",)):
+            code, output, _, run = self._run_main([], _ok_runner())
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: BLOCKED", output)
+        run.assert_not_called()
+
+    def test_undecodable_test_output_blocks_gate(self):
+        def unreadable(cmd, **kwargs):
+            if cmd[:2] == ["cargo", "test"] or cmd[:3] == ["cargo", "nextest", "run"]:
+                raise UnicodeError("invalid output")
+            return _result()
+
+        code, output, _, run = self._run_main([], unreadable)
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: BLOCKED", output)
+        self.assertEqual(run.call_count, 5)
+
+    def test_empty_rust_tests_fail_even_when_exit_zero(self):
+        cargo_stdout = (
+            "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+            "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+        )
+        code, stdout, _stderr, run = self._run_main(
+            [], _ok_runner(cargo_stdout=cargo_stdout)
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: FAIL", stdout)
+        # fmt, ui-layer, unsafe-safety, clippy, cargo-test ran; later steps must not run.
+        self.assertEqual(run.call_count, 5)
+
+    def test_empty_script_tests_fail_even_when_exit_zero(self):
+        code, stdout, _stderr, _run = self._run_main(
+            [], _ok_runner(script_stderr="Ran 0 tests in 0.000s\n\nOK\n")
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: FAIL", stdout)
+
+    def test_scripts_only_returns_zero_without_overall_pass(self):
+        code, stdout, _stderr, run = self._run_main(["--scripts-only"], _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
+        self.assertEqual(run.call_count, len(check.OFFLINE_SCRIPT_TESTS))
+        for call in run.call_args_list:
+            cmd = call.args[0]
+            self.assertIn("unittest", cmd)
+            self.assertTrue(cmd[-1].endswith(tuple(check.OFFLINE_SCRIPT_TESTS)))
+
+    def test_scripts_only_empty_script_tests_fail(self):
+        code, stdout, _stderr, _run = self._run_main(
+            ["--scripts-only"], _ok_runner(script_stderr="Ran 0 tests in 0.000s\n\nOK\n")
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: FAIL", stdout)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+    def test_scripts_only_list_prints_only_script_steps(self):
+        code, stdout, _stderr, run = self._run_main(
+            ["--scripts-only", "--list"], _ok_runner()
+        )
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertIn("script:test_check.py:", stdout)
+        self.assertNotIn("clippy:", stdout)
+        self.assertNotIn("cargo-test:", stdout)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+    def test_list_has_no_side_effects_and_is_not_pass(self):
+        code, stdout, _stderr, run = self._run_main(["--list"], _ok_runner())
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertIn("clippy:", stdout)
+        self.assertIn("changelog-audit:", stdout)
+        self.assertIn("diff-check-staged:", stdout)
+        self.assertNotIn("RESULT: PASS", stdout)
+        self.assertNotIn("ALL CHECKS PASSED.", stdout)
+
+
+class UnsafeSafetyTests(unittest.TestCase):
+    def _find_in_tree(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for rel, source in files.items():
+                path = Path(root) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8")
+            return check.find_unsafe_safety_violations(root)
+
+    def test_safety_comment_within_window_passes(self):
+        cases = {
+            "// SAFETY: pointers are valid for the call.\nunsafe { foo() }\n": [],
+            "// SAFETY: first line of the explanation.\n// More detail.\n// Still covered.\nunsafe { foo() }\n": [],
+            "// SAFETY: the buffer outlives the call.\nlet value = unsafe { foo() };\n": [],
+            "// SAFETY: split statement.\nlet value =\n    unsafe { foo() };\n": [],
+            "/* SAFETY: same line covers the block. */ unsafe { foo() }\n": [],
+        }
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertEqual(check.unsafe_safety_violations(source), [])
+
+    def test_bare_unsafe_block_fails_with_line_number(self):
+        self.assertEqual(check.unsafe_safety_violations("unsafe { foo() }\n"), [1])
+        self.assertEqual(
+            check.unsafe_safety_violations("fn f() {}\nunsafe { foo() }\n"), [2]
+        )
+
+    def test_safety_comment_outside_window_does_not_cover(self):
+        source = (
+            "// SAFETY: covers only the statement right below it.\n"
+            "let a = 1;\n"
+            "let b = 2;\n"
+            "let c = 3;\n"
+            "let d = 4;\n"
+            "let e = 5;\n"
+            "unsafe { foo() }\n"
+        )
+        self.assertEqual(check.unsafe_safety_violations(source), [7])
+
+    def test_pseudo_unsafe_in_comments_and_strings_is_ignored(self):
+        source = (
+            "// unsafe { mentioned in a line comment }\n"
+            "let text = \"unsafe { mentioned in a string }\";\n"
+            "let raw = r#\"unsafe { mentioned in a raw string }\"#;\n"
+            "/* unsafe { mentioned in a block comment } */\n"
+            "let brace = '{';\n"
+        )
+        self.assertEqual(check.unsafe_safety_violations(source), [])
+
+    def test_unsafe_declarations_are_not_blocks(self):
+        source = (
+            "unsafe fn helper() {}\n"
+            "unsafe impl Send for Thing {}\n"
+            "unsafe extern \"C\" { fn foreign(); }\n"
+        )
+        self.assertEqual(check.unsafe_safety_violations(source), [])
+
+    def test_cfg_test_blocks_are_ignored_but_following_code_is_not(self):
+        cases = {
+            (
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t() { unsafe { foo() } }\n"
+                "}\n"
+                "// SAFETY: production block.\n"
+                "unsafe { bar() }\n"
+            ): [],
+            (
+                "#[cfg(test)]\n"
+                "fn helper() { unsafe { foo() } }\n"
+                "unsafe { bar() }\n"
+            ): [3],
+            "#[cfg(any(test, debug_assertions))]\nmod tests { unsafe { foo() } }\n": [],
+            "#[cfg(test)]\nmod tests;\nunsafe { foo() }\n": [3],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(check.unsafe_safety_violations(source), lines)
+
+    def test_find_flags_bare_blocks_in_non_allowlisted_files(self):
+        violations = self._find_in_tree(
+            {"src/business.rs": "unsafe { foo() }\nunsafe { bar() }\n"}
+        )
+        self.assertEqual(len(violations), 2)
+        self.assertTrue(violations[0].startswith("src/business.rs:1:"), violations)
+        self.assertTrue(violations[1].startswith("src/business.rs:2:"), violations)
+
+    def test_find_allowlist_cap_passes_at_cap_and_fails_beyond(self):
+        three = "unsafe { a() }\nunsafe { b() }\nunsafe { c() }\n"
+        self.assertEqual(
+            self._find_in_tree({"src/alloc_probe.rs": three, "crates/x/lib.rs": "// ok\n"}),
+            [],
+        )
+        violations = self._find_in_tree(
+            {"src/alloc_probe.rs": three + "unsafe { d() }\n"}
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertTrue(violations[0].startswith("src/alloc_probe.rs:4:"), violations)
+
+    def test_find_ignores_external_test_files(self):
+        violations = self._find_in_tree(
+            {
+                "src/feature/tests.rs": "unsafe { foo() }\n",
+                "src/feature/watch_tests.rs": "unsafe { foo() }\n",
+                "src/tests/helper.rs": "unsafe { foo() }\n",
+            }
+        )
+        self.assertEqual(violations, [])
+
+    def test_unsafe_safety_check_flag_reports_path_and_line_on_failure(self):
+        message = "src/example.rs:7: unsafe block without // SAFETY: within 5 lines above"
+        stderr = io.StringIO()
+        with patch.object(
+            check, "find_unsafe_safety_violations", return_value=[message]
+        ):
+            with contextlib.redirect_stderr(stderr):
+                code = check.main(["--unsafe-safety-check"])
+        self.assertEqual(code, 1)
+        self.assertIn(message, stderr.getvalue())
+
+    def test_unsafe_safety_check_flag_passes_when_clean(self):
+        with patch.object(check, "find_unsafe_safety_violations", return_value=[]):
+            self.assertEqual(check.main(["--unsafe-safety-check"]), 0)
+
+    def test_unsafe_safety_real_tree_is_clean_and_allowlist_matches_counts(self):
+        self.assertEqual(check.find_unsafe_safety_violations(), [])
+        for rel, (cap, reason) in sorted(check._UNSAFE_BARE_ALLOWLIST.items()):
+            with self.subTest(rel=rel):
+                self.assertTrue(reason)
+                self.assertGreater(cap, 0)
+                path = check.ROOT / rel
+                self.assertTrue(path.is_file())
+                bare = check.unsafe_safety_violations(
+                    path.read_text(encoding="utf-8")
+                )
+                self.assertEqual(len(bare), cap)
+
+
+class CheckChangesTests(unittest.TestCase):
+    def test_parse_name_status_z_handles_rename_delete_and_odd_paths(self):
+        data = b"M\x00src/a b.rs\x00D\x00old.rs\x00R100\x00old name.rs\x00new\nname.rs\x00"
+        self.assertEqual(
+            check_changes.parse_name_status_z(data),
+            [
+                check_changes.Change("M", "src/a b.rs"),
+                check_changes.Change("D", "old.rs"),
+                check_changes.Change("R", "new\nname.rs", "old name.rs"),
+            ],
+        )
+
+    def test_parse_untracked_z_and_merge_dedupes(self):
+        changes = check_changes.merge_changes(
+            check_changes.parse_untracked_z(b"a\nb.rs\x00c.rs\x00"),
+            [check_changes.Change("U", "c.rs"), check_changes.Change("M", "c.rs")],
+        )
+        self.assertEqual([c.path for c in changes], ["a\nb.rs", "c.rs", "c.rs"])
+
+    def test_collect_changes_merges_four_git_sources_with_z(self):
+        payloads = {
+            "unstaged": b"M\x00scripts/check.py\x00",
+            "staged": b"R100\x00old.py\x00scripts/new.py\x00",
+            "untracked": b"notes\nfile.txt\x00",
+            "base": b"A\x00src/features/nodes/regions.rs\x00",
+        }
+
+        def fake_run(cmd, cwd=None, **_kw):
+            if "rev-parse" in cmd:
+                return SimpleNamespace(returncode=0, stdout=b"0" * 40 + b"\n", stderr=b"")
+            if "ls-files" in cmd:
+                body = payloads["untracked"]
+            elif "--cached" in cmd:
+                body = payloads["staged"]
+            elif "HEAD~1" in cmd:
+                body = payloads["base"]
+            else:
+                body = payloads["unstaged"]
+            return SimpleNamespace(returncode=0, stdout=body, stderr=b"")
+
+        with patch.object(check_changes.subprocess, "run", side_effect=fake_run) as run:
+            changes = check_changes.collect_changes(base="HEAD~1")
+        self.assertEqual(run.call_count, 5)
+        self.assertTrue(
+            any(call.args[0][-2:] == ["HEAD~1", "HEAD"] for call in run.call_args_list)
+        )
+        self.assertTrue(any("rev-parse" in call.args[0] for call in run.call_args_list))
+        for call in run.call_args_list[1:]:
+            self.assertIn("-z", call.args[0])
+        self.assertIn(check_changes.Change("M", "scripts/check.py"), changes)
+        self.assertIn(check_changes.Change("R", "scripts/new.py", "old.py"), changes)
+        self.assertIn(check_changes.Change("U", "notes\nfile.txt"), changes)
+        self.assertIn(check_changes.Change("A", "src/features/nodes/regions.rs"), changes)
+
+    def test_collect_rejects_injected_base_without_running_git(self):
+        with patch.object(check_changes.subprocess, "run") as run:
+            for bad in ("--upload-pack=x", "-h", "HEAD..main", "HEAD main", "", "main:evil"):
+                with self.subTest(base=bad):
+                    with self.assertRaises(check_changes.ChangeError):
+                        check_changes.collect_changes(base=bad)
+        run.assert_not_called()
+
+    def test_collect_rejects_unknown_commit_base(self):
+        seen = []
+
+        def fake_run(cmd, cwd=None, **_kw):
+            seen.append(cmd)
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"unknown\n")
+
+        with patch.object(check_changes.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(check_changes.ChangeError):
+                check_changes.collect_changes(base="no-such-ref")
+        self.assertTrue(all("rev-parse" in cmd for cmd in seen))
+
+    def _plan(self, changes):
+        return check_changes.plan_changes(
+            changes,
+            script_tests=check.OFFLINE_SCRIPT_TESTS,
+            has_rust_tests=lambda p: p == "src/features/nodes/regions.rs",
+        )
+
+    def test_plan_targets_only_safely_mapped_scripts(self):
+        plan = self._plan([check_changes.Change("M", "scripts/check.py")])
+        self.assertEqual(plan.mode, "targeted")
+        self.assertEqual(plan.script_tests, ("test_check.py",))
+        plan = self._plan([check_changes.Change("U", "scripts/check_changes.py")])
+        self.assertEqual(plan.script_tests, ("test_check.py",))
+        plan = self._plan([check_changes.Change("M", "scripts/test_changelog.py")])
+        self.assertEqual(plan.script_tests, ("test_changelog.py",))
+
+    def test_plan_targets_rust_leaf_with_tests_and_integration_file(self):
+        plan = self._plan([check_changes.Change("M", "src/features/nodes/regions.rs")])
+        self.assertEqual(plan.mode, "targeted")
+        self.assertEqual(plan.cargo_targets[0].filter, "features::nodes::regions")
+        plan = self._plan([check_changes.Change("A", "tests/it_foo.rs")])
+        self.assertEqual(plan.cargo_targets[0].test_target, "it_foo")
+
+    def test_plan_falls_back_for_shared_unknown_empty_delete_rename_and_zero_match(self):
+        cases = [
+            [],
+            [check_changes.Change("M", "src/session.rs")],  # shared top-level module
+            [check_changes.Change("M", "src/features/nodes/mod.rs")],  # wiring
+            [check_changes.Change("M", "docs/GUIDE.md")],  # unknown
+            [check_changes.Change("M", "scripts/installer.py")],  # zero-match
+            [check_changes.Change("D", "scripts/check.py")],  # deletion
+            [check_changes.Change("R", "src/features/nodes/regions.rs", "src/features/nodes/old.rs")],
+            [check_changes.Change("M", "src/features/nodes/other.rs")],  # no tests found
+            [check_changes.Change("M", "tests/support/helper.rs")],  # not a direct child
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.assertEqual(self._plan(changes).mode, "full")
+
+    def test_plan_routes_crates_changes_to_full_workspace_gate(self):
+        # Root-crate targeted filters cannot see workspace-member tests, so
+        # any crates/** change must fall back to the full (--workspace) gate.
+        for path in (
+            "crates/clashlite-regions/src/lib.rs",
+            "crates/clashlite-regions/Cargo.toml",
+            "crates/other/src/nodes/regions.rs",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([check_changes.Change("M", path)])
+                self.assertEqual(plan.mode, "full")
+                self.assertIn(f"shared:{path}", plan.reasons)
+
+    def test_plan_routes_clashlite_common_to_its_own_package_target(self):
+        # clashlite-common is routed explicitly to its own package test
+        # target (cargo test -p clashlite-common), not the full gate.
+        for path in (
+            "crates/clashlite-common/src/lib.rs",
+            "crates/clashlite-common/Cargo.toml",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([check_changes.Change("M", path)])
+                self.assertEqual(plan.mode, "targeted")
+                self.assertEqual(len(plan.cargo_targets), 1)
+                self.assertEqual(plan.cargo_targets[0].package, "clashlite-common")
+                self.assertEqual(
+                    plan.cargo_targets[0],
+                    check_changes.CargoTarget(package="clashlite-common"),
+                )
+                cargo_steps = check._targeted_steps(plan, test_runner="cargo-test")
+                self.assertEqual(
+                    cargo_steps,
+                    [("cargo-test:pkg:clashlite-common", ["cargo", "test", "--locked", "-p", "clashlite-common"])],
+                )
+                nextest_steps = check._targeted_steps(plan, test_runner="nextest")
+                self.assertEqual(
+                    nextest_steps,
+                    [("cargo-test:pkg:clashlite-common", ["cargo", "nextest", "run", "--locked", "-p", "clashlite-common"])],
+                )
+
+    def test_redaction_distinguishes_repo_from_home(self):
+        home = Path.home()
+        if home == home.parent:
+            self.skipTest("no distinct home prefix")
+        root = home / "source"
+        self.assertEqual(check_changes.redact_output(f"{root} {home}", root), "<repo> <home>")
+
+    def test_redact_and_error_location(self):
+        out = check_changes.redact_output(
+            "at /Users/alice/repo/x.py token=supersecret Bearer abc123 C:\\Users\\alice\\y"
+        )
+        self.assertNotIn("alice", out)
+        self.assertNotIn("supersecret", out)
+        self.assertNotIn("abc123", out)
+        loc = check_changes.find_error_location('File "/Users/alice/x.py", line 7, in f')
+        self.assertIn("x.py:7", loc)
+
+    def test_redact_authorization_bearer_and_url_credentials(self):
+        out = check_changes.redact_output(
+            "Authorization: Bearer abc123 https://user:pw123@example.com/x"
+            " git@x token=tokengone https://onlyuser@host/y"
+        )
+        for leaked in ("abc123", "pw123", "user:pw123", "tokengone", "onlyuser"):
+            self.assertNotIn(leaked, out)
+        self.assertIn("Authorization: Bearer <redacted>", out)
+        self.assertIn("https://<redacted>@example.com/x", out)
+
+    def test_rust_arrow_error_location_wins_and_is_redacted(self):
+        out = 'File "/Users/alice/x.py", line 7, in f\nerror: boom\n --> src/main.rs:42:9\n'
+        loc = check_changes.find_error_location(out)
+        self.assertEqual(loc, "src/main.rs:42")
+        loc = check_changes.find_error_location(" --> /Users/alice/src/main.rs:42:9\n")
+        self.assertNotIn("alice", loc)
+        self.assertTrue(loc.endswith("src/main.rs:42"))
+
+    def test_count_executed_tests_accepts_targeted_cargo_names(self):
+        out = "test result: ok. 3 passed; 1 failed; 0 ignored\n"
+        self.assertEqual(check.count_executed_tests("cargo-test:features::x", out), 4)
+
+
+class ChangedMainTests(unittest.TestCase):
+    def _run_changed(self, argv, changes, fake_run, nextest_available=False):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(check.check_changes, "collect_changes", return_value=changes):
+            with patch.object(check, "has_nextest", return_value=nextest_available):
+                with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = check.main(argv)
+        return code, stdout.getvalue(), run
+
+    def test_changed_targeted_script_never_reports_overall_pass(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("unittest", run.call_args.args[0])
+        self.assertTrue(run.call_args.args[0][-1].endswith("test_check.py"))
+        self.assertIn("TARGETED-OK", out)
+        self.assertNotIn("ALL CHECKS PASSED.", out)
+        self.assertNotIn("RESULT: PASS", out)
+
+    def test_changed_unknown_path_falls_back_to_full_gate(self):
+        changes = [check_changes.Change("M", "unknown/file.txt")]
+        code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, len(check.build_steps()))
+        self.assertIn("ALL CHECKS PASSED.", out)
+
+    def test_changed_crates_path_falls_back_to_full_workspace_gate(self):
+        changes = [check_changes.Change("M", "crates/clashlite-regions/src/lib.rs")]
+        code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, len(check.build_steps()))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn(
+            ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+            commands,
+        )
+        self.assertIn(["cargo", "test", "--locked", "--workspace"], commands)
+        self.assertIn("ALL CHECKS PASSED.", out)
+
+    def test_changed_list_is_targeted_and_runs_nothing(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed", "--list"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertIn("mode: targeted", out)
+        self.assertIn("script:test_check.py:", out)
+        self.assertNotIn("clippy:", out)
+
+    def test_changed_json_single_object_with_redacted_log(self):
+        def fake_run(cmd, **_kw):
+            return _result(
+                stderr="Ran 2 tests\nOK token=supersecret /Users/alice/repo/x\n"
+            )
+
+        changes = [check_changes.Change("M", "scripts/check_changes.py")]
+        code, out, run = self._run_changed(["--changed", "--json"], changes, fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip().count("\n"), 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "TARGETED-OK")
+        self.assertFalse(payload["overall_pass"])
+        self.assertEqual(payload["mode"], "targeted")
+        self.assertEqual(len(payload["steps"]), 1)
+        step = payload["steps"][0]
+        self.assertEqual(step["tests"], 2)
+        self.assertGreaterEqual(step["duration_s"], 0)
+        self.assertEqual(step["status"], "ok")
+        raw_log_path = step["log_path"]
+        # On Windows temp files live under %USERPROFILE%, so JSON redacts the
+        # home prefix to `<home>`. Resolve it back when opening the temp file.
+        if raw_log_path.startswith("<home>"):
+            raw_log_path = str(Path.home()) + raw_log_path[len("<home>") :]
+        log = Path(raw_log_path)
+        try:
+            content = log.read_text(encoding="utf-8")
+        finally:
+            log.unlink(missing_ok=True)
+        self.assertNotIn("supersecret", content)
+        self.assertNotIn("alice", content)
+
+    def test_json_failure_reports_error_location(self):
+        def fake_run(cmd, **_kw):
+            return _result(
+                returncode=1,
+                stderr='File "/Users/alice/x.py", line 7, in <module>\nAssertionError\n',
+            )
+
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, _run = self._run_changed(["--changed", "--json"], changes, fake_run)
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "FAIL")
+        self.assertEqual(payload["steps"][0]["status"], "failed")
+        self.assertIn("x.py:7", payload["steps"][0]["error_location"])
+
+    def test_json_full_pass_is_single_json(self):
+        stdout = io.StringIO()
+        with patch.object(check.subprocess, "run", side_effect=_ok_runner()):
+            with contextlib.redirect_stdout(stdout):
+                code = check.main(["--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout.getvalue().strip().count("\n"), 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["result"], "PASS")
+        self.assertTrue(payload["overall_pass"])
+        self.assertEqual(len(payload["steps"]), len(check.build_steps()))
+
+    def test_changed_zero_tests_falls_back_once_to_full_gate(self):
+        ok = _ok_runner()
+        calls = {"n": 0}
+
+        def fake_run(cmd, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _result(stderr="Ran 0 tests\nOK\n")
+            return ok(cmd)
+
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed"], changes, fake_run)
+        self.assertEqual(code, 0)
+        self.assertIn("ALL CHECKS PASSED.", out)
+        self.assertEqual(run.call_count, 1 + len(check.build_steps()))
+
+    def test_changed_zero_tests_in_full_gate_does_not_loop(self):
+        def fake_run(cmd, **_kw):
+            if cmd[:2] == ["cargo", "test"]:
+                return _result(stdout="test result: ok. 0 passed; 0 failed; 0 ignored\n")
+            if "unittest" in cmd:
+                return _result(stderr="Ran 0 tests\nOK\n")
+            return _result()
+
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(["--changed"], changes, fake_run)
+        self.assertEqual(code, check._EXIT_EMPTY_TESTS)
+        self.assertNotIn("ALL CHECKS PASSED.", out)
+        self.assertLessEqual(run.call_count, 1 + len(check.build_steps()))
+
+    def test_base_option_injection_rejected_by_parser(self):
+        for bad in ("--upload-pack=x", "HEAD..main", "", "HEAD main"):
+            with self.subTest(base=bad):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        check.main(["--changed", f"--base={bad}"])
+
+    def test_json_command_redacts_user_paths(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, _run = self._run_changed(
+            ["--changed", "--json"], changes, _ok_runner()
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        for part in payload["steps"][0]["command"]:
+            self.assertNotIn(str(check.ROOT), part)
+            self.assertNotIn("/Users/", part)
+            self.assertNotIn(str(Path.home()), part)
+
+    def test_json_list_writes_no_log_and_runs_nothing(self):
+        changes = [check_changes.Change("M", "scripts/check.py")]
+        code, out, run = self._run_changed(
+            ["--changed", "--json", "--list"], changes, _ok_runner()
+        )
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "LIST")
+        self.assertFalse(payload["overall_pass"])
+        self.assertTrue(payload["steps"])
+        self.assertTrue(all(s["log_path"] is None for s in payload["steps"]))
+
+
+class NextestRunnerTests(unittest.TestCase):
+    def _run_main(self, argv, fake_run, nextest_available=False):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(check, "has_nextest", return_value=nextest_available):
+            with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = check.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue(), run
+
+    def _run_changed(self, argv, changes, fake_run, nextest_available=False):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(check.check_changes, "collect_changes", return_value=changes):
+            with patch.object(check, "has_nextest", return_value=nextest_available):
+                with patch.object(check.subprocess, "run", side_effect=fake_run) as run:
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = check.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue(), run
+
+    @staticmethod
+    def _commands(run):
+        return [call.args[0] for call in run.call_args_list]
+
+    def test_has_nextest_uses_shutil_which(self):
+        with patch.object(check.shutil, "which", return_value="/usr/bin/cargo-nextest") as which:
+            self.assertTrue(check.has_nextest())
+        which.assert_called_once_with("cargo-nextest")
+        with patch.object(check.shutil, "which", return_value=None):
+            self.assertFalse(check.has_nextest())
+
+    def test_auto_detected_nextest_builds_nextest_command(self):
+        with patch.object(check, "has_nextest", return_value=True):
+            self.assertEqual(check.resolve_test_runner("auto"), "nextest")
+            steps = dict(check.build_steps())
+        self.assertEqual(
+            steps["cargo-test"],
+            ["cargo", "nextest", "run", "--locked", "--workspace"],
+        )
+
+    def test_auto_detected_main_uses_nextest_without_fallback_notice(self):
+        code, out, err, run = self._run_main([], _ok_runner(), nextest_available=True)
+        self.assertEqual(code, 0)
+        self.assertIn("RESULT: PASS", out)
+        self.assertIn(
+            ["cargo", "nextest", "run", "--locked", "--workspace"], self._commands(run)
+        )
+        self.assertNotIn("falling back to cargo test", out + err)
+
+    def test_auto_missing_falls_back_to_cargo_test_and_logs(self):
+        with patch.object(check, "has_nextest", return_value=False):
+            steps = dict(check.build_steps())
+        self.assertEqual(
+            steps["cargo-test"], ["cargo", "test", "--locked", "--workspace"]
+        )
+        code, out, _err, run = self._run_main([], _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertIn("cargo-nextest not found; falling back to cargo test", out)
+        self.assertIn(
+            ["cargo", "test", "--locked", "--workspace"], self._commands(run)
+        )
+        self.assertNotIn(
+            ["cargo", "nextest", "run", "--locked", "--workspace"], self._commands(run)
+        )
+
+    def test_explicit_test_runner_switches_command(self):
+        with patch.object(check, "has_nextest", return_value=False):
+            self.assertEqual(
+                dict(check.build_steps(test_runner="nextest"))["cargo-test"],
+                ["cargo", "nextest", "run", "--locked", "--workspace"],
+            )
+        with patch.object(check, "has_nextest", return_value=True):
+            self.assertEqual(
+                dict(check.build_steps(test_runner="cargo-test"))["cargo-test"],
+                ["cargo", "test", "--locked", "--workspace"],
+            )
+        code, _out, _err, run = self._run_main(
+            ["--test-runner", "cargo-test"], _ok_runner(), nextest_available=True
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            ["cargo", "test", "--locked", "--workspace"], self._commands(run)
+        )
+        code, _out, _err, run = self._run_main(
+            ["--test-runner", "nextest"], _ok_runner(), nextest_available=True
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            ["cargo", "nextest", "run", "--locked", "--workspace"], self._commands(run)
+        )
+
+    def test_explicit_nextest_missing_is_blocked_before_running(self):
+        code, out, err, run = self._run_main(
+            ["--test-runner", "nextest"], _ok_runner(), nextest_available=False
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: BLOCKED", out)
+        self.assertIn("cargo-nextest not found", err)
+        run.assert_not_called()
+
+    def test_changed_nextest_filter_and_test_target_commands(self):
+        plan = check_changes.Plan(
+            "targeted",
+            (),
+            (),
+            (),
+            (
+                check_changes.CargoTarget(filter="features::x"),
+                check_changes.CargoTarget(test_target="mytest"),
+            ),
+        )
+        steps = dict(check._targeted_steps(plan, test_runner="nextest"))
+        self.assertEqual(
+            steps["cargo-test:features::x"],
+            ["cargo", "nextest", "run", "--locked", "--workspace", "features::x"],
+        )
+        self.assertEqual(
+            steps["cargo-test:test:mytest"],
+            ["cargo", "nextest", "run", "--locked", "--test", "mytest"],
+        )
+        cargo_steps = dict(check._targeted_steps(plan, test_runner="cargo-test"))
+        self.assertEqual(
+            cargo_steps["cargo-test:features::x"],
+            ["cargo", "test", "--locked", "features::x"],
+        )
+        changes = [check_changes.Change("M", "tests/mytest.rs")]
+        code, out, _err, run = self._run_changed(
+            ["--changed", "--test-runner", "nextest"],
+            changes,
+            _ok_runner(),
+            nextest_available=True,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("TARGETED-OK", out)
+        self.assertIn(
+            ["cargo", "nextest", "run", "--locked", "--test", "mytest"],
+            self._commands(run),
+        )
+
+    def test_parse_nextest_summary_counts(self):
+        cases = [
+            (
+                "Summary [ 12.345s] 725 tests run: 725 passed, 49 skipped\n",
+                {"passed": 725, "failed": 0, "ignored": 49, "tests": 725},
+            ),
+            (
+                "Summary [   1.000s] 10 tests run: 7 passed, 2 failed, 1 skipped\n",
+                {"passed": 7, "failed": 2, "ignored": 1, "tests": 9},
+            ),
+            (
+                "Summary [   0.001s] 0 tests run: 0 passed, 0 skipped\n",
+                {"passed": 0, "failed": 0, "ignored": 0, "tests": 0},
+            ),
+            (
+                "Summary [   0.100s] 1 test run: 1 passed\n",
+                {"passed": 1, "failed": 0, "ignored": 0, "tests": 1},
+            ),
+            (
+                "\x1b[32mSummary\x1b[0m [ 12.345s] \x1b[32m725 tests run: "
+                "725 passed, 49 skipped\x1b[0m\n",
+                {"passed": 725, "failed": 0, "ignored": 49, "tests": 725},
+            ),
+        ]
+        for output, expected in cases:
+            with self.subTest(output=output):
+                self.assertEqual(check.parse_test_counts(output), expected)
+                self.assertEqual(
+                    check.count_executed_tests("cargo-test", output), expected["tests"]
+                )
+                parsed = check.parse_nextest_summary(output)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed["passed"], expected["passed"])
+                self.assertEqual(parsed["failed"], expected["failed"])
+                self.assertEqual(parsed["skipped"], expected["ignored"])
+
+    def test_parse_nextest_summary_empty_and_cargo_fallback(self):
+        self.assertIsNone(check.parse_nextest_summary(""))
+        self.assertIsNone(check.parse_nextest_summary("no summary\n"))
+        self.assertEqual(
+            check.parse_test_counts(""),
+            {"passed": 0, "failed": 0, "ignored": 0, "tests": 0},
+        )
+        self.assertEqual(check.count_executed_tests("cargo-test", ""), 0)
+        cargo = (
+            "test result: ok. 5 passed; 0 failed; 3 ignored\n"
+            "test result: FAILED. 2 passed; 1 failed; 0 ignored\n"
+        )
+        self.assertEqual(
+            check.parse_test_counts(cargo),
+            {"passed": 7, "failed": 1, "ignored": 3, "tests": 8},
+        )
+
+    def test_nextest_zero_tests_fail_empty_gate(self):
+        code, out, _err, _run = self._run_main(
+            ["--test-runner", "nextest"],
+            _ok_runner(
+                cargo_stdout="Summary [  0.001s] 0 tests run: 0 passed, 0 skipped\n"
+            ),
+            nextest_available=True,
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("RESULT: FAIL", out)
+
+    def test_json_nextest_counts_match_cargo_semantics(self):
+        code, out, _err, _run = self._run_main(
+            ["--test-runner", "nextest", "--json"],
+            _ok_runner(
+                cargo_stdout="Summary [ 12.345s] 725 tests run: 725 passed, 49 skipped\n"
+            ),
+            nextest_available=True,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip().count("\n"), 0)
+        payload = json.loads(out)
+        step = next(s for s in payload["steps"] if s["name"] == "cargo-test")
+        self.assertEqual(step["tests"], 725)
+        self.assertEqual(step["passed"], 725)
+        self.assertEqual(step["failed"], 0)
+        self.assertEqual(step["ignored"], 49)
+
+
+class WorkflowGuardTests(unittest.TestCase):
+    def test_workflows_avoid_falsy_ternary_and_keep_linux_full_history(self):
+        workflows_dir = Path(__file__).resolve().parent.parent / ".github/workflows"
+        for wf in sorted(workflows_dir.glob("*.yml")):
+            text = wf.read_text(encoding="utf-8")
+            # In GitHub Actions expressions, `cond && 0 || fallback` always evaluates
+            # to `fallback` because numeric `0` is falsy.
+            self.assertNotRegex(
+                text,
+                r"&&\s*(?:0|false)\s*\|\|",
+                msg=f"{wf.name} contains a falsy GitHub Actions ternary expression",
+            )
+        desktop = (workflows_dir / "desktop.yml").read_text(encoding="utf-8")
+        self.assertRegex(
+            desktop,
+            r"name:\s*linux\s*\n\s*fetch_depth:\s*0\b",
+            msg="desktop.yml Linux job must fetch full git history (fetch_depth: 0) for changelog check",
+        )
+        self.assertIn("fetch-depth: ${{ matrix.fetch_depth }}", desktop)
 
 
 if __name__ == "__main__":

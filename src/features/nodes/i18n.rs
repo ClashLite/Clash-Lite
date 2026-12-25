@@ -2,7 +2,7 @@
 use crate::i18n::{feature_locales::NODES, feature_tr};
 
 /// Look up a translated string for the active interface language.
-pub(crate) fn text(key: &str) -> String {
+pub fn text(key: &str) -> String {
     feature_tr(NODES, key).unwrap_or(key).to_owned()
 }
 

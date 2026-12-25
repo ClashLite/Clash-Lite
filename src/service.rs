@@ -8,10 +8,14 @@ use crate::subscriptions::{Card, Operation};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
+mod catalog;
+mod lifecycle;
+mod net;
+mod queries;
 mod repair;
 mod revive;
 mod status;
@@ -19,7 +23,6 @@ mod store;
 use repair::RepairOps;
 pub use repair::{RepairBlock, RepairPlan, RepairReport};
 pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
-pub(crate) use status::{OnboardingJob, OnboardingRequest};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -198,8 +201,21 @@ enum DelayUpdate {
     Done(Result<(), String>),
 }
 
+/// Generation of one core instance. The payload stays private so only
+/// `Default` and `next` (on retire) can mint a generation inside this
+/// module; a connection token remains a plain `u64` and can never be
+/// passed where a generation is expected, or vice versa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CoreEpoch(u64);
+
+impl CoreEpoch {
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 struct DelayTask {
-    epoch: u64,
+    epoch: CoreEpoch,
     rx: mpsc::Receiver<DelayUpdate>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     snapshot: Option<crate::proxy::Snapshot>,
@@ -209,20 +225,36 @@ struct DelayTask {
 /// retires all of it, and late results from an older epoch are dropped.
 #[derive(Default)]
 struct CoreTasks {
-    epoch: u64,
-    fetching: Option<(u64, mpsc::Receiver<crate::connections::Response>)>,
+    epoch: CoreEpoch,
+    fetching: Option<(CoreEpoch, mpsc::Receiver<crate::connections::Response>)>,
     delay: Option<DelayTask>,
-    providers: Option<(u64, mpsc::Receiver<crate::proxy::Reply>)>,
+    providers: Option<(CoreEpoch, mpsc::Receiver<crate::proxy::Reply>)>,
     bandwidth: Option<crate::bandwidth::Job>,
 }
 impl CoreTasks {
-    fn retire(&mut self) {
+    fn cancel_delay(&mut self) {
         if let Some(task) = self.delay.take() {
             task.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    fn cancel_active_delay(&mut self, view: &mut Status) -> bool {
+        self.cancel_delay();
+        if view.delay_group.is_none() && view.delay_node.is_none() {
+            return false;
+        }
+        // Dropping the delay receiver already isolates late replies. Advancing
+        // the core epoch would discard pending connection and provider queries.
+        view.delay_group = None;
+        view.delay_node = None;
+        true
+    }
+
+    fn retire(&mut self) {
+        self.cancel_delay();
         *self = Self {
-            epoch: self.epoch.wrapping_add(1),
+            epoch: self.epoch.next(),
             ..Self::default()
         };
     }
@@ -231,8 +263,8 @@ impl CoreTasks {
 /// Takes a finished background result. Work started against an earlier core is
 /// dropped, and `Some(None)` means the worker exited without replying.
 fn take_current<T>(
-    slot: &mut Option<(u64, mpsc::Receiver<T>)>,
-    current_epoch: u64,
+    slot: &mut Option<(CoreEpoch, mpsc::Receiver<T>)>,
+    current_epoch: CoreEpoch,
 ) -> Option<Option<T>> {
     let (epoch, rx) = slot.as_ref()?;
     if *epoch != current_epoch {
@@ -250,60 +282,59 @@ fn take_current<T>(
     completed
 }
 
-/// A caller that waits for the catalog job in flight to be saved or refused. The
-/// `Prepared` arms answer it.
-struct ApplyWaiter {
-    ack: mpsc::Sender<Result<(), String>>,
-}
-
-fn resolve_apply_waiters(waiters: &mut Vec<ApplyWaiter>, result: Result<(), String>) {
-    for waiter in waiters.drain(..) {
-        let _ = waiter.ack.send(result.clone());
+fn format_startup_logs(
+    version: &str,
+    mode: &str,
+    profile: Option<&str>,
+    endpoint: &str,
+    api: std::net::SocketAddr,
+    tun: bool,
+) -> Vec<crate::logs::Entry> {
+    let now = crate::subscriptions::now();
+    let profile = profile.filter(|s| !s.is_empty()).unwrap_or("-");
+    let mut entries = vec![crate::logs::Entry {
+        time: now,
+        level: crate::logs::Level::Info,
+        text: format!(
+            "Concord {version} started (mode={mode}, profile={profile}, tun={})",
+            if tun { "on" } else { "off" }
+        ),
+    }];
+    if !endpoint.is_empty() {
+        entries.push(crate::logs::Entry {
+            time: now,
+            level: crate::logs::Level::Info,
+            text: format!("Listening on {endpoint} (api={api})"),
+        });
     }
+    entries.push(crate::logs::Entry {
+        time: now,
+        level: crate::logs::Level::Debug,
+        text: "Core log stream subscribed (level=debug)".to_owned(),
+    });
+    entries
 }
 
-type OnboardingAck = mpsc::Sender<Result<serde_json::Value, String>>;
-
-fn answer_onboarding(ack: &Option<OnboardingAck>, result: Result<serde_json::Value, String>) {
-    if let Some(ack) = ack {
-        let _ = ack.send(result);
-    }
-}
-
-/// Tells the onboarding adapter that the apply it asked for was refused. Callers have
-/// already dropped the recovery point, so the adapter re-previews instead of resuming.
-fn fail_onboarding(ack: &mut Option<OnboardingAck>, code: &str) {
-    answer_onboarding(ack, Err(code.to_owned()));
-    *ack = None;
-}
-
-/// Drops a prepared plan that the service could not finish (nothing was saved) and
-/// tells onboarding why. A plan nobody answers for is dropped just the same, so it
-/// cannot be mistaken for the next save.
-fn abort_onboarding_apply(prepared: &mut bool, ack: &mut Option<OnboardingAck>, code: &str) {
-    if *prepared {
-        *prepared = false;
-        let _ = crate::features::migration::native::abort_native_apply();
-        fail_onboarding(ack, code);
-    }
-}
-
-/// Tells the onboarding adapter that its apply was saved: the recovery point it can
-/// undo later and how many cards the import added.
-fn settle_onboarding(
-    ack: &mut Option<OnboardingAck>,
-    before: &crate::subscriptions::Catalog,
-    after: &crate::subscriptions::Catalog,
-) {
-    let added = after.cards().len().saturating_sub(before.cards().len()) as u32;
-    answer_onboarding(
-        ack,
-        Ok(serde_json::json!({
-            "undo_id": crate::features::migration::native::undo_id(),
-            "added": added,
-        })),
-    );
-    *ack = None;
+fn core_startup_logs(
+    core: &Core,
+    files: &Files,
+    mode: crate::proxy::ProxyMode,
+    tun: bool,
+) -> Vec<crate::logs::Entry> {
+    let profile = files
+        .profiles
+        .cards()
+        .into_iter()
+        .find(|card| card.active)
+        .map(|card| card.name);
+    format_startup_logs(
+        &core.version,
+        mode.as_str(),
+        profile.as_deref(),
+        &core.endpoint,
+        core.controller.address,
+        tun,
+    )
 }
 
 /// Re-bind the enhancer to every ordinary (non-enhanced) library snapshot.
@@ -398,7 +429,7 @@ enum DelayPoll {
     Done(Result<(), String>),
 }
 
-fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: u64) -> Option<DelayPoll> {
+fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Option<DelayPoll> {
     let task = slot.as_mut()?;
     if task.epoch != current_epoch {
         task.cancel
@@ -453,7 +484,7 @@ pub fn start(
     serve(dir, exe, publish, groups, flows, logs, finished)
 }
 /// The saved choices, read before the service loads and repairs its files.
-pub(crate) fn saved_prefs(dir: &Path) -> Option<Preferences> {
+pub fn saved_prefs(dir: &Path) -> Option<Preferences> {
     std::fs::read(dir.join("files.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Files>(&b).ok())
@@ -470,9 +501,6 @@ pub(crate) fn serve(
 ) -> Sender<Message> {
     let (tx, rx) = mpsc::channel();
     let self_tx = tx.clone();
-    // The onboarding adapter waits for answers from this loop; it must never be
-    // answered by a loop that no longer owns the files.
-    crate::features::onboarding::install_service_port(self_tx.clone());
     let logs: std::sync::Arc<dyn Fn(Vec<crate::logs::Entry>) + Send + Sync> =
         std::sync::Arc::new(logs);
     std::thread::spawn(move || {
@@ -513,7 +541,6 @@ pub(crate) fn serve(
         let mut pending: Option<mpsc::Receiver<crate::subscriptions::Prepared>> = None;
         let mut feature_worker: Option<mpsc::Sender<crate::features::common::FeatureCommand>> =
             None;
-        let mut apply_waiters: Vec<ApplyWaiter> = Vec::new();
         // Cancel switch of the batch refresh running on the catalog thread, if any.
         let mut update_cancel: Option<std::sync::Arc<AtomicBool>> = None;
         // Settings and expected profile count from a restore waiting on `pending`.
@@ -525,9 +552,6 @@ pub(crate) fn serve(
         )> = None;
         let mut enhance_sources = std::collections::HashSet::new();
         let mut native_apply_pending = false;
-        // Answers the onboarding adapter once the migration command it asked for has
-        // finished with the live files.
-        let mut onboarding_ack: Option<mpsc::Sender<Result<serde_json::Value, String>>> = None;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
@@ -549,8 +573,24 @@ pub(crate) fn serve(
         let mut dns_pending: Option<Vec<String>> = None;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut dns_restart = false;
+        let proxy_started_at = std::cell::Cell::new(0u64);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
+            let proxy_active = status.phase == Phase::Running && status.network.active();
+            let since = if proxy_active {
+                let current = proxy_started_at.get();
+                if current != 0 {
+                    current
+                } else {
+                    let ts = crate::subscriptions::now();
+                    proxy_started_at.set(ts);
+                    ts
+                }
+            } else {
+                proxy_started_at.set(0);
+                0
+            };
+            status.proxy_started_at = since;
             status.traffic = traffic.borrow().clone();
             status.geo = geo.borrow().clone();
             status.library.busy = busy;
@@ -572,8 +612,8 @@ pub(crate) fn serve(
         let mut log_retry = std::time::Instant::now();
         let mut revive = revive::Revive::default();
         loop {
-            let level = files.prefs.core_log;
-            let desired = core.as_ref().filter(|_| level != crate::logs::Level::Off);
+            let level = crate::logs::Level::Debug;
+            let desired = core.as_ref();
             let restart = match (desired, &log_follow) {
                 (None, None) => false,
                 (Some(c), Some(f)) if f.secret == c.controller.secret && f.level == level => {
@@ -583,7 +623,15 @@ pub(crate) fn serve(
                 _ => true,
             };
             if restart {
+                let new_core = match (desired, &log_follow) {
+                    (Some(c), Some(f)) => f.secret != c.controller.secret,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
                 log_retry = std::time::Instant::now();
+                if new_core && let Some(c) = desired {
+                    logs(core_startup_logs(c, &files, view.mode, session.mode.tun()));
+                }
                 log_follow =
                     desired.and_then(|c| crate::logs::follow(&c.controller, level, logs.clone()));
             }
@@ -958,10 +1006,11 @@ pub(crate) fn serve(
                         match c.poll() {
                             Ok(Some(rate)) => {
                                 revive.healthy();
-                                if view.samples.len() == 301 {
-                                    view.samples.pop_front();
+                                let samples = std::sync::Arc::make_mut(&mut view.samples);
+                                if samples.len() == 301 {
+                                    samples.pop_front();
                                 }
-                                view.samples.push_back((rate.down, rate.up));
+                                samples.push_back((rate.down, rate.up));
                                 view.totals.0 = view.totals.0.saturating_add(rate.down);
                                 view.totals.1 = view.totals.1.saturating_add(rate.up);
                                 let today = crate::traffic::today();
@@ -1067,7 +1116,7 @@ pub(crate) fn serve(
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
             #[cfg(test)]
-            if matches!(&msg, Message::Feature(_) | Message::Onboarding(_)) {
+            if matches!(&msg, Message::Feature(_)) {
                 feature_init.call_once(|| {
                     crate::features::init(&dir);
                     crate::features::network::sync_host_dns(&files.dns);
@@ -1140,100 +1189,36 @@ pub(crate) fn serve(
                         continue;
                     }
                 }
-                Message::Network(next) if core.is_none() && next != Mode::Local => {
-                    if session.pending() {
-                        view.network_error = Some(t().service.recovery_pending.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    requested_network = Some(next);
-                    Message::Run(Action::Start)
-                }
-                Message::Onboarding(request) => {
-                    let OnboardingRequest { job, ack } = request;
-                    match job {
-                        OnboardingJob::Cards => {
-                            let cards: Vec<serde_json::Value> = files
-                                .profiles
-                                .cards()
-                                .into_iter()
-                                .map(|card| {
-                                    serde_json::json!({
-                                        "id": card.id,
-                                        "name": card.name,
-                                        "active": card.active,
-                                    })
-                                })
-                                .collect();
-                            // Read by `Library::from_value`; the kernel and the IPv-6
-                            // preference decide what validation may assume.
-                            answer_onboarding(
-                                &ack,
-                                Ok(serde_json::json!({
-                                    "cards": cards,
-                                    "kernel": files.exe.is_file(),
-                                    "ipv6": files.prefs.ipv6,
-                                })),
-                            );
+                Message::Network(next) => {
+                    // Checking for a pending restore costs a filesystem probe, so it
+                    // only runs on the path that could start a core.
+                    let recovery_pending =
+                        core.is_none() && next != Mode::Local && session.pending();
+                    match net::network_route(core.is_some(), recovery_pending, next) {
+                        net::NetworkRoute::RefuseRecovery => {
+                            view.network_error = Some(t().service.recovery_pending.into());
+                            publish(&view, pending.is_some(), &updater);
                             continue;
                         }
-                        OnboardingJob::Kernel { yaml } => {
-                            // A kernel check may take its whole timeout, so it never
-                            // runs on the loop.
-                            let (exe, check_dir) = (files.exe.clone(), dir.clone());
-                            std::thread::spawn(move || {
-                                let state = if verify_core(&exe).is_err() {
-                                    "unavailable"
-                                } else if crate::core::inspect(
-                                    &exe,
-                                    &check_dir,
-                                    &yaml,
-                                    &Default::default(),
-                                )
-                                .is_ok()
-                                {
-                                    "verified"
-                                } else {
-                                    "failed"
-                                };
-                                answer_onboarding(&ack, Ok(serde_json::json!({ "state": state })));
-                            });
-                            continue;
+                        net::NetworkRoute::StartCore => {
+                            requested_network = Some(next);
+                            Message::Run(Action::Start)
                         }
-                        OnboardingJob::Select { id } => {
-                            if pending.is_some() {
-                                answer_onboarding(&ack, Err("busy".to_owned()));
-                                continue;
-                            }
-                            // The catalog answers when its save finished; forward that
-                            // answer on the request's channel.
-                            let (tx, rx) = mpsc::channel::<Result<(), String>>();
-                            apply_waiters.push(ApplyWaiter { ack: tx });
-                            std::thread::spawn(move || {
-                                let result = rx
-                                    .recv_timeout(Duration::from_secs(120))
-                                    .unwrap_or_else(|_| Err("timeout".to_owned()))
-                                    .map(|_| serde_json::Value::Null);
-                                answer_onboarding(&ack, result);
-                            });
-                            let _ = self_tx.send(Message::Subscription(
-                                crate::subscriptions::Operation::Select(id),
-                            ));
-                            continue;
-                        }
-                        OnboardingJob::Migration(command) => {
-                            onboarding_ack = ack;
-                            Message::Feature(command)
-                        }
+                        net::NetworkRoute::Apply => Message::Network(next),
                     }
                 }
                 other => other,
             };
-            // Both restore variants share one arm; this says which one arrived.
-            let restore_unverified = matches!(&msg, Message::RestoreBundleUnverified(_));
+            let Some(msg) = queries::handle(msg, &files, &dir, &groups) else {
+                continue;
+            };
             match msg {
-                // Onboarding requests were answered or turned into migration commands above.
-                Message::Onboarding(_) => {}
+                // Read-only queries were answered by `queries::handle` above.
+                Message::ReadLink(..)
+                | Message::ReadHistory(..)
+                | Message::ReadVersion { .. }
+                | Message::RenderConfig(_)
+                | Message::ReadRules => {}
                 Message::Feature(command)
                     if command.module == "nodes" && command.action == "load_native" =>
                 {
@@ -1399,24 +1384,11 @@ pub(crate) fn serve(
                             let reply = crate::features::migration::native::handle_with_files(
                                 command, &files,
                             );
-                            if let Some(ack) = onboarding_ack.take() {
-                                let result = if reply.ok {
-                                    Ok(reply.data.clone())
-                                } else {
-                                    Err(reply
-                                        .diagnostics
-                                        .first()
-                                        .map(|d| d.code.clone())
-                                        .unwrap_or_else(|| "preview_failed".into()))
-                                };
-                                let _ = ack.send(result);
-                            }
                             crate::features::common::remember_reply(reply);
                             publish(&view, pending.is_some(), &updater);
                         }
                         "undo_native" => {
                             if pending.is_some() {
-                                fail_onboarding(&mut onboarding_ack, "busy");
                                 continue;
                             }
                             match crate::features::migration::native::undo_command(&files, &command)
@@ -1424,7 +1396,6 @@ pub(crate) fn serve(
                                 Ok(restored) => {
                                     if persist(&path, &restored).is_err() {
                                         view.error = Some(t().service.save_failed.into());
-                                        fail_onboarding(&mut onboarding_ack, "state_write_failed");
                                         publish(&view, false, &updater);
                                     } else {
                                         let active = core.is_some().then_some(session.mode);
@@ -1458,10 +1429,6 @@ pub(crate) fn serve(
                                                 crate::features::migration::native::commit_undo();
                                             view.library.result =
                                                 Some(Ok(t().service.subscription_saved.into()));
-                                            answer_onboarding(
-                                                &onboarding_ack.take(),
-                                                Ok(serde_json::Value::Null),
-                                            );
                                             publish(&view, false, &updater);
                                         }
                                     }
@@ -1475,14 +1442,12 @@ pub(crate) fn serve(
                                         Some(msg.clone()),
                                     );
                                     view.library.result = Some(Err(msg));
-                                    fail_onboarding(&mut onboarding_ack, &code);
                                     publish(&view, false, &updater);
                                 }
                             }
                         }
                         "apply_native" => {
                             if pending.is_some() {
-                                fail_onboarding(&mut onboarding_ack, "busy");
                                 continue;
                             }
                             match crate::features::migration::native::apply_command(
@@ -1490,17 +1455,7 @@ pub(crate) fn serve(
                             ) {
                                 Ok(bundle) => {
                                     native_apply_pending = true;
-                                    // The onboarding answer waits until the restore was saved.
-                                    let unverified = command
-                                        .payload
-                                        .get("unverified")
-                                        .and_then(serde_json::Value::as_bool)
-                                        == Some(true);
-                                    let _ = self_tx.send(if unverified {
-                                        Message::RestoreBundleUnverified(bundle)
-                                    } else {
-                                        Message::RestoreBundle(bundle)
-                                    });
+                                    let _ = self_tx.send(Message::RestoreBundle(bundle));
                                 }
                                 Err(code) => {
                                     let msg = crate::features::migration::locale::tr(&format!(
@@ -1511,7 +1466,6 @@ pub(crate) fn serve(
                                         Some(msg.clone()),
                                     );
                                     view.library.result = Some(Err(msg));
-                                    fail_onboarding(&mut onboarding_ack, &code);
                                     publish(&view, false, &updater);
                                 }
                             }
@@ -1567,21 +1521,17 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Connections(token) => {
-                    if let Some(c) = &core
-                        && tasks.fetching.is_none()
-                    {
-                        let api = c.controller.clone();
-                        let (tx, rx) = mpsc::channel();
-                        tasks.fetching = Some((tasks.epoch, rx));
-                        std::thread::spawn(move || {
-                            let _ = tx.send((token, crate::connections::fetch(&api)));
-                        });
-                    }
+                    net::start_fetch(
+                        token,
+                        core.as_ref().map(|c| &c.controller),
+                        &mut tasks.fetching,
+                        tasks.epoch,
+                        crate::connections::fetch,
+                    );
                     continue;
                 }
                 Message::Bypass(list) => {
-                    let joined = list.join(",");
-                    if crate::network::parse_bypass(&joined).as_ref() != Ok(&list) {
+                    if !net::bypass_is_valid(&list) {
                         view.network_error = Some(t().settings.network.bypass_invalid.into());
                     } else {
                         view.network_error = session
@@ -1601,11 +1551,10 @@ pub(crate) fn serve(
                     let Some(c) = &core else {
                         continue;
                     };
-                    let flushed = c.controller.call("POST", "/cache/dns/flush", None).is_ok()
-                        && (!files.dns.effective().is_some_and(|d| d.fake_ip)
-                            || c.controller
-                                .call("POST", "/cache/fakeip/flush", None)
-                                .is_ok());
+                    let flushed = net::flush_dns(
+                        |path| c.controller.call("POST", path, None).is_ok(),
+                        net::needs_fake_ip(&files.dns),
+                    );
                     view.notice = Some(if flushed {
                         t().service.dns_flushed.into()
                     } else {
@@ -1616,30 +1565,12 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::CloseConnections(id) => {
-                    if let Some(c) = &core
-                        && let Err(e) = crate::connections::close(&c.controller, id.as_deref())
-                    {
-                        flows((0, Err(e)));
-                    }
-                    continue;
-                }
-                Message::ReadLink(id, tx) => {
-                    let _ = tx.try_send(files.profiles.link(id));
-                    continue;
-                }
-                Message::ReadHistory(id, tx) => {
-                    let _ = tx.try_send(files.profiles.history(&dir, id));
-                    continue;
-                }
-                Message::ReadVersion { id, version, tx } => {
-                    // A kept version is as large as the configuration it came from.
-                    let version_dir = dir.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send_blocking(
-                            crate::subscriptions::Catalog::version_text(&version_dir, id, &version)
-                                .map_err(String::from),
-                        );
-                    });
+                    net::close_connections(
+                        core.as_ref().map(|c| &c.controller),
+                        id.as_deref(),
+                        crate::connections::close,
+                        &flows,
+                    );
                     continue;
                 }
                 Message::DismissRemoval => {
@@ -1648,12 +1579,6 @@ pub(crate) fn serve(
                     let _ = persist(&path, &files);
                     view.library.removed = None;
                     publish(&view, false, &updater);
-                    continue;
-                }
-                Message::RenderConfig(tx) => {
-                    let rendered =
-                        crate::core::render_redacted_config(&files, &dir).map_err(|e| e.to_owned());
-                    let _ = tx.try_send(rendered);
                     continue;
                 }
                 Message::QuickRepair => {
@@ -1694,39 +1619,6 @@ pub(crate) fn serve(
                     publish(&view, pending.is_some(), &updater);
                     // Left set, every later traffic tick would toast the result again.
                     view.notice = None;
-                    continue;
-                }
-                Message::ReadRules => {
-                    use std::path::PathBuf;
-                    use std::sync::{Mutex, OnceLock};
-                    use std::time::SystemTime;
-                    type CacheEntry = (PathBuf, u64, Option<SystemTime>, crate::proxy::Snapshot);
-                    static RULES_CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
-                    let meta = std::fs::metadata(&files.yaml).ok();
-                    let key_len = meta.as_ref().map_or(0, |m| m.len());
-                    let key_mtime = meta.as_ref().and_then(|m| m.modified().ok());
-                    let cache = RULES_CACHE.get_or_init(|| Mutex::new(None));
-                    let cached = {
-                        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-                        guard
-                            .as_ref()
-                            .filter(|(path, len, mtime, _)| {
-                                *path == files.yaml && *len == key_len && *mtime == key_mtime
-                            })
-                            .map(|(_, _, _, snap)| snap.clone())
-                    };
-                    let result = match cached {
-                        Some(snap) => Ok(snap),
-                        None => {
-                            let parsed = crate::proxy::read_profile(&files.yaml, true);
-                            if let Ok(snap) = &parsed {
-                                *cache.lock().unwrap_or_else(|e| e.into_inner()) =
-                                    Some((files.yaml.clone(), key_len, key_mtime, snap.clone()));
-                            }
-                            parsed
-                        }
-                    };
-                    groups(result);
                     continue;
                 }
                 Message::Bandwidth(Some((name, auto))) => {
@@ -1795,14 +1687,7 @@ pub(crate) fn serve(
                         continue;
                     }
                     if matches!(req, Request::CancelDelay) {
-                        if let Some(task) = tasks.delay.take() {
-                            task.cancel
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        if view.delay_group.is_some() || view.delay_node.is_some() {
-                            tasks.epoch = tasks.epoch.wrapping_add(1);
-                            view.delay_group = None;
-                            view.delay_node = None;
+                        if tasks.cancel_active_delay(&mut view) {
                             publish(&view, pending.is_some(), &updater);
                         }
                         continue;
@@ -1977,28 +1862,21 @@ pub(crate) fn serve(
                     continue;
                 }
                 Message::Subscription(Operation::UndoRemove) => {
-                    if pending.is_some() {
-                        continue;
+                    match catalog::start_undo(&mut pending, &files.profiles) {
+                        catalog::UndoStart::Busy => continue,
+                        catalog::UndoStart::Empty => {
+                            view.library.result =
+                                Some(Err(t().subscription.nothing_to_undo.into()));
+                            publish(&view, false, &updater);
+                            continue;
+                        }
+                        catalog::UndoStart::Started => {
+                            view.library.automatic = false;
+                            view.library.result = None;
+                        }
                     }
-                    let Some(kept) = files.profiles.removed_card() else {
-                        view.library.result = Some(Err(t().subscription.nothing_to_undo.into()));
-                        publish(&view, false, &updater);
-                        continue;
-                    };
-                    // The card only becomes the enabled configuration again when the
-                    // one enabled now is the one the removal fell back to, never one
-                    // the user chose in the meantime.
-                    let reclaim =
-                        kept.was_active() && files.profiles.active_id() == kept.fallback();
-                    let catalog = files.profiles.clone();
-                    view.library.automatic = false;
-                    view.library.result = None;
-                    spawn_catalog(&mut pending, move || Ok(catalog.undo_remove(reclaim)?));
                 }
                 Message::Pick(_) | Message::Subscription(_) => {
-                    if pending.is_some() {
-                        continue;
-                    }
                     let op = match msg {
                         Message::Pick(p) => {
                             Operation::Import(crate::subscriptions::Source::Local(p))
@@ -2006,35 +1884,27 @@ pub(crate) fn serve(
                         Message::Subscription(op) => op,
                         _ => unreachable!(),
                     };
-                    if let Operation::RefreshSmart(id) = &op {
-                        smart_retry = Some((*id, now.saturating_add(3600)));
+                    let cx = catalog::OperationCx {
+                        pending: &mut pending,
+                        update_cancel: &mut update_cancel,
+                        smart_retry: &mut smart_retry,
+                        now,
+                        files: &files,
+                        folder: &dir,
+                        port: core.as_ref().and_then(|c| c.http_port),
+                    };
+                    match catalog::start_operation(cx, op) {
+                        catalog::OperationStart::Busy => continue,
+                        catalog::OperationStart::Started(batch) => {
+                            view.library.automatic = automatic;
+                            view.library.result = None;
+                            view.library.updates = batch.then(crate::subscriptions::Batch::default);
+                            view.library.cancelling = false;
+                        }
                     }
-                    let batch = matches!(op, Operation::UpdateAll | Operation::UpdateMany(_));
-                    let (catalog, exe, folder) =
-                        (files.profiles.clone(), files.exe.clone(), dir.clone());
-                    let port = core.as_ref().and_then(|c| c.http_port);
-                    // Only one catalog job runs at a time, so one flag serves the batch.
-                    update_cancel = None;
-                    if batch {
-                        let cancel = std::sync::Arc::new(AtomicBool::new(false));
-                        update_cancel = Some(std::sync::Arc::clone(&cancel));
-                        spawn_catalog(&mut pending, move || {
-                            catalog.apply_via_cancellable(op, &folder, &exe, port, Some(&cancel))
-                        });
-                    } else {
-                        spawn_catalog(&mut pending, move || {
-                            catalog.apply_via(op, &folder, &exe, port)
-                        });
-                    }
-                    view.library.automatic = automatic;
-                    view.library.result = None;
-                    view.library.updates = batch.then(crate::subscriptions::Batch::default);
-                    view.library.cancelling = false;
                 }
                 Message::CancelUpdates => {
-                    if let Some(cancel) = &update_cancel
-                        && !cancel.swap(true, Ordering::SeqCst)
-                    {
+                    if catalog::cancel_updates(&update_cancel) {
                         view.library.cancelling = true;
                         publish(&view, pending.is_some(), &updater);
                     }
@@ -2081,19 +1951,15 @@ pub(crate) fn serve(
                             .map_err(Into::into)
                     });
                 }
-                Message::RestoreBundle(_) | Message::RestoreBundleUnverified(_)
-                    if pending.is_some() =>
-                {
+                Message::RestoreBundle(_) if pending.is_some() => {
                     // A prepared plan lost the race to another catalog job. Nothing was
                     // saved, so its recovery point must not survive for a later save.
                     if native_apply_pending {
                         native_apply_pending = false;
                         let _ = crate::features::migration::native::abort_native_apply();
-                        fail_onboarding(&mut onboarding_ack, "busy");
                     }
                 }
-                Message::RestoreBundle(bundle) | Message::RestoreBundleUnverified(bundle) => {
-                    let unverified = restore_unverified;
+                Message::RestoreBundle(bundle) => {
                     view.library.automatic = false;
                     view.library.result = None;
                     publish(&view, true, &updater);
@@ -2103,7 +1969,7 @@ pub(crate) fn serve(
                     let (catalog, exe, folder) =
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     spawn_catalog(&mut pending, move || {
-                        Ok(catalog.restore_with(bundle.profiles, &folder, &exe, !unverified)?)
+                        Ok(catalog.restore(bundle.profiles, &folder, &exe)?)
                     });
                 }
                 Message::Prepared(Err(e)) => {
@@ -2111,12 +1977,10 @@ pub(crate) fn serve(
                     if native_apply_pending {
                         native_apply_pending = false;
                         let _ = crate::features::migration::native::abort_native_apply();
-                        fail_onboarding(&mut onboarding_ack, "host_import_refused");
                     }
                     // A refusal changes nothing on disk. An undo whose card cannot be read
                     // back keeps its strip, the card and its versions: closing the strip is
                     // the only thing that deletes them, and the user does that on purpose.
-                    resolve_apply_waiters(&mut apply_waiters, Err(e.message.to_string()));
                     view.library.result = Some(Err(e.message.into()));
                     // The whole batch was refused, so there is nothing to itemize.
                     view.library.updates = None;
@@ -2124,8 +1988,8 @@ pub(crate) fn serve(
                     files.profiles.record_failure(e);
                     view.library.cards = files.profiles.cards();
                 }
-                Message::Dns(ref settings) if settings.validate().is_err() => {
-                    view.error = settings.validate().err().map(String::from);
+                Message::Dns(ref settings) if net::dns_validation_error(settings).is_some() => {
+                    view.error = net::dns_validation_error(settings);
                 }
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
                     let mut next = files.clone();
@@ -2140,16 +2004,13 @@ pub(crate) fn serve(
                             if let Some((prefs, dns, bypass, total)) = restoring.take() {
                                 let added = profiles.cards().len() - files.profiles.cards().len();
                                 if added == 0 && total > 0 {
-                                    abort_onboarding_apply(
-                                        &mut native_apply_pending,
-                                        &mut onboarding_ack,
-                                        "host_nothing_imported",
-                                    );
+                                    if native_apply_pending {
+                                        native_apply_pending = false;
+                                        let _ =
+                                            crate::features::migration::native::abort_native_apply(
+                                            );
+                                    }
                                     profiles.cleanup(&files, &dir);
-                                    resolve_apply_waiters(
-                                        &mut apply_waiters,
-                                        Err(t().service.restore_none.into()),
-                                    );
                                     view.library.result =
                                         Some(Err(t().service.restore_none.into()));
                                     publish(&view, false, &updater);
@@ -2165,18 +2026,28 @@ pub(crate) fn serve(
                             next.yaml = profiles.current();
                             next.profiles = profiles;
                             if core.is_some() && next.yaml.as_os_str().is_empty() {
-                                abort_onboarding_apply(
-                                    &mut native_apply_pending,
-                                    &mut onboarding_ack,
-                                    "host_no_active_config",
-                                );
-                                resolve_apply_waiters(
-                                    &mut apply_waiters,
-                                    Err(t().service.remove_last.into()),
-                                );
-                                view.library.result = Some(Err(t().service.remove_last.into()));
-                                publish(&view, false, &updater);
-                                continue;
+                                if session.mode.active() {
+                                    if native_apply_pending {
+                                        native_apply_pending = false;
+                                        let _ =
+                                            crate::features::migration::native::abort_native_apply(
+                                            );
+                                    }
+                                    view.library.result = Some(Err(t().service.remove_last.into()));
+                                    publish(&view, false, &updater);
+                                    continue;
+                                }
+                                // System proxy and TUN are both off: stop the idle background
+                                // core so removing the last profile succeeds directly.
+                                tasks.retire();
+                                drop(core.take());
+                                let saved_network = view.network;
+                                let saved_system_proxy = view.system_proxy.clone();
+                                let saved_recovery = view.recovery;
+                                view = Status::idle(&files);
+                                view.network = saved_network;
+                                view.system_proxy = saved_system_proxy;
+                                view.recovery = saved_recovery;
                             }
                         }
                         #[cfg(unix)]
@@ -2192,17 +2063,14 @@ pub(crate) fn serve(
                             next.dns = Default::default();
                         }
                         Message::Set(change) => next.prefs.apply(change),
-                        Message::Dns(mut settings) => {
-                            settings.sync_advanced();
-                            next.dns = settings;
+                        Message::Dns(settings) => {
+                            next.dns = net::dns_change(settings);
                         }
                         _ => unreachable!(),
                     }
                     let old = files.profiles.clone();
                     let candidate = next.profiles.clone();
                     let mut saved = false;
-                    // Why an onboarding apply that reaches the end unsaved was refused.
-                    let mut apply_failure: Option<&'static str> = None;
                     let routing = routing_changed(&files, &next);
                     if let Some(action) = restart_reason(&files, &next, subscription)
                         && core.is_some()
@@ -2214,12 +2082,10 @@ pub(crate) fn serve(
                             } else {
                                 view.error = Some(e.into());
                             }
-                            abort_onboarding_apply(
-                                &mut native_apply_pending,
-                                &mut onboarding_ack,
-                                "host_kernel_unavailable",
-                            );
-                            resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
+                            if native_apply_pending {
+                                native_apply_pending = false;
+                                let _ = crate::features::migration::native::abort_native_apply();
+                            }
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
@@ -2232,12 +2098,10 @@ pub(crate) fn serve(
                             view.network_error = Some(e.into());
                             view.network = session.mode;
                             view.recovery = session.pending();
-                            abort_onboarding_apply(
-                                &mut native_apply_pending,
-                                &mut onboarding_ack,
-                                "host_core_release_failed",
-                            );
-                            resolve_apply_waiters(&mut apply_waiters, Err(e.to_string()));
+                            if native_apply_pending {
+                                native_apply_pending = false;
+                                let _ = crate::features::migration::native::abort_native_apply();
+                            }
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
@@ -2263,7 +2127,6 @@ pub(crate) fn serve(
                             }
                             Err(e) => {
                                 view = Status::idle(&files);
-                                apply_failure = Some("host_core_start_failed");
                                 match verify_core(&files.exe).and_then(|_| {
                                     Core::start_with_mode(&files, &dir, Some(previous_mode))
                                 }) {
@@ -2292,7 +2155,6 @@ pub(crate) fn serve(
                         }
                     } else {
                         view.save_failed = true;
-                        apply_failure = Some("host_save_failed");
                     }
                     if saved {
                         // The catalog that ended an undo is the one on disk now.
@@ -2305,13 +2167,8 @@ pub(crate) fn serve(
                         native_apply_pending = false;
                         if saved {
                             let _ = crate::features::migration::native::commit_native_apply(&files);
-                            settle_onboarding(&mut onboarding_ack, &old, &files.profiles);
                         } else {
                             let _ = crate::features::migration::native::abort_native_apply();
-                            fail_onboarding(
-                                &mut onboarding_ack,
-                                apply_failure.unwrap_or("host_save_failed"),
-                            );
                         }
                     }
                     if saved && core.is_none() && session.mode.system() && !files.prefs.fail_closed
@@ -2359,157 +2216,152 @@ pub(crate) fn serve(
                         });
                         view.library.updates = batch;
                     }
-                    if !apply_waiters.is_empty() {
-                        let result = if saved {
-                            Ok(())
-                        } else {
-                            Err(view
-                                .library
-                                .result
-                                .as_ref()
-                                .and_then(|r| r.as_ref().err().cloned())
-                                .or_else(|| view.error.clone())
-                                .unwrap_or_else(|| t().service.subscription_save_failed.into()))
-                        };
-                        resolve_apply_waiters(&mut apply_waiters, result);
+                }
+                Message::Run(action) => match lifecycle::decide(
+                    action,
+                    &view,
+                    &files,
+                    core.is_some(),
+                    pending.is_some(),
+                ) {
+                    lifecycle::Decision::Stop => {
+                        // Quit and internal restarts must not overwrite the user's intent.
+                        files.prefs.startup_running = false;
+                        let issue = session.release(core.as_ref()).err().or(release_warning);
+                        session.stopped();
+                        tasks.retire();
+                        core = None;
+                        view = Status::idle(&files);
+                        view.network_error = issue.map(String::from);
+                        save_state(&path, &files, &mut view);
                     }
-                }
-                Message::Run(Action::Stop) => {
-                    // Quit and internal restarts must not overwrite the user's intent.
-                    files.prefs.startup_running = false;
-                    let issue = session.release(core.as_ref()).err().or(release_warning);
-                    session.stopped();
-                    tasks.retire();
-                    core = None;
-                    view = Status::idle(&files);
-                    view.network_error = issue.map(String::from);
-                    save_state(&path, &files, &mut view);
-                }
-                Message::Run(Action::Start) if core.is_some() => continue,
-                Message::Run(Action::Startup)
-                    if !files.prefs.startup_running
-                        || core.is_some()
-                        || !view.available
-                        || view.yaml.is_empty() =>
-                {
-                    continue;
-                }
-                Message::Run(action @ (Action::Start | Action::Restart | Action::Startup)) => {
-                    if core.is_none() && pending.is_some() && matches!(action, Action::Start) {
+                    lifecycle::Decision::Skip => continue,
+                    lifecycle::Decision::Pending => {
                         publish(&view, true, &updater);
                         continue;
                     }
-                    if files.yaml.as_os_str().is_empty() {
-                        view.error = Some(t().service.no_profile.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    if !files.yaml.is_file() {
-                        view.error = Some(t().service.profile_missing.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    let active = session.mode;
-                    let protecting = core.is_none() && active.system() && files.prefs.fail_closed;
-                    if !protecting && let Err(e) = session.release(core.as_ref()) {
-                        view.network_error = Some(e.into());
-                        view.network = session.mode;
-                        view.recovery = session.pending();
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                    let retry = view.restart_exhausted
-                        && matches!(action, Action::Start)
-                        && requested_network.is_none();
-                    let startup_error = view.network_error.take();
-                    resume = Some(active);
-                    tasks.retire();
-                    core = None;
-                    view = Status::idle(&files);
-                    view.phase = Phase::Starting;
-                    publish(&view, pending.is_some(), &updater);
-                    #[cfg(target_os = "macos")]
-                    let manual_resume = !files.prefs.startup_running
-                        && matches!(action, Action::Start)
-                        && requested_network.is_none();
-                    #[cfg(not(target_os = "macos"))]
-                    let manual_resume = false;
-                    // Linux keeps the capability-carrying core for sessions that want TUN, so
-                    // an ordinary start never runs with extra network privileges.
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    if files.prefs.tun_authorized
-                        && (cfg!(target_os = "macos") || files.prefs.startup_tun)
-                    {
-                        files.tun_grant = Grant::installed();
-                    }
-                    let started = verify_core(&files.exe).and_then(|_| {
-                        if protecting {
-                            session.preparing_restart();
+                    lifecycle::Decision::Start => {
+                        if files.yaml.as_os_str().is_empty() {
+                            view.error = Some(t().service.no_profile.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
                         }
-                        Core::start(&files, &dir)
-                    });
-                    // Missing privileges, a changed binary or a refused embedded
-                    // session must never prevent local service from starting.
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    let started = if started.is_err() && files.tun_grant.take().is_some() {
-                        verify_core(&files.exe).and_then(|_| Core::start(&files, &dir))
-                    } else {
-                        started
-                    };
-                    match started {
-                        Ok(c) => {
-                            view = Status::running(&files, &c);
-                            if !files.prefs.startup_running {
-                                files.prefs.startup_running = true;
-                                // Manual Start after Stop leaves the system proxy off. macOS retains TUN intent.
-                                files.prefs.startup_proxy = active.system();
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    files.prefs.startup_tun = active.tun();
-                                }
-                                save_state(&path, &files, &mut view);
-                            }
-                            if protecting && (matches!(action, Action::Startup) || retry) {
-                                // The proxy stayed claimed while the dead core lost its TUN device.
-                                resume = Some(active.with_tun(files.prefs.startup_tun));
-                            } else if matches!(action, Action::Startup) || manual_resume || retry {
-                                view.network_error = startup_error;
-                                let proxy =
-                                    crate::network::supported() && files.prefs.startup_proxy;
-                                let tun =
-                                    crate::network::tun_supported() && files.prefs.startup_tun;
-                                if (proxy || tun)
-                                    && !session.pending()
-                                    && view.network_error.is_none()
-                                {
-                                    view.network_error = session
-                                        .startup(&c, Mode::Local.with_system(proxy).with_tun(tun))
-                                        .err()
-                                        .map(String::from);
-                                }
-                            }
-                            if protecting && let Err(e) = session.reconcile_protected(c.http_port) {
-                                view.network_error = Some(e.into());
-                                resume = None;
-                            }
-                            core = Some(c)
+                        if !files.yaml.is_file() {
+                            view.error = Some(t().service.profile_missing.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
                         }
-                        Err(e) => {
+                        let active = session.mode;
+                        let protecting = lifecycle::protecting(&files, core.is_some(), active);
+                        if !protecting && let Err(e) = session.release(core.as_ref()) {
+                            view.network_error = Some(e.into());
+                            view.network = session.mode;
+                            view.recovery = session.pending();
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
+                        let retry = view.restart_exhausted
+                            && matches!(action, Action::Start)
+                            && requested_network.is_none();
+                        let startup_error = view.network_error.take();
+                        resume = Some(active);
+                        tasks.retire();
+                        core = None;
+                        view = Status::idle(&files);
+                        view.phase = Phase::Starting;
+                        publish(&view, pending.is_some(), &updater);
+                        #[cfg(target_os = "macos")]
+                        let manual_resume = !files.prefs.startup_running
+                            && matches!(action, Action::Start)
+                            && requested_network.is_none();
+                        #[cfg(not(target_os = "macos"))]
+                        let manual_resume = false;
+                        // Linux keeps the capability-carrying core for sessions that want TUN, so
+                        // an ordinary start never runs with extra network privileges.
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if files.prefs.tun_authorized
+                            && (cfg!(target_os = "macos") || files.prefs.startup_tun)
+                        {
+                            files.tun_grant = Grant::installed();
+                        }
+                        let started = verify_core(&files.exe).and_then(|_| {
                             if protecting {
-                                view.network_error = session
-                                    .reserve_failed_port()
-                                    .err()
-                                    .map(String::from)
-                                    .or(startup_error);
+                                session.preparing_restart();
                             }
-                            view.phase = Phase::Idle;
-                            view.error = Some(e.into())
+                            Core::start(&files, &dir)
+                        });
+                        // Missing privileges, a changed binary or a refused embedded
+                        // session must never prevent local service from starting.
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        let started = if started.is_err() && files.tun_grant.take().is_some() {
+                            verify_core(&files.exe).and_then(|_| Core::start(&files, &dir))
+                        } else {
+                            started
+                        };
+                        match started {
+                            Ok(c) => {
+                                view = Status::running(&files, &c);
+                                if !files.prefs.startup_running {
+                                    files.prefs.startup_running = true;
+                                    // Manual Start after Stop leaves the system proxy off. macOS retains TUN intent.
+                                    files.prefs.startup_proxy = active.system();
+                                    #[cfg(not(target_os = "macos"))]
+                                    {
+                                        files.prefs.startup_tun = active.tun();
+                                    }
+                                    save_state(&path, &files, &mut view);
+                                }
+                                match lifecycle::restore(action, protecting, retry, manual_resume) {
+                                    lifecycle::Restore::Protecting => {
+                                        // The proxy stayed claimed while the dead core lost its TUN device.
+                                        resume = Some(active.with_tun(files.prefs.startup_tun));
+                                    }
+                                    lifecycle::Restore::Startup => {
+                                        view.network_error = startup_error;
+                                        let proxy = crate::network::supported()
+                                            && files.prefs.startup_proxy;
+                                        let tun = crate::network::tun_supported()
+                                            && files.prefs.startup_tun;
+                                        if (proxy || tun)
+                                            && !session.pending()
+                                            && view.network_error.is_none()
+                                        {
+                                            view.network_error = session
+                                                .startup(
+                                                    &c,
+                                                    Mode::Local.with_system(proxy).with_tun(tun),
+                                                )
+                                                .err()
+                                                .map(String::from);
+                                        }
+                                    }
+                                    lifecycle::Restore::None => {}
+                                }
+                                if protecting
+                                    && let Err(e) = session.reconcile_protected(c.http_port)
+                                {
+                                    view.network_error = Some(e.into());
+                                    resume = None;
+                                }
+                                core = Some(c)
+                            }
+                            Err(e) => {
+                                if protecting {
+                                    view.network_error = session
+                                        .reserve_failed_port()
+                                        .err()
+                                        .map(String::from)
+                                        .or(startup_error);
+                                }
+                                view.phase = Phase::Idle;
+                                view.error = Some(e.into())
+                            }
                         }
                     }
-                }
+                },
             }
             if let Some(next) = requested_network
-                && (core.is_some() || next == Mode::Local)
+                && net::applies_now(next, core.is_some())
             {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 let tun_changed = next.tun() != session.mode.tun();
@@ -2627,5 +2479,7 @@ pub(crate) fn serve(
     tx
 }
 
+#[cfg(test)]
+mod concurrency_tests;
 #[cfg(test)]
 mod tests;

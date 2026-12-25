@@ -119,7 +119,9 @@ fn effective_endpoint(host: &str, port: u16) -> String {
 // Keep this pure so numeric/boolean JSON, duplicate endpoints and listener
 // ownership (confirmed, mismatched, or unverifiable) can be tested offline.
 fn summarize(value: &Value, own_port: Option<u16>, listener: ListenerCheck) -> SystemProxy {
-    let mut proxy = SystemProxy::default();
+    let mut active = false;
+    let mut automatic = false;
+    let mut incomplete = false;
     let mut endpoints: Vec<(String, u16)> = Vec::new();
     for (flag, host, port) in [
         ("HTTPEnable", "HTTPProxy", "HTTPPort"),
@@ -129,7 +131,7 @@ fn summarize(value: &Value, own_port: Option<u16>, listener: ListenerCheck) -> S
         if !enabled(&value[flag]) {
             continue;
         }
-        proxy.active = true;
+        active = true;
         let host = value[host]
             .as_str()
             .map(str::trim)
@@ -144,26 +146,26 @@ fn summarize(value: &Value, own_port: Option<u16>, listener: ListenerCheck) -> S
                     endpoints.push((host.to_owned(), port));
                 }
             }
-            _ => proxy.incomplete = true,
+            _ => incomplete = true,
         }
     }
     for flag in ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"] {
         if enabled(&value[flag]) {
-            proxy.active = true;
-            proxy.automatic = true;
+            active = true;
+            automatic = true;
         }
     }
     let matching = own_port.is_some()
         && enabled(&value["HTTPEnable"])
         && enabled(&value["HTTPSEnable"])
         && !enabled(&value["SOCKSEnable"])
-        && !proxy.automatic
-        && !proxy.incomplete
+        && !automatic
+        && !incomplete
         && !endpoints.is_empty()
         && endpoints
             .iter()
             .all(|(host, port)| host == "127.0.0.1" && Some(*port) == own_port);
-    proxy.owner = if !proxy.active {
+    let owner = if !active {
         ProxyOwner::None
     } else if !matching {
         ProxyOwner::External
@@ -174,12 +176,16 @@ fn summarize(value: &Value, own_port: Option<u16>, listener: ListenerCheck) -> S
             ListenerCheck::Unknown => ProxyOwner::Unknown,
         }
     };
-    proxy.managed_by_us = proxy.owner == ProxyOwner::Ours;
-    proxy.endpoints = endpoints
+    let endpoints: Vec<String> = endpoints
         .into_iter()
         .map(|(host, port)| effective_endpoint(&host, port))
         .collect();
-    proxy
+    match owner {
+        ProxyOwner::None => SystemProxy::none(),
+        ProxyOwner::Ours => SystemProxy::ours(endpoints, incomplete),
+        ProxyOwner::External => SystemProxy::external(endpoints, automatic, incomplete),
+        ProxyOwner::Unknown => SystemProxy::unknown(active, endpoints, automatic, incomplete),
+    }
 }
 
 #[cfg(target_os = "macos")]

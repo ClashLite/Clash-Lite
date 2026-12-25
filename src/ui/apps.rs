@@ -1,4 +1,4 @@
-use crate::routing::validate_process;
+use clashlite::routing::validate_process;
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq)]
@@ -241,62 +241,13 @@ pub(super) mod macos_apps {
 #[cfg(windows)]
 pub(super) mod windows_apps {
     use super::*;
-    use std::{path::Path, ptr::null_mut};
-    use windows::{
-        Win32::{
-            Foundation::CloseHandle,
-            System::{Com::*, Diagnostics::ToolHelp::*},
-            UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink},
-        },
-        core::{HSTRING, Interface},
-    };
+    use windows::Win32::{Foundation::CloseHandle, System::Diagnostics::ToolHelp::*};
     fn decode(buf: &[u16]) -> String {
         String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
     }
-    fn target(path: &Path) -> windows::core::Result<String> {
-        // Read the shortcut's raw path without resolving it or launching the application.
-        unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            let file: IPersistFile = link.cast()?;
-            file.Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
-            let mut buffer = [0u16; 1024];
-            link.GetPath(&mut buffer, null_mut(), SLGP_RAWPATH.0 as u32)?;
-            Ok(decode(&buffer))
-        }
-    }
-    fn shortcuts(map: &mut BTreeMap<String, Application>, dir: &Path, depth: usize) {
-        let Ok(entries) = dir.read_dir() else { return };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if kind.is_dir() && depth > 0 {
-                shortcuts(map, &path, depth - 1)
-            } else if kind.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
-                && let Ok(dest) = target(&path)
-                && dest.to_lowercase().ends_with(".exe")
-                && let Some(name) = Path::new(&dest).file_name()
-            {
-                add(
-                    map,
-                    name.to_string_lossy().into_owned(),
-                    &path.file_stem().unwrap_or_default().to_string_lossy(),
-                    false,
-                );
-                if let Some(app) = map.get_mut(&name.to_string_lossy().to_lowercase())
-                    && app.shortcut.is_empty()
-                {
-                    app.shortcut = dest;
-                }
-            }
-        }
-    }
     pub(in crate::ui) fn processes() -> Vec<(u32, u32, String)> {
         let mut processes = Vec::new();
+        // SAFETY: The snapshot is owned here, the entry has the required size, and the handle is closed after iteration.
         unsafe {
             if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
                 let mut entry = PROCESSENTRY32W {
@@ -318,21 +269,15 @@ pub(super) mod windows_apps {
     }
     pub(super) fn collect(map: &mut BTreeMap<String, Application>) {
         add_processes(map, processes());
-        unsafe {
-            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
-                return;
+
+        for item in &crate::ui::windows_icons::installed().apps {
+            add(map, item.name.clone(), &item.title, false);
+            if let Some(app) = map.get_mut(&item.name.to_lowercase())
+                && app.shortcut.is_empty()
+            {
+                app.shortcut = item.path.clone();
             }
         }
-        for base in [
-            dirs::data_dir(),
-            std::env::var_os("ProgramData").map(Into::into),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            shortcuts(map, &base.join("Microsoft/Windows/Start Menu/Programs"), 5);
-        }
-        unsafe { CoUninitialize() }
     }
 }
 #[cfg(test)]

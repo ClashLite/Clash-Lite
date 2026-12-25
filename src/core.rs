@@ -233,13 +233,16 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     v.apply_merge().map_err(|_| invalid())?;
     providers(&mut v)?;
     // Keep split DNS for internal domains without publishing the profile's
-    // DNS listener or changing resolution for unrelated hosts.
-    let split_dns = v
-        .get("dns")
-        .filter(|d| d.get("enable").and_then(Value::as_bool) == Some(true))
-        .and_then(|d| d.get("nameserver-policy"))
-        .filter(|policy| policy.as_mapping().is_some_and(|m| !m.is_empty()))
-        .cloned();
+    // DNS listener or changing resolution for unrelated hosts. The policy is
+    // moved out here because the retain below drops the profile's whole
+    // `dns` subtree anyway.
+    let split_dns = match v.get_mut("dns") {
+        Some(dns) if dns.get("enable").and_then(Value::as_bool) == Some(true) => dns
+            .as_mapping_mut()
+            .and_then(|m| m.remove("nameserver-policy"))
+            .filter(|policy| policy.as_mapping().is_some_and(|m| !m.is_empty())),
+        _ => None,
+    };
     let map = v.as_mapping_mut().ok_or(invalid())?;
     map.retain(|key, _| key.as_str().is_some_and(|k| PROFILE_KEYS.contains(&k)));
     if ![
@@ -393,19 +396,23 @@ const TUN_DOMESTIC_DOH: [&str; 2] = [
     "https://dns.alidns.com/dns-query",
 ];
 
-fn default_sniffer() -> Result<Value> {
-    serde_yaml::to_value(serde_json::json!({
-        "enable": true,
-        "parse-pure-ip": true,
-        "override-destination": true,
-        "sniff": {
-            "HTTP": {"ports": [80]},
-            "TLS": {"ports": [443]},
-            "QUIC": {"ports": [443]}
-        },
-        "skip-domain": ["Mijia Cloud", "+.push.apple.com"]
-    }))
-    .map_err(|_| crate::i18n::t().routing.sniffer_failed)
+fn default_sniffer() -> Value {
+    let mut sniff = serde_yaml::Mapping::new();
+    for (kind, port) in [("HTTP", 80u16), ("TLS", 443), ("QUIC", 443)] {
+        let mut entry = serde_yaml::Mapping::new();
+        entry.insert("ports".into(), Value::Sequence(vec![port.into()]));
+        sniff.insert(kind.into(), Value::Mapping(entry));
+    }
+    let mut map = serde_yaml::Mapping::new();
+    map.insert("enable".into(), true.into());
+    map.insert("parse-pure-ip".into(), true.into());
+    map.insert("override-destination".into(), true.into());
+    map.insert("sniff".into(), Value::Mapping(sniff));
+    map.insert(
+        "skip-domain".into(),
+        Value::Sequence(vec!["Mijia Cloud".into(), "+.push.apple.com".into()]),
+    );
+    Value::Mapping(map)
 }
 
 fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
@@ -429,7 +436,7 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     // Plain-IP bootstrap / proxy-node resolvers: physical NIC DNS first,
     // followed by domestic public IPs so DoH hostnames and proxy server
     // domains never deadlock when TUN takes over.
-    let bootstrap = || {
+    let bootstrap = std::cell::LazyCell::new(|| {
         let mut list: Vec<Value> = servers.iter().cloned().collect();
         for fallback in FALLBACK_DNS {
             let val = Value::String(fallback.to_owned());
@@ -438,7 +445,7 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
             }
         }
         list
-    };
+    });
     let pin = |value: &mut Value| {
         if value.as_str() == Some("system") {
             *value = Value::Sequence(vec!["system".into()]);
@@ -480,13 +487,13 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
         }
     }
     if dns.get("default-nameserver").is_none() {
-        dns["default-nameserver"] = Value::Sequence(bootstrap());
+        dns["default-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
     if dns.get("proxy-server-nameserver").is_none() {
-        dns["proxy-server-nameserver"] = Value::Sequence(bootstrap());
+        dns["proxy-server-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
     if dns.get("direct-nameserver").is_none() {
-        dns["direct-nameserver"] = Value::Sequence(bootstrap());
+        dns["direct-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
     if dns.get("enhanced-mode").is_none() {
         dns["enhanced-mode"] = "fake-ip".into();
@@ -498,10 +505,8 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
                 Value::Sequence(crate::dns::FAKE_IP_FILTER.map(Into::into).into());
         }
     }
-    if v.get("sniffer").is_none()
-        && let Ok(sniffer) = default_sniffer()
-    {
-        v["sniffer"] = sniffer;
+    if v.get("sniffer").is_none() {
+        v["sniffer"] = default_sniffer();
     }
     v["tun"]["enable"] = false.into();
     if v["tun"].get("stack").is_none() {
@@ -543,7 +548,7 @@ fn prepare(
         }
     }
     if prefs.sniffer {
-        v["sniffer"] = default_sniffer()?;
+        v["sniffer"] = default_sniffer();
     }
     if let Some(port) = prefs.mixed_port {
         v["mixed-port"] = port.get().into();
@@ -607,19 +612,29 @@ pub(crate) fn check_geo(exe: &Path, dir: &Path) -> Result<()> {
     let invalid = crate::i18n::t().geo.invalid;
     let port = free()?.local_addr().map_err(|_| no_port())?.port();
     let closed = "http://127.0.0.1:1/";
-    let config = serde_json::json!({
-        "mode": "rule",
-        "mixed-port": port,
-        "bind-address": "127.0.0.1",
-        "allow-lan": false,
-        "log-level": "error",
-        "geo-auto-update": false,
-        "geox-url": {"geosite": closed, "mmdb": closed, "geoip": closed, "asn": closed},
-        "rules": ["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,DIRECT"],
-    });
+    let mut geox_url = serde_yaml::Mapping::new();
+    for key in ["geosite", "mmdb", "geoip", "asn"] {
+        geox_url.insert(key.into(), closed.into());
+    }
+    let mut config = serde_yaml::Mapping::new();
+    config.insert("mode".into(), "rule".into());
+    config.insert("mixed-port".into(), port.into());
+    config.insert("bind-address".into(), "127.0.0.1".into());
+    config.insert("allow-lan".into(), false.into());
+    config.insert("log-level".into(), "error".into());
+    config.insert("geo-auto-update".into(), false.into());
+    config.insert("geox-url".into(), Value::Mapping(geox_url));
+    config.insert(
+        "rules".into(),
+        Value::Sequence(vec![
+            "GEOSITE,cn,DIRECT".into(),
+            "GEOIP,CN,DIRECT,no-resolve".into(),
+            "MATCH,DIRECT".into(),
+        ]),
+    );
     fs::write(
         dir.join("config.yaml"),
-        serde_yaml::to_string(&config).map_err(|_| io())?,
+        serde_yaml::to_string(&Value::Mapping(config)).map_err(|_| io())?,
     )
     .map_err(|_| io())?;
     let mut cmd = command(exe, dir);
@@ -715,27 +730,27 @@ pub fn inspect(
 const REDACTED: &str = "<REDACTED>";
 
 fn is_sensitive_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "secret"
-            | "password"
-            | "uuid"
-            | "private-key"
-            | "private_key"
-            | "auth"
-            | "auth-str"
-            | "auth_str"
-            | "token"
-            | "psk"
-            | "key"
-            | "cipher-key"
-            | "obfs-password"
-            | "authentication"
-            | "short-id"
-            | "public-key"
-            | "username"
-    )
+    [
+        "secret",
+        "password",
+        "uuid",
+        "private-key",
+        "private_key",
+        "auth",
+        "auth-str",
+        "auth_str",
+        "token",
+        "psk",
+        "key",
+        "cipher-key",
+        "obfs-password",
+        "authentication",
+        "short-id",
+        "public-key",
+        "username",
+    ]
+    .iter()
+    .any(|sensitive| key.eq_ignore_ascii_case(sensitive))
 }
 
 fn redact_value(value: &mut Value) {
@@ -802,7 +817,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
         }
     }
     if files.prefs.sniffer {
-        v["sniffer"] = default_sniffer()?;
+        v["sniffer"] = default_sniffer();
     }
     if let Some(port) = files.prefs.mixed_port {
         v["mixed-port"] = port.get().into();

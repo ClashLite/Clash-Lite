@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// What the old store holds, for the offer to export it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LegacyStore {
+pub struct LegacyStore {
     /// Configurations with a content file, and without one.
     pub configs: (usize, usize),
     /// A global override was written; it becomes a file of its own.
@@ -16,7 +16,7 @@ pub(crate) struct LegacyStore {
 }
 
 /// The store under `data_dir`, if an earlier build left one.
-pub(crate) fn find(data_dir: &Path) -> Option<LegacyStore> {
+pub fn find(data_dir: &Path) -> Option<LegacyStore> {
     let root = data_dir.join("feature-profiles");
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("state.json")).ok()?).ok()?;
@@ -64,7 +64,7 @@ fn current_blob(root: &Path, record: &serde_json::Value) -> Option<PathBuf> {
 /// configuration as its own YAML file, the global override as `global-override.yaml`,
 /// and `records.json` with the metadata. Sealed links and headers are left out; they are
 /// of no use outside the app that sealed them. Returns the number of files written.
-pub(crate) fn export(data_dir: &Path, into: &Path) -> std::result::Result<usize, String> {
+pub fn export(data_dir: &Path, into: &Path) -> std::result::Result<usize, String> {
     let root = data_dir.join("feature-profiles");
     let state: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root.join("state.json")).map_err(|_| t().legacy.unreadable.to_owned())?,

@@ -1,0 +1,13 @@
+[package]
+name = "clashlite-nodes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clashlite-common = { path = "../clashlite-common" }
+clashlite-regions = { path = "../clashlite-regions" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+url.workspace = true

@@ -49,6 +49,84 @@ pub struct SystemProxy {
     pub incomplete: bool,
 }
 
+impl SystemProxy {
+    /// No active system proxy observed.
+    pub fn none() -> Self {
+        let proxy = Self::default();
+        debug_assert!(proxy.is_consistent());
+        proxy
+    }
+
+    /// Active manual proxy on our own listener endpoints. Our takeover is
+    /// never automatic (PAC/auto-discovery is another owner's setting).
+    pub fn ours(endpoints: Vec<String>, incomplete: bool) -> Self {
+        let proxy = Self {
+            active: true,
+            managed_by_us: true,
+            owner: ProxyOwner::Ours,
+            endpoints,
+            automatic: false,
+            incomplete,
+        };
+        debug_assert!(proxy.is_consistent());
+        proxy
+    }
+
+    /// Active proxy owned by another application or setting.
+    pub fn external(endpoints: Vec<String>, automatic: bool, incomplete: bool) -> Self {
+        let proxy = Self {
+            active: true,
+            managed_by_us: false,
+            owner: ProxyOwner::External,
+            endpoints,
+            automatic,
+            incomplete,
+        };
+        debug_assert!(proxy.is_consistent());
+        proxy
+    }
+
+    /// Proxy observed (or not) but ownership could not be verified.
+    pub fn unknown(
+        active: bool,
+        endpoints: Vec<String>,
+        automatic: bool,
+        incomplete: bool,
+    ) -> Self {
+        let proxy = Self {
+            active,
+            managed_by_us: false,
+            owner: ProxyOwner::Unknown,
+            endpoints,
+            automatic,
+            incomplete,
+        };
+        debug_assert!(proxy.is_consistent());
+        proxy
+    }
+
+    /// Whether `active`, `managed_by_us` and `owner` (plus the fields that
+    /// imply activity) can describe one real state. Hand-built or old
+    /// deserialized values may violate this; the constructors above cannot
+    /// produce such combinations from consistent inputs.
+    pub fn is_consistent(&self) -> bool {
+        if self.managed_by_us != (self.owner == ProxyOwner::Ours) {
+            return false;
+        }
+        // Automatic mode, an incomplete enabled entry, or a listed endpoint
+        // only exist while a proxy is active.
+        if !self.active && (self.automatic || self.incomplete || !self.endpoints.is_empty()) {
+            return false;
+        }
+        match self.owner {
+            ProxyOwner::None => !self.active,
+            ProxyOwner::Ours => self.active && !self.automatic,
+            ProxyOwner::External => self.active,
+            ProxyOwner::Unknown => true,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
 pub enum Mode {
     #[default]
@@ -58,6 +136,9 @@ pub enum Mode {
     Both,
 }
 impl Mode {
+    pub fn active(self) -> bool {
+        self.system() || self.tun()
+    }
     pub fn system(self) -> bool {
         matches!(self, Self::System | Self::Both)
     }
@@ -103,18 +184,12 @@ impl Settings {
         let automatic = self.flags & 4 != 0;
         let ours =
             manual && mode.system() && port.is_some_and(|p| self.server == Self::local(p).server);
-        SystemProxy {
-            active: manual || automatic,
-            automatic,
-            managed_by_us: ours,
-            owner: if ours {
-                ProxyOwner::Ours
-            } else if manual || automatic {
-                ProxyOwner::External
-            } else {
-                ProxyOwner::None
-            },
-            ..Default::default()
+        if ours {
+            SystemProxy::ours(Vec::new(), false)
+        } else if manual || automatic {
+            SystemProxy::external(Vec::new(), automatic, false)
+        } else {
+            SystemProxy::none()
         }
     }
 
@@ -182,6 +257,32 @@ struct Backup {
     /// The desktop's own exception list before we appended to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exceptions: Option<Exceptions>,
+}
+
+/// Pure recovery decision for one settings tuple: the only question restore
+/// asks before writing. Kept free of I/O so the whole discrete state space
+/// can be enumerated offline (see `recovery_tests`) and later modelled
+/// in Kani. Precedence matters when `before` itself equals our tuple:
+/// a matching current value is treated as ours and rewritten.
+/// - `RestoreBackup`: current still matches what we wrote; writing `before` is safe.
+/// - `AlreadyRestored`: current already equals `before`; nothing to write.
+/// - `ExternalChanged`: current is neither; another owner has it and
+///   `before` must never be written over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryDecision {
+    RestoreBackup,
+    AlreadyRestored,
+    ExternalChanged,
+}
+
+fn recovery_decision(current: &Settings, backup: &Backup) -> RecoveryDecision {
+    if current.matches_with(backup.port, &backup.extra) {
+        RecoveryDecision::RestoreBackup
+    } else if current == &backup.before {
+        RecoveryDecision::AlreadyRestored
+    } else {
+        RecoveryDecision::ExternalChanged
+    }
 }
 
 /// A Linux desktop's own list of hosts that skip the proxy. It is not part of
@@ -625,15 +726,14 @@ impl<'a> Session<'a> {
         if backup.before.kde.is_some() != current.kde.is_some() {
             return Err(retry());
         }
-        let ours = current.matches_with(backup.port, &backup.extra);
-        let changed = !ours && current != &backup.before;
-        if ours {
+        let decision = recovery_decision(current, backup);
+        if decision == RecoveryDecision::RestoreBackup {
             b.replace(current, &backup.before).map_err(|_| retry())?;
             if b.read()? != backup.before {
                 return Err(retry());
             }
         }
-        Ok(changed)
+        Ok(decision == RecoveryDecision::ExternalChanged)
     }
     fn enable_proxy(&mut self, b: &impl Backend, port: u16) -> Result<()> {
         let before = b.read()?;
@@ -1127,6 +1227,9 @@ impl Session<'_> {
 }
 
 #[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
@@ -1219,6 +1322,151 @@ mod tests {
             disabled.diagnostic_status(Mode::System, Some(12345)).owner,
             ProxyOwner::External
         );
+    }
+
+    #[test]
+    fn controlled_constructors_are_consistent_and_keep_new_json_format() {
+        let cases = [
+            (
+                SystemProxy::none(),
+                r#"{"active":false,"managed_by_us":false,"owner":"None","endpoints":[],"automatic":false,"incomplete":false}"#,
+            ),
+            (
+                SystemProxy::ours(vec!["127.0.0.1:7890".into()], false),
+                r#"{"active":true,"managed_by_us":true,"owner":"Ours","endpoints":["127.0.0.1:7890"],"automatic":false,"incomplete":false}"#,
+            ),
+            (
+                SystemProxy::ours(vec!["127.0.0.1:7890".into()], true),
+                r#"{"active":true,"managed_by_us":true,"owner":"Ours","endpoints":["127.0.0.1:7890"],"automatic":false,"incomplete":true}"#,
+            ),
+            (
+                SystemProxy::external(vec!["10.0.0.1:8080".into()], true, false),
+                r#"{"active":true,"managed_by_us":false,"owner":"External","endpoints":["10.0.0.1:8080"],"automatic":true,"incomplete":false}"#,
+            ),
+            (
+                SystemProxy::unknown(true, vec!["127.0.0.1:7890".into()], false, true),
+                r#"{"active":true,"managed_by_us":false,"owner":"Unknown","endpoints":["127.0.0.1:7890"],"automatic":false,"incomplete":true}"#,
+            ),
+            (
+                SystemProxy::unknown(false, Vec::new(), false, false),
+                r#"{"active":false,"managed_by_us":false,"owner":"Unknown","endpoints":[],"automatic":false,"incomplete":false}"#,
+            ),
+        ];
+        for (proxy, json) in cases {
+            assert!(proxy.is_consistent(), "{proxy:?}");
+            assert_eq!(serde_json::to_string(&proxy).unwrap(), json);
+            assert_eq!(serde_json::from_str::<SystemProxy>(json).unwrap(), proxy);
+        }
+        assert_eq!(SystemProxy::none(), SystemProxy::default());
+    }
+
+    #[test]
+    fn contradictory_hand_built_states_are_detected() {
+        let endpoint = || vec!["127.0.0.1:7890".to_string()];
+        let cases = [
+            // Ours but neither active nor managed.
+            SystemProxy {
+                owner: ProxyOwner::Ours,
+                ..Default::default()
+            },
+            // Ours claimed without `managed_by_us` (pre-constructor fixtures).
+            SystemProxy {
+                active: true,
+                owner: ProxyOwner::Ours,
+                endpoints: endpoint(),
+                ..Default::default()
+            },
+            // Managed without claiming Ours.
+            SystemProxy {
+                active: true,
+                managed_by_us: true,
+                owner: ProxyOwner::External,
+                ..Default::default()
+            },
+            // Active but owner says None.
+            SystemProxy {
+                active: true,
+                ..Default::default()
+            },
+            // Inactive external proxy.
+            SystemProxy {
+                owner: ProxyOwner::External,
+                ..Default::default()
+            },
+            // Automatic mode implies active.
+            SystemProxy {
+                owner: ProxyOwner::External,
+                automatic: true,
+                ..Default::default()
+            },
+            // Our takeover is manual, never automatic.
+            SystemProxy {
+                active: true,
+                managed_by_us: true,
+                owner: ProxyOwner::Ours,
+                automatic: true,
+                ..Default::default()
+            },
+            // Incomplete entry and listed endpoints imply active.
+            SystemProxy {
+                owner: ProxyOwner::Unknown,
+                incomplete: true,
+                ..Default::default()
+            },
+            SystemProxy {
+                endpoints: endpoint(),
+                ..Default::default()
+            },
+        ];
+        for proxy in cases {
+            assert!(!proxy.is_consistent(), "{proxy:?}");
+        }
+    }
+
+    #[test]
+    fn old_json_missing_owner_or_fields_still_deserializes() {
+        // Empty object: every field keeps its default.
+        assert_eq!(
+            serde_json::from_str::<SystemProxy>("{}").unwrap(),
+            SystemProxy::none()
+        );
+        // Pre-owner format: known fields survive; the missing owner defaults
+        // to None, which `is_consistent` flags instead of silently trusting.
+        let legacy = serde_json::from_str::<SystemProxy>(
+            r#"{"active":true,"managed_by_us":true,"endpoints":["127.0.0.1:7890"]}"#,
+        )
+        .unwrap();
+        assert!(legacy.active && legacy.managed_by_us);
+        assert_eq!(legacy.owner, ProxyOwner::None);
+        assert_eq!(legacy.endpoints, ["127.0.0.1:7890"]);
+        assert!(!legacy.automatic && !legacy.incomplete);
+        assert!(!legacy.is_consistent());
+        // Partial new format upgrades to exactly the new serialized form.
+        let partial = serde_json::from_str::<SystemProxy>(
+            r#"{"active":true,"owner":"Ours","managed_by_us":true,"endpoints":["127.0.0.1:7890"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            partial,
+            SystemProxy::ours(vec!["127.0.0.1:7890".into()], false)
+        );
+        assert!(partial.is_consistent());
+        assert_eq!(
+            serde_json::to_string(&partial).unwrap(),
+            r#"{"active":true,"managed_by_us":true,"owner":"Ours","endpoints":["127.0.0.1:7890"],"automatic":false,"incomplete":false}"#
+        );
+        let external = serde_json::from_str::<SystemProxy>(
+            r#"{"active":true,"owner":"External","automatic":true}"#,
+        )
+        .unwrap();
+        assert_eq!(external, SystemProxy::external(Vec::new(), true, false));
+        assert!(external.is_consistent());
+        let unknown = serde_json::from_str::<SystemProxy>(r#"{"owner":"Unknown"}"#).unwrap();
+        assert_eq!(
+            unknown,
+            SystemProxy::unknown(false, Vec::new(), false, false)
+        );
+        assert!(unknown.is_consistent());
     }
 
     fn hosts(list: &[&str]) -> Vec<String> {

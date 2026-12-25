@@ -1,10 +1,10 @@
 //! The user's own rules, rule sets, proxy groups and proxy chains. They live beside the profile
 //! and are injected when the configuration is generated, so a subscription update never loses them.
 use super::*;
-use crate::routing::{
+use crate::ui::regions::node_flag;
+use clashlite::routing::{
     BEHAVIORS, Chain, Custom, FORMATS, GROUP_KINDS, Group, KINDS, MAX_CHAIN_HOPS, RuleSet,
 };
-use crate::ui::regions::node_flag;
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct CustomForm {
@@ -237,7 +237,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
             l.rules.push(rule);
             l.save();
         }));
-    let exported = crate::routing::export_custom_rules(&lists.rules);
+    let exported = clashlite::routing::export_custom_rules(&lists.rules);
     let has_rules = !lists.rules.is_empty();
     let batch_modal = c.batch_open.get().then(|| {
         popup(
@@ -272,7 +272,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                     .into_element(),
                     primary_action(ct.batch_import, ready, move || {
                         let raw = c.batch_text.get_untracked();
-                        match crate::routing::parse_custom_rules_batch(&raw) {
+                        match clashlite::routing::parse_custom_rules_batch(&raw) {
                             Ok(parsed) => {
                                 let Some(mut l) = Lists::active() else {
                                     return;
@@ -283,10 +283,10 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                                 c.batch_open.set(false);
                                 l.save();
                             }
-                            Err(crate::routing::BatchRulesError::Line(line)) => {
+                            Err(clashlite::routing::BatchRulesError::Line(line)) => {
                                 c.error.set(ct.batch_invalid_line(line));
                             }
-                            Err(crate::routing::BatchRulesError::Empty) => {
+                            Err(clashlite::routing::BatchRulesError::Empty) => {
                                 c.error.set(ct.batch_empty.into());
                             }
                         }
@@ -329,7 +329,6 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
             .when(!c.error.get().is_empty() && !c.batch_open.get(), |v| {
                 v.child(warning(c.error.get()))
             })
-            .child(library::feedback())
             .when_some(batch_modal, |v, m| v.child(m)),
     )
     .into_element()
@@ -338,14 +337,14 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
 /// Interactive rule match tester card for the Rules page.
 pub(in crate::ui) fn match_tester_card(
     i: Inputs,
-    routes: &crate::routing::Routes,
+    routes: &clashlite::routing::Routes,
 ) -> impl IntoElement {
     let ct = &t().custom;
     let query = i.custom.match_query;
     let current = query.get();
     let profile_rules = session::rules();
     let hit = (!current.trim().is_empty())
-        .then(|| crate::routing::match_rule(&current, routes, &profile_rules.items));
+        .then(|| clashlite::routing::match_rule(&current, routes, &profile_rules.items));
     card(
         view()
             .gap_2()
@@ -370,9 +369,9 @@ pub(in crate::ui) fn match_tester_card(
             .when_some(hit, |v, res| match res {
                 Some(m) => {
                     let source = match m.source {
-                        crate::routing::MatchSource::Site => ct.match_src_site,
-                        crate::routing::MatchSource::Custom => ct.match_src_custom,
-                        crate::routing::MatchSource::Profile => ct.match_src_profile,
+                        clashlite::routing::MatchSource::Site => ct.match_src_site,
+                        clashlite::routing::MatchSource::Custom => ct.match_src_custom,
+                        clashlite::routing::MatchSource::Profile => ct.match_src_profile,
                     };
                     v.child(
                         text(ct.match_result(source, &m.line, &m.target))
@@ -475,8 +474,7 @@ pub(in crate::ui) fn sets_card(i: Inputs, ready: bool) -> impl IntoElement {
             .child(sets)
             .when(!c.error.get().is_empty(), |v| {
                 v.child(warning(c.error.get()))
-            })
-            .child(library::feedback()),
+            }),
     )
     .into_element()
 }
@@ -719,7 +717,7 @@ pub(in crate::ui) fn chain_names() -> std::collections::HashSet<String> {
 /// Returns `(concrete_nodes, group_names)` from the active snapshot and local definitions,
 /// excluding built-in policies and generated chain nodes so later hops only pick dialable nodes.
 fn chain_candidates(
-    snapshot: &crate::proxy::Snapshot,
+    snapshot: &clashlite::proxy::Snapshot,
     lists: &Lists,
     editing_name: &str,
 ) -> (Vec<String>, Vec<String>) {
@@ -883,7 +881,7 @@ pub(in crate::ui) fn chains_card(i: Inputs) -> impl IntoElement {
                         testing_this,
                         false,
                         move || {
-                            session::send(Message::Proxy(crate::proxy::Request::NodeDelay(
+                            session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
                                 probe_name.clone(),
                             )))
                         },

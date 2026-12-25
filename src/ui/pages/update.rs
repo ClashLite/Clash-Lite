@@ -1,12 +1,13 @@
+use super::settings::{b4_row, b4_toggle};
 use super::*;
-use crate::updater::{Action as Update, Package, State};
+use clashlite::updater::{Action as Update, Package, State};
 
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
-    let mut update = view()
-        .gap_3()
-        .child(setting_toggle(
+    let rows = view()
+        .gap(px(2.))
+        .child(b4_toggle(
             u.auto_check,
             None,
             s.prefs.auto_update_check,
@@ -17,20 +18,20 @@ pub(super) fn update_controls() -> impl IntoElement {
                 )))
             },
         ))
-        .child(setting_row(
+        .child(b4_row(
             u.channel,
             Some(u.channel_hint.to_owned()),
             update_channel(s.prefs.update_channel),
         ))
-        .child(setting_row(
+        .child(b4_row(
             u.mirror,
             Some(u.mirror_hint.to_owned()),
             update_mirror(s.prefs.update_mirror),
-        ))
-        .when(
-            matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
-            |v| v.child(subtle(update_label(&s.update))),
-        );
+        ));
+    let mut update = view().gap_3().child(rows).when(
+        matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
+        |v| v.child(subtle(update_label(&s.update))),
+    );
     update = match s.update.as_ref() {
         State::Available(pkg) => update
             .child(subtle(u.available(&pkg.version, bytes(pkg.size))))
@@ -114,10 +115,10 @@ pub(super) fn update_controls() -> impl IntoElement {
     }
     actions = actions
         .child(action(u.releases, true, || {
-            crate::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
+            clashlite::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
         }))
         .child(action(u.repository, true, || {
-            crate::commands::open_url("https://github.com/ClashLite/ClashLite-web");
+            clashlite::commands::open_url("https://github.com/ClashLite/ClashLite-web");
         }));
     update.child(actions)
 }
@@ -129,7 +130,7 @@ fn package(state: &State) -> Option<&Package> {
         _ => None,
     }
 }
-fn route(retries: u8, port: Option<u16>, mirror: crate::preferences::UpdateMirror) -> String {
+fn route(retries: u8, port: Option<u16>, mirror: clashlite::preferences::UpdateMirror) -> String {
     let u = &t().update;
     let net = port.map_or_else(
         || u.default_route.to_owned(),
@@ -189,8 +190,8 @@ fn install() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     session::send(Message::Update(Update::Install));
 }
-fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElement {
-    use crate::preferences::UpdateChannel;
+fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoElement {
+    use clashlite::preferences::UpdateChannel;
     let u = &t().update;
     let label = move || {
         match channel {
@@ -218,8 +219,8 @@ fn update_channel(channel: crate::preferences::UpdateChannel) -> impl IntoElemen
             }),
     )
 }
-fn update_mirror(mirror: crate::preferences::UpdateMirror) -> impl IntoElement {
-    use crate::preferences::UpdateMirror;
+fn update_mirror(mirror: clashlite::preferences::UpdateMirror) -> impl IntoElement {
+    use clashlite::preferences::UpdateMirror;
     let u = &t().update;
     let label = move || mirror.host().unwrap_or(u.mirror_direct).to_owned();
     let items: Vec<_> = UpdateMirror::ALL

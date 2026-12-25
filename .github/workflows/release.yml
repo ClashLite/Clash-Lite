@@ -58,8 +58,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install Pillow
-      - run: python -m unittest scripts/test_packaging.py scripts/test_update_manifest.py scripts/test_changelog.py scripts/test_site_notes.py
+      - run: python scripts/check.py --scripts-only
       - name: Compute release plan
         id: plan
         env:
@@ -74,6 +73,7 @@ jobs:
     if: inputs.mode != 'preview'
     env:
       VERSION: ${{ needs.validate.outputs.version }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.validate.outputs.matrix) }}
@@ -89,18 +89,21 @@ jobs:
           python-version: '3.12'
       - run: python scripts/release.py prepare
       - name: Install icon tooling
+        if: matrix.platform == 'linux'
         run: python -m pip install Pillow
       - name: Install Linux build & packaging dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             libgtk-4-dev \
             libfontconfig-dev \
             clang \
+            mold \
             rpm \
             curl \
             ca-certificates
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install AppImage tool
         if: matrix.platform == 'linux'
         run: |
@@ -122,20 +125,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.name }}
-      - name: Build & verify portable ZIP
+      - uses: taiki-e/install-action@nextest
+      - name: Build & verify portable payload
         shell: bash
         env:
           CLASHLITE_TARGET: ${{ matrix.rust }}
         run: |
           rustup target add "$CLASHLITE_TARGET"
           python scripts/package.py
-          python scripts/package.py --verify target/ClashLite-*.zip
           if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            python -c 'import glob, zipfile; [print("CLASHLITE_CONCORD_SHA256=" + l.split(": ", 1)[1].strip()) for l in zipfile.ZipFile(glob.glob("target/ClashLite-*.zip")[0]).read("Concord-NOTICE.txt").decode().splitlines() if l.startswith("Bundled SHA-256: ")]' >> "$GITHUB_ENV"
+            python scripts/package.py --verify "target/Clash Lite.app"
+            python -c 'from pathlib import Path; [print("CLASHLITE_CONCORD_SHA256=" + l.split(": ", 1)[1].strip()) for l in Path("target/Clash Lite.app/Contents/Resources/Licenses/Concord-NOTICE.txt").read_text(encoding="utf-8").splitlines() if l.startswith("Bundled SHA-256: ")]' >> "$GITHUB_ENV"
+          else
+            python scripts/package.py --verify target/ClashLite-*.zip
           fi
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets --target ${{ matrix.rust }} -- -D warnings
-      - run: cargo test --profile release-test --locked --target ${{ matrix.rust }}
+      # Clippy runs across all platforms in desktop.yml; skipping it here avoids
+      # recompiling the entire dependency graph a third time in the dev profile.
+      - run: cargo nextest run --cargo-profile release-test --locked --workspace --target ${{ matrix.rust }}
       - name: Test slow proxy groups and loopback connections
         shell: bash
         env:
@@ -145,7 +152,7 @@ jobs:
             Windows) export CLASHLITE_TEST_EXE="$(cygpath -w "$PWD/target/$CLASHLITE_TARGET/release/concord.exe")" ;;
             Linux|macOS) export CLASHLITE_TEST_EXE="$PWD/target/$CLASHLITE_TARGET/release/concord" ;;
           esac
-          cargo test --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
+          cargo test --lib --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
       - name: Test bundled macOS core with isolated subscriptions and loopback connections
         if: matrix.platform == 'macos'
         shell: bash
@@ -155,16 +162,14 @@ jobs:
           arch=arm64
           if [[ "${{ matrix.name }}" == macos-x64 ]]; then arch=x86_64; fi
           test "$(uname -m)" = "$arch"
-          ditto -xk "target/ClashLite-$VERSION-${{ matrix.name }}.zip" "$RUNNER_TEMP/lite-test"
-          app="$RUNNER_TEMP/lite-test/Clash Lite.app"
+          app="$PWD/target/Clash Lite.app"
           codesign --verify --deep --strict "$app"
           for binary in clashlite concord; do
             lipo "$app/Contents/MacOS/$binary" -verify_arch "$arch"
           done
-          export CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-test/Clash Lite.app/Contents/MacOS/concord"
+          export CLASHLITE_TEST_EXE="$app/Contents/MacOS/concord"
           export NO_PROXY=127.0.0.1,localhost
-          cargo test --profile release-test --locked --target "$CLASHLITE_TARGET" -- network::macos::tests network::tests::mac_service_backup_recovery
-          cargo test --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
+          cargo test --lib --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
       - name: Ensure Inno Setup 6 on Windows
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -178,9 +183,7 @@ jobs:
         run: python scripts/installer.py
       - name: Verify Mac installers
         if: matrix.platform == 'macos'
-        run: |
-          hdiutil verify "target/ClashLite-$VERSION-${{ matrix.name }}.dmg"
-          rm -f "target/ClashLite-$VERSION-${{ matrix.name }}.zip"
+        run: hdiutil verify "target/ClashLite-$VERSION-${{ matrix.name }}.dmg"
       - name: Summarize built packages
         shell: bash
         run: |

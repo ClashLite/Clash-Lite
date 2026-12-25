@@ -346,6 +346,14 @@ version = "0.6.0-rc.3"
 dependencies = [
  "arboard",
  "async-channel",
+ "clashlite-common",
+ "clashlite-compat",
+ "clashlite-enhance",
+ "clashlite-js",
+ "clashlite-migration",
+ "clashlite-nodes",
+ "clashlite-regions",
+ "clashlite-yaml",
  "crc32fast",
  "dirs",
  "flate2",
@@ -381,6 +389,81 @@ dependencies = [
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "winresource",
+]
+
+[[package]]
+name = "clashlite-common"
+version = "0.6.0-rc.3"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "clashlite-compat"
+version = "0.6.0-rc.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "clashlite-enhance"
+version = "0.6.0-rc.3"
+dependencies = [
+ "clashlite-common",
+ "clashlite-js",
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clashlite-js"
+version = "0.6.0-rc.3"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "clashlite-migration"
+version = "0.6.0-rc.3"
+dependencies = [
+ "clashlite-common",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+]
+
+[[package]]
+name = "clashlite-nodes"
+version = "0.6.0-rc.3"
+dependencies = [
+ "clashlite-common",
+ "clashlite-regions",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "url",
+]
+
+[[package]]
+name = "clashlite-regions"
+version = "0.6.0-rc.3"
+
+[[package]]
+name = "clashlite-yaml"
+version = "0.6.0-rc.3"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

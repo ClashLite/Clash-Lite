@@ -53,9 +53,9 @@ struct Cache {
 }
 
 /// Most pixel bytes kept.
-pub(crate) const MAX_BYTES: usize = 96 << 20;
+pub(crate) const MAX_BYTES: usize = 16 << 20;
 /// What eviction brings the cache down to.
-const LOW_BYTES: usize = 64 << 20;
+const LOW_BYTES: usize = 8 << 20;
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::default();
@@ -187,6 +187,21 @@ pub(crate) fn reset_limits() {
 /// all windows are hidden or minimized).
 pub(crate) fn clear() {
     let _ = CACHE.try_with(|cell| *cell.borrow_mut() = Cache::default());
+}
+
+/// Drops cached decoration bitmaps that were not referenced in the most recent
+/// drawing pass, reclaiming bitmaps from pages or views that are no longer
+/// shown without evicting active decorations.
+pub(crate) fn prune_unused() {
+    let current = frame();
+    if current == 0 {
+        return;
+    }
+    let _ = CACHE.try_with(|cell| {
+        let mut c = cell.borrow_mut();
+        c.map.retain(|_, e| e.seen == current);
+        c.bytes = c.map.values().map(|e| e.bytes).sum();
+    });
 }
 
 #[cfg(test)]

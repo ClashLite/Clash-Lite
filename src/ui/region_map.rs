@@ -360,36 +360,45 @@ fn is_land(lon: f32, lat: f32) -> bool {
     WORLD_MASK[row].as_bytes().get(col) == Some(&b'#')
 }
 
-pub(super) struct RenderedMap {
-    pub svg: String,
-    pub pin_x: f32,
-    pub pin_y: f32,
-    pub label: String,
+type MapCacheKey = (String, u32, u32);
+type MapCacheVal = (nsh_core::canvas::Drawing, f32, f32);
+
+thread_local! {
+    static MAP_CACHE: std::cell::RefCell<Vec<(MapCacheKey, MapCacheVal)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Builds a dotted regional map centered slightly left of the target so the pin
-/// and its label sit cleanly on the right side of the hero card.
-pub(super) fn render(
+pub(in crate::ui) fn clear_cache() {
+    MAP_CACHE.with_borrow_mut(|c| {
+        c.clear();
+        c.shrink_to_fit();
+    });
+}
+
+fn cached_drawing(
     code: &str,
-    zh: bool,
     accent_rgb: u32,
-    dot_rgb: u32,
     ring_rgb: u32,
-) -> Option<RenderedMap> {
+) -> Option<(MapCacheVal, &'static RegionGeo)> {
+    use nsh_core::canvas::{CanvasOp, FillRule, Num, Paint, PathOp};
+    use std::sync::Arc;
     let geo = lookup(code)?;
-    // Viewport span in degrees (landscape ratio matching MAP_W : MAP_H).
+    let key = (geo.code.to_owned(), accent_rgb, ring_rgb);
+    let hit = MAP_CACHE.with_borrow(|cache| {
+        cache
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    });
+    if let Some(val) = hit {
+        return Some((val, geo));
+    }
     let span_lon = 86.0_f32;
     let span_lat = 42.0_f32;
-    // Place the target pin at ~48% X and ~60% Y so the label fits comfortably on the right.
     let lon_min = geo.lon - span_lon * 0.48;
     let lat_max = (geo.lat + span_lat * 0.60).clamp(WORLD_LAT_MIN + span_lat, WORLD_LAT_MAX);
 
-    let mut svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">"##,
-        w = MAP_W as u32,
-        h = MAP_H as u32,
-    );
-
+    let mut drawing = view_box_drawing(MAP_W, MAP_H, false);
     let step = 5.5_f32;
     let cols = (MAP_W / step).floor() as usize;
     let rows = (MAP_H / step).floor() as usize;
@@ -397,14 +406,12 @@ pub(super) fn render(
     for r in 0..rows {
         let y = (r as f32 + 0.5) * step;
         let v = y / MAP_H;
-        // Soft vertical fade near top/bottom edges.
         let fade_y = (v / 0.14).min(1.).min(((1. - v) / 0.14).min(1.));
         let lat = lat_max - v * span_lat;
 
         for c in 0..cols {
             let x = (c as f32 + 0.5) * step;
             let u = x / MAP_W;
-            // Smooth horizontal fade from the left so the map blends seamlessly into the card.
             let fade_x = ((u - 0.04) / 0.34).clamp(0., 1.) * (((1. - u) / 0.08).clamp(0., 1.));
             if fade_x <= 0.04 {
                 continue;
@@ -414,45 +421,66 @@ pub(super) fn render(
                 continue;
             }
             let alpha = (0.44 * fade_x * fade_y).clamp(0.04, 0.46);
-            svg.push_str(&format!(
-                r##"<circle cx="{x:.1}" cy="{y:.1}" r="1.4" fill="#{dot_rgb:06x}" opacity="{alpha:.2}"/>"##
-            ));
+            drawing
+                .ops
+                .push(CanvasOp::FillStyle(Paint::Color(color_rgba(
+                    accent_rgb, alpha,
+                ))));
+            let dot: Arc<[PathOp]> = Arc::from([PathOp::Arc {
+                x: Num::Const(x),
+                y: Num::Const(y),
+                radius: Num::Const(1.4),
+                start: Num::Const(0.),
+                end: Num::Const(std::f32::consts::TAU),
+                ccw: false,
+            }]);
+            drawing
+                .ops
+                .push(CanvasOp::Fill(Some(dot), FillRule::NonZero));
         }
     }
 
     let pin_x = ((geo.lon - lon_min) / span_lon * MAP_W).clamp(24., MAP_W - 72.);
     let pin_y = ((lat_max - geo.lat) / span_lat * MAP_H).clamp(18., MAP_H - 18.);
 
-    // Concentric accent beacon matching the design mock.
-    svg.push_str(&format!(
-        r##"<circle cx="{pin_x:.1}" cy="{pin_y:.1}" r="17" fill="#{accent_rgb:06x}" opacity="0.11"/>"##
-    ));
-    svg.push_str(&format!(
-        r##"<circle cx="{pin_x:.1}" cy="{pin_y:.1}" r="9.5" fill="#{accent_rgb:06x}" opacity="0.22"/>"##
-    ));
-    svg.push_str(&format!(
-        r##"<circle cx="{pin_x:.1}" cy="{pin_y:.1}" r="5.2" fill="#{ring_rgb:06x}"/>"##
-    ));
-    svg.push_str(&format!(
-        r##"<circle cx="{pin_x:.1}" cy="{pin_y:.1}" r="3.6" fill="#{accent_rgb:06x}"/>"##
-    ));
-    svg.push_str("</svg>");
+    for (radius, color, alpha) in [
+        (17.0_f32, accent_rgb, 0.11_f32),
+        (9.5, accent_rgb, 0.22),
+        (5.2, ring_rgb, 1.0),
+        (3.6, accent_rgb, 1.0),
+    ] {
+        drawing
+            .ops
+            .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, alpha))));
+        let circle: Arc<[PathOp]> = Arc::from([PathOp::Arc {
+            x: Num::Const(pin_x),
+            y: Num::Const(pin_y),
+            radius: Num::Const(radius),
+            start: Num::Const(0.),
+            end: Num::Const(std::f32::consts::TAU),
+            ccw: false,
+        }]);
+        drawing
+            .ops
+            .push(CanvasOp::Fill(Some(circle), FillRule::NonZero));
+    }
 
-    let label = if zh { geo.zh } else { geo.en }.to_owned();
-    Some(RenderedMap {
-        svg,
-        pin_x,
-        pin_y,
-        label,
-    })
+    let val = (drawing, pin_x, pin_y);
+    MAP_CACHE.with_borrow_mut(|cache| {
+        if cache.len() >= 8 {
+            cache.remove(0);
+        }
+        cache.push((key, val.clone()));
+    });
+    Some((val, geo))
 }
 
 pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
-    let zh = crate::i18n::current_tag() == "zh-CN";
+    let zh = clashlite::i18n::current_tag() == "zh-CN";
     let accent_rgb = accent_hex();
     let ring_rgb = if dark() { 0x1d1f23 } else { 0xffffff };
-    let rendered = render(code, zh, accent_rgb, accent_rgb, ring_rgb)?;
-    let drawing = nsh_core::svg::drawing(&rendered.svg).unwrap_or_default();
+    let ((drawing, pin_x, pin_y), geo) = cached_drawing(code, accent_rgb, ring_rgb)?;
+    let label = if zh { geo.zh } else { geo.en }.to_owned();
 
     Some(
         view()
@@ -463,10 +491,10 @@ pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
             .child(
                 view()
                     .absolute()
-                    .left(px(rendered.pin_x + 12.))
-                    .top(px((rendered.pin_y - 9.).max(4.)))
+                    .left(px(pin_x + 12.))
+                    .top(px((pin_y - 9.).max(4.)))
                     .child(
-                        text(rendered.label)
+                        text(label)
                             .number_of_lines(1)
                             .text_size(px(TEXT_SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -477,12 +505,63 @@ pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
     )
 }
 
+/// Full-world dot-matrix backdrop reusing `WORLD_MASK`, plus the dashed flight
+/// trail for the Proxy Groups empty state.
+pub(super) fn world_empty_map_svg(is_dark: bool) -> String {
+    let (dots, trail, surface) = if is_dark {
+        ("#424d5e", "#739ac6", "#16171a")
+    } else {
+        ("#c7d2df", "#7d9fc8", "#f7f8fa")
+    };
+    let mut svg = String::with_capacity(24 * 1024);
+    svg.push_str(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 192" fill="none">"##);
+    for (row, line) in WORLD_MASK.iter().enumerate() {
+        let y = row * 4 + 2;
+        for (col, byte) in line.bytes().enumerate() {
+            if byte == b'#' {
+                let x = col * 4 + 2;
+                svg.push_str(&format!(
+                    r##"<circle cx="{x}" cy="{y}" r="1.15" fill="{dots}"/>"##
+                ));
+            }
+        }
+    }
+    svg.push_str(&format!(
+        r##"<path d="M74 104C105 78 169 74 172 106C175 137 122 129 145 97S222 64 237 70" fill="none" stroke="{trail}" stroke-dasharray="3 5" stroke-width="1.55" stroke-linecap="round"/>"##
+    ));
+    svg.push_str(&format!(
+        r##"<circle cx="74" cy="104" r="4" fill="{trail}" stroke="{surface}" stroke-width="2"/>"##
+    ));
+    svg.push_str("</svg>");
+    svg
+}
+
+/// Blue paper-plane overlay in the same `384x192` coordinate space as
+/// `world_empty_map_svg`, separated so hover can nudge the plane smoothly.
+pub(super) fn world_empty_plane_svg(is_dark: bool) -> String {
+    let (plane, fold, light, surface) = if is_dark {
+        ("#499fff", "#2371c6", "#c6e2ff", "#16171a")
+    } else {
+        ("#2286f3", "#084aa9", "#89c3ff", "#f7f8fa")
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 192" fill="none">
+<g stroke-linejoin="round">
+<path fill="{plane}" stroke="{surface}" stroke-width="5" d="M224 61L277 43 256 94 245 78 235 85 236 71Z"/>
+<path fill="{plane}" d="M224 61L277 43 256 94 240 74Z"/>
+<path fill="{light}" d="M224 61L277 43 237 71Z"/>
+<path fill="{fold}" d="M237 71L277 43 244 76 235 85Z"/>
+<path fill="{plane}" d="M235 85l9-9 3 4Z"/>
+</g>
+</svg>"##
+    )
+}
+
 /// Compact label-free dotted map used as a subtle corner backdrop on the IP card.
 pub(super) fn region_map_backdrop(code: &str, width: f32, height: f32) -> Option<AnyElement> {
     let accent_rgb = accent_hex();
     let ring_rgb = if dark() { 0x1d1f23 } else { 0xffffff };
-    let rendered = render(code, false, accent_rgb, accent_rgb, ring_rgb)?;
-    let drawing = nsh_core::svg::drawing(&rendered.svg).unwrap_or_default();
+    let ((drawing, _, _), _) = cached_drawing(code, accent_rgb, ring_rgb)?;
     Some(
         view()
             .w(px(width))
@@ -499,29 +578,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_visible_svg_for_all_worldwide_regions() {
+    fn canvas_draws_beacons_and_bounds_region_cache() {
         assert!(
             REGIONS.len() >= 240,
             "expected worldwide coverage, got {}",
             REGIONS.len()
         );
         for geo in REGIONS {
-            let map = render(geo.code, true, 0x146cd6, 0x146cd6, 0xffffff)
-                .unwrap_or_else(|| panic!("missing region {}", geo.code));
-            let drawing = nsh_core::svg::drawing(&map.svg).expect("valid SVG");
+            use nsh_core::canvas::{CanvasOp, Num, PathOp};
+            let ((drawing, x, y), _) = cached_drawing(geo.code, 0x146cd6, 0xffffff).unwrap();
+            assert!((0.0..=MAP_W).contains(&x) && (0.0..=MAP_H).contains(&y));
+            let Some(CanvasOp::Fill(Some(path), _)) = drawing.ops.last() else {
+                panic!("missing pin for {}", geo.code)
+            };
             assert!(
-                drawing.ops.len() >= 4,
-                "{} map should contain beacon",
-                geo.code
+                matches!(path.first(),Some(PathOp::Arc{x:Num::Const(px),y:Num::Const(py),radius:Num::Const(r),..}) if *px==x && *py==y && *r>0.)
             );
         }
-        for code in ["SG", "HK", "JP", "US", "GB", "DE", "AU", "BR", "ZA", "EG"] {
-            let map = render(code, true, 0x146cd6, 0x146cd6, 0xffffff).unwrap();
-            let pixels = nsh_core::svg::rasterize(map.svg.as_bytes(), 128).unwrap();
-            assert!(
-                pixels.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
-                "{code} map rasterized empty"
-            );
+        assert_eq!(MAP_CACHE.with_borrow(Vec::len), 8);
+        clear_cache();
+        assert!(MAP_CACHE.with_borrow(Vec::is_empty));
+        for ring in [0xffffff, 0xffffff, 0x1d1f23] {
+            cached_drawing("JP", 0x146cd6, ring).unwrap();
+        }
+        assert_eq!(MAP_CACHE.with_borrow(Vec::len), 2);
+        clear_cache();
+    }
+
+    #[test]
+    fn world_empty_map_and_plane_render_in_light_and_dark() {
+        for is_dark in [false, true] {
+            for (name, markup) in [
+                ("map", world_empty_map_svg(is_dark)),
+                ("plane", world_empty_plane_svg(is_dark)),
+            ] {
+                let drawing = nsh_core::svg::drawing(&markup).expect("valid SVG");
+                assert!(!drawing.ops.is_empty(), "{name} produced no ops");
+                let pixels = nsh_core::svg::rasterize(markup.as_bytes(), 128).unwrap();
+                assert!(
+                    pixels.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
+                    "{name} rasterized empty"
+                );
+            }
         }
     }
 }

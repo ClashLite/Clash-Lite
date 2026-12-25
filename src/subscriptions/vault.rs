@@ -120,7 +120,7 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     getrandom::fill(&mut bytes).map_err(|_| error())?;
     Ok(bytes)
 }
-pub(crate) fn create(previous: Option<Id>) -> Result<Id> {
+pub fn create(previous: Option<Id>) -> Result<Id> {
     if let Some(id) = previous
         && let Ok(value) = access(&hex(&id), None)
     {

@@ -7,7 +7,7 @@ use super::*;
 pub(in crate::ui) struct History {
     id: Signal<Option<u64>>,
     name: Signal<String>,
-    versions: Signal<Vec<crate::subscriptions::Version>>,
+    versions: Signal<Vec<clashlite::subscriptions::Version>>,
     loading: Signal<bool>,
     notice: Signal<String>,
     /// Number of the request in flight; a reply to an older one is dropped.
@@ -256,7 +256,9 @@ impl History {
                     .min_h(px(0.))
                     .gap_3()
                     .child(title(format!("{} · {}", f.history_title, self.name.get())))
-                    .child(subtle(f.history_hint(crate::subscriptions::HISTORY_KEPT)))
+                    .child(subtle(
+                        f.history_hint(clashlite::subscriptions::HISTORY_KEPT),
+                    ))
                     .child(
                         view()
                             .flex_row()
@@ -289,14 +291,14 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// What replaced a version, and when.
-fn history_line(version: &crate::subscriptions::Version) -> String {
+fn history_line(version: &clashlite::subscriptions::Version) -> String {
     let f = &t().files;
     f.history_line(history_kind(&version.kind), when(version.saved))
 }
 
 /// Where the version's content came from and how many nodes it had. Nothing is known
 /// about content that predates the record, so only the node count is shown then.
-fn history_detail(version: &crate::subscriptions::Version) -> Option<String> {
+fn history_detail(version: &clashlite::subscriptions::Version) -> Option<String> {
     let f = &t().files;
     let mut parts = Vec::new();
     if let Some(n) = version.nodes {
@@ -311,7 +313,7 @@ fn history_detail(version: &crate::subscriptions::Version) -> Option<String> {
 /// How long ago, without the "updated" the library's card ages carry.
 fn when(time: u64) -> String {
     let f = &t().files;
-    match crate::subscriptions::now().saturating_sub(time) {
+    match clashlite::subscriptions::now().saturating_sub(time) {
         0..60 => f.history_now.into(),
         v @ 60..3600 => f.history_minutes_ago(v / 60),
         v @ 3600..86400 => f.history_hours_ago(v / 3600),
@@ -331,7 +333,7 @@ fn history_kind(kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subscriptions::Version;
+    use clashlite::subscriptions::Version;
 
     fn version(kind: &str, at: u64, saved: u64, nodes: Option<usize>) -> Version {
         Version {
@@ -346,7 +348,7 @@ mod tests {
     #[test]
     fn lines_name_what_replaced_a_version_and_where_it_came_from() {
         let f = &t().files;
-        let now = crate::subscriptions::now();
+        let now = clashlite::subscriptions::now();
         let edit = version("edit", now, now, Some(12));
         assert_eq!(
             history_line(&edit),
