@@ -773,4 +773,95 @@ mod tests {
         drop(first);
         let _ = std::fs::remove_file(&path);
     }
+
+    /// P2 guardrail: typical agent IPC payloads round-trip through the
+    /// exact wire shapes production uses (status envelope -> JSON line ->
+    /// `WireIn`; `{"op": "message", ..}` -> `Message`). Allocation/time
+    /// deltas are printed as the baseline for zero-intermediate-`Value`
+    /// work; exact per-call figures need `--test-threads=1` because the
+    /// counting allocator is process-wide. No socket or service thread is
+    /// started and session state is only read (`rate_channel` snapshot).
+    #[test]
+    fn wire_codec_alloc_baseline() {
+        let rate_msg = crate::session::rate_channel();
+        let rate_value = serde_json::to_value(&rate_msg).expect("rate payload");
+        let status_line =
+            r#"{"op":"ch_status","rev":7,"data":{"status":{"phase":"running"},"toast":null}}"#;
+        let bypass = vec!["10.0.0.0/24".to_owned(), "198.51.100.1".to_owned()];
+        let decode_control = |wire: &serde_json::Value| -> Message {
+            serde_json::from_value(wire["message"].clone()).expect("control message")
+        };
+
+        match serde_json::from_str::<WireIn>(status_line) {
+            Ok(WireIn::Status { rev, data }) => {
+                assert_eq!(rev, 7);
+                assert_eq!(
+                    serde_json::to_value(&data).expect("status payload")["status"]["phase"],
+                    "running"
+                );
+            }
+            _ => panic!("expected ch_status wire variant"),
+        }
+        let line = serde_json::to_string(&Envelope {
+            op: "ch_rate",
+            rev: 9,
+            data: &rate_msg,
+        })
+        .expect("rate envelope");
+        match serde_json::from_str::<WireIn>(&line) {
+            Ok(WireIn::Rate { rev, data }) => {
+                assert_eq!(rev, 9);
+                assert_eq!(
+                    serde_json::to_value(&data).expect("decoded rate payload"),
+                    rate_value
+                );
+            }
+            _ => panic!("expected ch_rate wire variant"),
+        }
+        let wire = serde_json::json!({
+            "op": "message",
+            "message": serde_json::to_value(Message::Bypass(bypass.clone())).unwrap(),
+        });
+        match decode_control(&wire) {
+            Message::Bypass(values) => assert_eq!(values, bypass),
+            _ => panic!("expected Bypass control message"),
+        }
+        let wire = serde_json::json!({
+            "op": "message",
+            "message": serde_json::to_value(Message::Quit).unwrap(),
+        });
+        assert!(matches!(decode_control(&wire), Message::Quit));
+
+        const CALLS: u64 = 200;
+        let (allocs0, reallocs0, bytes0) = crate::session::alloc_probe::alloc_snapshot();
+        let start = std::time::Instant::now();
+        let mut sink = 0usize;
+        for _ in 0..CALLS {
+            let line = serde_json::to_string(&Envelope {
+                op: "ch_rate",
+                rev: 9,
+                data: &rate_msg,
+            })
+            .expect("rate envelope");
+            sink = sink.wrapping_add(line.len());
+            let decoded = serde_json::from_str::<WireIn>(&line).expect("rate wire");
+            assert!(matches!(decoded, WireIn::Rate { rev: 9, .. }));
+            let wire = serde_json::json!({
+                "op": "message",
+                "message": serde_json::to_value(Message::Bypass(bypass.clone())).unwrap(),
+            });
+            assert!(matches!(decode_control(&wire), Message::Bypass(_)));
+        }
+        let elapsed_ms = start.elapsed().as_millis();
+        let (allocs1, reallocs1, bytes1) = crate::session::alloc_probe::alloc_snapshot();
+        let (allocs, reallocs, bytes) = (allocs1 - allocs0, reallocs1 - reallocs0, bytes1 - bytes0);
+        eprintln!(
+            "mac_lite_wire_codec_baseline: calls={CALLS} allocs_per_call={:.2} \
+             reallocs_per_call={:.2} bytes_per_call={:.1} ms={elapsed_ms} sink={sink}",
+            allocs as f64 / CALLS as f64,
+            reallocs as f64 / CALLS as f64,
+            bytes as f64 / CALLS as f64,
+        );
+        assert!(allocs > 0, "serialization round-trip must allocate");
+    }
 }

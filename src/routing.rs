@@ -2062,4 +2062,72 @@ rules: ["MATCH,DIRECT"]
         };
         assert!(overlay(&mut v, &bad).is_err());
     }
+
+    /// P1 baseline: synthetic 1,000-node / 2,000-rule profile through the
+    /// parse + overlay + render pipeline. Correctness is asserted; elapsed
+    /// time is only printed (no hard threshold) so loaded CI cannot flake.
+    /// No files, sockets or kernel are involved.
+    #[test]
+    fn synthetic_overlay_baseline_1000_nodes_2000_rules() {
+        let mut raw = String::from("proxies:\n");
+        for i in 0..1000 {
+            raw.push_str(&format!(
+                "  - {{name: synthetic-node-{i}, type: socks5, server: 198.51.100.1, port: {}}}\n",
+                10_000 + i
+            ));
+        }
+        raw.push_str(
+            "proxy-groups:\n  - {name: SyntheticGroup, type: select, proxies: [synthetic-node-0]}\nrules:\n",
+        );
+        for i in 0..2000 {
+            raw.push_str(&format!(
+                "  - DOMAIN-SUFFIX,synthetic-{i}.example,SyntheticGroup\n"
+            ));
+        }
+        raw.push_str("  - MATCH,DIRECT\n");
+        let routes = Routes {
+            groups: vec![Group {
+                name: "BaselineGroup".into(),
+                kind: "select".into(),
+                members: vec!["synthetic-node-999".into(), "SyntheticGroup".into()],
+                url: String::new(),
+                interval: 0,
+            }],
+            custom: (0..16)
+                .map(|i| Custom {
+                    kind: "DOMAIN-SUFFIX".into(),
+                    value: format!("baseline-{i}.example"),
+                    target: "BaselineGroup".into(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        let start = std::time::Instant::now();
+        let mut v: Value = serde_yaml::from_str(&raw).unwrap();
+        overlay(&mut v, &routes).unwrap();
+        let rendered = serde_yaml::to_string(&v).unwrap();
+        let elapsed_ms = start.elapsed().as_millis();
+
+        assert_eq!(v["proxies"].as_sequence().unwrap().len(), 1000);
+        assert_eq!(v["proxy-groups"][1]["name"], "BaselineGroup");
+        let rules = v["rules"].as_sequence().unwrap();
+        // 16 custom rules precede the 2,000 profile rules and terminal MATCH.
+        assert_eq!(rules.len(), 2017);
+        assert_eq!(
+            rules[0].as_str(),
+            Some("DOMAIN-SUFFIX,baseline-0.example,BaselineGroup")
+        );
+        assert_eq!(
+            rules[16].as_str(),
+            Some("DOMAIN-SUFFIX,synthetic-0.example,SyntheticGroup")
+        );
+        assert_eq!(rules.last().unwrap().as_str(), Some("MATCH,DIRECT"));
+        assert!(rendered.contains("synthetic-node-999"));
+        eprintln!(
+            "synthetic_overlay_baseline: nodes=1000 profile_rules=2000 custom=16 \
+             total_rules={} parse+overlay+render_ms={elapsed_ms}",
+            rules.len()
+        );
+    }
 }
