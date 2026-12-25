@@ -253,9 +253,10 @@ def redact_output(text, root=None):
     out = str(text)
     out = _URL_CRED_RE.sub(r"\1<redacted>@", out)
     out = _SECRET_RE.sub(lambda m: (m.group(1) or (m.group(2) or "")) + "<redacted>", out)
-    for known in {str(root or ROOT), str(Path.home())}:
+    # Match a repository inside the home directory before its parent.
+    for known, marker in ((str(root or ROOT), "<repo>"), (str(Path.home()), "<home>")):
         if known and known != "/":
-            out = out.replace(known, "<repo>")
+            out = out.replace(known, marker)
     out = _WIN_HOME_RE.sub(r"<home>\\", out)
     return _UNIX_HOME_RE.sub("<home>/", out)
 

@@ -635,6 +635,13 @@ class CheckChangesTests(unittest.TestCase):
                     [("cargo-test:pkg:clashlite-common", ["cargo", "nextest", "run", "--locked", "-p", "clashlite-common"])],
                 )
 
+    def test_redaction_distinguishes_repo_from_home(self):
+        home = Path.home()
+        if home == home.parent:
+            self.skipTest("no distinct home prefix")
+        root = home / "source"
+        self.assertEqual(check_changes.redact_output(f"{root} {home}", root), "<repo> <home>")
+
     def test_redact_and_error_location(self):
         out = check_changes.redact_output(
             "at /Users/alice/repo/x.py token=supersecret Bearer abc123 C:\\Users\\alice\\y"
