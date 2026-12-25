@@ -320,10 +320,13 @@ def build_steps(skip_clippy=False, skip_tests=False, skip_scripts=False, scripts
     ]
     if not skip_clippy:
         steps.append(
-            ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"])
+            (
+                "clippy",
+                ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+            )
         )
     if not skip_tests:
-        steps.append(("cargo-test", ["cargo", "test", "--locked"]))
+        steps.append(("cargo-test", ["cargo", "test", "--locked", "--workspace"]))
     if not skip_scripts:
         steps.extend(_script_steps(py))
     steps.extend(

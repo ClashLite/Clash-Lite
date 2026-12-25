@@ -190,6 +190,11 @@ def _classify(path, script_tests, has_rust_tests):
         if not has_rust_tests(path):
             return "unknown", f"no tests in {path}"
         return "cargo", CargoTarget(filter=_module_filter(path))
+    if parts[:1] == ("crates",):
+        # Workspace members (e.g. crates/clashlite-regions) sit outside the
+        # root crate's targeted filters. Route them to the full gate, whose
+        # clippy/test steps run with --workspace.
+        return "shared", path
     return "unknown", path
 
 

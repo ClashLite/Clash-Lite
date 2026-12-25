@@ -343,6 +343,7 @@
 - [ ] **C4　拆页面与订阅。** 节点页先行，设置、订阅库、引导及订阅持久化分别提交。按视图、交互、数据所有权拆分。界面按贡献指南复核亮暗、多宽度、缩放、焦点及隐藏刷新。持久化测试覆盖失败回滚与重复恢复。 代码拆分 C4a–C4e 均已完成，待真机/截图复核亮暗、多宽度、缩放与焦点后勾选。
 - [x] **C5a　叶模块共享库试点。** 将零依赖地区匹配模块提取为 workspace crate `crates/clashlite-regions`，主 crate 保持薄重导出。 独立测试 3 项、macOS 完整门禁及 `--no-default-features --bin clashlite-agent` 均通过，`Cargo.lock` 无第三方版本变更。
 - [x] **C5b　双入口依赖图与 Windows NSH 补丁记录。** 在 [架构说明](ARCHITECTURE.md#双入口依赖图与共享库边界) 补充 `clashlite` / `clashlite-agent` / `clashlite-regions` 依赖图及 `vendor/nsh-platform-windows` 相对上游差异与升级验证步骤。
+- [x] **C5c　本地门禁与 CI 工作区适配。** 将 [check.py](../scripts/check.py) 与 [desktop.yml](../.github/workflows/desktop.yml) 的 clippy/test 升级为 `--workspace`，在 [check_changes.py](../scripts/check_changes.py) 显式路由 `crates/**`，Python 离线测试 115 项全通过。
 - [ ] **C5　试拆共享库。** 先绘制两个入口的依赖图，选一个不依赖 NSH 的叶模块试点。验证独立测试、完整工作区、双入口和三端打包，对照 B1。收益明确后再推进原四 crate 计划。记录 Windows NSH 补丁与上游差异及升级验证步骤。 已完成 C5a 与 C5b，待三端打包实测与 B1 耗时对照后勾选。
 
 ### D · 编译器约束、并发与形式化验证

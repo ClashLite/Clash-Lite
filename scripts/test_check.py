@@ -67,6 +67,18 @@ class CheckScriptTests(unittest.TestCase):
         self.assertNotIn("script:test_linux_egress.py", steps)
         self.assertNotIn("script:test_linux_recovery.py", steps)
 
+    def test_build_steps_clippy_and_cargo_test_run_across_workspace(self):
+        # --workspace keeps members such as crates/clashlite-regions in the
+        # full gate; without it cargo would only check the root package.
+        steps = dict(check.build_steps())
+        self.assertEqual(
+            steps["clippy"],
+            ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+        )
+        self.assertEqual(
+            steps["cargo-test"], ["cargo", "test", "--locked", "--workspace"]
+        )
+
     def test_offline_script_list_is_explicit_and_excludes_system_scripts(self):
         self.assertEqual(
             check.OFFLINE_SCRIPT_TESTS,
@@ -575,6 +587,19 @@ class CheckChangesTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(self._plan(changes).mode, "full")
 
+    def test_plan_routes_crates_changes_to_full_workspace_gate(self):
+        # Root-crate targeted filters cannot see workspace-member tests, so
+        # any crates/** change must fall back to the full (--workspace) gate.
+        for path in (
+            "crates/clashlite-regions/src/lib.rs",
+            "crates/clashlite-regions/Cargo.toml",
+            "crates/other/src/nodes/regions.rs",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([check_changes.Change("M", path)])
+                self.assertEqual(plan.mode, "full")
+                self.assertIn(f"shared:{path}", plan.reasons)
+
     def test_redact_and_error_location(self):
         out = check_changes.redact_output(
             "at /Users/alice/repo/x.py token=supersecret Bearer abc123 C:\\Users\\alice\\y"
@@ -633,6 +658,19 @@ class ChangedMainTests(unittest.TestCase):
         code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
         self.assertEqual(code, 0)
         self.assertEqual(run.call_count, len(check.build_steps()))
+        self.assertIn("ALL CHECKS PASSED.", out)
+
+    def test_changed_crates_path_falls_back_to_full_workspace_gate(self):
+        changes = [check_changes.Change("M", "crates/clashlite-regions/src/lib.rs")]
+        code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_count, len(check.build_steps()))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn(
+            ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+            commands,
+        )
+        self.assertIn(["cargo", "test", "--locked", "--workspace"], commands)
         self.assertIn("ALL CHECKS PASSED.", out)
 
     def test_changed_list_is_targeted_and_runs_nothing(self):
