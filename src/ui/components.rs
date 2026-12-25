@@ -314,11 +314,43 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
 
 const EMOJI_FONT: &str = "Clash Lite Emoji";
 
-/// Registers the bundled emoji font once. Text naming it before then is laid out again when it lands.
+// Windows maps this file directly. Other platforms only read it on first use.
+#[cfg(not(windows))]
+pub(super) fn register_misans() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(dir) = exe.parent() else { return };
+        #[cfg(target_os = "macos")]
+        let path = dir.join("../Resources/MiSansVF.ttf");
+        #[cfg(not(target_os = "macos"))]
+        let path = dir.join("assets/fonts/MiSansVF.ttf");
+        let bytes = std::fs::read(path);
+        #[cfg(debug_assertions)]
+        let bytes = bytes.or_else(|_| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/MiSansVF.ttf"),
+            )
+        });
+        if let Ok(data) = bytes {
+            drop(register_font(data));
+        }
+    });
+}
+
+/// Registers the bundled Inter, Geist and emoji fonts once. Text naming it before then is laid out again when it lands.
 /// The Windows CJK variable font is registered from disk via NSH asset files instead of `include_bytes!`.
 pub(super) fn register_bundled_fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        drop(register_font(
+            include_bytes!("../../assets/fonts/Geist.ttf").to_vec(),
+        ));
+        drop(register_font(
+            include_bytes!("../../assets/fonts/Inter-Variable.ttf").to_vec(),
+        ));
         drop(register_font(
             include_bytes!("../../assets/emoji/ClashLiteEmoji.ttf").to_vec(),
         ));
@@ -948,7 +980,7 @@ pub(super) fn nav_button_bare(
         .flex_row()
         .items_center()
         // Keep the 18px glyph centered on the same 42px rail in both states.
-        .gap(px(20.))
+        .gap(px(12.))
         .px(px(12.))
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
@@ -968,7 +1000,7 @@ pub(super) fn nav_button_bare(
             move || !small.get(),
             move || {
                 text(label)
-                    .w(px(82.))
+                    .flex_1()
                     .number_of_lines(1)
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD

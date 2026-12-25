@@ -1483,11 +1483,14 @@ fn windows_asset_dir_prefers_exe_dir_then_dev_manifest() {
         Some(exe_dir.join("assets"))
     );
 
-    let without = desktop_widget_registry(false);
+    let without = desktop_widget_registry(None);
     assert_eq!(without.asset_files().count(), 0);
-    let with = desktop_widget_registry(true);
+    let assets = exe_dir.join("assets");
+    std::fs::write(assets.join("fonts/MiSansVF.ttf"), b"mi-font").unwrap();
+    let with = desktop_widget_registry(Some(&assets));
     let fonts: Vec<_> = with.scoped_asset_files().collect();
-    assert_eq!(fonts.len(), 1);
+    assert_eq!(fonts.len(), 2);
+    assert_eq!(fonts[1].1.uri, "asset:/fonts/MiSansVF.ttf");
     assert_eq!(fonts[0].0, &[nsh_core::platform::Os::Windows]);
     assert_eq!(fonts[0].1.uri, "asset:/fonts/NotoSansSC-VF.ttf");
     assert_eq!(fonts[0].1.kind, nsh_core::element::AssetKind::Font);
@@ -1869,6 +1872,9 @@ fn settings_snapshot_only_marks_changed_sections() {
     let base = clashlite::service::Status::default();
     let a = SettingsSnapshot::from(&base);
     let mut next = base.clone();
+    next.prefs.ui_font = UiFont::MiSans;
+    assert_eq!(a.dirty(&SettingsSnapshot::from(&next)), 1);
+    let mut next = base.clone();
     next.prefs.fail_closed = !next.prefs.fail_closed;
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 1 << 3);
@@ -1926,13 +1932,24 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
     // Drain navigation messages before checking clicks.
     while rx.try_recv().is_ok() {}
 
+    let fonts = format!("role:combobox[{}]", t().settings.basic.ui_font);
+    app.wait_for(&fonts).unwrap();
+    app.press(&fonts).unwrap();
+    app.wait_for("role:option[macOS]").unwrap();
+    app.press("role:option[MiSans]").unwrap();
+    app.wait_for_gone("role:option[MiSans]", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Set(Change::UiFont(UiFont::MiSans)))
+    ));
     // Verify right-aligned auto-restart toggle sends a single AutoRestart(false).
     app.press(t().settings.system.auto_restart).unwrap();
     let msg = rx.try_recv().expect("AutoRestart(false) sent");
     assert!(matches!(msg, Message::Set(Change::AutoRestart(false))));
     assert!(rx.try_recv().is_err());
 
-    // Check responsive layout across 640 / 860 / 1100 viewports without clipping.
+    // Check responsive layout from compact to wide viewports without clipping.
     let layout_bounds = |app: &nsh_testing::Headless, id: &str| {
         app.screen()
             .layout(id)
@@ -1940,10 +1957,15 @@ fn settings_startup_visual_preferences_and_responsive_layout() {
             .unwrap_or_else(|| panic!("missing {id}"))
             .bounds
     };
-    for width in [640., 860., 1100.] {
+    for width in [640., 740., 860., 1100., 1280., 1536., 1920.] {
         app.set_viewport(nsh_core::Size::new(px(width), px(840.)))
             .unwrap();
         app.wait_for("id:theme-choice-light").unwrap();
+        let selector = layout_bounds(&app, &fonts);
+        assert!(selector.size.width.0 > 70.);
+        assert!(
+            selector.origin.x.0 >= 0. && selector.origin.x.0 + selector.size.width.0 <= width + 1.
+        );
         let light_b = layout_bounds(&app, "id:theme-choice-light");
         let dark_b = layout_bounds(&app, "id:theme-choice-dark");
         assert!(light_b.size.width.0 > 70. && light_b.size.height.0 > 40.);

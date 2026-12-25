@@ -371,6 +371,12 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
         SearchEntry {
             tab: 0,
             section: st.section_appearance,
+            label: st.basic.ui_font,
+            keywords: st.basic.ui_font_keywords,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_appearance,
             label: t().language.title,
             keywords: t().language.follow_system,
         },

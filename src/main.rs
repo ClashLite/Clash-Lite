@@ -159,7 +159,7 @@ fn main() {
     #[cfg(windows)]
     let windows_assets = ui::windows_asset_dir();
     #[cfg(windows)]
-    nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(windows_assets.is_some())]);
+    nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(windows_assets.as_deref())]);
     #[cfg(not(windows))]
     nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
     #[cfg(target_os = "linux")]

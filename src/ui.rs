@@ -1,7 +1,7 @@
 //! NSH window and tray. Closing the window hides it. Quit is explicit.
 use clashlite::commands::{self, can_start};
 use clashlite::i18n::t;
-use clashlite::preferences::{Change, Page};
+use clashlite::preferences::{Change, Page, UiFont};
 use clashlite::service::{Action, Message, Phase};
 use clashlite::session;
 use clashlite::subscriptions::{Operation, Source};
@@ -79,10 +79,22 @@ pub(crate) fn windows_asset_dir() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn desktop_widget_registry(with_windows_font: bool) -> nsh_core::element::Registry {
+const MISANS_ASSET: nsh_core::element::AssetFile = nsh_core::element::AssetFile {
+    uri: "asset:/fonts/MiSansVF.ttf",
+    source: None,
+    kind: nsh_core::element::AssetKind::Font,
+};
+
+#[cfg(any(windows, test))]
+pub(crate) fn desktop_widget_registry(
+    assets: Option<&std::path::Path>,
+) -> nsh_core::element::Registry {
     let mut registry = widget_registry();
-    if with_windows_font {
+    if let Some(dir) = assets {
         registry.assets_for(&[nsh_core::platform::Os::Windows], &WINDOWS_UI_FONTS);
+        if dir.join("fonts/MiSansVF.ttf").is_file() {
+            registry.assets_for(&[nsh_core::platform::Os::Windows], &[MISANS_ASSET]);
+        }
     }
     registry
 }
@@ -199,6 +211,7 @@ struct Inputs {
     login: Signal<Option<bool>>,
     notice: Signal<String>,
     port_error: Signal<bool>,
+    ui_font: Signal<UiFont>,
     accent_hex: Signal<String>,
     accent_error: Signal<bool>,
     bypass: Signal<String>,
@@ -538,6 +551,9 @@ pub fn App() -> impl IntoElement {
             if started && status.prefs.global_shortcuts != shortcuts.get_untracked() {
                 shortcuts.set(status.prefs.global_shortcuts);
             }
+            if started && inputs.ui_font.get_untracked() != status.prefs.ui_font {
+                inputs.ui_font.set(status.prefs.ui_font);
+            }
             if started && status.prefs.language != language.get_untracked() {
                 language.set(status.prefs.language);
             }
@@ -654,6 +670,12 @@ pub fn App() -> impl IntoElement {
         })
         .content(move || {
             register_bundled_fonts();
+            #[cfg(not(windows))]
+            effect(move || {
+                if matches!(inputs.ui_font.get(), UiFont::MiSans | UiFont::MacOs) {
+                    register_misans();
+                }
+            });
             panel.set(Some(desktop::current_window()));
             #[cfg(target_os = "macos")]
             {
@@ -785,6 +807,7 @@ impl SettingsSnapshot {
         let (old, new) = (&self.prefs, &next.prefs);
         let mut mask = 0u32;
         if old.language != new.language
+            || old.ui_font != new.ui_font
             || old.dark != new.dark
             || old.accent != new.accent
             || old.global_shortcuts != new.global_shortcuts
@@ -993,6 +1016,7 @@ impl Inputs {
             login: signal(None),
             notice: signal(String::new()),
             port_error: signal(false),
+            ui_font: signal(session::status().prefs.ui_font),
             accent_hex: signal(
                 session::status()
                     .prefs

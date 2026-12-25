@@ -109,6 +109,13 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
 
 
 class PackageVerificationTests(unittest.TestCase):
+    def fixture_font(self, folder):
+        # CI runs these offline tests before downloading the release font.
+        path = folder / "MiSansVF.ttf"
+        path.write_bytes(b"fixture-font")
+        return mock.patch.object(package, "MISANS", path)
+
+
     def test_download_file_retries_transient_http_errors(self):
         calls = []
 
@@ -358,11 +365,13 @@ class PackageVerificationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                self.fixture_font(folder),
                 mock.patch.object(package, "build_mac_icns"),
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
                 app, core_signed_sha = package.mac_bundle(folder, core, out)
 
+            self.assertEqual((app / "Contents/Resources/MiSansVF.ttf").read_bytes(), b"fixture-font")
             self.assertEqual(core_signed_sha, signed_sha)
             self.assertTrue(calls[0][:3] == ["codesign", "--verify", "--strict"])
             self.assertTrue(calls[1][:4] == ["codesign", "--force", "--sign", "-"] and calls[1][4].endswith("concord"))
@@ -394,6 +403,7 @@ class PackageVerificationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                self.fixture_font(folder),
                 mock.patch.object(package, "build_mac_icns"),
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
@@ -433,6 +443,7 @@ class PackageVerificationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                self.fixture_font(folder),
                 mock.patch.object(package, "build_mac_icns"),
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
@@ -484,6 +495,7 @@ class PackageVerificationTests(unittest.TestCase):
                 mock.patch.object(package, "REQUESTED", ""),
                 mock.patch.object(package, "TARGET", target_dir),
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "prepare_misans"),
                 mock.patch.object(package, "prepare", return_value=core),
                 mock.patch.object(package, "sign_mac_core_if_needed", side_effect=fake_sign),
                 mock.patch.object(package, "mac_bundle", side_effect=fake_bundle),

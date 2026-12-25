@@ -159,6 +159,17 @@ pub fn format_accent_hex(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0x00ff_ffff)
 }
 
+/// Stored independently of localized labels and platform-specific fallbacks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiFont {
+    MiSans,
+    MacOs,
+    #[default]
+    #[serde(other)]
+    Inter,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -188,6 +199,7 @@ pub struct Preferences {
     pub probe_target: crate::proxy::ProbeTarget,
     pub probe_timeout_ms: u16,
     pub allow_lan: bool,
+    pub ui_font: UiFont,
     pub language: crate::i18n::Language,
     pub global_shortcuts: bool,
     /// Restart a core that exits on its own.
@@ -270,6 +282,7 @@ impl Default for Preferences {
             probe_target: crate::proxy::ProbeTarget::default(),
             probe_timeout_ms: 3500,
             allow_lan: false,
+            ui_font: UiFont::default(),
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
             auto_restart: true,
@@ -307,6 +320,7 @@ pub enum Change {
     CoreLog(crate::logs::Level),
     Probe(crate::proxy::ProbeTarget, u16),
     AllowLan(bool),
+    UiFont(UiFont),
     Language(crate::i18n::Language),
     GlobalShortcuts(bool),
     AutoRestart(bool),
@@ -342,6 +356,7 @@ impl Preferences {
             Change::UpdateMirror(v) => self.update_mirror = v,
             Change::CoreLog(v) => self.core_log = v,
             Change::AllowLan(v) => self.allow_lan = v,
+            Change::UiFont(v) => self.ui_font = v,
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
             Change::AutoRestart(v) => self.auto_restart = v,
@@ -532,4 +547,23 @@ fn update_mirror_defaults_roundtrips_and_rewrites_github_only() {
     assert_eq!(loaded.update_mirror, UpdateMirror::WgetLa);
     prefs.apply(Change::Reset);
     assert_eq!(prefs.update_mirror, UpdateMirror::GhProxyOrg);
+}
+
+#[cfg(test)]
+#[test]
+fn ui_font_persists_and_defaults_for_older_preferences() {
+    let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(prefs.ui_font, UiFont::Inter);
+    for font in [UiFont::Inter, UiFont::MacOs, UiFont::MiSans] {
+        prefs.apply(Change::UiFont(font));
+        let stored = serde_json::to_vec(&prefs).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Preferences>(&stored)
+                .unwrap()
+                .ui_font,
+            font
+        );
+    }
+    prefs.apply(Change::Reset);
+    assert_eq!(prefs.ui_font, UiFont::Inter);
 }

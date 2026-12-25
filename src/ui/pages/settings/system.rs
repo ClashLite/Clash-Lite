@@ -264,6 +264,15 @@ pub(super) fn appearance_section(
             accent_control(s.prefs.accent, i),
         ))
         .child(b4_row(
+            st.basic.ui_font,
+            match s.prefs.ui_font {
+                UiFont::MiSans => Some(st.basic.misans_hint.to_owned()),
+                UiFont::MacOs if !cfg!(target_os = "macos") => Some(st.basic.macos_hint.to_owned()),
+                _ => None,
+            },
+            font_control(s.prefs.ui_font),
+        ))
+        .child(b4_row(
             t().language.title,
             None,
             language_control(s.prefs.language),
@@ -814,7 +823,10 @@ const RELEASES_URL: &str = "https://github.com/ClashLite/Clash-Lite/releases";
 const WEBSITE_URL: &str = "https://clashlite.github.io/ClashLite-web/";
 const COMMUNITY_URL: &str = "https://t.me/+aDylVteIMMJhZGU1";
 /// Bundled programs and assets whose licenses ask to be credited where users can see them.
-const NOTICES: [(&str, &str); 5] = [
+const NOTICES: [(&str, &str); 8] = [
+    ("MiSans VF", "Xiaomi MiSans"),
+    ("Geist", "OFL 1.1"),
+    ("Inter", "OFL 1.1"),
     ("Concord", "GPL-3.0-or-later"),
     ("Lucide", "ISC"),
     ("Twemoji", "CC-BY 4.0"),
@@ -944,6 +956,34 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
             links_row.into_element(),
         ))
         .into_element()
+}
+
+fn font_control(choice: UiFont) -> impl IntoElement {
+    let options = [
+        (UiFont::Inter, "Inter"),
+        (UiFont::MiSans, "MiSans"),
+        (UiFont::MacOs, "macOS"),
+    ];
+    let current = options.iter().find(|(font, _)| *font == choice).unwrap().1;
+    dropdown(move || current.to_owned())
+        .accessibility_label(t().settings.basic.ui_font)
+        .items(
+            options
+                .iter()
+                .map(|(_, name)| nsh_base::SelectItem::new(*name, *name))
+                .collect::<Vec<_>>(),
+        )
+        .value(Some(SharedString::from(current)))
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(&(font, _)) = options
+                .iter()
+                .find(|(_, name)| value.as_deref() == Some(*name))
+                && font != choice
+            {
+                session::send(Message::Set(Change::UiFont(font)))
+            }
+        })
+        .w(px(SETTING_CHOICE_WIDTH))
 }
 
 fn language_control(choice: clashlite::i18n::Language) -> impl IntoElement {

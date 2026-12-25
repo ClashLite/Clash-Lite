@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **设置·界面字体**：Windows、macOS 和 Linux 可在外观设置切换 Inter、MiSans 和 macOS 风格，默认使用内置 Inter。内置 MiSans，macOS 风格在苹果平台使用原生字体，在其他平台使用 Geist 搭配 MiSans。
 
 ## v0.6.0-rc.4 - 2026-12-25
 

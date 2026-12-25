@@ -51,6 +51,8 @@ ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 # (source path relative to ROOT, archive filename)
 LICENSE_FILES = [
     ("LICENSE", "LICENSE"),
+    ("assets/fonts/LICENSE-Geist.txt", "LICENSE-Geist.txt"),
+    ("assets/fonts/LICENSE-Inter.txt", "LICENSE-Inter.txt"),
     ("NOTICE", "NOTICE"),
     ("third_party/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
     ("third_party/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
@@ -147,6 +149,30 @@ def download_file(url, dest, *, timeout, attempts=DOWNLOAD_ATTEMPTS, backoff=2.0
             if attempt == attempts:
                 raise
         time.sleep(backoff * attempt)
+
+
+MISANS = "assets/fonts/MiSansVF.ttf"
+MISANS_SHA = "0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79"
+
+
+def prepare_misans():
+    """Keep the original Xiaomi font out of source distribution. Bundle with app only."""
+    dest = ROOT / MISANS
+    if matches(dest, MISANS_SHA):
+        return
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        archive = Path(tmp) / "MiSans.zip"
+        download_file("https://hyperos.mi.com/font-download/MiSans.zip", archive, timeout=180)
+        staged = Path(tmp) / dest.name
+        with zipfile.ZipFile(archive) as z:
+            entry, = [f for f in z.infolist() if f.filename.endswith("/MiSansVF.ttf")]
+            if entry.file_size != 20093424:
+                raise ValueError("Unexpected MiSans VF size")
+            with z.open(entry) as src, staged.open("wb") as out:
+                shutil.copyfileobj(src, out)
+        if not matches(staged, MISANS_SHA):
+            raise ValueError("MiSans VF SHA-256 mismatch")
+        staged.replace(dest)
 
 
 def prepare_geo(folder):
@@ -255,6 +281,7 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
+    shutil.copy2(ROOT / MISANS, resources / "MiSansVF.ttf")
     for name, _ in GEO:
         shutil.copy2(folder / name, resources / name)
         (binaries / name).symlink_to("../Resources/" + name)
@@ -409,6 +436,7 @@ def verify_archive(
 
 
 def package(output_dir=None, skip_build=False):
+    prepare_misans()
     out_dir = Path(output_dir).resolve() if output_dir else TARGET
     out_dir.mkdir(parents=True, exist_ok=True)
     args = ["cargo", "build", "--locked", "--release"]
@@ -441,6 +469,7 @@ def package(output_dir=None, skip_build=False):
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, dest_name in LICENSE_FILES:
             z.write(ROOT / rel, dest_name)
+        z.write(ROOT / MISANS, MISANS)
         for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
             z.write(file, file.name)
         if SYSTEM == "windows":
@@ -459,9 +488,17 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", type=Path, help="Directory for the output payload (default: CARGO_TARGET_DIR).")
     parser.add_argument("--skip-build", action="store_true", help="Reuse an existing release binary without cargo build.")
     parser.add_argument("--verify", type=Path, help="Verify an existing portable ZIP archive or macOS .app bundle and exit.")
+    parser.add_argument("--prepare-font", action="store_true", help="Fetch and verify MiSans VF for local development.")
     args = parser.parse_args()
-    if args.prepare:
+    if args.prepare_font:
+        prepare_misans()
+    elif args.prepare:
         prepare(args.prepare)
+        if not (ROOT / MISANS).is_file():
+            try:
+                prepare_misans()
+            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                print(f"Dev only: MiSans unavailable ({exc}), using fallback fonts.")
     elif args.verify:
         if args.verify.is_dir():
             verify_mac_bundle(args.verify, check_codesign=(SYSTEM == "darwin"))

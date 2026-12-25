@@ -516,11 +516,6 @@ pub(super) fn shell(
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
         let frame = view().flex_1().bg(rail()).test_id("shell-frame");
-        // Microsoft YaHei UI has no Medium or Semibold static face, so NSH snaps
-        // those styles to Bold. Segoe UI shapes Latin; the disk-mapped variable
-        // Noto Sans SC covers CJK with the intermediate weights when present.
-        #[cfg(windows)]
-        let frame = frame.font_family("Segoe UI, Noto Sans SC");
         frame
             .text_color(ink())
             .text_size(px(TEXT_BODY))
@@ -561,7 +556,21 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
+        .font_family(move || SharedString::from(ui_font_stack(inputs.ui_font.get())))
         .child(with_overlays(make_root(), page, inputs))
+}
+
+// Apply the stack above the shell and overlays. Explicit mono and emoji
+// families in children retain their own shaping and metrics.
+fn ui_font_stack(font: UiFont) -> &'static str {
+    match font {
+        UiFont::Inter => "Inter, Noto Sans SC, PingFang SC, Microsoft YaHei UI, system-ui",
+        UiFont::MiSans => {
+            "MiSans VF, MiSans, Inter, Noto Sans SC, PingFang SC, Microsoft YaHei UI, system-ui"
+        }
+        UiFont::MacOs if cfg!(target_os = "macos") => "system-ui, PingFang SC, Hiragino Sans GB",
+        UiFont::MacOs => "Geist, MiSans VF, Noto Sans SC, Microsoft YaHei UI, system-ui",
+    }
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
