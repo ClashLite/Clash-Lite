@@ -388,6 +388,18 @@ fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
     {
         return Some(msg);
     }
+    // Global errors are events on transition, not page content. Explicit
+    // operation notices above take priority over accompanying error fields.
+    if new.network_error != old.network_error
+        && let Some(msg) = new.network_error.as_deref()
+    {
+        return Some(msg);
+    }
+    if new.error != old.error
+        && let Some(msg) = new.error.as_deref()
+    {
+        return Some(msg);
+    }
     let report = &new.bandwidth;
     (!report.running
         && !report.message.is_empty()
@@ -871,6 +883,29 @@ fn repair_result_is_the_only_completion_of_its_publish() {
     let mut silent = failed.clone();
     silent.notice = None;
     assert_eq!(completion(&failed, &silent), None);
+}
+
+#[test]
+fn global_errors_toast_once_per_attempt() {
+    let clean = Status::default();
+    let message = crate::i18n::t().network.existing;
+    let mut failed = Status {
+        network_error: Some(message.into()),
+        ..Status::default()
+    };
+    assert_eq!(completion(&clean, &failed), Some(message));
+    assert_eq!(completion(&failed, &failed), None);
+    assert_eq!(completion(&failed, &clean), None);
+    let previous = failed.clone();
+    failed.notice = Some(message.into());
+    assert_eq!(completion(&previous, &failed), Some(message));
+    assert_eq!(completion(&failed, &previous), None);
+    let app_error = Status {
+        error: Some("offline".into()),
+        ..Status::default()
+    };
+    assert_eq!(completion(&clean, &app_error), Some("offline"));
+    assert_eq!(completion(&app_error, &app_error), None);
 }
 
 #[test]

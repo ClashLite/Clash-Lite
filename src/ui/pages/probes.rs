@@ -775,7 +775,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             SiteOutcome::Working => (p.testing.to_string(), accent(), cap_edge_normal, None),
             SiteOutcome::Pass { ms, .. } => (
                 format!("{ms} ms"),
-                muted(),
+                latency(*ms),
                 cap_edge_normal,
                 Some((rgb(0x18aa74), ICON_BADGE_OK)),
             ),

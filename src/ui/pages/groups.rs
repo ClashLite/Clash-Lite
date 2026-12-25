@@ -82,56 +82,32 @@ fn mode_icon(mode: ProxyMode) -> &'static str {
 
 /// Segmented mode switcher for the proxy groups header with icons and raised active pill.
 pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let track = tone(0x15181c, 0xe8ebef);
-    let mut row = view()
-        .flex_row()
-        .items_center()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(10.))
-        .bg(track)
-        .test_id("proxy-mode-tabs");
-    for m in ProxyMode::ALL {
-        let active = m == mode;
-        let icon_color = if active { accent() } else { muted() };
-        let b = button()
-            .test_id(match m {
-                ProxyMode::Rule => "proxy-mode-rule",
-                ProxyMode::Global => "proxy-mode-global",
-                ProxyMode::Direct => "proxy-mode-direct",
+    sliding_segmented(
+        "proxy-mode-pill",
+        ProxyMode::ALL
+            .into_iter()
+            .map(|m| {
+                let active = m == mode;
+                let color = if active && running {
+                    rgb(0xffffff).into()
+                } else if active {
+                    accent()
+                } else {
+                    muted()
+                };
+                SegmentSpec::new(m.label(), active, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m)))
+                })
+                .icon(Some(symbol(mode_icon(m), 15., color).into_element()))
+                .test_id(match m {
+                    ProxyMode::Rule => "proxy-mode-rule",
+                    ProxyMode::Global => "proxy-mode-global",
+                    ProxyMode::Direct => "proxy-mode-direct",
+                })
             })
-            .disabled(!running)
-            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(5.))
-            .h(px(28.))
-            .px(px(12.))
-            .rounded(px(7.))
-            .text_size(px(TEXT_SMALL))
-            .transition()
-            .duration(MOTION_FAST)
-            .when(active, |b| b.bg(surface()).shadow_sm())
-            .child(symbol(mode_icon(m), 15., icon_color))
-            .child(text(m.label()).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
-        let b = if !running {
-            b.opacity(DISABLED_OPACITY)
-                .text_color(if active { accent() } else { muted() })
-        } else if active {
-            b.cursor_pointer().text_color(accent())
-        } else {
-            pressable(b)
-                .text_color(muted())
-                .hover(|s| s.text_color(ink()))
-        };
-        row = row.child(b);
-    }
-    row
+            .collect(),
+    )
+    .test_id("proxy-mode-tabs")
 }
 
 /// Prominent home outbound mode switcher using the shared `SegmentSize::Large` pill bar.
@@ -646,6 +622,7 @@ fn group_keycap(
         .test_id(&format!("proxy-keycap-{idx}"))
         .w_full()
         .h(px(38.))
+        .justify_center()
         .rounded(px(9.))
         .border_1()
         .border_color(if chosen { rec_edge } else { rim })
@@ -680,6 +657,7 @@ fn group_keycap(
                 .flex_row()
                 .items_center()
                 .justify_center()
+                .h_full()
                 .gap(px(7.))
                 .px(px(12.))
                 .min_w(px(0.))

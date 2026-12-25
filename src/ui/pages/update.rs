@@ -64,36 +64,10 @@ pub(super) fn update_controls() -> impl IntoElement {
                 session::send(Message::Update(Update::Open))
             }))
         }
-        state => {
-            let busy = matches!(state, State::Checking | State::Verifying(_));
-            let failed = matches!(state, State::Missing(_) | State::Failed(_));
-            let label = match state {
-                State::Checking => u.checking,
-                State::Verifying(_) => u.verifying,
-                State::Missing(_) | State::Failed(_) => u.retry,
-                _ => u.check,
-            };
-            let status = match state {
-                State::Idle | State::Checking => u.software,
-                State::Empty => u.no_release,
-                State::Verifying(_) => u.verify_package,
-                State::Missing(_) | State::Failed(_) => u.failed,
-                _ => u.latest,
-            };
-            update
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .h(px(42.))
-                        .child(text(status))
-                        .child(view().flex_1())
-                        .child(compact(label, !busy, || {
-                            session::send(Message::Update(Update::Check))
-                        })),
-                )
-                .when(failed, |v| v.child(warning(update_label(state))))
-        }
+        State::Verifying(_) => update.child(subtle(u.verify_package)),
+        // Checking and retry live in the About header. One-shot results use the
+        // service notice queue so fast checks cannot disappear between frames.
+        _ => update,
     };
 
     let processing = matches!(

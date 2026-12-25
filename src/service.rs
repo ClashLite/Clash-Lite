@@ -580,6 +580,7 @@ pub(crate) fn serve(
         let mut native_apply_pending = false;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
+        let mut manual_update = false;
         let mut proxy_start_override = false;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
         updater.mirror = files.prefs.update_mirror;
@@ -742,7 +743,22 @@ pub(crate) fn serve(
             let switched = updater
                 .set_beta(files.prefs.update_channel == crate::preferences::UpdateChannel::Beta);
             if switched || updater.tick(files.prefs.auto_update_check) {
-                publish(&view, pending.is_some(), &updater);
+                use crate::updater::State;
+                if manual_update && !matches!(updater.state, State::Checking) {
+                    manual_update = false;
+                    let u = &t().update;
+                    view.notice = match &updater.state {
+                        State::Current => Some(u.latest.into()),
+                        State::Empty => Some(u.no_release.into()),
+                        State::Failed(err) => Some(err.clone()),
+                        State::Missing(version) => Some(t().update_state.missing(version)),
+                        _ => None, // Available releases already open their own dialog.
+                    };
+                    publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
+                } else {
+                    publish(&view, pending.is_some(), &updater);
+                }
             }
             if let Some((epoch, rx)) = &tasks.fetching {
                 if *epoch != tasks.epoch {
@@ -1867,7 +1883,12 @@ pub(crate) fn serve(
                             .map(String::from);
                     }
                 }
-                Message::Update(action) => updater.command(action),
+                Message::Update(action) => {
+                    updater.command(action);
+                    if matches!(action, crate::updater::Action::Check) {
+                        manual_update = matches!(updater.state, crate::updater::State::Checking);
+                    }
+                }
                 Message::Geo(request) => {
                     if geo_task.is_some() {
                         continue;
@@ -2504,7 +2525,12 @@ pub(crate) fn serve(
                 };
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let change = session.set(core.as_ref(), next);
+                let previous_error = view.network_error.take();
                 view.network_error = change.err().map(String::from);
+                // A deliberate retry can fail identically, with no status transition.
+                if view.network_error == previous_error && view.network_error.is_some() {
+                    view.notice.clone_from(&view.network_error);
+                }
                 if view.network_error.is_none() {
                     if core.is_some() {
                         files.prefs.startup_running = true;
@@ -2531,7 +2557,8 @@ pub(crate) fn serve(
             view.recovery = session.pending();
             view.system_proxy = session.system_proxy(core.as_ref());
             proxy_checked = std::time::Instant::now();
-            publish(&view, pending.is_some(), &updater)
+            publish(&view, pending.is_some(), &updater);
+            view.notice = None;
         }
         drop(log_follow);
         let _ = session.release(core.as_ref());

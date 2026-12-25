@@ -834,18 +834,20 @@ impl IpLookup {
     }
 }
 
-fn mask_ip(ip: &str) -> String {
-    if let Some((prefix, _)) = ip.rsplit_once('.') {
-        format!("{prefix}.••")
-    } else if let Some((prefix, _)) = ip.rsplit_once(':') {
-        format!("{prefix}:••")
-    } else {
-        "•••".into()
+fn mask_ip(ip: std::net::IpAddr) -> String {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(addr) => {
+            let [a, b, ..] = addr.octets();
+            format!("{a}.{b}.•••.•••")
+        }
+        std::net::IpAddr::V6(addr) => {
+            let [a, b, c, d, e, f, ..] = addr.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}:{e:x}:{f:x}:••••:••••")
+        }
     }
 }
 
-fn ip(i: Inputs, s: &Status) -> AnyElement {
-    let it = &t().exit_ip;
+fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {
     let lookup = i.ip;
     let route = Route::current(s);
     let key = route.map(|route| match route {
@@ -873,6 +875,26 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
             lookup.refresh(i.owner, route);
         }
     }
+    route
+}
+
+/// Share the IP card's request and generation guard. A local lookup must
+/// never label a proxy endpoint, including while a new route is pending.
+pub(super) fn exit_map(i: Inputs, s: &Status) -> AnyElement {
+    if matches!(sync_ip(i, s), Some(Route::Proxy(_)))
+        && s.mode != clashlite::proxy::ProxyMode::Direct
+        && let Some(Ok(info)) = i.ip.result.get()
+        && let Some(map) = region_map::region_map_view(&info.country)
+    {
+        return map;
+    }
+    region_map::world_view()
+}
+
+fn ip(i: Inputs, s: &Status) -> AnyElement {
+    let it = &t().exit_ip;
+    let lookup = i.ip;
+    let route = sync_ip(i, s);
     let result = lookup.result.get();
     let busy = lookup.busy.get();
     let header = view()
@@ -922,7 +944,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
             };
             let masked = lookup.masked.get();
             let ip_text = if masked {
-                mask_ip(&info.ip.to_string())
+                mask_ip(info.ip)
             } else {
                 info.ip.to_string()
             };
@@ -1288,6 +1310,17 @@ pub(super) fn layout(
 #[cfg(test)]
 mod tests {
     use super::exit_node;
+
+    #[test]
+    fn mask_ip_hides_last_two_segments() {
+        for ip in ["192.0.2.1", "192.0.123.255", "::ffff:192.0.2.1"] {
+            assert_eq!(super::mask_ip(ip.parse().unwrap()), "192.0.•••.•••");
+        }
+        assert_eq!(
+            super::mask_ip("2001:db8::abcd:ef01".parse().unwrap()),
+            "2001:db8:0:0:0:0:••••:••••"
+        );
+    }
     use clashlite::proxy::{Group, ProxyMode, Snapshot};
 
     fn group(name: &str, now: &str) -> Group {

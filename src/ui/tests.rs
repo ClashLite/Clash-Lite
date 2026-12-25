@@ -413,6 +413,88 @@ fn shell_sidebar_and_home_status_states() {
 }
 
 #[test]
+fn proxy_conflict_is_a_toast_not_page_content() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _path, mut state, initial) = start_demo_app(dir.path());
+    let message = t().network.existing;
+    let visible = session::VISIBLE.swap(true, std::sync::atomic::Ordering::Relaxed);
+    state.network_error = Some(message.into());
+    session::note_status(state.clone());
+    assert_eq!(session::take_toast().as_deref(), Some(message));
+    session::note_status(state);
+    assert!(session::take_toast().is_none());
+    app.press(t().pages.home).unwrap();
+    app.wait_for("id:home-service").unwrap();
+    assert!(!app.shows(message));
+    app.press(t().pages.settings).unwrap();
+    app.wait_for(t().settings.tab_about).unwrap();
+    assert!(!app.shows(message));
+    session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn home_map_uses_proxy_lookup_even_without_a_node_label() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _path, mut state, initial) = start_demo_app(dir.path());
+    state.phase = Phase::Running;
+    state.network = clashlite::network::Mode::System;
+    state.mode = clashlite::proxy::ProxyMode::Rule;
+    state.http_port = Some(7890);
+    state.prefs.dashboard.ip = false;
+    session::note_status(state.clone());
+    app.press(t().pages.home).unwrap();
+    app.wait_for("id:home-exit-map").unwrap();
+    app.press(t().pages.files).unwrap();
+    state.mode = clashlite::proxy::ProxyMode::Direct;
+    session::note_status(state);
+    app.press(t().pages.home).unwrap();
+    app.wait_for("id:home-world-map").unwrap();
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn history_reply_survives_popup_and_check_update_takes_one_click() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
+    for _ in 0..2 {
+        app.wait_for("id:library-card-menu-1").unwrap();
+        app.press("id:library-card-menu-1").unwrap();
+        app.wait_for(tr.files.history_title).unwrap();
+        app.press(tr.files.history_title).unwrap();
+        app.wait_for(tr.files.history_loading).unwrap();
+        let reply = rx
+            .try_iter()
+            .find_map(|m| match m {
+                Message::ReadHistory(1, tx) => Some(tx),
+                _ => None,
+            })
+            .expect("history requested");
+        reply.try_send(vec![]).unwrap();
+        app.wait_for(tr.files.history_empty).unwrap();
+        app.press(tr.common.close).unwrap();
+    }
+    app.press(tr.pages.settings).unwrap();
+    app.wait_for(tr.settings.tab_about).unwrap();
+    app.press(tr.settings.tab_about).unwrap();
+    app.wait_for("id:about-check-update").unwrap();
+    app.press("id:about-check-update").unwrap();
+    assert_eq!(
+        rx.try_iter()
+            .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
+            .count(),
+        1
+    );
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
 fn library_card_menu_copy_edit_and_missing_file() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
@@ -504,6 +586,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
         app.press(page).unwrap();
         app.wait_for(expected).unwrap();
         if page == p.home {
+            app.wait_for("id:home-world-map").unwrap();
             app.press(tr.probes.tab_traffic).unwrap();
             app.wait_for(tr.dashboard.history_title).unwrap();
             app.press(tr.studio.back).unwrap();

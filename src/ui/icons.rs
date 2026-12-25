@@ -457,6 +457,15 @@ fn mark_box(native: Option<ImageSrc>, site: Option<ImageSrc>, size: f32) -> View
     }
 }
 pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> AnyElement {
+    // Several unrelated apps can share a WebView2 executable and path.
+    // Without a PID, use a verified destination mark for known web services.
+    #[cfg(windows)]
+    if (name.eq_ignore_ascii_case("msedgewebview2.exe")
+        || name.eq_ignore_ascii_case("msedgewebview2"))
+        && let Some(site) = site_icons::webview_mark(host)
+    {
+        return mark_box(None, Some(site), size).into_element();
+    }
     let site = site_icons::lookup(host);
     // Fixed offline site marks never change after startup; skipping `dynamic`
     // avoids recreating their image nodes during parent layout rebuilds.

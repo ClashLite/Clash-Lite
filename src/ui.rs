@@ -579,8 +579,12 @@ pub fn App() -> impl IntoElement {
                 // fresh mount reads the current snapshot itself.
                 if open_task.get_untracked() && page_task.get_untracked() == Page::Settings {
                     let snapshot = SettingsSnapshot::from(&status);
-                    if let Some(previous) = &last_settings {
-                        let dirty = previous.dirty(&snapshot);
+                    {
+                        // The first change after entering Settings may already be
+                        // the reply to a button press. Refresh even without a baseline.
+                        let dirty = last_settings
+                            .as_ref()
+                            .map_or(!0, |previous| previous.dirty(&snapshot));
                         for (k, rev) in inputs.settings_section_rev.iter().enumerate() {
                             if dirty & (1 << k) != 0 {
                                 rev.set(rev.get_untracked().wrapping_add(1));
@@ -870,6 +874,7 @@ impl SettingsSnapshot {
         }
         if old.auto_update_check != new.auto_update_check
             || old.update_channel != new.update_channel
+            || old.update_mirror != new.update_mirror
             || self.update != next.update
         {
             mask |= 1 << 8;

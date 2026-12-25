@@ -400,12 +400,6 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
                 .text_size(px(TEXT_CAPTION))
                 .text_color(warn_color()),
         );
-    } else if let Some(error) = status.error.as_ref().or(status.network_error.as_ref()) {
-        body = body.child(
-            text(error.clone())
-                .text_size(px(TEXT_CAPTION))
-                .text_color(danger_color()),
-        );
     }
     let technical = snap["view"]["diagnostics_details"]
         .as_bool()

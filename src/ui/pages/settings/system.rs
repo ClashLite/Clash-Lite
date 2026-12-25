@@ -839,7 +839,9 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
     let u = &t().update;
     let busy = matches!(
         s.update.as_ref(),
-        clashlite::updater::State::Checking | clashlite::updater::State::Verifying(_)
+        clashlite::updater::State::Checking
+            | clashlite::updater::State::Verifying(_)
+            | clashlite::updater::State::Downloading { .. }
     );
     view()
         .w_full()
@@ -874,11 +876,22 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                     .text_color(muted()),
                 ),
         )
-        .child(action(
-            if busy { u.checking } else { u.check },
-            !busy,
-            || session::send(Message::Update(clashlite::updater::Action::Check)),
-        ))
+        .when(
+            !matches!(
+                s.update.as_ref(),
+                clashlite::updater::State::Available(_)
+                    | clashlite::updater::State::Downloading { .. }
+                    | clashlite::updater::State::Ready(_)
+            ),
+            |v| {
+                v.child(
+                    action(if busy { u.checking } else { u.check }, !busy, || {
+                        session::send(Message::Update(clashlite::updater::Action::Check))
+                    })
+                    .test_id("about-check-update"),
+                )
+            },
+        )
         .into_element()
 }
 

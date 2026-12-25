@@ -46,7 +46,7 @@ pub(in crate::ui) fn settings(
                 .w_full()
                 .max_w(px(SETTINGS_MAX_W))
                 .child(settings_header(i))
-                .child(failure_and_update_banners(rev))
+                .child(update_banners(rev))
                 .child(dynamic(move || {
                     let _ = i.locale_rev.get();
                     let query = i.settings_query.get();
@@ -171,93 +171,73 @@ fn settings_header(i: Inputs) -> impl IntoElement {
     })
 }
 
-fn failure_and_update_banners(rev: Signal<u64>) -> impl IntoElement {
-    view()
-        .gap_3()
-        .child(dynamic(move || {
-            let _ = rev.get();
-            let s = session::status();
-            s.error
-                .clone()
-                .or_else(|| s.network_error.clone())
-                .map(|e| {
-                    view()
-                        .mb_3()
-                        .p_3()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(surface_alt())
-                        .border_1()
-                        .border_color(danger_color())
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
-                        .into_element()
-                })
-        }))
-        .child(dynamic(move || {
-            let _ = rev.get();
-            let s = session::status();
-            let u = &t().update;
-            match s.update.as_ref() {
-                clashlite::updater::State::Available(pkg) => Some(
-                    view()
-                        .mb_3()
-                        .p_4()
-                        .rounded(px(CARD_RADIUS))
-                        .bg(selected_fill())
-                        .border_1()
-                        .border_color(selected_edge())
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(200.))
-                                .gap(px(2.))
-                                .child(
-                                    text(u.available(&pkg.version, bytes(pkg.size)))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(TEXT_BODY)),
-                                )
-                                .child(subtle(u.title)),
-                        )
-                        .child(primary_action(u.download, true, || {
-                            session::send(Message::Update(clashlite::updater::Action::Download))
-                        }))
-                        .into_element(),
-                ),
-                clashlite::updater::State::Ready(pkg) => Some(
-                    view()
-                        .mb_3()
-                        .p_4()
-                        .rounded(px(CARD_RADIUS))
-                        .bg(selected_fill())
-                        .border_1()
-                        .border_color(selected_edge())
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(200.))
-                                .gap(px(2.))
-                                .child(
-                                    text(format!("v{}", pkg.version))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(TEXT_BODY)),
-                                )
-                                .child(subtle(u.title)),
-                        )
-                        .child(action(u.open_folder, true, || {
-                            session::send(Message::Update(clashlite::updater::Action::Open))
-                        }))
-                        .into_element(),
-                ),
-                _ => None,
-            }
-        }))
+fn update_banners(rev: Signal<u64>) -> impl IntoElement {
+    view().gap_3().child(dynamic(move || {
+        let _ = rev.get();
+        let s = session::status();
+        let u = &t().update;
+        match s.update.as_ref() {
+            clashlite::updater::State::Available(pkg) => Some(
+                view()
+                    .mb_3()
+                    .p_4()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(selected_fill())
+                    .border_1()
+                    .border_color(selected_edge())
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .gap(px(2.))
+                            .child(
+                                text(u.available(&pkg.version, bytes(pkg.size)))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(TEXT_BODY)),
+                            )
+                            .child(subtle(u.title)),
+                    )
+                    .child(primary_action(u.download, true, || {
+                        session::send(Message::Update(clashlite::updater::Action::Download))
+                    }))
+                    .into_element(),
+            ),
+            clashlite::updater::State::Ready(pkg) => Some(
+                view()
+                    .mb_3()
+                    .p_4()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(selected_fill())
+                    .border_1()
+                    .border_color(selected_edge())
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .gap(px(2.))
+                            .child(
+                                text(format!("v{}", pkg.version))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(TEXT_BODY)),
+                            )
+                            .child(subtle(u.title)),
+                    )
+                    .child(action(u.open_folder, true, || {
+                        session::send(Message::Update(clashlite::updater::Action::Open))
+                    }))
+                    .into_element(),
+            ),
+            _ => None,
+        }
+    }))
 }
 
 fn section_region(
@@ -324,7 +304,7 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
         _ => view()
             .test_id("settings-page-about")
             .pb_6()
-            .child(section_region(i, 9, move |_| {
+            .child(section_region(i, 8, move |_| {
                 system::about_hero(&session::status())
             }))
             .child(section_region(i, 8, move |_| {
@@ -736,8 +716,6 @@ pub(super) fn b4_toggle(
         .w_full()
         .min_h(px(if has_sub { 54. } else { 44. }))
         .py(px(if has_sub { 8. } else { 5. }))
-        .px(px(8.))
-        .mx(px(-8.))
         .rounded(px(7.))
         .flex_row()
         .items_center()
@@ -782,8 +760,6 @@ pub(super) fn b4_row(
         .w_full()
         .min_h(px(if has_sub { 54. } else { 44. }))
         .py(px(if has_sub { 8. } else { 5. }))
-        .px(px(8.))
-        .mx(px(-8.))
         .rounded(px(7.))
         .flex_row()
         .flex_wrap()
@@ -813,8 +789,6 @@ pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl In
         .accessibility_label(label)
         .w_full()
         .min_h(px(44.))
-        .px(px(8.))
-        .mx(px(-8.))
         .rounded(px(7.))
         .flex_row()
         .items_center()
@@ -837,8 +811,6 @@ pub(super) fn b4_info_row(label: impl Into<String>, value: impl Into<String>) ->
     view()
         .w_full()
         .min_h(px(40.))
-        .px(px(8.))
-        .mx(px(-8.))
         .flex_row()
         .items_center()
         .justify_between()
@@ -867,8 +839,6 @@ pub(super) fn b4_collapsible(
                     .accessibility_label(label)
                     .w_full()
                     .min_h(px(44.))
-                    .px(px(8.))
-                    .mx(px(-8.))
                     .rounded(px(7.))
                     .flex_row()
                     .items_center()

@@ -484,6 +484,7 @@ pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
 
     Some(
         view()
+            .test_id("home-exit-map")
             .w(px(MAP_W))
             .h(px(MAP_H))
             .overflow_hidden()
@@ -508,6 +509,34 @@ pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
 /// Full-world dot-matrix backdrop reusing `WORLD_MASK`, plus the dashed flight
 /// trail for the Proxy Groups empty state.
 pub(super) fn world_empty_map_svg(is_dark: bool) -> String {
+    world_svg(is_dark, true)
+}
+
+pub(super) fn world_view() -> AnyElement {
+    // Avoid rebuilding thousands of SVG dots on each dashboard refresh.
+    thread_local! {
+        static WORLD: [std::cell::OnceCell<nsh_core::canvas::Drawing>; 2] = Default::default();
+    }
+    let night = dark();
+    let drawing = WORLD.with(|cache| {
+        cache[night as usize]
+            .get_or_init(|| nsh_core::svg::drawing(&world_svg(night, false)).unwrap_or_default())
+            .clone()
+    });
+    view()
+        .test_id("home-world-map")
+        .w(px(168.))
+        .flex_shrink(1.)
+        .min_w(px(0.))
+        .h(px(84.))
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(canvas(drawing).w_full().h(px(84.)))
+        .into_element()
+}
+
+fn world_svg(is_dark: bool, trail_visible: bool) -> String {
     let (dots, trail, surface) = if is_dark {
         ("#424d5e", "#739ac6", "#16171a")
     } else {
@@ -525,6 +554,10 @@ pub(super) fn world_empty_map_svg(is_dark: bool) -> String {
                 ));
             }
         }
+    }
+    if !trail_visible {
+        svg.push_str("</svg>");
+        return svg;
     }
     svg.push_str(&format!(
         r##"<path d="M74 104C105 78 169 74 172 106C175 137 122 129 145 97S222 64 237 70" fill="none" stroke="{trail}" stroke-dasharray="3 5" stroke-width="1.55" stroke-linecap="round"/>"##

@@ -129,19 +129,6 @@ fn empty_subscription_jump_card(
         .gap_2()
         .child(jump_card)
         .when_some(proxy_footer, |v, footer| v.child(footer))
-        .when_some(
-            s.error.clone().or_else(|| s.network_error.clone()),
-            |v, e| {
-                v.child(
-                    view()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(with_alpha(danger_color(), 22))
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())),
-                )
-            },
-        )
         .when(s.recovery, |v| {
             v.child(
                 text(t().home.note.recovery)
@@ -209,14 +196,14 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             let kind = node.map(|n| n.kind.as_str());
             let flag = regions::node_flag(&name, kind);
             let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
-            let region = regions::node_region(&name, kind);
-            (name, flag, delay, region)
+            (name, flag, delay)
         })
     });
-    let map_widget = active_node
-        .as_ref()
-        .and_then(|(_, _, _, code)| code.as_deref())
-        .and_then(region_map::region_map_view);
+    let map_widget = if proxy_active {
+        dashboard::exit_map(inputs, &s)
+    } else {
+        region_map::world_view()
+    };
     let state = view()
         .flex_1()
         .min_w(px(180.))
@@ -248,7 +235,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 }),
         )
         .when(active_node.is_none(), |v| v.child(subtle(hint)))
-        .when_some(active_node, |v, (node_name, flag, delay, _)| {
+        .when_some(active_node, |v, (node_name, flag, delay)| {
             let display = regions::without_flag(&node_name).to_owned();
             let ping_name = node_name.clone();
             let testing = s.testing();
@@ -331,7 +318,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         .justify_between()
         .gap_3()
         .child(state)
-        .when_some(map_widget, |v, map| v.child(map))
+        .child(map_widget)
         .when(empty && s.phase == Phase::Idle, |v| {
             v.child(task_action(
                 t().common.import_subscription,
@@ -426,27 +413,15 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     let status = view()
         .gap_3()
         .child(hero)
-        .when_some(
-            s.error.clone().or_else(|| s.network_error.clone()),
-            |v, e| {
-                v.child(
-                    view()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(with_alpha(danger_color(), 22))
-                        .gap_2()
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
-                        .when(s.restart_exhausted, |v| {
-                            v.child(view().flex_row().child(action(
-                                t().home.retry_now,
-                                can_start(&s),
-                                || session::send(Message::Run(Action::Start)),
-                            )))
-                        }),
-                )
-            },
-        )
+        .when(s.restart_exhausted, |v| {
+            v.child(
+                view()
+                    .flex_row()
+                    .child(action(t().home.retry_now, can_start(&s), || {
+                        session::send(Message::Run(Action::Start))
+                    })),
+            )
+        })
         .when(show_proxy_warn, |v| {
             v.child(system_proxy_status(
                 s.system_proxy.as_ref(),
