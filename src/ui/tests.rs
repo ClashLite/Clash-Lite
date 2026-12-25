@@ -21,17 +21,31 @@ fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
 }
 
+// take_wake hands out the wake receiver once per process, so split tests
+// sharing one cargo-test process poll the home-sample flag instead (80 ms,
+// like the probe polling in pages::probes). The generation guards against
+// pollers left behind by a dropped preview.
+static LIVE_PREVIEW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn poll_home_samples(generation: u64, i: Inputs) {
+    if LIVE_PREVIEW_GEN.load(std::sync::atomic::Ordering::Relaxed) != generation {
+        return;
+    }
+    if session::take_home_sample() {
+        i.home_tick.set(i.home_tick.get_untracked().wrapping_add(1));
+    }
+    i.owner.run(|| {
+        set_timeout(std::time::Duration::from_millis(80), move || {
+            poll_home_samples(generation, i);
+        })
+    });
+}
+
 #[component]
 fn LivePreview() -> impl IntoElement {
     let i = Inputs::new();
-    let wake = session::take_wake();
-    spawn(async move {
-        while wake.recv().await.is_ok() {
-            if session::take_home_sample() {
-                i.home_tick.set(i.home_tick.get_untracked().wrapping_add(1));
-            }
-        }
-    });
+    let generation = LIVE_PREVIEW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    poll_home_samples(generation, i);
     preview_shell(i)
 }
 
@@ -206,18 +220,42 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     app.press(tr.logs.app_events).unwrap();
 }
 
-#[test]
-fn edit_local_and_navigate() {
-    let _session = preview_session();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("demo.yaml");
+fn install_demo_session() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        // session::install sets a process-wide OnceLock wake sender, so it
+        // can run only once per process. Nextest gives each test its own
+        // process; cargo test shares one, so later split tests reuse the
+        // first install. The leaked directory keeps the session data dir
+        // valid after the first test's own tempdir is dropped.
+        let dir = tempfile::tempdir().unwrap();
+        session::install(dir.path().to_owned(), true, true);
+        std::mem::forget(dir);
+    });
+}
+
+/// Starts the live shell on a fresh `demo.yaml` card in `dir`.
+/// Returns the app, the card file path, the running status that was
+/// installed, and the status captured before it.
+fn start_demo_app(
+    dir: &std::path::Path,
+) -> (
+    nsh_testing::Headless,
+    std::path::PathBuf,
+    clashlite::service::Status,
+    std::sync::Arc<clashlite::service::Status>,
+) {
+    let path = dir.join("demo.yaml");
     std::fs::write(&path, "rules:\n  - MATCH,DIRECT\n").unwrap();
-    session::install(dir.path().to_owned(), true, true);
+    install_demo_session();
     let initial = session::status();
     let mut state = initial.as_ref().clone();
     state.phase = Phase::Running;
     state.prefs.fail_closed = true;
     state.yaml = "demo.yaml".into();
+    // Earlier split tests in a shared cargo-test process leave their card in
+    // the status; drop it so this preview shows exactly one demo card.
+    state.library.cards.clear();
     state.library.cards.push(clashlite::subscriptions::Card {
         draft: None,
         missing_targets: vec![],
@@ -246,6 +284,17 @@ fn edit_local_and_navigate() {
         .unwrap();
     app.wait_for("id:content-title-bar").unwrap();
     app.wait_for("Clash Lite").unwrap();
+    let saved = session::status().as_ref().clone();
+    (app, path, saved, initial)
+}
+
+#[test]
+fn shell_sidebar_and_home_status_states() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
     let rows = [
         "sidebar-system",
         "sidebar-tun",
@@ -332,6 +381,22 @@ fn edit_local_and_navigate() {
     app.wait_for("203.0.113.4").unwrap();
     app.press(tr.pages.files).unwrap();
     app.wait_for("id:library-card-menu-1").unwrap();
+    let commands: Vec<_> = rx.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|m| matches!(m, Message::Run(clashlite::service::Action::Start)))
+    );
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn library_card_menu_copy_edit_and_missing_file() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
+    app.wait_for("id:library-card-menu-1").unwrap();
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.studio.copy_custom).unwrap();
     app.press(tr.studio.copy_custom).unwrap();
@@ -356,7 +421,26 @@ fn edit_local_and_navigate() {
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
     app.press(tr.common.cancel).unwrap();
+    session::note_status(initial.as_ref().clone());
+}
+
+/// Visits the given pages through the sidebar in the original loop order,
+/// running each page's checks. The shared flow snapshot is installed up
+/// front, as the original test did before the loop.
+fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, targets: &[&str]) {
+    let tr = t();
     let p = &tr.pages;
+    session::note_flows((
+        0,
+        Ok((0..5000)
+            .map(|n| clashlite::connections::Flow {
+                id: n.to_string(),
+                host: format!("row-{n}.test"),
+                down: n,
+                ..Default::default()
+            })
+            .collect()),
+    ));
     for (page, expected) in [
         (p.home, tr.dashboard.traffic),
         (p.proxy, tr.groups.title),
@@ -366,12 +450,15 @@ fn edit_local_and_navigate() {
         (p.test, tr.probes.sites),
         (p.settings, tr.settings.network.title),
         (p.files, "id:library-card-menu-1"),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(page, _)| targets.contains(page))
+    {
         if page == p.home || page == p.settings {
             app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
                 .unwrap();
         } else if page == p.proxy {
-            let group_profile = dir.path().join("groups.yaml");
+            let group_profile = dir.join("groups.yaml");
             std::fs::write(
                 &group_profile,
                 "proxies:\n  - {name: '🇭🇰 HK-01', type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '🇸🇬 SG-01', type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p}\nproxy-groups:\n  - {name: HENET, type: select, proxies: ['🇸🇬 SG-01', '🇭🇰 HK-01']}\n",
@@ -912,7 +999,7 @@ fn edit_local_and_navigate() {
                 .bounds;
             assert!((scroll.origin.x.0 + scroll.size.width.0 - 980.).abs() <= 1.);
             assert!(!app.shows("指定网站节点"));
-            let profile = dir.path().join("targets.yaml");
+            let profile = dir.join("targets.yaml");
             std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
             session::note_groups(clashlite::proxy::read_profile(&profile, true));
             app.press("id:add-route").unwrap();
@@ -937,17 +1024,37 @@ fn edit_local_and_navigate() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn home_dashboard_layout_live_rates_and_switch_styles() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    navigate_demo_pages(app, dir.path(), &[t().pages.home]);
+    session::note_status(initial.as_ref().clone());
     let commands: Vec<_> = rx.try_iter().collect();
     assert!(
         commands
             .iter()
-            .any(|m| matches!(m, Message::Run(clashlite::service::Action::Start)))
+            .any(|m| matches!(m, Message::Set(Change::Dashboard(layout)) if !layout.protection))
     );
-    assert!(commands.iter().any(|m| matches!(
-        m, Message::Set(Change::Dashboard(layout)) if !layout.protection
-    )));
+}
+
+#[test]
+fn settings_cards_layout_and_fail_closed_dialog() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    navigate_demo_pages(app, dir.path(), &[t().pages.settings]);
+    session::note_status(initial.as_ref().clone());
+    let commands: Vec<_> = rx.try_iter().collect();
     assert!(
         commands
             .iter()
@@ -970,9 +1077,46 @@ fn edit_local_and_navigate() {
             .count(),
         usize::from(clashlite::network::supported())
     );
+}
+
+#[test]
+fn proxy_links_rules_logs_and_probes_navigation() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    navigate_demo_pages(
+        app,
+        dir.path(),
+        &[
+            t().pages.proxy,
+            t().pages.links,
+            t().pages.rules,
+            t().pages.logs,
+            t().pages.test,
+            t().pages.files,
+        ],
+    );
+    session::note_status(initial.as_ref().clone());
+    let commands: Vec<_> = rx.try_iter().collect();
     assert!(commands.into_iter().any(
-        |m| matches!(m, Message::Proxy(clashlite::proxy::Request::Delay(ref g)) if g == "HENET")
+        |m| matches!(&m, Message::Proxy(clashlite::proxy::Request::Delay(g)) if g == "HENET")
     ));
+}
+
+#[test]
+fn local_editor_save_and_update_dialogs() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
+    std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    rx.try_iter().for_each(drop);
     let ed = &tr.files.editor;
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
