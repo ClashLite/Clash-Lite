@@ -1183,7 +1183,6 @@
     "reset": "恢复默认",
     "download": "下载",
     "upload": "上传",
-    "waiting": "等待连接",
     "not_imported": "尚未导入",
     "remote": "远程订阅",
     "local": "本地文件",

@@ -124,11 +124,13 @@ fn link_action(
 /// and month totals aligned on a single footer strip below a hairline divider.
 /// Only the live rate text, totals strip, and chart canvas update on 1-second
 /// ticks; the header, window selector, labels, and divider stay mounted, and
-/// identical idle frames skip canvas repaints completely.
+/// identical idle frames skip canvas repaints completely. Without samples the
+/// chart keeps its size and shows only its grid, so arriving data changes no
+/// layout.
 fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
     let window = i.traffic_window;
     let initial = session::home_traffic();
-    let totals = signal((initial.traffic.today, initial.traffic.month));
+    let totals = signal(Totals::of(&initial.traffic));
     let chart_drawing = signal_with(
         None::<nsh_core::canvas::Drawing>,
         nsh_core::element::reactive::SignalEquals::Never,
@@ -142,15 +144,7 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
         let is_dark = dark();
         let secs = window.get();
         let s = session::home_traffic();
-        totals.set((s.traffic.today, s.traffic.month));
-        if s.samples.is_empty() {
-            let mut key = last_chart_key_eff.borrow_mut();
-            if key.is_some() {
-                *key = None;
-                chart_drawing.set(None);
-            }
-            return;
-        }
+        totals.set(Totals::of(&s.traffic));
         let visible = secs.max(1) + 1;
         let visible_len = s.samples.len().min(visible);
         let all_zero = s
@@ -163,10 +157,12 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
         let cur_key = (is_dark, accent_rgb, secs, visible_len, all_zero);
         {
             let mut prev = last_chart_key_eff.borrow_mut();
-            // Once the visible window is full of idle zero samples under the
-            // same theme and accent, subsequent idle ticks produce a pixel-
-            // identical chart; skip redrawing to keep idle CPU and GPU churn at 0.
-            if all_zero && visible_len == visible && *prev == Some(cur_key) {
+            // Without samples the chart is only its grid and baseline, and once
+            // the visible window is full of idle zero samples it is flat. Both
+            // stay pixel-identical under the same theme and accent, so later
+            // idle ticks skip redrawing to keep idle CPU and GPU churn at 0.
+            let idle = visible_len == 0 || (all_zero && visible_len == visible);
+            if idle && *prev == Some(cur_key) {
                 return;
             }
             *prev = Some(cur_key);
@@ -179,16 +175,25 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
             mint_hex(),
         )));
     });
-    let d = &t().dashboard;
-    let chart = dynamic(move || match chart_drawing.get() {
-        None => view()
-            .h(px(CHART_EMPTY_HEIGHT))
-            .items_center()
-            .justify_center()
-            .child(subtle(t().dashboard.waiting))
+    let chart = view()
+        .test_id("home-traffic-chart")
+        .w_full()
+        .h(px(CHART_HEIGHT))
+        .child(dynamic(move || match chart_drawing.get() {
+            // Before the first tick the chart already sits in place, grid only.
+            None => canvas(traffic_drawing(
+                &Default::default(),
+                window.get_untracked(),
+                edge_hex(),
+                accent_hex(),
+                mint_hex(),
+            ))
+            .w_full()
+            .h_full()
             .into_element(),
-        Some(drawing) => canvas(drawing).w_full().h(px(CHART_HEIGHT)).into_element(),
-    });
+            Some(drawing) => canvas(drawing).w_full().h_full().into_element(),
+        }));
+    let d = &t().dashboard;
     let axis = |label: String| text(label).text_size(px(TEXT_CAPTION)).text_color(muted());
     let plot = view()
         .flex_1()
@@ -256,7 +261,23 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
         .gap_3()
         .child(live_metric(ARROW_DOWN, d.live_down, true, accent()))
         .child(live_metric(ARROW_UP, d.live_up, false, mint()));
-    let period_inline = |label: &'static str, (down, up): (u64, u64)| {
+    let period_metric = |arrow: &'static str, color: AdaptiveColor, value: Option<u64>| {
+        let missing = value.is_none();
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(3.))
+            .child(symbol(arrow, 12., color))
+            .child(
+                text(value.map_or_else(|| "—".into(), bytes))
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    // A total the service has not computed is unknown, not zero.
+                    .when(missing, |t| t.text_color(muted())),
+            )
+    };
+    let period_inline = move |label: &'static str, totals: Option<(u64, u64)>| {
         view()
             .flex_row()
             .items_center()
@@ -267,36 +288,14 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
                     .text_size(px(TEXT_CAPTION))
                     .text_color(muted()),
             )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(symbol(ARROW_DOWN, 12., accent()))
-                    .child(
-                        text(bytes(down))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(symbol(ARROW_UP, 12., mint()))
-                    .child(
-                        text(bytes(up))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
+            .child(period_metric(ARROW_DOWN, accent(), totals.map(|t| t.0)))
+            .child(period_metric(ARROW_UP, mint(), totals.map(|t| t.1)))
     };
     let strip = dynamic(move || {
         let d = &t().dashboard;
-        let (today, month) = totals.get();
+        let totals = totals.get();
+        // `None` until the service has computed a summary.
+        let known = totals.computed.then_some((totals.today, totals.month));
         view()
             .test_id("home-traffic-summary")
             .flex_row()
@@ -304,8 +303,8 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
             .items_center()
             .justify_between()
             .gap_3()
-            .child(period_inline(d.today, today))
-            .child(period_inline(d.month, month))
+            .child(period_inline(d.today, known.map(|t| t.0)))
+            .child(period_inline(d.month, known.map(|t| t.1)))
     });
     let window_tabs = dynamic(move || {
         let d = &t().dashboard;
@@ -347,8 +346,24 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
 }
 
 const CHART_HEIGHT: f32 = 112.;
-/// An empty chart keeps the waiting label and axis without a large blank plot.
-const CHART_EMPTY_HEIGHT: f32 = 44.;
+
+/// Today's and this month's totals, and whether the service has computed them.
+#[derive(Clone, Copy, PartialEq)]
+struct Totals {
+    today: (u64, u64),
+    month: (u64, u64),
+    computed: bool,
+}
+
+impl Totals {
+    fn of(summary: &clashlite::traffic::Summary) -> Self {
+        Self {
+            today: summary.today,
+            month: summary.month,
+            computed: summary.is_computed(),
+        }
+    }
+}
 /// Content width at which the summary grid gets two columns.
 // Keep the 2-column switch below the 860px auto-collapse width band
 // (~630px expanded <-> ~753px collapsed) so the four bottom cards don't jump

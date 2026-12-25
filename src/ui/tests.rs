@@ -624,10 +624,11 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 (3_994_320_000u64, 1_718_000_000u64),
                 (12_702_000_000u64, 4_059_000_000u64),
             );
+            // A summary the service computed lists its days; the default does not.
             sample.traffic = std::sync::Arc::new(clashlite::traffic::Summary {
                 today: amounts.0,
                 month: amounts.1,
-                days: Vec::new(),
+                days: (0..30).map(|day| (day, 0, 0)).collect(),
             });
             let figures = [
                 pages::bytes(amounts.0.0),
@@ -793,28 +794,60 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 },
             )
             .unwrap();
+            let same = |a: f32, b: f32| (a - b).abs() <= 0.5;
             let with_data = bounds(&app, "id:home-traffic").size.height.0;
+            let with_data_chart = bounds(&app, "id:home-traffic-chart");
             let samples = sample.samples.clone();
+            let computed = sample.traffic.clone();
             std::sync::Arc::make_mut(&mut sample.samples).clear();
             sample.rate = None;
             session::note_status(sample.clone());
-            app.wait_for(tr.dashboard.waiting).unwrap();
+            app.wait_for_gone(&dashboard::rate(202), std::time::Duration::from_secs(2))
+                .unwrap();
+            // Without samples the chart keeps its grid and its size instead of
+            // shrinking around a waiting label, so the card stays put.
+            assert!(same(
+                bounds(&app, "id:home-traffic").size.height.0,
+                with_data
+            ));
+            let chart = bounds(&app, "id:home-traffic-chart");
+            assert!(same(chart.size.height.0, with_data_chart.size.height.0));
+            assert!(same(chart.size.width.0, with_data_chart.size.width.0));
+            assert_eq!(
+                app.screen()
+                    .layout_nodes()
+                    .into_iter()
+                    .filter(|node| {
+                        node.text.is_some()
+                            && node.bounds.origin.y.0 >= chart.origin.y.0
+                            && node.bounds.origin.y.0 < chart.origin.y.0 + chart.size.height.0
+                            && node.bounds.origin.x.0 >= chart.origin.x.0
+                            && node.bounds.origin.x.0 < chart.origin.x.0 + chart.size.width.0
+                    })
+                    .count(),
+                0,
+                "the empty chart carries no label"
+            );
+            // Totals the service has not computed yet are unknown, not zero.
+            sample.traffic = std::sync::Arc::new(Default::default());
+            session::note_status(sample.clone());
             app.wait_until(
-                "empty chart stays compact",
+                "unknown totals read as dashes",
                 std::time::Duration::from_secs(2),
-                |screen| {
-                    screen
-                        .layout("id:home-traffic")
-                        .ok()
-                        .flatten()
-                        .is_some_and(|t| t.bounds.size.height.0 <= with_data + 1.)
-                },
+                |screen| screen.count("id:home-traffic-summary >> text:—").ok() == Some(4),
             )
             .unwrap();
+            assert!(!app.shows(&figures[0]));
+            assert!(same(
+                bounds(&app, "id:home-traffic").size.height.0,
+                with_data
+            ));
+            sample.traffic = computed;
             sample.samples = samples;
             sample.rate = Some(clashlite::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
             app.wait_for(&dashboard::rate(202)).unwrap();
+            app.wait_for(&figures[0]).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
             assert!(session::take_shell_change());

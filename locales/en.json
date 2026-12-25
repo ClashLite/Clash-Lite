@@ -1183,7 +1183,6 @@
     "reset": "Restore defaults",
     "download": "Download",
     "upload": "Upload",
-    "waiting": "Waiting for connections",
     "not_imported": "Not imported yet",
     "remote": "Remote subscription",
     "local": "Local file",
