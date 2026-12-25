@@ -1,19 +1,19 @@
 //! Minimal bounded ZIP reader (stored + raw deflate) for migration archives.
 //! No external crate is available in this project for ZIP/deflate, so this file
 //! implements only what a config export archive needs and rejects everything else.
-use crate::features::migration::model::{
+use crate::model::{
     MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_ENTRY, MAX_ARCHIVE_RATIO, MAX_ARCHIVE_TOTAL, MAX_SOURCE_DEPTH,
     safe_name_depth, safe_relative_name,
 };
 
 #[derive(Debug, Clone)]
-pub(crate) struct ZipEntry {
+pub struct ZipEntry {
     pub name: String,
     pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ZipError {
+pub enum ZipError {
     Corrupt,
     Encrypted,
     Unsupported,
@@ -28,7 +28,7 @@ pub(crate) enum ZipError {
 }
 
 impl ZipError {
-    pub(crate) fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             ZipError::Corrupt => "archive_corrupt",
             ZipError::Encrypted => "archive_encrypted",
@@ -57,7 +57,7 @@ fn u32le(b: &[u8], at: usize) -> Option<u32> {
     ]))
 }
 
-pub(crate) fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
+pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
     if bytes.len() < 22 {
         return Err(ZipError::Corrupt);
     }
@@ -215,9 +215,9 @@ pub(crate) fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
     Ok(out)
 }
 
-pub(crate) use crate::features::common::crc32;
+pub use clashlite_common::crc32;
 
 /// Inflate one raw deflate stream bounded to `limit` output bytes.
-pub(crate) fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, ZipError> {
-    crate::features::common::inflate_raw(input, limit).map_err(|_| ZipError::Corrupt)
+pub fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, ZipError> {
+    clashlite_common::inflate_raw(input, limit).map_err(|_| ZipError::Corrupt)
 }

@@ -15,6 +15,7 @@ members = [
     "crates/clashlite-js",
     "crates/clashlite-enhance",
     "crates/clashlite-nodes",
+    "crates/clashlite-migration",
 ]
 
 [dependencies]
@@ -25,6 +26,7 @@ clashlite-yaml = { path = "crates/clashlite-yaml" }
 clashlite-js = { path = "crates/clashlite-js" }
 clashlite-enhance = { path = "crates/clashlite-enhance" }
 clashlite-nodes = { path = "crates/clashlite-nodes" }
+clashlite-migration = { path = "crates/clashlite-migration" }
 image = { version="0.25", default-features=false, features=["png","ico","jpeg","bmp"], optional = true }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }

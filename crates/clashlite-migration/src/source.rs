@@ -8,7 +8,7 @@ use super::model::*;
 use super::zip::read_zip;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-pub(crate) struct Candidate {
+pub struct Candidate {
     pub stable: String,
     pub origin: String,
     pub name: String,
@@ -29,7 +29,7 @@ pub(crate) struct Candidate {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-pub(crate) struct Enhancement {
+pub struct Enhancement {
     pub stable: String,
     pub name: String,
     pub kind: String,
@@ -38,7 +38,7 @@ pub(crate) struct Enhancement {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-pub(crate) struct SourceHead {
+pub struct SourceHead {
     pub format: String,
     pub version: String,
     pub label: String,
@@ -59,7 +59,7 @@ pub(crate) struct SourceHead {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Loaded {
+pub struct Loaded {
     pub head: SourceHead,
     pub candidates: Vec<Candidate>,
     pub prefs: Option<Value>,
@@ -220,7 +220,7 @@ fn stem(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
+pub fn load(path: &Path) -> Result<Loaded, String> {
     let (mut blobs, label) = read_blobs(path)?;
     blobs.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
     let mut loaded = classify(blobs, label)?;
@@ -856,7 +856,7 @@ fn has_tun_keys(v: &Value) -> bool {
 
 /// Map only whitelisted preference fields from Verge/FlClash settings. Everything else
 /// (proxy takeover, TUN, launch state, secrets) is deliberately dropped.
-pub(crate) fn map_prefs(v: &Value) -> Option<Map<String, Value>> {
+pub fn map_prefs(v: &Value) -> Option<Map<String, Value>> {
     let obj = v.as_object()?;
     let mut out = Map::new();
     for (k, val) in obj {

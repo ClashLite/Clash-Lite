@@ -6,12 +6,15 @@ use std::path::Path;
 
 pub(crate) mod crypto;
 pub mod locale;
-pub(crate) mod model;
+#[cfg(test)]
+pub(crate) use clashlite_migration::sqlite;
+pub(crate) use clashlite_migration::{model, source};
+// Kept reachable for the common re-export surface; the ZIP reader that consumed
+// these now lives in clashlite-migration and uses clashlite-common directly.
+#[allow(unused_imports)]
+pub(crate) use crate::features::common::{crc32, inflate_raw};
 pub mod native;
-pub(crate) mod source;
-pub(crate) mod sqlite;
 pub(crate) mod webdav;
-pub(crate) mod zip;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub(crate) struct WebDavConfig {

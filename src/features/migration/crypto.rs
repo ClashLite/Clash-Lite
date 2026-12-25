@@ -1,7 +1,8 @@
 //! Protection for persisted WebDAV passwords and remote backup payloads.
 //! Windows uses DPAPI (same user/machine as the app); Unix uses an AES-256-GCM key
 //! stored in the module's private runtime directory with owner-only permissions.
-use crate::features::migration::model::{hex_decode, hex_encode};
+use crate::features::common::hex_decode;
+use crate::features::migration::model::hex_encode;
 use std::path::Path;
 
 #[cfg(windows)]

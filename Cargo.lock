@@ -350,6 +350,7 @@ dependencies = [
  "clashlite-compat",
  "clashlite-enhance",
  "clashlite-js",
+ "clashlite-migration",
  "clashlite-nodes",
  "clashlite-regions",
  "clashlite-yaml",
@@ -429,6 +430,17 @@ name = "clashlite-js"
 version = "0.6.0-rc.1"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "clashlite-migration"
+version = "0.6.0-rc.1"
+dependencies = [
+ "clashlite-common",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
 ]
 
 [[package]]

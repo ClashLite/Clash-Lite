@@ -1,0 +1,21 @@
+{
+  "format": "clash-lite-backup",
+  "version": 1,
+  "created": 1700000000,
+  "prefs": {},
+  "dns": {},
+  "profiles": [
+    {
+      "name": "alpha",
+      "config": "proxies:\n  - name: sample-node\n    type: ss\n    server: 127.0.0.1\n    port: 1\n    cipher: aes-128-gcm\n    password: fixture-only\nproxy-groups:\n  - name: Sample\n    type: select\n    proxies:\n      - sample-node\nrules:\n  - MATCH,DIRECT\n",
+      "active": true,
+      "link": "https://fixture.invalid/alpha",
+      "interval": 30
+    },
+    {
+      "name": "beta",
+      "config": "proxies:\n  - name: sample-node\n    type: ss\n    server: 127.0.0.1\n    port: 1\n    cipher: aes-128-gcm\n    password: fixture-only\nproxy-groups:\n  - name: Sample\n    type: select\n    proxies:\n      - sample-node\nrules:\n  - MATCH,DIRECT\n",
+      "active": false
+    }
+  ]
+}

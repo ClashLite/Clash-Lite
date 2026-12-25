@@ -11,7 +11,7 @@ const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROWS_PER_TABLE: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum SqlValue {
+pub enum SqlValue {
     Null,
     Int(i64),
     Float(f64),
@@ -20,14 +20,14 @@ pub(crate) enum SqlValue {
 }
 
 impl SqlValue {
-    pub(crate) fn as_i64(&self) -> Option<i64> {
+    pub fn as_i64(&self) -> Option<i64> {
         match self {
             SqlValue::Int(v) => Some(*v),
             _ => None,
         }
     }
 
-    pub(crate) fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             SqlValue::Text(s) => Some(s.as_str()),
             _ => None,
@@ -35,7 +35,7 @@ impl SqlValue {
     }
 }
 
-pub(crate) type Row = BTreeMap<String, SqlValue>;
+pub type Row = BTreeMap<String, SqlValue>;
 
 #[derive(Clone, Debug)]
 struct TableDef {
@@ -44,7 +44,7 @@ struct TableDef {
     rowid_alias: Option<usize>,
 }
 
-pub(crate) struct SqliteDb<'a> {
+pub struct SqliteDb<'a> {
     bytes: &'a [u8],
     page_size: usize,
     usable_size: usize,
@@ -53,7 +53,7 @@ pub(crate) struct SqliteDb<'a> {
 }
 
 impl<'a> SqliteDb<'a> {
-    pub(crate) fn open(bytes: &'a [u8]) -> Result<Self, String> {
+    pub fn open(bytes: &'a [u8]) -> Result<Self, String> {
         if bytes.len() < 100 || &bytes[0..16] != SQLITE_MAGIC {
             return Err("flclash_db_invalid".into());
         }
@@ -109,11 +109,11 @@ impl<'a> SqliteDb<'a> {
         Ok(db)
     }
 
-    pub(crate) fn has_table(&self, name: &str) -> bool {
+    pub fn has_table(&self, name: &str) -> bool {
         self.tables.contains_key(&name.to_ascii_lowercase())
     }
 
-    pub(crate) fn read_table(&self, name: &str) -> Result<Vec<Row>, String> {
+    pub fn read_table(&self, name: &str) -> Result<Vec<Row>, String> {
         let Some(def) = self.tables.get(&name.to_ascii_lowercase()) else {
             return Ok(Vec::new());
         };
@@ -607,8 +607,7 @@ fn parse_ident(s: &str) -> Option<(String, &str)> {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_builder {
+pub mod test_builder {
     //! Builds genuine SQLite 3 binary images for unit tests without external tools.
     use super::SqlValue;
 
@@ -738,9 +737,9 @@ pub(crate) mod test_builder {
         page
     }
 
-    pub(crate) type TableSpec<'a> = (&'a str, &'a str, Vec<(i64, Vec<SqlValue>)>);
+    pub type TableSpec<'a> = (&'a str, &'a str, Vec<(i64, Vec<SqlValue>)>);
 
-    pub(crate) fn build_db(tables: &[TableSpec<'_>]) -> Vec<u8> {
+    pub fn build_db(tables: &[TableSpec<'_>]) -> Vec<u8> {
         let mut master_rows = Vec::new();
         let mut extra_pages: Vec<Vec<u8>> = Vec::new();
         let mut next_pg: u32 = 2;
