@@ -18,6 +18,22 @@ members = [
     "crates/clashlite-migration",
 ]
 
+[workspace.package]
+version = "0.6.0-rc.3"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+url = "2"
+tempfile = "3"
+sha2 = "0.11"
+crc32fast = "1.5"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+libc = "0.2"
+
 [dependencies]
 clashlite-common = { path = "crates/clashlite-common" }
 clashlite-compat = { path = "crates/clashlite-compat" }
@@ -132,6 +148,7 @@ lto = "off"
 debug = 0
 
 [dev-dependencies]
+clashlite-migration = { path = "crates/clashlite-migration", features = ["test-support"] }
 nsh-testing = {git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features=false}
 nsh-engine = {git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features=false}
 

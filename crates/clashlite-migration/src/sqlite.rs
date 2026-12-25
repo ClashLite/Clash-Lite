@@ -607,6 +607,7 @@ fn parse_ident(s: &str) -> Option<(String, &str)> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_builder {
     //! Builds genuine SQLite 3 binary images for unit tests without external tools.
     use super::SqlValue;

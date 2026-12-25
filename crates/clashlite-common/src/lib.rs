@@ -1,4 +1,5 @@
-//! Shared contracts for the seven feature modules. Only the lead edits this crate.
+//! Shared feature contracts and low-level encoding/hashing/compression primitives
+//! reused across workspace crates.
 //! In-memory messages are not logs: callers must never serialize request payloads into logs.
 use serde::{Deserialize, Serialize};
 

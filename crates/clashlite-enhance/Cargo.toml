@@ -1,15 +1,15 @@
 [package]
 name = "clashlite-enhance"
-version = "0.6.0-rc.1"
-edition = "2024"
-license = "PolyForm-Noncommercial-1.0.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 clashlite-common = { path = "../clashlite-common" }
 clashlite-js = { path = "../clashlite-js" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-serde_yaml = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
 
 # Pre-existing worker backstops moved with runtime.rs: the Windows Job Object
 # and the Linux address-space rlimit for the isolated script worker. Both
@@ -18,7 +18,7 @@ serde_yaml = "0.9"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true

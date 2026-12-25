@@ -1,6 +1,6 @@
-//! Minimal bounded ZIP reader (stored + raw deflate) for migration archives.
-//! No external crate is available in this project for ZIP/deflate, so this file
-//! implements only what a config export archive needs and rejects everything else.
+//! Minimal bounded ZIP container reader (stored + raw deflate via `clashlite-common`)
+//! for migration archives. Implements only what a config export archive needs and
+//! rejects everything else.
 use crate::model::{
     MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_ENTRY, MAX_ARCHIVE_RATIO, MAX_ARCHIVE_TOTAL, MAX_SOURCE_DEPTH,
     safe_name_depth, safe_relative_name,
@@ -123,7 +123,10 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
         let name = std::str::from_utf8(&bytes[name_start..name_end])
             .map_err(|_| ZipError::Corrupt)?
             .to_string();
-        pos = name_end + extra_len + comment_len;
+        pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or(ZipError::Corrupt)?;
         if pos > cd_end {
             return Err(ZipError::Corrupt);
         }
@@ -184,10 +187,18 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
         if l_flags & 0x1 != 0 {
             return Err(ZipError::Encrypted);
         }
-        let _l_method = u16le(bytes, c.offset + 8).ok_or(ZipError::Corrupt)?;
+        let l_method = u16le(bytes, c.offset + 8).ok_or(ZipError::Corrupt)?;
+        if l_method != c.method {
+            return Err(ZipError::Corrupt);
+        }
         let name_len = u16le(bytes, c.offset + 26).ok_or(ZipError::Corrupt)? as usize;
         let extra_len = u16le(bytes, c.offset + 28).ok_or(ZipError::Corrupt)? as usize;
-        let data_start = c.offset + 30 + name_len + extra_len;
+        let data_start = c
+            .offset
+            .checked_add(30)
+            .and_then(|v| v.checked_add(name_len))
+            .and_then(|v| v.checked_add(extra_len))
+            .ok_or(ZipError::Corrupt)?;
         let data_end = data_start
             .checked_add(c.comp as usize)
             .ok_or(ZipError::Corrupt)?;
@@ -220,4 +231,73 @@ pub use clashlite_common::crc32;
 /// Inflate one raw deflate stream bounded to `limit` output bytes.
 pub fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, ZipError> {
     clashlite_common::inflate_raw(input, limit).map_err(|_| ZipError::Corrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_stored_zip(
+        name: &str,
+        data: &[u8],
+        local_method: u16,
+        central_method: u16,
+    ) -> Vec<u8> {
+        let crc = crc32(data);
+        let name_bytes = name.as_bytes();
+        let mut out = Vec::new();
+        // Local file header
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes()); // version
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&local_method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0u16.to_le_bytes()); // date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        let cd_offset = out.len() as u32;
+        // Central directory header
+        out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        out.extend_from_slice(&20u16.to_le_bytes()); // ver made
+        out.extend_from_slice(&20u16.to_le_bytes()); // ver needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&central_method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal attr
+        out.extend_from_slice(&0u32.to_le_bytes()); // external attr
+        out.extend_from_slice(&0u32.to_le_bytes()); // local offset
+        out.extend_from_slice(name_bytes);
+        let cd_size = out.len() as u32 - cd_offset;
+        // EOCD
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn rejects_mismatched_local_and_central_compression_method() {
+        let valid = minimal_stored_zip("config.yaml", b"proxies: []", 0, 0);
+        assert_eq!(read_zip(&valid).unwrap()[0].data, b"proxies: []");
+        let tampered = minimal_stored_zip("config.yaml", b"proxies: []", 8, 0);
+        assert_eq!(read_zip(&tampered).unwrap_err(), ZipError::Corrupt);
+    }
 }
