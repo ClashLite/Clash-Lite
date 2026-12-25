@@ -16,14 +16,6 @@ use node_card::{
     chip, ctx_menu_item, ctx_separator, no_subscription, node, node_detail_dialog, providers_card,
 };
 
-const MODE_TAB_W: f32 = 58.;
-/// Home mode segments: equal width, tall enough to read as the primary
-/// outbound choice; with the track padding and border the bar is 44 tall.
-const MODE_BAR_SEGMENT_W: f32 = 88.;
-const MODE_BAR_SEGMENT_H: f32 = 38.;
-const MODE_TAB_GAP: f32 = 4.;
-const MODE_INDICATOR_W: f32 = 28.;
-
 pub(super) fn options_bar<T: Copy + PartialEq + 'static>(
     items: impl IntoIterator<Item = (String, T)>,
     current: T,
@@ -74,144 +66,58 @@ fn copy_node_name(i: Inputs, name: String) {
         );
     });
 }
-/// Minimalist underline mode switcher for the proxy groups header, with a sliding accent bar.
+/// Compact default-sized pill mode switcher for the proxy groups header.
 pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let active_idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
-    let mut row = view().flex_row().items_center().gap(px(MODE_TAB_GAP));
-    for m in ProxyMode::ALL {
-        let active = m == mode;
-        let b = button()
-            .disabled(!running)
-            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
-            .w(px(MODE_TAB_W))
-            .h(px(BTN_H - 4.))
-            .items_center()
-            .justify_center()
-            .rounded(px(CHIP_RADIUS))
-            .text_size(px(TEXT_SMALL))
-            .transition()
-            .duration(MOTION_FAST)
-            .child(text(m.label()).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
-        let b = if !running {
-            b.opacity(DISABLED_OPACITY)
-                .text_color(if active { accent() } else { muted() })
-        } else if active {
-            b.cursor_pointer().text_color(accent())
-        } else {
-            pressable(b)
-                .text_color(muted())
-                .hover(|s| s.text_color(ink()))
-        };
-        row = row.child(b);
-    }
-    let offset = active_idx as f32 * (MODE_TAB_W + MODE_TAB_GAP);
-    let indicator = view()
-        .h(px(2.5))
-        .w(px(MODE_INDICATOR_W))
-        .ml(px((MODE_TAB_W - MODE_INDICATOR_W) / 2.))
-        .rounded(px(PILL_RADIUS))
-        .bg(accent())
-        .when(!running, |v| v.opacity(DISABLED_OPACITY))
-        .transition_transform()
-        .ease_spring(pill_spring())
-        .translate_x(px(offset));
-    view().gap(px(2.)).child(row).child(indicator)
+    sliding_segmented(
+        "proxy-mode-pill",
+        ProxyMode::ALL
+            .into_iter()
+            .map(|m| {
+                SegmentSpec::new(m.label(), m == mode, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m)))
+                })
+            })
+            .collect(),
+    )
 }
-/// The outbound mode as one shared pill: the selected segment carries the
-/// accent fill and its icon, the rest stay quiet until hovered.
+/// Prominent home outbound mode switcher using the shared `SegmentSize::Large` pill bar.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
-    let target_x = 2. + (idx as f32) * (MODE_BAR_SEGMENT_W + 2.);
-    let fill = primary_fill();
-    let pill = view()
-        .key("home-mode-pill")
-        .absolute()
-        .top(px(2.))
-        .left(px(0.))
-        .w(px(MODE_BAR_SEGMENT_W))
-        .h(px(MODE_BAR_SEGMENT_H))
-        .rounded(px(PILL_RADIUS))
-        .bg(if running { fill } else { selected_fill() })
-        .pointer_events(PointerEvents::None)
-        .transition_transform()
-        .ease_spring(pill_spring())
-        .translate_x(px(target_x));
-
-    let mut row = view().flex_row().items_center().gap(px(2.));
-    for m in ProxyMode::ALL {
-        let active = m == mode;
-        let icon: AnyElement = match m {
-            ProxyMode::Rule => glyph(Page::Rules).into_element(),
-            ProxyMode::Global => glyph(Page::Proxy).into_element(),
-            ProxyMode::Direct => symbol(
-                ARROW_RIGHT,
-                15.,
-                if active && running {
-                    rgb(0xffffff).into()
-                } else if active {
-                    accent()
-                } else {
-                    muted()
-                },
-            )
-            .into_element(),
-        };
-        let b = button()
-            .disabled(!running)
-            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .w(px(MODE_BAR_SEGMENT_W))
-            .h(px(MODE_BAR_SEGMENT_H))
-            .rounded(px(PILL_RADIUS))
-            .transition_colors()
-            .duration(MOTION_CONTROL)
-            .test_id(match m {
-                ProxyMode::Rule => "home-mode-rule",
-                ProxyMode::Global => "home-mode-global",
-                ProxyMode::Direct => "home-mode-direct",
+    sliding_segmented_sized(
+        "home-mode-pill",
+        SegmentSize::Large,
+        ProxyMode::ALL
+            .into_iter()
+            .map(|m| {
+                let active = m == mode;
+                let icon: AnyElement = match m {
+                    ProxyMode::Rule => glyph(Page::Rules).into_element(),
+                    ProxyMode::Global => glyph(Page::Proxy).into_element(),
+                    ProxyMode::Direct => symbol(
+                        ARROW_RIGHT,
+                        15.,
+                        if active && running {
+                            rgb(0xffffff).into()
+                        } else if active {
+                            accent()
+                        } else {
+                            muted()
+                        },
+                    )
+                    .into_element(),
+                };
+                SegmentSpec::new(m.label(), active, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m)))
+                })
+                .icon(Some(icon))
+                .test_id(match m {
+                    ProxyMode::Rule => "home-mode-rule",
+                    ProxyMode::Global => "home-mode-global",
+                    ProxyMode::Direct => "home-mode-direct",
+                })
             })
-            .text_color(if active && running {
-                rgb(0xffffff).into()
-            } else if active {
-                accent()
-            } else {
-                muted()
-            })
-            .child(icon)
-            .child(text(m.label()).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
-        let b = if !running {
-            b.opacity(DISABLED_OPACITY)
-        } else if active {
-            pressable(b)
-        } else {
-            let hover = hover_fill();
-            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
-        };
-        row = row.child(b);
-    }
-    view()
-        .flex_row()
-        .flex_shrink(0.)
-        .items_center()
-        .p(px(2.))
-        .rounded(px(PILL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge())
-        .test_id("home-mode-bar")
-        .child(pill)
-        .child(row)
+            .collect(),
+    )
+    .test_id("home-mode-bar")
 }
 
 fn icon_tooltip(label: &'static str) -> View {
@@ -371,17 +277,18 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
             .items_center()
             .gap_2()
             .child(
-                ghost_action(&chains_label, !status.yaml.is_empty(), move || {
+                compact(&chains_label, !status.yaml.is_empty(), move || {
                     i.proxy_modal.set(Some(0));
                 })
                 .test_id("proxy-chains-btn"),
             )
             .child(
-                ghost_action(&groups_label, !status.yaml.is_empty(), move || {
+                compact(&groups_label, !status.yaml.is_empty(), move || {
                     i.proxy_modal.set(Some(1));
                 })
                 .test_id("proxy-custom-groups-btn"),
             )
+            .child(view().w(px(1.)).h(px(18.)).mx(px(2.)).bg(edge()))
             .child(mode_tabs(mode, running))
     })
 }

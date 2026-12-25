@@ -66,20 +66,23 @@ pub(in crate::ui) fn header_controls(i: Inputs) -> impl IntoElement {
             .items_center()
             .gap(px(6.))
             .h(px(BTN_H))
-            .px(px(10.))
+            .px_3()
             .rounded(px(CONTROL_RADIUS))
+            .border_1()
+            .border_color(edge())
+            .bg(control())
             .text_size(px(TEXT_SMALL))
-            .text_color(muted())
+            .text_color(ink())
             .when(true, pressable)
-            .hover(move |s| s.bg(hover).text_color(ink()))
+            .hover(move |s| s.bg(hover))
             .on_press(press)
-            .child(symbol(icon, 15., muted()))
+            .child(symbol(icon, 14., muted()))
             .child(text(label).font_weight(FontWeight::MEDIUM))
     }
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap_2()
         .child(dynamic(move || {
             let paused = i.log_snapshot.get().is_some();
             compact(
@@ -151,22 +154,13 @@ fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str])
     counts
 }
 
+#[cfg(test)]
 pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
+    logs_with(i, signal(0))
+}
+
+pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
     let f = i.logs;
-    let core = i.log_core.get();
-    let paused = i.log_snapshot.get();
-    let ascending = i.log_ascending.get();
-    let expanded = i.log_expanded.get();
-    let all = t().common.all;
-    let levels: &[&str] = if core {
-        &[all, "DEBUG", "INFO", "WARN", "ERROR"]
-    } else {
-        &[all, "INFO", "WARN", "ERROR"]
-    };
-    let tab = f.tab.get().min(levels.len() - 1);
-    let q = f.query.get().trim().to_lowercase();
-    let level = (tab != 0).then(|| levels[tab]);
-    let limit = LOG_PAGE * (f.page.get() + 1);
 
     fn ordered<T>(entries: &VecDeque<T>, ascending: bool) -> Box<dyn Iterator<Item = &T> + '_> {
         if ascending {
@@ -175,224 +169,158 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             Box::new(entries.iter())
         }
     }
-    let (level_counts, total, matching, core_bar): (
-        Vec<usize>,
-        usize,
-        Vec<LogRow>,
-        Option<AnyElement>,
-    ) = if core {
-        let s = session::status();
-        let chosen = s.prefs.core_log;
-        let picker = sliding_segmented(
-            "logs-core-level",
-            clashlite::logs::Level::ALL
+
+    // Keep the search input, source switcher, and scroll container mounted
+    // across incoming log events (`rev`) so typing and scroll state stay smooth.
+    let source_tabs = dynamic(move || {
+        let core = i.log_core.get();
+        sliding_segmented(
+            "logs-source-tabs",
+            [(t().logs.app_events, false), (t().logs.core_logs, true)]
                 .into_iter()
-                .map(|lvl| {
-                    SegmentSpec::new(lvl.label(), lvl == chosen, true, move || {
-                        session::send(Message::Set(clashlite::preferences::Change::CoreLog(lvl)))
+                .map(|(label, value)| {
+                    SegmentSpec::new(label, core == value, true, move || {
+                        i.log_core.set(value);
+                        i.log_expanded.set(None);
+                        f.tab.set(0);
+                        f.page.set(0);
                     })
                 })
                 .collect(),
-        );
-        let bar = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .child(subtle(t().logs.record_level))
-            .child(picker)
-            .child(subtle(if s.phase != Phase::Running {
-                t().logs.not_running
-            } else if chosen == clashlite::logs::Level::Off {
-                t().logs.off
-            } else {
-                t().logs.live
-            }))
-            .into_element();
-        let entries = paused
-            .as_ref()
-            .map(|s| s.core.clone())
-            .unwrap_or_else(session::core_logs);
-        let counts = count_levels(entries.iter().map(|e| e.level.badge()), levels);
-        let (total, rows) = visible_rows(
-            ordered(&entries, ascending).map(|e| (e.time, e.level.badge(), e.text.as_str())),
-            level,
-            &q,
-            limit,
-        );
-        (counts, total, rows, Some(bar))
-    } else {
-        let entries = paused
-            .as_ref()
-            .map(|s| s.events.clone())
-            .unwrap_or_else(session::events);
-        let counts = count_levels(entries.iter().map(|(_, lvl, _)| lvl.as_str()), levels);
-        let (total, rows) = visible_rows(
-            ordered(&entries, ascending)
-                .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
-            level,
-            &q,
-            limit,
-        );
-        (counts, total, rows, None)
-    };
+        )
+        .test_id("logs-source-tabs")
+    });
 
-    // Primary underline tabs with a sliding accent indicator: App events | Core logs
-    let source_specs = [(t().logs.app_events, false), (t().logs.core_logs, true)];
-    let source_widths: Vec<f32> = source_specs
-        .iter()
-        .map(|(label, _)| {
-            let text_w: f32 = label
-                .chars()
-                .map(|c| if c.is_ascii() { 7.5 } else { 13.8 })
-                .sum();
-            (text_w + 8.).ceil().max(64.)
-        })
-        .collect();
-    let source_gap = 20_f32;
-    let source_active_idx = usize::from(core);
-    let source_indicator_x = if source_active_idx == 0 {
-        0.
-    } else {
-        source_widths[0] + source_gap
-    };
-    let source_indicator_w = source_widths[source_active_idx];
-    let mut source_row = view().flex_row().items_center().gap(px(source_gap));
-    for (idx, (label, value)) in source_specs.into_iter().enumerate() {
-        let active = core == value;
-        source_row = source_row.child(
-            button()
-                .cursor_pointer()
-                .w(px(source_widths[idx]))
-                .pb(px(8.))
-                .items_center()
-                .justify_center()
-                .text_size(px(TEXT_BODY))
-                .text_color(if active { ink() } else { muted() })
-                .transition_colors()
-                .duration(MOTION_FAST)
-                .when(!active, |b| b.hover(|s| s.text_color(ink())))
-                .on_press(move || {
-                    i.log_core.set(value);
-                    i.log_expanded.set(None);
-                    f.tab.set(0);
-                    f.page.set(0);
-                })
-                .child(text(label).number_of_lines(1).font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })),
-        );
-    }
-    let source_indicator = view()
-        .key("logs-source-indicator")
-        .h(px(2.))
-        .w(px(source_indicator_w))
-        .rounded(px(PILL_RADIUS))
-        .bg(accent())
-        .transition_transform()
-        .ease_spring(pill_spring())
-        .translate_x(px(source_indicator_x));
-    let source_tabs = view().child(source_row).child(source_indicator);
-
-    // Level filters with live counts and a shared GPU sliding highlight pill
-    let level_widths: Vec<f32> = levels
-        .iter()
-        .enumerate()
-        .map(|(idx, &lvl)| {
-            let count = level_counts.get(idx).copied().unwrap_or(0);
-            let label_w: f32 = lvl
-                .chars()
-                .map(|c| if c.is_ascii() { 7.4 } else { 13.0 })
-                .sum();
-            let count_digits = count.to_string().len() as f32;
-            let dot_w = if idx != 0 { 13. } else { 0. };
-            (18. + dot_w + label_w + 6. + count_digits * 7.2).ceil()
-        })
-        .collect();
-    let pill_left: f32 = 2. + level_widths[..tab].iter().sum::<f32>() + (tab as f32) * 2.;
-    let pill_w = level_widths[tab];
-    let mut level_row = view().flex_row().items_center().gap(px(2.));
-    for (idx, &lvl) in levels.iter().enumerate() {
-        let active = tab == idx;
-        let count = level_counts.get(idx).copied().unwrap_or(0);
-        let count_color = match lvl {
-            "WARN" if count > 0 => warn_color(),
-            "ERROR" if count > 0 => danger_color(),
-            _ if active => accent(),
-            _ => muted(),
+    let level_filters = dynamic(move || {
+        let _ = rev.get();
+        let core = i.log_core.get();
+        let paused = i.log_snapshot.get();
+        let all = t().common.all;
+        let levels: &[&str] = if core {
+            &[all, "DEBUG", "INFO", "WARN", "ERROR"]
+        } else {
+            &[all, "INFO", "WARN", "ERROR"]
         };
-        let hover = hover_fill();
-        level_row = level_row.child(
-            button()
-                .cursor_pointer()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .w(px(level_widths[idx]))
-                .h(px(26.))
-                .rounded(px(CONTROL_RADIUS - 2.))
-                .transition_colors()
-                .duration(MOTION_CONTROL)
-                .when(true, pressable)
-                .when(!active, move |b| b.hover(move |s| s.bg(hover)))
-                .on_press(move || {
-                    f.tab.set(idx);
-                    f.page.set(0);
-                })
-                .when(idx != 0, |b| b.child(level_dot(lvl)))
-                .child(
-                    text(lvl)
-                        .number_of_lines(1)
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
+        let tab = f.tab.get().min(levels.len() - 1);
+        let level_counts = if core {
+            let entries = paused
+                .as_ref()
+                .map(|s| s.core.clone())
+                .unwrap_or_else(session::core_logs);
+            count_levels(entries.iter().map(|e| e.level.badge()), levels)
+        } else {
+            let entries = paused
+                .as_ref()
+                .map(|s| s.events.clone())
+                .unwrap_or_else(session::events);
+            count_levels(entries.iter().map(|(_, lvl, _)| lvl.as_str()), levels)
+        };
+        // Level filters with live counts and a shared GPU sliding highlight pill
+        let level_widths: Vec<f32> = levels
+            .iter()
+            .enumerate()
+            .map(|(idx, &lvl)| {
+                let count = level_counts.get(idx).copied().unwrap_or(0);
+                let label_w: f32 = lvl
+                    .chars()
+                    .map(|c| if c.is_ascii() { 7.4 } else { 13.0 })
+                    .sum();
+                let count_digits = count.to_string().len() as f32;
+                let dot_w = if idx != 0 { 13. } else { 0. };
+                (18. + dot_w + label_w + 6. + count_digits * 7.2).ceil()
+            })
+            .collect();
+        let pill_left: f32 = 2. + level_widths[..tab].iter().sum::<f32>() + (tab as f32) * 2.;
+        let pill_w = level_widths[tab];
+        let mut level_row = view().flex_row().items_center().gap(px(2.));
+        for (idx, &lvl) in levels.iter().enumerate() {
+            let active = tab == idx;
+            let count = level_counts.get(idx).copied().unwrap_or(0);
+            let count_color = match lvl {
+                _ if active => with_alpha(fixed(0xffffff), 215),
+                "WARN" if count > 0 => warn_color(),
+                "ERROR" if count > 0 => danger_color(),
+                _ => muted(),
+            };
+            let hover = hover_fill();
+            level_row = level_row.child(
+                button()
+                    .cursor_pointer()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .w(px(level_widths[idx]))
+                    .h(px(26.))
+                    .rounded(px(PILL_RADIUS))
+                    .transition_colors()
+                    .duration(MOTION_CONTROL)
+                    .when(true, pressable)
+                    .when(!active, move |b| b.hover(move |s| s.bg(hover)))
+                    .on_press(move || {
+                        f.tab.set(idx);
+                        f.page.set(0);
+                    })
+                    .when(idx != 0, |b| {
+                        b.child(if active {
+                            status_dot(fixed(0xffffff), 6.)
                         } else {
-                            FontWeight::MEDIUM
+                            level_dot(lvl)
                         })
-                        .text_color(if active { accent() } else { muted() }),
-                )
-                .child(
-                    text(count.to_string())
-                        .number_of_lines(1)
-                        .font_family(MONO_FONT)
-                        .text_size(px(TEXT_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(count_color),
-                ),
-        );
-    }
-    let level_pill = view()
-        .key("logs-level-pill")
-        .absolute()
-        .top(px(2.))
-        .left(px(0.))
-        .h(px(26.))
-        .w(px(pill_w))
-        .rounded(px(CONTROL_RADIUS - 2.))
-        .bg(selected_fill())
-        .pointer_events(PointerEvents::None)
-        .transition_transform()
-        .ease_spring(pill_spring())
-        .translate_x(px(pill_left));
-    let level_bar = view()
-        .flex_row()
-        .max_w_full()
-        .min_w(px(0.))
-        .items_center()
-        .p(px(2.))
-        .rounded(px(CONTROL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge())
-        .child(level_pill)
-        .child(level_row);
+                    })
+                    .child(
+                        text(lvl)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active { fixed(0xffffff) } else { muted() }),
+                    )
+                    .child(
+                        text(count.to_string())
+                            .number_of_lines(1)
+                            .font_family(MONO_FONT)
+                            .text_size(px(TEXT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(count_color),
+                    ),
+            );
+        }
+        let level_pill = view()
+            .key("logs-level-pill")
+            .absolute()
+            .top(px(2.))
+            .left(px(0.))
+            .h(px(26.))
+            .w(px(pill_w))
+            .rounded(px(PILL_RADIUS))
+            .bg(primary_fill())
+            .pointer_events(PointerEvents::None)
+            .transition_transform()
+            .ease_spring(pill_spring())
+            .translate_x(px(pill_left));
+        view()
+            .test_id("logs-level-filters")
+            .flex_row()
+            .max_w_full()
+            .min_w(px(0.))
+            .items_center()
+            .p(px(2.))
+            .rounded(px(PILL_RADIUS))
+            .bg(control())
+            .border_1()
+            .border_color(edge())
+            .child(level_pill)
+            .child(level_row)
+    });
 
     // Search input with leading search icon
     let search_box = view()
-        .w(px(240.))
+        .test_id("logs-search")
+        .w(px(220.))
         .min_w(px(150.))
         .h(px(32.))
         .px(px(10.))
@@ -421,10 +349,47 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap_3()
-        .child(level_bar)
+        .gap_2()
+        .child(source_tabs)
+        .child(view().w(px(1.)).h(px(18.)).bg(edge()).mx(px(2.)))
+        .child(level_filters)
+        .child(view().flex_1().min_w(px(8.)))
         .child(search_box);
+
+    let core_bar = dynamic(move || {
+        if !i.log_core.get() {
+            return view().into_element();
+        }
+        let _ = rev.get();
+        let s = session::status();
+        let chosen = s.prefs.core_log;
+        let picker = sliding_segmented(
+            "logs-core-level",
+            clashlite::logs::Level::ALL
+                .into_iter()
+                .map(|lvl| {
+                    SegmentSpec::new(lvl.label(), lvl == chosen, true, move || {
+                        session::send(Message::Set(clashlite::preferences::Change::CoreLog(lvl)))
+                    })
+                })
+                .collect(),
+        );
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(subtle(t().logs.record_level))
+            .child(picker)
+            .child(subtle(if s.phase != Phase::Running {
+                t().logs.not_running
+            } else if chosen == clashlite::logs::Level::Off {
+                t().logs.off
+            } else {
+                t().logs.live
+            }))
+            .into_element()
+    });
 
     // Table header
     let table_head = view()
@@ -445,13 +410,15 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .cursor_pointer()
                 .hover(|s| s.text_color(ink()))
                 .on_press(move || {
-                    i.log_ascending.set(!ascending);
+                    i.log_ascending.set(!i.log_ascending.get_untracked());
                     f.page.set(0);
                 })
-                .child(text(if ascending {
-                    t().logs.ascending
-                } else {
-                    t().logs.col_time
+                .child(text(move || {
+                    if i.log_ascending.get() {
+                        t().logs.ascending
+                    } else {
+                        t().logs.col_time
+                    }
                 })),
         )
         .child(text(t().logs.col_level).w(px(74.)))
@@ -459,115 +426,155 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
 
     let top_chrome = view()
         .gap_3()
-        .child(view().child(source_tabs).child(divider()))
         .child(filter_row)
-        .when_some(core_bar, |v, bar| v.child(bar))
+        .child(core_bar)
         .child(table_head);
 
-    let mut rows = view().gap(px(1.));
-    let found = !matching.is_empty();
-    let mut hidden = 0;
-    for run in repeat_runs(&matching) {
-        let count = run.len();
-        let key = &matching[if ascending { run.start } else { run.end - 1 }];
-        let open = expanded.as_ref() == Some(key);
-        if !open {
-            hidden += count - 1;
-        }
-        for (offset, (time, lvl, msg)) in matching[run].iter().enumerate() {
-            if offset > 0 && !open {
-                break;
+    let footer_meta = signal((false, 0usize, 0usize));
+
+    let list = dynamic(move || {
+        let _ = rev.get();
+        let core = i.log_core.get();
+        let paused = i.log_snapshot.get();
+        let ascending = i.log_ascending.get();
+        let expanded = i.log_expanded.get();
+        let all = t().common.all;
+        let levels: &[&str] = if core {
+            &[all, "DEBUG", "INFO", "WARN", "ERROR"]
+        } else {
+            &[all, "INFO", "WARN", "ERROR"]
+        };
+        let tab = f.tab.get().min(levels.len() - 1);
+        let q = f.query.get().trim().to_lowercase();
+        let level = (tab != 0).then(|| levels[tab]);
+        let limit = LOG_PAGE * (f.page.get() + 1);
+        let (total, matching) = if core {
+            let entries = paused
+                .as_ref()
+                .map(|s| s.core.clone())
+                .unwrap_or_else(session::core_logs);
+            visible_rows(
+                ordered(&entries, ascending).map(|e| (e.time, e.level.badge(), e.text.as_str())),
+                level,
+                &q,
+                limit,
+            )
+        } else {
+            let entries = paused
+                .as_ref()
+                .map(|s| s.events.clone())
+                .unwrap_or_else(session::events);
+            visible_rows(
+                ordered(&entries, ascending)
+                    .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str())),
+                level,
+                &q,
+                limit,
+            )
+        };
+        let mut rows = view().gap(px(1.));
+        let found = !matching.is_empty();
+        let mut hidden = 0;
+        for run in repeat_runs(&matching) {
+            let count = run.len();
+            let key = &matching[if ascending { run.start } else { run.end - 1 }];
+            let open = expanded.as_ref() == Some(key);
+            if !open {
+                hidden += count - 1;
             }
-            let clock = clashlite::traffic::clock(*time);
-            let copy_text = format!("{clock} {lvl} {msg}");
-            let color = match lvl.as_str() {
-                "ERROR" => danger_color(),
-                "WARN" => warn_color(),
-                _ => muted(),
-            };
-            let row = view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .group()
-                .rounded(px(CHIP_RADIUS))
-                .when(lvl == "ERROR", |v| v.bg(with_alpha(danger_color(), 16)))
-                .hover(|s| s.bg(hover_fill()))
-                .child(
-                    button()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .px_3()
-                        .py(px(8.))
-                        .min_h(px(36.))
-                        .when(true, pressable)
-                        .on_press(move || copy_log_line(i, copy_text.clone()))
-                        .child(
-                            text(clock)
-                                .w(px(86.))
-                                .font_family(MONO_FONT)
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(muted()),
-                        )
-                        .child(
-                            view()
-                                .w(px(74.))
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(level_dot(lvl))
-                                .child(
-                                    text(lvl.clone())
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(TEXT_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(color),
-                                ),
-                        )
-                        .child(
-                            text(msg.clone())
-                                .flex_1()
-                                .text_size(px(TEXT_BODY))
-                                .text_color(ink()),
-                        )
-                        .child(
-                            view()
-                                .opacity(0.)
-                                .group_hover(|s| s.opacity(1.))
-                                .child(symbol(COPY, 14., muted())),
-                        ),
-                )
-                .when(offset == 0 && count > 1, |v| {
-                    let key = key.clone();
-                    v.child(
+            for (offset, (time, lvl, msg)) in matching[run].iter().enumerate() {
+                if offset > 0 && !open {
+                    break;
+                }
+                let clock = clashlite::traffic::clock(*time);
+                let copy_text = format!("{clock} {lvl} {msg}");
+                let color = match lvl.as_str() {
+                    "ERROR" => danger_color(),
+                    "WARN" => warn_color(),
+                    _ => muted(),
+                };
+                let row = view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .group()
+                    .rounded(px(CHIP_RADIUS))
+                    .when(lvl == "ERROR", |v| v.bg(with_alpha(danger_color(), 16)))
+                    .hover(|s| s.bg(hover_fill()))
+                    .child(
                         button()
+                            .flex_1()
+                            .min_w(px(0.))
                             .flex_row()
                             .items_center()
-                            .gap_1()
-                            .mr_2()
-                            .px_2()
-                            .h(px(24.))
-                            .rounded(px(CHIP_RADIUS))
-                            .bg(control())
+                            .gap_3()
+                            .px_3()
+                            .py(px(8.))
+                            .min_h(px(36.))
                             .when(true, pressable)
-                            .on_press(move || i.log_expanded.set((!open).then(|| key.clone())))
-                            .child(subtle(format!("×{count}")))
-                            .child(symbol(
-                                if open { ARROW_DOWN } else { CHEVRON_RIGHT },
-                                12.,
-                                muted(),
-                            )),
+                            .on_press(move || copy_log_line(i, copy_text.clone()))
+                            .child(
+                                text(clock)
+                                    .w(px(86.))
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(TEXT_SMALL))
+                                    .text_color(muted()),
+                            )
+                            .child(
+                                view()
+                                    .w(px(74.))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(level_dot(lvl))
+                                    .child(
+                                        text(lvl.clone())
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(TEXT_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(color),
+                                    ),
+                            )
+                            .child(
+                                text(msg.clone())
+                                    .flex_1()
+                                    .text_size(px(TEXT_BODY))
+                                    .text_color(ink()),
+                            )
+                            .child(
+                                view()
+                                    .opacity(0.)
+                                    .group_hover(|s| s.opacity(1.))
+                                    .child(symbol(COPY, 14., muted())),
+                            ),
                     )
-                });
-            rows = rows.child(row);
+                    .when(offset == 0 && count > 1, |v| {
+                        let key = key.clone();
+                        v.child(
+                            button()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .mr_2()
+                                .px_2()
+                                .h(px(24.))
+                                .rounded(px(CHIP_RADIUS))
+                                .bg(control())
+                                .when(true, pressable)
+                                .on_press(move || i.log_expanded.set((!open).then(|| key.clone())))
+                                .child(subtle(format!("×{count}")))
+                                .child(symbol(
+                                    if open { ARROW_DOWN } else { CHEVRON_RIGHT },
+                                    12.,
+                                    muted(),
+                                )),
+                        )
+                    });
+                rows = rows.child(row);
+            }
         }
-    }
-
-    let list = rows
-        .when(!found, |v| {
+        footer_meta.set((core, total, hidden));
+        rows.when(!found, |v| {
             v.child(blank_state(Page::Logs, t().common.no_records))
         })
         .when(total > limit, |v| {
@@ -583,18 +590,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                         f.page.set(f.page.get_untracked() + 1)
                     })),
             )
-        });
+        })
+    });
 
-    let footer_left = if core {
-        t().logs.core_count(total)
-    } else {
-        t().logs.session_count(t().logs.session, total)
-    };
-    let footer_left = if hidden > 0 {
-        format!("{} · {}", footer_left, t().logs.folded(hidden))
-    } else {
-        footer_left
-    };
     let footer = view().px_5().items_center().child(
         view()
             .w_full()
@@ -607,15 +605,29 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     .justify_between()
                     .py_2()
                     .child(
-                        text(footer_left)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(muted()),
+                        text(move || {
+                            let (core, total, hidden) = footer_meta.get();
+                            let left = if core {
+                                t().logs.core_count(total)
+                            } else {
+                                t().logs.session_count(t().logs.session, total)
+                            };
+                            if hidden > 0 {
+                                format!("{} · {}", left, t().logs.folded(hidden))
+                            } else {
+                                left
+                            }
+                        })
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
                     )
                     .child(
-                        text(if ascending {
-                            t().logs.oldest
-                        } else {
-                            t().logs.newest
+                        text(move || {
+                            if i.log_ascending.get() {
+                                t().logs.oldest
+                            } else {
+                                t().logs.newest
+                            }
                         })
                         .text_size(px(TEXT_CAPTION))
                         .text_color(muted()),

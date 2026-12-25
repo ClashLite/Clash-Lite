@@ -1,8 +1,6 @@
 use super::*;
 use clashlite::connections::Flow;
 
-const MORE_DOTS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/><circle cx="5" cy="12" r="1.7" fill="currentColor"/></svg>"#;
-
 /// Recent samples kept in each traffic sparkline.
 const SAMPLE_WINDOW: usize = 45;
 
@@ -84,29 +82,64 @@ fn strip_port(host: &str, only_default: bool) -> &str {
     }
     host
 }
-/// A compact area sparkline for one direction. Empty or all-zero input draws the
-/// flat baseline; no curve is invented.
-fn sparkline(values: &[u64], color: u32, gradient: &str) -> String {
-    let (width, height, base) = (120., 44., 40.);
-    let peak = values.iter().copied().max().unwrap_or(0).max(1) as f64;
-    let points: Vec<(f64, f64)> = if values.len() < 2 {
-        vec![(0., base), (width, base)]
-    } else {
-        let step = width / (values.len() - 1) as f64;
-        values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (i as f64 * step, base - 33. * *v as f64 / peak))
-            .collect()
+/// A compact area sparkline drawn directly as canvas vector operations.
+/// Empty or all-zero input draws the flat baseline; no curve is invented.
+fn sparkline_drawing(values: &[u64], color: u32) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{
+        CanvasGradient, CanvasOp, FillRule, GradientShape, LineCap, LineJoin, Num, Paint, PathOp,
     };
-    let mut line = String::new();
-    for (i, (x, y)) in points.iter().enumerate() {
-        line.push_str(&format!("{}{x:.1} {y:.1}", if i == 0 { "M" } else { "L" }));
+    use std::sync::Arc;
+    let (width, height, base) = (120.0_f32, 44.0_f32, 40.0_f32);
+    let mut drawing = view_box_drawing(width, height, true);
+    let peak = values.iter().copied().max().unwrap_or(0).max(1) as f64;
+    let mut stroke_ops = Vec::with_capacity(values.len().max(2));
+    if values.len() < 2 {
+        stroke_ops.push(PathOp::MoveTo(Num::Const(0.), Num::Const(base)));
+        stroke_ops.push(PathOp::LineTo(Num::Const(width), Num::Const(base)));
+    } else {
+        let step = width as f64 / (values.len() - 1) as f64;
+        for (idx, v) in values.iter().enumerate() {
+            let x = (idx as f64 * step) as f32;
+            let y = (base as f64 - 33. * *v as f64 / peak) as f32;
+            stroke_ops.push(if idx == 0 {
+                PathOp::MoveTo(Num::Const(x), Num::Const(y))
+            } else {
+                PathOp::LineTo(Num::Const(x), Num::Const(y))
+            });
+        }
     }
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" preserveAspectRatio="none"><defs><linearGradient id="{gradient}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#{color:06x}" stop-opacity="0.28"/><stop offset="1" stop-color="#{color:06x}" stop-opacity="0"/></linearGradient></defs><path d="{line}L{width} {height}L0 {height}Z" fill="url(#{gradient})"/><path d="{line}" fill="none" stroke="#{color:06x}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>"##
-    )
+    let mut fill_ops = stroke_ops.clone();
+    fill_ops.push(PathOp::LineTo(Num::Const(width), Num::Const(height)));
+    fill_ops.push(PathOp::LineTo(Num::Const(0.), Num::Const(height)));
+    fill_ops.push(PathOp::Close);
+    let gradient = CanvasGradient {
+        shape: GradientShape::Linear {
+            start: nsh_core::Point::new(px(0.), px(0.)),
+            end: nsh_core::Point::new(px(0.), px(height)),
+        },
+        stops: vec![
+            (Percentage(0.0), color_rgba(color, 0.28)),
+            (Percentage(1.0), color_rgba(color, 0.0)),
+        ],
+    };
+    drawing
+        .ops
+        .push(CanvasOp::FillStyle(Paint::Gradient(Arc::new(gradient))));
+    drawing
+        .ops
+        .push(CanvasOp::Fill(Some(Arc::from(fill_ops)), FillRule::NonZero));
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(color, 1.0))));
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.6)));
+    drawing.ops.push(CanvasOp::LineJoin(LineJoin::Round));
+    drawing.ops.push(CanvasOp::LineCap(LineCap::Round));
+    drawing
+        .ops
+        .push(CanvasOp::Stroke(Some(Arc::from(stroke_ops))));
+    drawing
 }
+
 fn split_rate(value: Option<u64>) -> (String, String) {
     value.map_or_else(
         || ("—".to_owned(), String::new()),
@@ -131,22 +164,70 @@ fn rate_line(arrow: &str, value: Option<u64>, color: AdaptiveColor) -> impl Into
         .font_weight(speed_weight(value))
         .text_color(speed_color(value, color))
 }
+pub(in crate::ui) fn live_status(i: Inputs) -> impl IntoElement {
+    dynamic(move || {
+        let _ = i.locale_rev.get();
+        let l = &t().links;
+        let (shown, total) = i.links_counts.get();
+        let subtitle = if i.links_filtered.get() {
+            l.count_filtered(shown, total)
+        } else {
+            l.count(total)
+        };
+        text(subtitle)
+            .number_of_lines(1)
+            .text_size(px(TEXT_SMALL))
+            .text_color(muted())
+    })
+}
+
+pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    dynamic(move || {
+        let _ = rev.get();
+        let _ = i.locale_rev.get();
+        let running = session::status().phase == Phase::Running;
+        let l = &t().links;
+        let current = i.links_paused.get();
+        let pause_btn = compact(
+            if current { l.resume } else { l.pause },
+            running,
+            move || {
+                let next = !current;
+                session::PAUSED.store(next, std::sync::atomic::Ordering::Relaxed);
+                i.links_paused.set(next);
+                if next {
+                    i.links_frozen.set(Some(session::home_traffic().samples));
+                } else {
+                    i.links_frozen.set(None);
+                    i.link_rate.set(session::rate());
+                    refresh(Page::Links);
+                }
+            },
+        );
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(pause_btn)
+            .child(compact(l.close_all, running, move || {
+                i.links_close_confirm.set(true);
+            }))
+    })
+}
+
 pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let f = i.links;
     let running = session::status().phase == Phase::Running;
-    let paused = signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
-    // Samples captured when refresh pauses, so the curves freeze with the readouts.
-    let frozen = signal(None::<Vec<(u64, u64)>>);
+    let paused = i.links_paused;
+    let frozen = i.links_frozen;
     let route_filter = signal(0usize);
     let tier = i.links_tier.get();
     let wide = tier & 1 != 0;
     let extreme = tier & 2 != 0;
-    let metric_width = if wide { 88. } else { 82. };
+    let metric_width = 88.;
     let icon_size = if extreme { 28. } else { 32. };
-    let speed_width = if extreme { 88. } else { 98. };
-    let counts = signal((0usize, 0usize));
-    let more_open = signal(false);
-    let closing_all = signal(false);
+    let speed_width = if wide || extreme { metric_width } else { 98. };
+    let counts = i.links_counts;
     let upload_color = upload_tint();
     let table_ref = element_ref();
     // Searching returns the list to the top so matches are not scrolled past.
@@ -155,121 +236,27 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let _ = f.query.get();
         scroll_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
     });
-    let page_title = pages()
-        .iter()
-        .find(|p| p.0 == Page::Links)
-        .map_or(t().pages.links, |p| p.1);
-    let header = dynamic(move || {
-        let l = &t().links;
-        let (shown, total) = counts.get();
-        let filtered = route_filter.get() != 0 || !f.query.get().trim().is_empty();
-        let subtitle = if filtered {
-            l.count_filtered(shown, total)
-        } else {
-            l.count(total)
-        };
-        let pause_btn = {
-            let current = paused.get();
-            compact(
-                if current { l.resume } else { l.pause },
-                running,
-                move || {
-                    let next = !current;
-                    session::PAUSED.store(next, std::sync::atomic::Ordering::Relaxed);
-                    paused.set(next);
-                    if next {
-                        let s = session::home_traffic();
-                        frozen.set(Some(
-                            s.samples
-                                .iter()
-                                .rev()
-                                .take(SAMPLE_WINDOW)
-                                .rev()
-                                .copied()
-                                .collect(),
-                        ));
-                    } else {
-                        frozen.set(None);
-                        i.link_rate.set(session::rate());
-                        refresh(Page::Links)
-                    }
-                },
-            )
-        };
-        view()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .min_h(px(BTN_H))
-            .child(
-                text(page_title)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_PAGE))
-                    .text_color(ink()),
-            )
-            .child(
-                text(subtitle)
-                    .number_of_lines(1)
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(muted()),
-            )
-            .child(view().flex_1().min_w(px(0.)))
-            .child(pause_btn)
-            .child(
-                button()
-                    .disabled(!running)
-                    .w(px(38.))
-                    .h(px(BTN_H))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(edge())
-                    .bg(control())
-                    .text_color(ink())
-                    .accessibility_label(l.more_actions)
-                    .when(running, |b| b.cursor_pointer())
-                    .when(!running, |b| b.opacity(DISABLED_OPACITY))
-                    .on_press(move || {
-                        closing_all.set(false);
-                        more_open.set(true);
-                    })
-                    .child(symbol(MORE_DOTS, 18., ink())),
-            )
-    });
     let traffic = dynamic(move || {
         let l = &t().links;
         let chart_w = if extreme { 76. } else { 128. };
         let big = if extreme { 20. } else { 24. };
-        let live = session::home_traffic();
-        let samples: Vec<(u64, u64)> = if paused.get() {
-            frozen.get().unwrap_or_else(|| {
-                live.samples
-                    .iter()
-                    .rev()
-                    .take(SAMPLE_WINDOW)
-                    .rev()
-                    .copied()
-                    .collect()
-            })
+        let samples = if paused.get() {
+            frozen
+                .get()
+                .unwrap_or_else(|| session::home_traffic().samples)
         } else {
-            live.samples
-                .iter()
-                .rev()
-                .take(SAMPLE_WINDOW)
-                .rev()
-                .copied()
-                .collect()
+            session::home_traffic().samples
         };
         let rate = i.link_rate.get();
         let panel = |label: &'static str,
                      value: Option<u64>,
                      color_hex: u32,
-                     gradient: &'static str,
                      pick: fn((u64, u64)) -> u64| {
             let values: Vec<u64> = if running {
-                samples.iter().map(|s| pick(*s)).collect()
+                samples
+                    .range(samples.len().saturating_sub(SAMPLE_WINDOW)..)
+                    .map(|s| pick(*s))
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -315,12 +302,9 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 )
                 .child(view().flex_1().min_w(px(0.)))
                 .child(
-                    canvas(
-                        nsh_core::svg::drawing(&sparkline(&values, color_hex, gradient))
-                            .unwrap_or_default(),
-                    )
-                    .w(px(chart_w))
-                    .h(px(44.)),
+                    canvas(sparkline_drawing(&values, color_hex))
+                        .w(px(chart_w))
+                        .h(px(44.)),
                 )
         };
         view()
@@ -331,17 +315,10 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 l.down_speed,
                 rate.map(|r| r.down),
                 accent_hex(),
-                "links-down",
                 |s| s.0,
             ))
             .child(view().w(px(1.)).h(px(48.)).bg(edge()))
-            .child(panel(
-                l.up_speed,
-                rate.map(|r| r.up),
-                mint_hex(),
-                "links-up",
-                |s| s.1,
-            ))
+            .child(panel(l.up_speed, rate.map(|r| r.up), mint_hex(), |s| s.1))
     });
     let tools = view()
         .flex_row()
@@ -370,44 +347,23 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let close = move || i.flow_detail.set(None);
         popup(flow_detail(i, page, &flow, close), close)
     });
-    let more_popup = dynamic(move || {
-        if !more_open.get() {
+    let close_all_popup = dynamic(move || {
+        if !i.links_close_confirm.get() {
             return view().into_element();
         }
-        let l = &t().links;
-        let close = move || {
-            closing_all.set(false);
-            more_open.set(false);
-        };
+        let close = move || i.links_close_confirm.set(false);
         popup(
             view()
                 .gap_3()
-                .child(title(l.more_actions))
-                .child(dynamic(move || {
-                    if closing_all.get() {
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .child(compact(t().common.cancel, true, move || {
-                                closing_all.set(false)
-                            }))
-                            .child(danger_action(
-                                t().links.confirm_close_all,
-                                running,
-                                move || {
-                                    closing_all.set(false);
-                                    more_open.set(false);
-                                    session::send(Message::CloseConnections(None));
-                                },
-                            ))
-                    } else {
-                        view()
-                            .flex_row()
-                            .child(action(t().links.close_all, running, move || {
-                                closing_all.set(true)
-                            }))
-                    }
-                })),
+                .child(title(t().links.close_all))
+                .child(dialog_footer(vec![
+                    action(t().common.cancel, true, close).into_element(),
+                    danger_action(t().links.confirm_close_all, running, move || {
+                        i.links_close_confirm.set(false);
+                        session::send(Message::CloseConnections(None));
+                    })
+                    .into_element(),
+                ])),
             close,
         )
         .into_element()
@@ -416,45 +372,65 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .flex_1()
         .gap_4()
         .when_some(details, |v, popup| v.child(popup))
-        .child(more_popup)
-        .child(header)
+        .child(close_all_popup)
         .child(traffic)
         .child(tools)
         .child(dynamic(move || {
             let q = f.query.get().trim().to_lowercase();
             let route = route_filter.get();
+            i.links_filtered.set(route != 0 || !q.is_empty());
             let (order, desc) = i.sort.get();
             let data = signal_with(
-                (Vec::<std::sync::Arc<Flow>>::new(), None::<String>, 0usize),
+                (
+                    std::sync::Arc::<Vec<std::sync::Arc<Flow>>>::default(),
+                    None::<String>,
+                    0usize,
+                ),
                 nsh_core::element::reactive::SignalEquals::Never,
             );
             let filter = q.clone();
             effect(move || {
                 let _ = i.flow_rev.get();
                 let q = &filter;
-                let (flows, error) = session::flows();
-                let mut flows = flows.as_ref().clone();
-                let total = flows.len();
-                if !q.is_empty() {
-                    flows.retain(|flow| matches_flow(flow, q));
-                }
-                if route != 0 {
-                    flows.retain(|flow| matches_route(flow, route));
-                }
-                if order != 0 {
-                    flows.sort_by_key(|v| metric(v, order));
-                    if desc {
-                        flows.reverse();
+                let (snapshot, error) = session::flows();
+                let total = snapshot.len();
+                let flows = if q.is_empty() && route == 0 && order == 0 {
+                    // Share the session snapshot directly without cloning every Arc<Flow>.
+                    snapshot
+                } else {
+                    let mut filtered: Vec<_> = snapshot
+                        .iter()
+                        .filter(|flow| {
+                            (q.is_empty() || matches_flow(flow, q))
+                                && (route == 0 || matches_route(flow, route))
+                        })
+                        .cloned()
+                        .collect();
+                    if order != 0 {
+                        filtered.sort_by_key(|v| metric(v, order));
+                        if desc {
+                            filtered.reverse();
+                        }
                     }
+                    std::sync::Arc::new(filtered)
+                };
+                let same = data.with_untracked(|(old_flows, old_err, old_total)| {
+                    *old_total == total
+                        && *old_err == error
+                        && (std::sync::Arc::ptr_eq(old_flows, &flows)
+                            || (old_flows.is_empty() && flows.is_empty()))
+                });
+                if !same {
+                    counts.set((flows.len(), total));
+                    data.set((flows, error, total));
                 }
-                counts.set((flows.len(), total));
-                data.set((flows, error, total));
             });
             let header_sort = |k: usize, name: &'static str| {
                 let arrow = if desc { ARROW_DOWN } else { ARROW_UP };
                 button()
                     .cursor_pointer()
                     .w(px(metric_width))
+                    .flex_none()
                     .items_end()
                     .justify_center()
                     .min_h(px(20.))
@@ -479,7 +455,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let l = &t().links;
             let sort_mode = button()
                 .cursor_pointer()
-                .w(px(108.))
+                .w(px(speed_width))
                 .h(px(20.))
                 .items_end()
                 .justify_center()
@@ -511,7 +487,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .h(px(36.))
                 .child(col_target(view()).child(subtle(l.target_process)));
             if !extreme {
-                head = head.child(col_target(view()).child(subtle(l.exit_rule)));
+                head = head.child(col_target(view()).child(subtle(if wide {
+                    l.exit
+                } else {
+                    l.exit_rule
+                })));
             }
             if wide {
                 head = head
@@ -613,12 +593,10 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                     .text_color(color)
                             };
                         let (down_rate, up_rate) = (flow.download_rate, flow.upload_rate);
-                        let mut content = view()
+                        let target = col_target(view())
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .flex_1()
-                            .min_w(px(0.))
                             .child(icons::mark(
                                 i,
                                 &proc,
@@ -634,6 +612,13 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                     .child(cell(&host_text, ink(), FontWeight::SEMIBOLD, TEXT_BODY))
                                     .child(cell(&second, muted(), FontWeight::NORMAL, TEXT_SMALL)),
                             );
+                        let mut content = view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(target);
                         if !extreme {
                             let route_arrow = if direct { "→" } else { "↗" };
                             let route_line = if exit.is_empty() && !direct {
@@ -646,51 +631,50 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             } else {
                                 flow.rule.clone()
                             };
-                            content = content.child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .gap(px(2.))
-                                    .child(cell(&route_line, ink(), FontWeight::MEDIUM, TEXT_SMALL))
-                                    .child(cell(
-                                        &rule_text,
-                                        muted(),
-                                        FontWeight::NORMAL,
-                                        TEXT_SMALL,
-                                    )),
-                            );
+                            let route_cell = col_target(view()).gap(px(2.)).child(cell(
+                                &route_line,
+                                ink(),
+                                FontWeight::MEDIUM,
+                                TEXT_SMALL,
+                            ));
+                            let rule_cell =
+                                cell(&rule_text, muted(), FontWeight::NORMAL, TEXT_SMALL);
+                            content = if wide {
+                                content
+                                    .child(route_cell)
+                                    .child(col_target(view()).child(rule_cell))
+                            } else {
+                                content.child(route_cell.child(rule_cell))
+                            };
                         }
                         if wide {
                             let number = |val: String| {
-                                view().w(px(metric_width)).items_end().child(cell(
-                                    &val,
-                                    ink(),
-                                    FontWeight::NORMAL,
-                                    TEXT_SMALL,
-                                ))
+                                view()
+                                    .w(px(metric_width))
+                                    .flex_none()
+                                    .items_end()
+                                    .child(cell(&val, ink(), FontWeight::NORMAL, TEXT_SMALL))
                             };
                             content = content
                                 .child(number(bytes(flow.down)))
                                 .child(number(bytes(flow.up)));
                         }
-                        content = content
-                            .child(
-                                view()
-                                    .w(px(speed_width))
-                                    .items_end()
-                                    .flex_none()
-                                    .gap(px(2.))
-                                    .child(rate_line("↓", down_rate, accent()))
-                                    .child(rate_line("↑", up_rate, upload_color)),
-                            )
-                            .child(
-                                view()
-                                    .w(px(16.))
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_none()
-                                    .child(symbol(CHEVRON_RIGHT, 14., muted())),
-                            );
+                        let speed = || view().w(px(speed_width)).items_end().flex_none();
+                        let down = rate_line("↓", down_rate, accent());
+                        let up = rate_line("↑", up_rate, upload_color);
+                        content = if wide {
+                            content.child(speed().child(down)).child(speed().child(up))
+                        } else {
+                            content.child(speed().gap(px(2.)).child(down).child(up))
+                        };
+                        content = content.child(
+                            view()
+                                .w(px(16.))
+                                .items_center()
+                                .justify_center()
+                                .flex_none()
+                                .child(symbol(CHEVRON_RIGHT, 14., muted())),
+                        );
                         view().child(divider()).child(
                             view()
                                 .flex_row()
@@ -905,18 +889,30 @@ fn idle_speed_uses_muted_color() {
 }
 #[test]
 fn sparkline_handles_empty_flat_and_live_samples() {
-    for values in [&[][..], &[0, 0, 0][..], &[0, 10, 5, 40][..]] {
-        let svg = sparkline(values, 0x146cd6, "links-down");
-        let drawing = nsh_core::svg::drawing(&svg).expect("valid sparkline SVG");
+    use nsh_core::canvas::{CanvasOp, Num, Paint, PathOp};
+    for (values, end_y) in [
+        (&[][..], 40.),
+        (&[42][..], 40.),
+        (&[0, 0, 0][..], 40.),
+        (&[0, 10, 5, 40][..], 7.),
+        (&[0, u64::MAX][..], 7.),
+    ] {
+        let drawing = sparkline_drawing(values, 0x146cd6);
         assert!(
-            !drawing.ops.is_empty(),
-            "sparkline for {values:?} drew nothing"
+            drawing
+                .ops
+                .iter()
+                .any(|op| matches!(op, CanvasOp::FillStyle(Paint::Gradient(_))))
+        );
+        let Some(CanvasOp::Stroke(Some(path))) = drawing.ops.last() else {
+            panic!("missing sparkline stroke")
+        };
+        assert!(matches!(
+            path.first(),
+            Some(PathOp::MoveTo(Num::Const(0.), Num::Const(40.)))
+        ));
+        assert!(
+            matches!(path.last(),Some(PathOp::LineTo(Num::Const(120.),Num::Const(y))) if *y==end_y)
         );
     }
-    // No samples and all-zero samples both stay on the baseline, never a fake peak.
-    assert!(sparkline(&[], 0x146cd6, "links-down").contains("M0.0 40.0"));
-    assert!(sparkline(&[0, 0], 0x146cd6, "links-down").contains("M0.0 40.0"));
-    let live = sparkline(&[0, 100], 0x146cd6, "links-down");
-    assert!(live.contains("146cd6"), "live sparkline missing its color");
-    assert!(!live.contains("NaN") && !live.contains("inf"));
 }

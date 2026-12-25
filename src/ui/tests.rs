@@ -130,12 +130,14 @@ fn desktop_brand_sits_in_sidebar_and_collapses_to_logo() {
     let brand = app.screen().layout("id:sidebar-brand").unwrap().unwrap();
     assert!(brand.bounds.origin.y.0 >= bar.bounds.origin.y.0 + bar.bounds.size.height.0 - 1.);
     assert!(app.shows("Clash Lite"));
+    let expanded = app.screen().layout("id:brand-logo").unwrap().unwrap();
 
     app.press("id:sidebar-toggle").unwrap();
     app.wait_for_gone("Clash Lite", std::time::Duration::from_secs(2))
         .unwrap();
     app.wait_for("id:brand-logo").unwrap();
     let collapsed = app.screen().layout("id:brand-logo").unwrap().unwrap();
+    assert_eq!(expanded.bounds.origin.x, collapsed.bounds.origin.x);
     assert!(collapsed.bounds.size.width.0 >= 27. && collapsed.bounds.size.height.0 >= 27.);
 }
 
@@ -347,7 +349,7 @@ fn shell_sidebar_and_home_status_states() {
     app.wait_for(t().nav.expand).unwrap();
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
-    // Wait for the 180ms sidebar expand glide to finish so the opaque pane no longer covers Home.
+    // Wait for the sidebar expand glide to finish so the opaque pane no longer covers Home.
     app.wait_until(
         "sidebar expand to settle",
         std::time::Duration::from_secs(2),
@@ -541,10 +543,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             app.wait_for(tr.smart.abroad_hint).unwrap();
             app.press(tr.smart.original).unwrap();
             app.wait_for(tr.smart.off).unwrap();
-            app.press(tr.studio.back).unwrap();
             app.press(tr.custom.rules_title).unwrap();
+            app.wait_for(tr.custom.match_title).unwrap();
             app.press(tr.custom.sets_title).unwrap();
-            app.press(tr.studio.back).unwrap();
+            app.press(tr.custom.rules_title).unwrap();
             app.wait_for(tr.custom.match_title).unwrap();
             app.press(tr.rules.title).unwrap();
         }
@@ -1039,6 +1041,8 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             assert!(!app.shows("GitHub"));
             app.press(&combobox).unwrap();
             app.press("role:option[测试组]").unwrap();
+            app.wait_for_gone("role:option[测试组]", std::time::Duration::from_secs(2))
+                .unwrap();
             app.wait_for("测试组").unwrap();
             app.press(tr.common.close).unwrap();
             app.press(r.retarget).unwrap();
@@ -1115,6 +1119,17 @@ fn proxy_links_rules_logs_and_probes_navigation() {
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
     let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    let mut status = session::status().as_ref().clone();
+    status.library.cards[0].routes.overrides.push((
+        clashlite::routing::Rule {
+            scope: String::new(),
+            index: 1,
+            line: "MATCH,DIRECT".into(),
+            category: 0,
+        },
+        "DIRECT".into(),
+    ));
+    session::note_status(status);
     app.wait_for("id:library-card-menu-1").unwrap();
     navigate_demo_pages(
         app,
@@ -1972,5 +1987,204 @@ fn settings_card_view_balanced_and_probe_targets_fit() {
     assert!(
         (0.0..=24.0).contains(&update_gap),
         "unexpected vertical gap between Folders and Update: {update_gap:.1}px"
+    );
+}
+
+#[test]
+fn segmented_bar_stays_compact_and_library_cards_equalize_height() {
+    let _session = preview_session();
+    let initial = session::status();
+    let mut state = clashlite::service::Status {
+        phase: Phase::Running,
+        available: true,
+        yaml: "clash.yaml".into(),
+        ..Default::default()
+    };
+    state.library.cards.push(clashlite::subscriptions::Card {
+        id: 1,
+        name: "clash.yaml".into(),
+        origin: "clash.yaml".into(),
+        local: None,
+        active: true,
+        updated: clashlite::subscriptions::now().saturating_sub(3600),
+        remote: false,
+        nodes: Some(5),
+        usage: Some(clashlite::subscriptions::Usage {
+            upload: 1024,
+            download: 2048,
+            total: 10_240,
+            expire: None,
+        }),
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+        draft: None,
+        missing_targets: Vec::new(),
+    });
+    state.library.cards.push(clashlite::subscriptions::Card {
+        id: 2,
+        name: "remote-sub".into(),
+        origin: "example.test".into(),
+        local: None,
+        active: false,
+        updated: clashlite::subscriptions::now().saturating_sub(60),
+        remote: true,
+        nodes: Some(79),
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+        draft: None,
+        missing_targets: Vec::new(),
+    });
+    session::note_status(state);
+
+    #[component]
+    fn LayoutChecksPreview() -> impl IntoElement {
+        let inputs = Inputs::new();
+        inputs.profile_cols.set(2);
+        let page = inputs.page;
+        let selected = signal(None::<features::Tab>);
+        view()
+            .w_full()
+            .gap_4()
+            .p_4()
+            .child(
+                sliding_segmented(
+                    "test-compact-seg",
+                    vec![
+                        SegmentSpec::new("应用事件", true, true, || {}),
+                        SegmentSpec::new("内核日志", false, true, || {}),
+                    ],
+                )
+                .test_id("compact-seg"),
+            )
+            .child(dynamic(move || pages::library::files(inputs, selected)))
+            .when(false, move |v| {
+                let _ = page;
+                v
+            })
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LayoutChecksPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(800.)))
+        .unwrap();
+    app.wait_for("id:compact-seg").unwrap();
+    app.wait_for("id:library-card-1").unwrap();
+    app.wait_for("id:library-card-2").unwrap();
+
+    let seg = app
+        .screen()
+        .layout("id:compact-seg")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        seg.size.width.0 < 240.,
+        "segmented bar stretched inside column: width={}",
+        seg.size.width.0
+    );
+
+    let c1 = app
+        .screen()
+        .layout("id:library-card-1")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let c2 = app
+        .screen()
+        .layout("id:library-card-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        (c1.size.width.0 - c2.size.width.0).abs() <= 1.5,
+        "sibling library cards have unequal widths: {} vs {}",
+        c1.size.width.0,
+        c2.size.width.0
+    );
+    assert!(
+        (c1.size.height.0 - c2.size.height.0).abs() <= 1.5,
+        "sibling library cards have unequal heights: {} vs {}",
+        c1.size.height.0,
+        c2.size.height.0
+    );
+
+    // Opening Manage Subscription must display the scrollable form body (never collapsed to 0px).
+    app.press("id:library-manage-2").unwrap();
+    app.wait_for("id:library-manage-form").unwrap();
+    let form = app
+        .screen()
+        .layout("id:library-manage-form")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        form.size.height.0 > 150.,
+        "manage modal form body collapsed: height={}",
+        form.size.height.0
+    );
+
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
+    let _session = preview_session();
+
+    #[component]
+    fn LogsRowPreview() -> impl IntoElement {
+        let inputs = Inputs::new();
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .child(pages::logs::logs(inputs))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogsRowPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
+        .unwrap();
+    app.wait_for("id:logs-source-tabs").unwrap();
+    app.wait_for("id:logs-level-filters").unwrap();
+    app.wait_for("id:logs-search").unwrap();
+
+    let src = app
+        .screen()
+        .layout("id:logs-source-tabs")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let lvls = app
+        .screen()
+        .layout("id:logs-level-filters")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let search = app
+        .screen()
+        .layout("id:logs-search")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        (src.origin.y.0 - lvls.origin.y.0).abs() <= 2.
+            && (src.origin.y.0 - search.origin.y.0).abs() <= 2.,
+        "logs toolbar controls wrapped unexpectedly: src_y={}, lvls_y={}, search_y={}",
+        src.origin.y.0,
+        lvls.origin.y.0,
+        search.origin.y.0
     );
 }

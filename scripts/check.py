@@ -274,9 +274,7 @@ _UNSAFE_BARE_ALLOWLIST = {
     "src/traffic.rs": (2, "mem::zeroed buffers for tz calls"),
     # Windows-only COM ShellLink, ToolHelp process snapshot, and COM
     # init/uninit in the application collector.
-    "src/ui/apps.rs": (4, "Windows COM/ToolHelp application enumeration"),
     # OpenProcess/query and WIC icon extraction for running executables.
-    "src/ui/exe_icon.rs": (3, "Windows process/WIC icon FFI"),
 }
 
 

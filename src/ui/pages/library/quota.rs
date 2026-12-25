@@ -138,7 +138,8 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
     let f = &t().files;
     if q.total > 0 {
         let ring_rgb = if q.near_limit { 0xedb774 } else { accent_hex() };
-        let ring_svg = crate::ui::dashboard::usage_ring_svg(q.percent, ring_rgb, edge_hex());
+        let ring_drawing =
+            crate::ui::dashboard::usage_ring_drawing(q.percent, ring_rgb, edge_hex());
         let (rem_num, rem_unit) = split_metric(bytes(q.remain));
         let ring = view()
             .w(px(94.))
@@ -147,11 +148,10 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
             .items_center()
             .justify_center()
             .child(
-                view().absolute().inset_0().child(
-                    canvas(nsh_core::svg::drawing(&ring_svg).unwrap_or_default())
-                        .w(px(94.))
-                        .h(px(94.)),
-                ),
+                view()
+                    .absolute()
+                    .inset_0()
+                    .child(canvas(ring_drawing).w(px(94.)).h(px(94.))),
             )
             .child(
                 view()
@@ -275,7 +275,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
     view().h(px(12.)).into_element()
 }
 
-pub(super) fn compact_quota_strip(q: &QuotaView, age_text: &str) -> impl IntoElement {
+pub(super) fn compact_quota_strip(q: &QuotaView) -> impl IntoElement {
     let f = &t().files;
     let fill_ratio = (f32::from(q.percent) / 100.).clamp(0.02, 1.0);
     view()
@@ -331,12 +331,6 @@ pub(super) fn compact_quota_strip(q: &QuotaView, age_text: &str) -> impl IntoEle
                 .text_color(if expired { danger_color() } else { muted() }),
             )
         })
-        .when(q.total == 0, |v| v.child(view().flex_1()))
-        .child(
-            text(age_text.to_owned())
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
 }
 
 pub(in crate::ui) fn profile_columns(width: usize) -> usize {

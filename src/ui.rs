@@ -15,6 +15,8 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
+#[cfg(windows)]
+mod windows_icons;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use clashlite::mac_agent_tray as agent_tray;
@@ -103,13 +105,18 @@ struct Inputs {
     ip: dashboard::IpLookup,
     proxy: Filter,
     home_tick: Signal<u64>,
+    live_rate: Signal<Option<clashlite::core::Rate>>,
     flow_rev: Signal<u64>,
     flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
     link_rate: Signal<Option<clashlite::core::Rate>>,
     links: Filter,
+    links_counts: Signal<(usize, usize)>,
+    links_filtered: Signal<bool>,
+    links_paused: Signal<bool>,
+    links_frozen: Signal<Option<session::TrafficSamples>>,
+    links_close_confirm: Signal<bool>,
     rules: Filter,
     rules_view: Signal<usize>,
-    rules_origin: Signal<usize>,
     smart_draft: Signal<Option<(u64, Option<clashlite::smart::Settings>)>>,
     custom: pages::CustomForm,
     logs: Filter,
@@ -331,15 +338,21 @@ pub fn App() -> impl IntoElement {
         if visible {
             request_animation_frame(|_| {});
         }
-        // App-icon scanning serves only the connections page; starting it
-        // there keeps its process snapshot and worker off every other page.
+        // App-icon scanning serves Connections and Rules pages.
         #[cfg(any(windows, target_os = "macos"))]
-        if page.get() == Page::Links {
-            icons::init(inputs.icon_rev);
+        {
+            let needs_icons = visible && matches!(page.get(), Page::Links | Page::Rules);
+            icons::set_native_active(needs_icons);
+            if needs_icons {
+                icons::init(inputs.owner, inputs.icon_rev);
+            }
         }
         if session::is_helper() {
             #[cfg(target_os = "macos")]
             clashlite::mac_lite::client_visible(visible, page.get());
+        }
+        if !visible || page.get() != Page::Links {
+            inputs.links_close_confirm.set(false);
         }
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
@@ -371,6 +384,7 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
+            region_map::clear_cache();
             session::release_ui_caches();
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
@@ -400,6 +414,7 @@ pub fn App() -> impl IntoElement {
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
+        let mut last_library_busy = session::status().library.busy;
         let mut reminded = false;
         loop {
             if wake.recv().await.is_err() {
@@ -453,9 +468,14 @@ pub fn App() -> impl IntoElement {
             let sample = session::take_home_sample();
             if !session::take_shell_change() {
                 if sample && open_task.get_untracked() {
-                    inputs
-                        .home_tick
-                        .set(inputs.home_tick.get_untracked().wrapping_add(1));
+                    // `Signal<Option<Rate>>` checks equality, so repeated idle
+                    // `0 B/s` samples never invalidate sidebar or dashboard rates.
+                    inputs.live_rate.set(session::rate());
+                    if page_task.get_untracked() == Page::Home {
+                        inputs
+                            .home_tick
+                            .set(inputs.home_tick.get_untracked().wrapping_add(1));
+                    }
                 }
                 if !session::is_helper()
                     && session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed)
@@ -466,6 +486,9 @@ pub fn App() -> impl IntoElement {
                     set_tray(menu(open_task, page_task, show_panel, inputs));
                 }
                 continue;
+            }
+            if open_task.get_untracked() {
+                inputs.live_rate.set(session::rate());
             }
             let status = session::status();
             if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
@@ -575,6 +598,13 @@ pub fn App() -> impl IntoElement {
             }
             if let Some(msg) = session::take_toast() {
                 inputs.notify(&msg);
+            } else if started
+                && status.library.busy
+                && !last_library_busy
+                && !status.library.automatic
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                inputs.notify(t().files.applying);
             } else if let Some((prefs, failed)) = previous {
                 if status.save_failed && !failed {
                     inputs.notify(t().shell.settings_save_failed);
@@ -582,6 +612,7 @@ pub fn App() -> impl IntoElement {
                     inputs.notify(t().shell.settings_saved);
                 }
             }
+            last_library_busy = status.library.busy;
             previous = Some((status.prefs, status.save_failed));
             inputs
                 .files
@@ -916,13 +947,18 @@ impl Inputs {
             ip: dashboard::IpLookup::new(),
             proxy: Filter::new(),
             home_tick: signal(0),
+            live_rate: signal(session::rate()),
             flow_rev: signal(0),
             flow_detail: signal(None),
             link_rate: signal(session::rate()),
             links: Filter::new(),
+            links_counts: signal((0, 0)),
+            links_filtered: signal(false),
+            links_paused: signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)),
+            links_frozen: signal(None),
+            links_close_confirm: signal(false),
             rules: Filter::new(),
             rules_view: signal(0),
-            rules_origin: signal(0),
             smart_draft: signal(None),
             custom: CustomForm::new(),
             logs: Filter::new(),
@@ -1085,6 +1121,210 @@ fn appearance(value: Option<bool>) -> Appearance {
         Some(false) => Appearance::Light,
     }
 }
+pub(in crate::ui) fn color_rgba(rgb: u32, alpha: f32) -> nsh_core::Color {
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    nsh_core::Color::rgba(r, g, b, a)
+}
+
+pub(in crate::ui) fn view_box_drawing(w: f32, h: f32, stretch: bool) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, Drawing, Num, ViewBoxFit, ViewPaint};
+    let size = nsh_core::Size::new(px(w), px(h));
+    let fit = ViewBoxFit {
+        view_box: nsh_core::Bounds::new(nsh_core::Point::default(), size),
+        align: (!stretch).then_some((Percentage(0.5), Percentage(0.5))),
+        slice: false,
+        size,
+    };
+    let mut drawing = Drawing::default();
+    drawing.view_paints.push((0, ViewPaint::Fit(fit)));
+    drawing.ops.push(CanvasOp::Transform([Num::Const(0.0); 6]));
+    drawing
+}
+
+fn smooth_path_ops(points: &[(f64, f64)]) -> Option<Vec<nsh_core::canvas::PathOp>> {
+    use nsh_core::canvas::{Num, PathOp};
+    let mut rest = points.iter().rev();
+    let &(x, y) = rest.next()?;
+    let mut ops = Vec::with_capacity(points.len() + 3);
+    ops.push(PathOp::MoveTo(Num::Const(x as f32), Num::Const(y as f32)));
+    let mut last = (x, y);
+    for &(x, y) in rest {
+        let mid = ((last.0 + x) / 2., (last.1 + y) / 2.);
+        ops.push(PathOp::QuadTo([
+            Num::Const(last.0 as f32),
+            Num::Const(last.1 as f32),
+            Num::Const(mid.0 as f32),
+            Num::Const(mid.1 as f32),
+        ]));
+        last = (x, y);
+    }
+    ops.push(PathOp::LineTo(
+        Num::Const(last.0 as f32),
+        Num::Const(last.1 as f32),
+    ));
+    Some(ops)
+}
+
+/// Builds the live traffic chart directly as canvas vector operations without
+/// per-second SVG XML formatting or `usvg` parsing.
+pub(in crate::ui) fn traffic_drawing(
+    samples: &std::collections::VecDeque<(u64, u64)>,
+    window_secs: usize,
+    grid: u32,
+    download: u32,
+    upload: u32,
+) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, FillRule, LineCap, LineJoin, Num, Paint, PathOp};
+    use std::sync::Arc;
+    let window = window_secs.max(1);
+    let visible = window + 1;
+    let step = 600. / window as f64;
+    let mut drawing = view_box_drawing(600., 120., true);
+    let grid_dashed: Arc<[Points]> = Arc::from([px(3.), px(5.)]);
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(grid, 0.7))));
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.)));
+    drawing.ops.push(CanvasOp::LineDash(grid_dashed));
+    for y in [16.5_f32, 64.5_f32] {
+        let path: Arc<[PathOp]> = Arc::from([
+            PathOp::MoveTo(Num::Const(0.), Num::Const(y)),
+            PathOp::LineTo(Num::Const(600.), Num::Const(y)),
+        ]);
+        drawing.ops.push(CanvasOp::Stroke(Some(path)));
+    }
+    drawing.ops.push(CanvasOp::LineDash(Arc::from([])));
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(grid, 1.0))));
+    drawing.ops.push(CanvasOp::Stroke(Some(Arc::from([
+        PathOp::MoveTo(Num::Const(0.), Num::Const(119.5)),
+        PathOp::LineTo(Num::Const(600.), Num::Const(119.5)),
+    ]))));
+
+    let peak = samples
+        .iter()
+        .rev()
+        .take(visible)
+        .map(|(d, u)| (*d).max(*u))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(2.)));
+    drawing.ops.push(CanvasOp::LineJoin(LineJoin::Round));
+    drawing.ops.push(CanvasOp::LineCap(LineCap::Round));
+    let mut points = Vec::with_capacity(visible + 1);
+    // Upload first so the download area, usually larger, stays on top.
+    for (down, color, fill) in [(false, upload, 0.12_f32), (true, download, 0.22_f32)] {
+        points.clear();
+        points.extend(
+            samples
+                .iter()
+                .rev()
+                .take(visible)
+                .enumerate()
+                .map(|(i, (d, u))| {
+                    let value = if down { *d } else { *u };
+                    (600. - i as f64 * step, 117. - 101. * value as f64 / peak)
+                }),
+        );
+        // Until the window fills, the chart rises from the baseline instead of a wall.
+        if let Some(&(x, _)) = points.last().filter(|p| p.0 > 0.) {
+            points.push(((x - step).max(0.), 117.));
+        }
+        let Some(stroke_ops) = smooth_path_ops(&points) else {
+            continue;
+        };
+        let (left, right) = (points[points.len() - 1].0 as f32, points[0].0 as f32);
+        let newest_y = points[0].1 as f32;
+        let mut fill_ops = stroke_ops.clone();
+        fill_ops.push(PathOp::LineTo(Num::Const(right), Num::Const(120.)));
+        fill_ops.push(PathOp::LineTo(Num::Const(left), Num::Const(120.)));
+        fill_ops.push(PathOp::Close);
+        drawing
+            .ops
+            .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, fill))));
+        drawing
+            .ops
+            .push(CanvasOp::Fill(Some(Arc::from(fill_ops)), FillRule::NonZero));
+        drawing
+            .ops
+            .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(color, 1.0))));
+        drawing
+            .ops
+            .push(CanvasOp::Stroke(Some(Arc::from(stroke_ops))));
+        // End-of-series beacon (outer halo + solid dot).
+        for (radius, alpha) in [(5.0_f32, 0.28_f32), (2.6_f32, 1.0_f32)] {
+            drawing
+                .ops
+                .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, alpha))));
+            let circle: Arc<[PathOp]> = Arc::from([PathOp::Arc {
+                x: Num::Const(right),
+                y: Num::Const(newest_y),
+                radius: Num::Const(radius),
+                start: Num::Const(0.),
+                end: Num::Const(std::f32::consts::TAU),
+                ccw: false,
+            }]);
+            drawing
+                .ops
+                .push(CanvasOp::Fill(Some(circle), FillRule::NonZero));
+        }
+    }
+    drawing
+}
+
+/// Daily bars drawn directly as canvas vector operations without SVG parsing.
+pub(in crate::ui) fn history_drawing(
+    days: &[(i64, u64, u64)],
+    grid: u32,
+    download: u32,
+    upload: u32,
+) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, Num, Paint, PathOp};
+    use std::sync::Arc;
+    let mut drawing = view_box_drawing(600., 96., true);
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(grid, 1.0))));
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.)));
+    drawing.ops.push(CanvasOp::Stroke(Some(Arc::from([
+        PathOp::MoveTo(Num::Const(0.), Num::Const(95.5)),
+        PathOp::LineTo(Num::Const(600.), Num::Const(95.5)),
+    ]))));
+    let peak = days
+        .iter()
+        .map(|(_, d, u)| (*d).max(*u))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+    let slot = 600. / days.len().max(1) as f64;
+    let bar_w = (slot * 0.35) as f32;
+    for (color, is_down, offset) in [(download, true, 0.15), (upload, false, 0.5)] {
+        drawing
+            .ops
+            .push(CanvasOp::FillStyle(Paint::Color(color_rgba(color, 1.0))));
+        for (k, (_, down, up)) in days.iter().enumerate() {
+            let value = if is_down { *down } else { *up };
+            let h = (90. * value as f64 / peak) as f32;
+            if h > 0. {
+                let x = (slot * (k as f64 + offset)) as f32;
+                drawing.ops.push(CanvasOp::FillRect([
+                    Num::Const(x),
+                    Num::Const(95. - h),
+                    Num::Const(bar_w),
+                    Num::Const(h),
+                ]));
+            }
+        }
+    }
+    drawing
+}
+
+#[cfg(test)]
 fn traffic_plot(
     samples: &std::collections::VecDeque<(u64, u64)>,
     window_secs: usize,
@@ -1137,6 +1377,7 @@ fn traffic_plot(
 
 /// A path through `points` (newest first), curved through the midpoints so
 /// one-second steps read as a flow instead of spikes. It ends at the newest point.
+#[cfg(test)]
 fn smooth(points: &[(f64, f64)]) -> Option<String> {
     let mut rest = points.iter().rev();
     let &(x, y) = rest.next()?;
@@ -1154,6 +1395,7 @@ fn smooth(points: &[(f64, f64)]) -> Option<String> {
     Some(d)
 }
 /// Daily bars, download left and upload right within each day, scaled to the busiest day.
+#[cfg(test)]
 fn history_plot(days: &[(i64, u64, u64)], grid: u32, download: u32, upload: u32) -> String {
     let mut plot = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 96" preserveAspectRatio="none"><path stroke="#{grid:06x}" fill="none" d="M0 95.5H600"/>"##

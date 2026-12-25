@@ -42,7 +42,7 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, ease_out_expo,
+    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, SIDEBAR_EASING,
     pill_spring, toast_enter_spec, toast_text_enter_spec,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
@@ -64,7 +64,7 @@ pub(super) const TEXT_PAGE: f32 = 20.;
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(day, night)
 }
-fn fixed(hex: u32) -> AdaptiveColor {
+pub(super) fn fixed(hex: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(hex, hex)
 }
 /// An appearance-aware color with `alpha` applied in both palettes.
@@ -624,7 +624,6 @@ pub(super) fn ghost_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
-#[allow(dead_code)]
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     let mut bar = view()
         .flex_row()
@@ -634,7 +633,7 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
         .items_center()
         .gap(px(2.))
         .p(px(2.))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .bg(control())
         .border_1()
         .border_color(edge());
@@ -644,14 +643,24 @@ pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     bar
 }
 
-/// One-line sliding segmented bar: computes exact button & pill geometry
-/// `on_layout` and animates a single shared accent pill underneath using
-/// GPU compositor `translate_x` + restrained single spring overshoot.
+/// Visual size preset for [`sliding_segmented_sized`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SegmentSize {
+    /// Standard 32px-tall pill bar used across Rules, Logs, Test, Settings,
+    /// Connections, and the Proxy header.
+    Default,
+    /// Prominent 44px-tall equal-width pill bar used for the Home outbound mode.
+    Large,
+}
+
+/// One-line sliding pill segmented bar: animates a single shared accent pill
+/// underneath using GPU compositor `translate_x` + restrained spring overshoot.
 pub(super) struct SegmentSpec {
     pub label: String,
     pub icon: Option<AnyElement>,
     pub active: bool,
     pub enabled: bool,
+    pub test_id: Option<&'static str>,
     pub press: Box<dyn Fn()>,
 }
 
@@ -667,6 +676,7 @@ impl SegmentSpec {
             icon: None,
             active,
             enabled,
+            test_id: None,
             press: Box::new(press),
         }
     }
@@ -675,9 +685,17 @@ impl SegmentSpec {
         self.icon = icon;
         self
     }
+
+    pub(super) fn test_id(mut self, id: &'static str) -> Self {
+        self.test_id = Some(id);
+        self
+    }
 }
 
-fn segment_width(label: &str, has_icon: bool) -> f32 {
+fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
+    if size == SegmentSize::Large {
+        return 88.;
+    }
     let text_w: f32 = label
         .chars()
         .map(|c| if c.is_ascii() { 6.7 } else { 12.6 })
@@ -686,11 +704,24 @@ fn segment_width(label: &str, has_icon: bool) -> f32 {
     (text_w + pad).ceil()
 }
 
-pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> impl IntoElement {
+pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> View {
+    sliding_segmented_sized(key, SegmentSize::Default, items)
+}
+
+pub(super) fn sliding_segmented_sized(
+    key: &'static str,
+    size: SegmentSize,
+    items: Vec<SegmentSpec>,
+) -> View {
+    let seg_h = match size {
+        SegmentSize::Default => BTN_H - 6.,
+        SegmentSize::Large => 38.,
+    };
     let active_idx = items.iter().position(|it| it.active);
+    let active_enabled = active_idx.is_some_and(|idx| items[idx].enabled);
     let widths: Vec<f32> = items
         .iter()
-        .map(|it| segment_width(&it.label, it.icon.is_some()))
+        .map(|it| segment_width(&it.label, it.icon.is_some(), size))
         .collect();
     let (pill_left, pill_w, pill_visible) = match active_idx {
         Some(idx) => {
@@ -699,6 +730,8 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
         }
         None => (2., 0., 0_f32),
     };
+    let row_w: f32 = widths.iter().sum::<f32>() + (widths.len().saturating_sub(1) as f32) * 2.;
+    let bar_w = row_w + 6.;
 
     let mut row = view().flex_row().items_center().gap(px(2.));
     for (idx, item) in items.into_iter().enumerate() {
@@ -707,14 +740,19 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
         let enabled = item.enabled;
         let w = widths[idx];
         let b = button()
+            .when_some(item.test_id, |b, id| b.test_id(id))
             .disabled(!enabled)
             .on_press(item.press)
             .w(px(w))
-            .h(px(BTN_H - 6.))
+            .h(px(seg_h))
             .items_center()
             .justify_center()
-            .rounded(px(CONTROL_RADIUS - 2.))
-            .text_size(px(TEXT_SMALL))
+            .rounded(px(PILL_RADIUS))
+            .text_size(px(if size == SegmentSize::Large {
+                TEXT_BODY
+            } else {
+                TEXT_SMALL
+            }))
             .transition_colors()
             .duration(MOTION_CONTROL)
             .flex_row()
@@ -730,7 +768,7 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
                 .text_color(if active { accent() } else { muted() })
         } else if active {
             b.cursor_pointer()
-                .text_color(accent())
+                .text_color(rgb(0xffffff))
                 .active(|s| s.scale(PRESSED_SCALE))
         } else {
             let hover = hover_fill();
@@ -749,10 +787,14 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
         .absolute()
         .top(px(2.))
         .left(px(0.))
-        .h(px(BTN_H - 6.))
+        .h(px(seg_h))
         .w(px(pill_w))
-        .rounded(px(CONTROL_RADIUS - 2.))
-        .bg(selected_fill())
+        .rounded(px(PILL_RADIUS))
+        .bg(if active_enabled {
+            primary_fill()
+        } else {
+            selected_fill()
+        })
         .pointer_events(PointerEvents::None)
         .opacity(pill_visible)
         .transition_transform()
@@ -761,11 +803,13 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> i
 
     view()
         .flex_row()
+        .flex_shrink(0.)
+        .when(!widths.is_empty(), |v| v.w(px(bar_w)))
         .max_w_full()
         .min_w(px(0.))
         .items_center()
         .p(px(2.))
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(PILL_RADIUS))
         .bg(control())
         .border_1()
         .border_color(edge())
@@ -797,7 +841,7 @@ pub(super) fn segment_button_with_icon(
         .h(px(BTN_H - 6.))
         .items_center()
         .justify_center()
-        .rounded(px(CONTROL_RADIUS - 2.))
+        .rounded(px(PILL_RADIUS))
         .text_size(px(TEXT_SMALL))
         .transition()
         .duration(MOTION_CONTROL)
@@ -816,8 +860,8 @@ pub(super) fn segment_button_with_icon(
     }
     if active {
         b.cursor_pointer()
-            .bg(selected_fill())
-            .text_color(accent())
+            .bg(primary_fill())
+            .text_color(rgb(0xffffff))
             .active(|s| s.scale(PRESSED_SCALE))
     } else {
         let hover = hover_fill();
@@ -829,20 +873,23 @@ pub(super) fn segment_button_with_icon(
 }
 
 pub(super) fn top_sidebar_toggle(
-    small: bool,
+    small: impl Fn() -> bool + 'static,
+    locale_rev: Signal<u64>,
     enabled: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let hint = if small {
-        clashlite::i18n::t().nav.expand
-    } else {
-        clashlite::i18n::t().nav.collapse
-    };
     let hover = rail_hover();
     let b = button()
         .test_id("sidebar-toggle")
         .disabled(!enabled)
-        .accessibility_label(hint)
+        .accessibility_label(move || {
+            let _ = locale_rev.get();
+            Some(SharedString::from(if small() {
+                clashlite::i18n::t().nav.expand
+            } else {
+                clashlite::i18n::t().nav.collapse
+            }))
+        })
         .on_press(on_press)
         .w(px(28.))
         .h(px(28.))
@@ -870,7 +917,7 @@ pub(super) fn nav_button_bare(
     id: Page,
     label: &'static str,
     selected: bool,
-    small: bool,
+    small: Signal<bool>,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = rail_hover();
@@ -881,12 +928,9 @@ pub(super) fn nav_button_bare(
         .cursor_pointer()
         .flex_row()
         .items_center()
-        // Keep the 16px glyph anchored at the exact same x offset in both
-        // expanded and collapsed states ((42 - 16) / 2 = 13px inside px_3) so
-        // icons never jump horizontally when the collapse curtain finishes.
-        .when(small, |v| v.justify_center())
-        .when(!small, |v| v.justify_start().pl(px(13.)).pr_3())
-        .gap_3()
+        // Keep the 18px glyph centered on the same 42px rail in both states.
+        .gap(px(20.))
+        .px(px(12.))
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
         .transition_colors()
@@ -901,8 +945,9 @@ pub(super) fn nav_button_bare(
                 .text_color(if selected { accent() } else { muted() })
                 .child(glyph(id)),
         )
-        .when(!small, |v| {
-            v.child(
+        .child(when(
+            move || !small.get(),
+            move || {
                 text(label)
                     .w(px(82.))
                     .number_of_lines(1)
@@ -910,9 +955,9 @@ pub(super) fn nav_button_bare(
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
-                    }),
-            )
-        })
+                    })
+            },
+        ))
 }
 
 pub(super) fn switch(

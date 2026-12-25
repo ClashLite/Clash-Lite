@@ -122,39 +122,91 @@ fn link_action(
 
 /// The chart sits beside the stacked live download/upload readouts, with today
 /// and month totals aligned on a single footer strip below a hairline divider.
-fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyElement) -> View {
+/// Only the live rate text, totals strip, and chart canvas update on 1-second
+/// ticks; the header, window selector, labels, and divider stay mounted, and
+/// identical idle frames skip canvas repaints completely.
+fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
+    let window = i.traffic_window;
+    let initial = session::home_traffic();
+    let totals = signal((initial.traffic.today, initial.traffic.month));
+    let chart_drawing = signal_with(
+        None::<nsh_core::canvas::Drawing>,
+        nsh_core::element::reactive::SignalEquals::Never,
+    );
+    let last_chart_key = std::rc::Rc::new(std::cell::RefCell::new(
+        None::<(bool, u32, usize, usize, bool)>,
+    ));
+    let last_chart_key_eff = last_chart_key.clone();
+    effect(move || {
+        let _ = i.home_tick.get();
+        let is_dark = dark();
+        let secs = window.get();
+        let s = session::home_traffic();
+        totals.set((s.traffic.today, s.traffic.month));
+        if s.samples.is_empty() {
+            let mut key = last_chart_key_eff.borrow_mut();
+            if key.is_some() {
+                *key = None;
+                chart_drawing.set(None);
+            }
+            return;
+        }
+        let visible = secs.max(1) + 1;
+        let visible_len = s.samples.len().min(visible);
+        let all_zero = s
+            .samples
+            .iter()
+            .rev()
+            .take(visible)
+            .all(|&(d, u)| d == 0 && u == 0);
+        let accent_rgb = accent_hex();
+        let cur_key = (is_dark, accent_rgb, secs, visible_len, all_zero);
+        {
+            let mut prev = last_chart_key_eff.borrow_mut();
+            // Once the visible window is full of idle zero samples under the
+            // same theme and accent, subsequent idle ticks produce a pixel-
+            // identical chart; skip redrawing to keep idle CPU and GPU churn at 0.
+            if all_zero && visible_len == visible && *prev == Some(cur_key) {
+                return;
+            }
+            *prev = Some(cur_key);
+        }
+        chart_drawing.set(Some(traffic_drawing(
+            &s.samples,
+            secs,
+            edge_hex(),
+            accent_rgb,
+            mint_hex(),
+        )));
+    });
     let d = &t().dashboard;
-    let secs = window.get();
-    let chart = if s.samples.is_empty() {
-        view()
+    let chart = dynamic(move || match chart_drawing.get() {
+        None => view()
             .h(px(CHART_EMPTY_HEIGHT))
             .items_center()
             .justify_center()
-            .child(subtle(d.waiting))
-            .into_element()
-    } else {
-        let plot = traffic_plot(&s.samples, secs, edge_hex(), accent_hex(), mint_hex());
-        // Live frames rarely repeat. Use the same SVG drawing without retaining
-        // each plot in the shared image cache.
-        canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
-            .w_full()
-            .h(px(CHART_HEIGHT))
-            .into_element()
-    };
+            .child(subtle(t().dashboard.waiting))
+            .into_element(),
+        Some(drawing) => canvas(drawing).w_full().h(px(CHART_HEIGHT)).into_element(),
+    });
     let axis = |label: String| text(label).text_size(px(TEXT_CAPTION)).text_color(muted());
-    let plot = view().flex_1().min_w(px(180.)).gap_2().child(chart).child(
-        view()
-            .flex_row()
-            .justify_between()
-            .child(axis(d.ago(secs)))
-            .child(axis(d.ago(secs / 2)))
-            .child(axis(d.now.into())),
-    );
+    let plot = view()
+        .flex_1()
+        .min_w(px(180.))
+        .gap_2()
+        .child(chart)
+        .child(dynamic(move || {
+            let d = &t().dashboard;
+            let secs = window.get();
+            view()
+                .flex_row()
+                .justify_between()
+                .child(axis(d.ago(secs)))
+                .child(axis(d.ago(secs / 2)))
+                .child(axis(d.now.into()))
+        }));
     let live_metric =
-        |arrow: &'static str, label: &'static str, value: Option<u64>, color: AdaptiveColor| {
-            let (num, unit) = value
-                .map(|v| split_metric(rate(v)))
-                .unwrap_or_else(|| ("—".into(), String::new()));
+        |arrow: &'static str, label: &'static str, down: bool, color: AdaptiveColor| {
             view()
                 .gap(px(2.))
                 .child(
@@ -171,7 +223,11 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                                 .text_color(color),
                         ),
                 )
-                .child(
+                .child(dynamic(move || {
+                    let value = i.live_rate.get().map(|r| if down { r.down } else { r.up });
+                    let (num, unit) = value
+                        .map(|v| split_metric(rate(v)))
+                        .unwrap_or_else(|| ("—".into(), String::new()));
                     view()
                         .flex_row()
                         .items_end()
@@ -191,25 +247,15 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                                     .text_size(px(TEXT_CAPTION))
                                     .text_color(muted()),
                             )
-                        }),
-                )
+                        })
+                }))
         };
     let rates = view()
         .w(px(138.))
         .flex_shrink(0.)
         .gap_3()
-        .child(live_metric(
-            ARROW_DOWN,
-            d.live_down,
-            s.rate.map(|r| r.down),
-            accent(),
-        ))
-        .child(live_metric(
-            ARROW_UP,
-            d.live_up,
-            s.rate.map(|r| r.up),
-            mint(),
-        ));
+        .child(live_metric(ARROW_DOWN, d.live_down, true, accent()))
+        .child(live_metric(ARROW_UP, d.live_up, false, mint()));
     let period_inline = |label: &'static str, (down, up): (u64, u64)| {
         view()
             .flex_row()
@@ -248,15 +294,30 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                     ),
             )
     };
-    let strip = view()
-        .test_id("home-traffic-summary")
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(period_inline(d.today, s.traffic.today))
-        .child(period_inline(d.month, s.traffic.month));
+    let strip = dynamic(move || {
+        let d = &t().dashboard;
+        let (today, month) = totals.get();
+        view()
+            .test_id("home-traffic-summary")
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(period_inline(d.today, today))
+            .child(period_inline(d.month, month))
+    });
+    let window_tabs = dynamic(move || {
+        let d = &t().dashboard;
+        let secs = window.get();
+        sliding_segmented(
+            "home-traffic-window",
+            [(60usize, d.window_1m), (300usize, d.window_5m)]
+                .into_iter()
+                .map(|(w, label)| SegmentSpec::new(label, secs == w, true, move || window.set(w)))
+                .collect(),
+        )
+    });
     view()
         .gap_3()
         .child(section_header(
@@ -267,15 +328,7 @@ fn traffic(s: &session::HomeTraffic, window: Signal<usize>, toggle_history: AnyE
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .child(sliding_segmented(
-                        "home-traffic-window",
-                        [(60usize, d.window_1m), (300usize, d.window_5m)]
-                            .into_iter()
-                            .map(|(w, label)| {
-                                SegmentSpec::new(label, secs == w, true, move || window.set(w))
-                            })
-                            .collect(),
-                    ))
+                    .child(window_tabs)
                     .child(toggle_history)
                     .into_element(),
             ),
@@ -317,7 +370,8 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
         let (_, m, d) = clashlite::logs::civil(day);
         format!("{m}/{d}")
     };
-    let plot = history_plot(days, edge_hex(), accent_hex(), mint_hex());
+    let plot =
+        (total != (0, 0)).then(|| history_drawing(days, edge_hex(), accent_hex(), mint_hex()));
     view()
         .gap_3()
         .child(section_header(
@@ -330,14 +384,8 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
                 .h(px(96.))
                 .items_center()
                 .justify_center()
-                .when(total != (0, 0), |v| {
-                    // Daily bars change as traffic accumulates; draw directly instead of
-                    // caching every historical SVG string in the process image cache.
-                    v.child(
-                        canvas(nsh_core::svg::drawing(&plot).unwrap_or_default())
-                            .w_full()
-                            .h(px(96.)),
-                    )
+                .when_some(plot, |v, drawing| {
+                    v.child(canvas(drawing).w_full().h(px(96.)))
                 })
                 .when(total == (0, 0), |v| v.child(subtle(d.history_empty))),
         )
@@ -351,34 +399,59 @@ fn history(s: &session::HomeTraffic, toggle_history: AnyElement) -> impl IntoEle
         )
 }
 
-/// 36-segment radial ring SVG for subscription quota progress.
-pub(super) fn usage_ring_svg(percent: u8, active_rgb: u32, track_rgb: u32) -> String {
+/// 36-segment radial ring drawn directly as canvas ops for subscription quota progress.
+pub(in crate::ui) fn usage_ring_drawing(
+    percent: u8,
+    active_rgb: u32,
+    track_rgb: u32,
+) -> nsh_core::canvas::Drawing {
+    use nsh_core::canvas::{CanvasOp, LineCap, Num, Paint, PathOp};
+    use std::sync::Arc;
     let total_ticks = 36usize;
     let lit = ((f32::from(percent) / 100. * total_ticks as f32).round() as usize).min(total_ticks);
-    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 88">"##);
-    let cx = 44.0_f32;
-    let cy = 44.0_f32;
-    let r_in = 31.0_f32;
-    let r_out = 40.0_f32;
-    for i in 0..total_ticks {
+    let mut drawing = view_box_drawing(88., 88., false);
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(2.4)));
+    drawing.ops.push(CanvasOp::LineCap(LineCap::Round));
+    let (cx, cy, r_in, r_out) = (44.0_f32, 44.0_f32, 31.0_f32, 40.0_f32);
+    let mut active_ops = Vec::with_capacity(lit * 2);
+    let mut track_ops = Vec::with_capacity((total_ticks - lit) * 2);
+    for idx in 0..total_ticks {
         let angle =
-            (i as f32 / total_ticks as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            (idx as f32 / total_ticks as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
         let (sin, cos) = angle.sin_cos();
         let x1 = cx + r_in * cos;
         let y1 = cy + r_in * sin;
         let x2 = cx + r_out * cos;
         let y2 = cy + r_out * sin;
-        let (color, opacity) = if i < lit {
-            (active_rgb, 0.92)
+        let target = if idx < lit {
+            &mut active_ops
         } else {
-            (track_rgb, 0.72)
+            &mut track_ops
         };
-        svg.push_str(&format!(
-            r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#{color:06x}" stroke-width="2.4" stroke-linecap="round" opacity="{opacity:.2}"/>"##
-        ));
+        target.push(PathOp::MoveTo(Num::Const(x1), Num::Const(y1)));
+        target.push(PathOp::LineTo(Num::Const(x2), Num::Const(y2)));
     }
-    svg.push_str("</svg>");
-    svg
+    if !active_ops.is_empty() {
+        drawing
+            .ops
+            .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(
+                active_rgb, 0.92,
+            ))));
+        drawing
+            .ops
+            .push(CanvasOp::Stroke(Some(Arc::from(active_ops))));
+    }
+    if !track_ops.is_empty() {
+        drawing
+            .ops
+            .push(CanvasOp::StrokeStyle(Paint::Color(color_rgba(
+                track_rgb, 0.72,
+            ))));
+        drawing
+            .ops
+            .push(CanvasOp::Stroke(Some(Arc::from(track_ops))));
+    }
+    drawing
 }
 
 fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
@@ -435,7 +508,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                 .round()
                 .clamp(0., 100.) as u8;
             let (rem_num, rem_unit) = split_metric(bytes(remaining));
-            let ring_svg = usage_ring_svg(pct, accent_hex(), edge_hex());
+            let ring_drawing = usage_ring_drawing(pct, accent_hex(), edge_hex());
             let ring = view()
                 .w(px(88.))
                 .h(px(88.))
@@ -443,11 +516,10 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .child(
-                    view().absolute().inset_0().child(
-                        canvas(nsh_core::svg::drawing(&ring_svg).unwrap_or_default())
-                            .w(px(88.))
-                            .h(px(88.)),
-                    ),
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .child(canvas(ring_drawing).w(px(88.)).h(px(88.))),
                 )
                 .child(
                     view()
@@ -1061,8 +1133,6 @@ pub(super) fn layout(
     )];
     if prefs.traffic {
         let chart = card(dynamic(move || {
-            let _ = i.home_tick.get();
-            let _ = dark();
             let expanded = i.traffic_history.get();
             let label = if expanded {
                 t().studio.back
@@ -1074,9 +1144,31 @@ pub(super) fn layout(
             })
             .into_element();
             if expanded {
-                history(&session::home_traffic(), toggle).into_element()
+                let days_sig = signal(session::home_traffic().traffic);
+                effect(move || {
+                    let _ = i.home_tick.get();
+                    let next = session::home_traffic().traffic;
+                    if next.days != days_sig.get_untracked().days {
+                        days_sig.set(next);
+                    }
+                });
+                dynamic(move || {
+                    let _ = dark();
+                    let traffic = days_sig.get();
+                    let s = session::HomeTraffic {
+                        rate: None,
+                        samples: Default::default(),
+                        traffic,
+                    };
+                    let back_toggle = link_action(t().studio.back, true, false, move || {
+                        i.traffic_history.set(false)
+                    })
+                    .into_element();
+                    history(&s, back_toggle)
+                })
+                .into_element()
             } else {
-                traffic(&session::home_traffic(), i.traffic_window, toggle).into_element()
+                traffic(i, toggle).into_element()
             }
         }))
         .test_id("home-traffic");
@@ -1095,7 +1187,7 @@ pub(super) fn layout(
     if prefs.sites {
         items.push((SITES_WEIGHT, sites(page, i, i.checks.can_run())));
     }
-    let protection_card = prefs.protection.then(|| {
+    if prefs.protection {
         let on = |v| if v { t().common.on } else { t().common.off };
         let d = &t().dashboard;
         let sys = &t().settings.system;
@@ -1103,45 +1195,48 @@ pub(super) fn layout(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(6.))
+                .justify_between()
+                .gap_2()
                 .child(text(k).text_size(px(TEXT_SMALL)).text_color(muted()))
                 .child(
                     text(v)
+                        .number_of_lines(1)
                         .text_size(px(TEXT_SMALL))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
         };
-        card(
+        let header = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(view().text_color(muted()).child(glyph(Page::Settings)))
+                    .child(title(d.protection)),
+            )
+            .child(link_action(t().pages.settings, true, true, move || {
+                navigate(page, Page::Settings)
+            }));
+        let card_el = card(
             view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
                 .gap_3()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(view().text_color(muted()).child(glyph(Page::Settings)))
-                        .child(title(d.protection)),
-                )
-                .child(view().flex_1())
+                .child(header)
                 .child(kv(sys.secure_dns, on(s.prefs.secure_dns).to_owned()))
+                .child(divider())
                 .child(kv(
                     d.port,
                     s.http_port.map_or("—".into(), |n| n.to_string()),
-                ))
-                .child(link_action(t().pages.settings, true, true, move || {
-                    navigate(page, Page::Settings)
-                })),
+                )),
         )
         .test_id("home-protection")
-        .into_element()
-    });
+        .into_element();
+        items.push((PROTECTION_WEIGHT, card_el));
+    }
     if i.home_top_split.get() && (top.len() + items.len()) > 1 {
-        if let Some(p) = protection_card {
-            items.push((PROTECTION_WEIGHT, p));
-        }
         top.extend(items);
         return card_columns(top).into_element();
     }
@@ -1155,9 +1250,6 @@ pub(super) fn layout(
         for (_, item) in items {
             grid = grid.child(item);
         }
-    }
-    if let Some(p) = protection_card {
-        grid = grid.child(p);
     }
     grid.into_element()
 }

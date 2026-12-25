@@ -95,40 +95,53 @@ impl UiAnimation {
 
         self.just_translated.clear();
         let just_translated = &mut self.just_translated;
+        let animating = self.inner.animating();
         let mut geom_changed = false;
         self.inner.write_dirty(
             |id| mounter.views.get(id),
             |view, values, canvas| {
                 let view = &view;
-                let (change, transform_changed) = {
+                let (change, transform_changed, is_motion) = {
                     let mut s = view.state_mut();
+                    let had_anim_transform = s.anim.transform.iter().any(Option::is_some);
                     let transform_changed = s.anim.transform != values.transform;
                     let other_changed = s.anim.opacity != values.opacity
                         || s.anim.background != values.background
                         || s.anim.border_color != values.border_color
                         || s.anim.color != values.color;
+                    let old_mat = s.transform();
                     let old_pure = !other_changed
                         && transform_changed
-                        && s.transform().is_none_or(|m| m.is_pure_translation());
+                        && old_mat.is_none_or(|m| m.is_pure_translation());
                     s.anim = values;
+                    let new_mat = s.transform();
+                    let mat_changed = old_mat != new_mat;
+                    let is_motion = animating || (had_anim_transform && mat_changed);
                     let change = if !transform_changed && !other_changed {
                         AnimChange::None
                     } else if other_changed {
                         AnimChange::Changed
-                    } else if old_pure && s.transform().is_none_or(|m| m.is_pure_translation()) {
+                    } else if old_pure && new_mat.is_none_or(|m| m.is_pure_translation()) {
                         AnimChange::PureTranslation
                     } else {
                         AnimChange::Moved
                     };
-                    (change, transform_changed)
+                    (change, transform_changed, is_motion)
                 };
                 if transform_changed {
                     geom_changed = true;
                 }
                 let any_changed = match change {
                     AnimChange::PureTranslation => {
-                        view.set_anim_translating(2);
-                        just_translated.push(view.id());
+                        if is_motion {
+                            view.set_anim_translating(2);
+                            just_translated.push(view.id());
+                        } else {
+                            view.set_anim_translating(0);
+                            if view.has_motion_cache() {
+                                crate::render::drop_view_motion_cache(view);
+                            }
+                        }
                         view.moved_translation_only();
                         true
                     }

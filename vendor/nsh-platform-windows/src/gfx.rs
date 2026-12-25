@@ -41,9 +41,8 @@ use windows::{
             Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
             Direct3D11::{
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
-                ID3D11Device,
+                D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION,
+                D3D11CreateDevice, ID3D11Device,
             },
             DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory2},
             Dxgi::{
@@ -97,6 +96,10 @@ thread_local! {
     /// True once the delayed release ran after [`trim`]'s immediate cleanup.
     /// Cleared again by [`get`], so each hidden period releases at most once.
     static IDLE_RELEASED: Cell<bool> = const { Cell::new(false) };
+    /// One-shot timer token for trimming retired D2D/DXGI driver pools after
+    /// transient bursts (first paint, resize, page switch, animation settle).
+    static SETTLE_TIMER_HWND: Cell<Option<HWND>> = const { Cell::new(None) };
+    static SETTLE_TIMER_ID: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -177,22 +180,28 @@ pub(crate) fn trim() {
     #[cfg(test)]
     drop(_budget_guard);
     if let Some(gfx) = GFX.with(|g| g.borrow().clone()) {
-        // SAFETY: COM calls on the live single-threaded graphics devices; flushing
-        // the immediate context drops deferred references to released swap chains
-        // and bitmaps before Direct2D/DXGI trim their internal pools.
-        unsafe {
-            gfx.dc.SetTarget(None);
-            if let Ok(ctx) = gfx.d3d.GetImmediateContext() {
-                ctx.ClearState();
-                ctx.Flush();
-            }
-            gfx.device.ClearResources(0);
-            if let Ok(dxgi3) = gfx.d3d.cast::<IDXGIDevice3>() {
-                dxgi3.Trim();
-            }
-        }
+        trim_device(&gfx);
     }
     crate::app::release_process_memory();
+}
+
+/// Flushes deferred D3D11 references and trims Direct2D/DXGI driver pools so
+/// replaced swap-chain buffers and transient scratch targets are reclaimed.
+pub(crate) fn trim_device(gfx: &Gfx) {
+    // SAFETY: COM calls on the live single-threaded graphics devices; flushing
+    // the immediate context drops deferred references to released swap chains
+    // and bitmaps before Direct2D/DXGI trim their internal pools.
+    unsafe {
+        gfx.dc.SetTarget(None);
+        if let Ok(ctx) = gfx.d3d.GetImmediateContext() {
+            ctx.ClearState();
+            ctx.Flush();
+        }
+        gfx.device.ClearResources(0);
+        if let Ok(dxgi3) = gfx.d3d.cast::<IDXGIDevice3>() {
+            dxgi3.Trim();
+        }
+    }
 }
 
 /// How long after the last visible window hides or minimizes the thread keeps
@@ -259,9 +268,73 @@ pub(crate) fn cancel_idle_release() -> bool {
     true
 }
 
+/// How long after a transient graphics burst (first paint, resize, page
+/// switch, animation/transition settle) we perform a single one-shot trim of
+/// retired Direct2D/DXGI driver pools. Never runs on steady 1 Hz paints or
+/// periodically when idle.
+const SETTLE_TRIM_DELAY_MS: u32 = 600;
+
+/// Schedules (or debounces) a single one-shot trim of retired Direct2D/DXGI
+/// pools after a transient graphics burst settles.
+pub(crate) fn schedule_settle_trim(owner: HWND) {
+    if owner.is_invalid() {
+        return;
+    }
+    cancel_settle_trim();
+    let id = next_idle_timer_id();
+    // SAFETY: `owner` is a live UI-thread window; the one-shot callback kills
+    // its timer immediately on fire and runs on this thread.
+    let result = unsafe {
+        SetTimer(
+            Some(owner),
+            id,
+            SETTLE_TRIM_DELAY_MS,
+            Some(settle_trim_timer),
+        )
+    };
+    if result == 0 {
+        return;
+    }
+    SETTLE_TIMER_HWND.with(|t| t.set(Some(owner)));
+    SETTLE_TIMER_ID.with(|t| t.set(id));
+}
+
+fn cancel_settle_trim() {
+    let id = SETTLE_TIMER_ID.with(|t| t.replace(0));
+    let owner = SETTLE_TIMER_HWND.with(|t| t.replace(None));
+    if id != 0
+        && let Some(owner) = owner
+    {
+        // SAFETY: timer was created on this thread for `owner`.
+        unsafe {
+            let _ = KillTimer(Some(owner), id);
+        }
+    }
+}
+
+unsafe extern "system" fn settle_trim_timer(window: HWND, _: u32, id: usize, _: u32) {
+    let current = SETTLE_TIMER_ID.try_with(|t| t.get() == id).unwrap_or(false)
+        && SETTLE_TIMER_HWND
+            .try_with(|t| t.get() == Some(window))
+            .unwrap_or(false);
+    if !current {
+        return;
+    }
+    cancel_settle_trim();
+    crate::render::clear_motion_caches();
+    crate::decor::prune_unused();
+    crate::canvas::clear_spare_tiles();
+    if let Ok(Some(gfx)) = GFX.try_with(|g| g.borrow().clone()) {
+        trim_device(&gfx);
+    }
+}
+
 /// Drops the timer token when its owning window is being destroyed. A surviving
 /// hidden window on this thread will get a fresh timer with a new event id.
 pub(crate) fn cancel_idle_release_for(owner: HWND) -> bool {
+    if SETTLE_TIMER_HWND.with(Cell::get) == Some(owner) {
+        cancel_settle_trim();
+    }
     if IDLE_TIMER_HWND.with(Cell::get) != Some(owner) {
         return false;
     }
@@ -330,6 +403,7 @@ pub(crate) fn lost() {
 /// kept until it ends.
 pub(crate) fn release_thread_resources() {
     cancel_idle_release();
+    cancel_settle_trim();
     clear_device_caches();
     crate::chrome::clear_thread_cache();
     crate::fps::clear_thread_cache();
@@ -410,6 +484,10 @@ impl Gfx {
         }
         // SAFETY: COM calls on live objects.
         let device = unsafe { factory.CreateDevice(&dxgi)? };
+        // Cap Direct2D's internal retained texture pool so transient offscreen
+        // layers and glyph/effect tiles do not accumulate across page switches.
+        // SAFETY: plain COM call on the live Direct2D device.
+        unsafe { device.SetMaximumTextureMemory(8 * 1024 * 1024) };
         // SAFETY: as above.
         let dc = unsafe { device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
         Ok(Gfx {
@@ -433,9 +511,14 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
     // its work on the calling one.
     let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT
         | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
-    let flags = base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    #[cfg(all(not(feature = "media"), not(feature = "shader")))]
+    let base = base | windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_SINGLETHREADED;
+    #[cfg(feature = "media")]
+    let flags = base | windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    #[cfg(not(feature = "media"))]
+    let flags = base;
     // SAFETY: out pointer to a local; default feature levels.
-    let video = unsafe {
+    let created = unsafe {
         D3D11CreateDevice(
             None,
             driver,
@@ -448,7 +531,8 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
             None,
         )
     };
-    if video.is_err() {
+    #[cfg(feature = "media")]
+    if created.is_err() {
         // Some drivers (and WARP on old systems) lack video support.
         // SAFETY: as above.
         unsafe {
@@ -465,6 +549,8 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
             )?
         };
     }
+    #[cfg(not(feature = "media"))]
+    created?;
     device.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
 }
 
@@ -500,8 +586,10 @@ pub(crate) fn target_properties(scale: f32, premultiplied: bool) -> D2D1_BITMAP_
     }
 }
 
-/// The most frames the device queues (the maximum DXGI takes).
-const MAX_DEVICE_LATENCY: u32 = 16;
+/// The most frames the device queues: each swap chain caps itself at 1 frame
+/// in flight via its waitable latency object, so keeping the device ceiling
+/// tight avoids oversized multi-frame command/rename pools in drivers.
+const MAX_DEVICE_LATENCY: u32 = 2;
 
 /// The longest a resized window waits for its swap chain's frame in flight
 /// ([`SwapChain::wait_ready`]): a few vertical blanks at the slowest rates.
@@ -854,13 +942,25 @@ impl SwapChain {
         if size == self.size {
             return Ok(());
         }
+        let old_pixels = u64::from(self.size.0) * u64::from(self.size.1);
+        let new_pixels = u64::from(size.0) * u64::from(size.1);
+        let major_resize = old_pixels.abs_diff(new_pixels) * 5 >= old_pixels.max(new_pixels);
         self.target = None;
+        if major_resize {
+            crate::render::clear_motion_caches();
+            crate::decor::clear_caches();
+            crate::canvas::clear_spare_tiles();
+            trim_device(gfx);
+        }
         // SAFETY: the back buffer is not referenced anymore (the target
         // bitmap is dropped and unset).
         unsafe {
             gfx.dc.SetTarget(None);
             self.swap
                 .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, SWAP_CHAIN_FLAGS)?;
+        }
+        if major_resize {
+            trim_device(gfx);
         }
         self.size = size;
         self.last = None;

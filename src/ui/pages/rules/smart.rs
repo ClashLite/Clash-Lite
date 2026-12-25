@@ -276,5 +276,5 @@ pub(super) fn panel(
     if changed || active.is_some() {
         body = body.child(footer);
     }
-    view().gap_2().child(card(body)).child(library::feedback())
+    card(body)
 }

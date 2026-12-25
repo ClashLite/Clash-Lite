@@ -4,7 +4,7 @@
 //! Six principles drive every transition here:
 //! 1. Anticipation & ease-out rhythm (fast launch, smooth deceleration).
 //! 2. Layered durations: tap (120ms), control (140ms), toast (300ms),
-//!    page/expand (340ms), panel (420ms).
+//!    page/expand (340ms), sidebar (320ms).
 //! 3. Staggered entrances (35-50ms per item, capped to avoid slow lists).
 //! 4. Follow-through lag (secondary content trails the primary by 55-80ms).
 //! 5. Immediate response (<16ms visual feedback on press/toggle).
@@ -20,8 +20,9 @@ pub(super) const MOTION_CONTROL: f32 = 140.;
 pub(super) const MOTION_TOAST: f32 = 300.;
 /// Page switch and accordion/group expansions.
 pub(super) const MOTION_PAGE: f32 = 340.;
-/// Mid-sized panels, sidebars, and standard dialogs.
-pub(super) const MOTION_PANEL: f32 = 420.;
+/// A gentle launch avoids large first-frame jumps at lower refresh rates.
+pub(super) const MOTION_PANEL: f32 = 320.;
+pub(super) const SIDEBAR_EASING: Easing = Easing::Bezier(0.32, 0.1, 0.26, 1.);
 
 /// Subtle anticipation scale for pressed interactive controls.
 pub(super) const PRESSED_SCALE: f32 = 0.96;
@@ -39,17 +40,6 @@ pub(super) fn pill_spring() -> nsh_core::element::Spring {
         velocity: None,
         frame_rate: None,
     }
-}
-
-/// Smooth fast-start, slow-stop deceleration curve (quartic ease-out) for
-/// layout-coupled animations such as sidebar width transitions.
-#[inline]
-pub(super) fn ease_out_expo(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    if t >= 1. {
-        return 1.;
-    }
-    1. - (1. - t).powi(4)
 }
 
 /// Reusable toast pill entrance driven by NSH's native UI-thread motion graph:
@@ -74,13 +64,6 @@ pub(super) fn toast_text_enter_spec() -> MotionSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn curves_settle_cleanly() {
-        assert_eq!(ease_out_expo(0.), 0.);
-        assert_eq!(ease_out_expo(1.), 1.);
-        assert!(ease_out_expo(0.25) > 0.5);
-    }
 
     #[test]
     fn toast_motion_specs_start_and_end_at_expected_values() {

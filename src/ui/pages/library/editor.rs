@@ -200,10 +200,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                 .text_color(muted()),
         )
         .when(!loading, |v| {
-            v.child(ghost_action(ed.fold_all, !saving, move || {
+            v.child(compact(ed.fold_all, !saving, move || {
                 fold(EditorCommand::FoldAll)
             }))
-            .child(ghost_action(ed.unfold_all, !saving, move || {
+            .child(compact(ed.unfold_all, !saving, move || {
                 fold(EditorCommand::UnfoldAll)
             }))
         })

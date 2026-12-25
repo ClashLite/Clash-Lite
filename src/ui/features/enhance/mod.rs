@@ -1,7 +1,7 @@
 //! Enhance workbench panel: snapshot-driven editing, ordered preview, cancellation, confirm and undo.
 use crate::ui::components::{
-    accent, action, card, danger_action, danger_soft, edge, field, mint, muted, primary_action,
-    section_header, segment_button, surface_alt, tag, warn_color,
+    accent, action, card, compact, danger_action, danger_soft, edge, field, mint, muted,
+    primary_action, section_header, segment_button, segmented_bar, surface_alt, tag, warn_color,
 };
 use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::features::enhance::i18n::tr;
@@ -683,40 +683,49 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     .flex_wrap()
                     .child(dynamic(move || {
                         let local = scope.get() == "profile";
-                        let mut row = view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(segment_button(
-                                tr("enhance.ui.scope.global"),
-                                !local,
-                                true,
-                                move || scope.set("global".to_owned()),
-                            ))
-                            .child(segment_button(
-                                tr("enhance.ui.scope.profile"),
-                                local,
-                                true,
-                                move || scope.set("profile".to_owned()),
-                            ));
+                        let mut scope_row =
+                            view().flex_row().items_center().gap_2().flex_wrap().child(
+                                segmented_bar(vec![
+                                    segment_button(
+                                        tr("enhance.ui.scope.global"),
+                                        !local,
+                                        true,
+                                        move || scope.set("global".to_owned()),
+                                    )
+                                    .into_element(),
+                                    segment_button(
+                                        tr("enhance.ui.scope.profile"),
+                                        local,
+                                        true,
+                                        move || scope.set("profile".to_owned()),
+                                    )
+                                    .into_element(),
+                                ]),
+                            );
                         if local {
                             let status = clashlite::session::status();
+                            let mut profile_btns = Vec::new();
                             let mut found = false;
                             for c in &status.library.cards {
                                 let key = format!("native-{}", c.id);
                                 let active = profile.get() == key;
                                 found |= active;
-                                row = row.child(segment_button(&c.name, active, true, move || {
-                                    profile.set(key.clone())
-                                }));
+                                profile_btns.push(
+                                    segment_button(&c.name, active, true, move || {
+                                        profile.set(key.clone())
+                                    })
+                                    .into_element(),
+                                );
+                            }
+                            if !profile_btns.is_empty() {
+                                scope_row = scope_row.child(segmented_bar(profile_btns));
                             }
                             if !found {
-                                row = row
+                                scope_row = scope_row
                                     .child(text(tr("enhance.ui.choose")).text_color(warn_color()));
                             }
                         }
-                        row
+                        scope_row
                     })),
             )
             .child(dynamic(move || {
@@ -798,82 +807,89 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         .text_color(warn_color())
                         .into_element()
                 }
-            }))
-            .child(action(tr("enhance.ui.save"), true, move || {
-                if name.get().trim().is_empty() {
-                    local_msg.set(tr("enhance.ui.need_name").to_owned());
-                    return;
-                }
-                if scope.get() == "profile"
-                    && !clashlite::session::status()
-                        .library
-                        .cards
-                        .iter()
-                        .any(|c| format!("native-{}", c.id) == profile.get())
-                {
-                    local_msg.set(tr("enhance.ui.choose").to_owned());
-                    return;
-                }
-                if kind.get() == "nodes"
-                    && !nodes_raw.get()
-                    && nodes_delete.get()
-                    && delete_names
-                        .get()
-                        .lines()
-                        .all(|name| name.trim().is_empty())
-                {
-                    local_msg.set(tr("enhance.ui.nodes_delete_required").to_owned());
-                    return;
-                }
-                if kind.get() == "nodes"
-                    && !nodes_raw.get()
-                    && !nodes_delete.get()
-                    && (rename_old.get().trim().is_empty() || rename_new.get().trim().is_empty())
-                {
-                    local_msg.set(tr("enhance.ui.rename_required").to_owned());
-                    return;
-                }
-                match parse_definition(&kind.get(), &definition.get()) {
-                    Ok(mut def) => {
-                        if kind.get() == "nodes" && !nodes_raw.get() && nodes_delete.get() {
-                            let targets: Vec<String> = delete_names
-                                .get()
-                                .lines()
-                                .map(str::trim)
-                                .filter(|name| !name.is_empty())
-                                .map(str::to_owned)
-                                .collect();
-                            def = json!({"format":1, "op":"delete", "delete": targets});
-                        } else if kind.get() == "nodes" && !nodes_raw.get() {
-                            let mut map = serde_json::Map::new();
-                            map.insert(
-                                rename_old.get().trim().to_owned(),
-                                Value::String(rename_new.get().trim().to_owned()),
-                            );
-                            def = json!({"format":1, "op":"rename", "rename": map});
-                        }
-                        let scope_value = scope.get();
-                        let profile_value = if scope_value == "profile" {
-                            Some(profile.get().trim().to_owned())
-                        } else {
-                            None
-                        };
-                        let payload = json!({"item": {
-                        "id": selected.get(), "name": name.get().trim().to_owned(),
-                        "kind": kind.get(), "scope": scope_value, "profile_id": profile_value,
-                        "source": source.get(), "format_version": 1, "definition": def
-                        }});
-                        local_msg.set(String::new());
-                        send("save", payload, None);
-                    }
-                    Err(_) => local_msg.set(tr("enhance.ui.definition_invalid").to_owned()),
-                }
             }));
-        form.child(action(
-            clashlite::i18n::t().common.cancel,
-            true,
-            move || editing.set(false),
-        ))
+        let save_btn = primary_action(tr("enhance.ui.save"), true, move || {
+            if name.get().trim().is_empty() {
+                local_msg.set(tr("enhance.ui.need_name").to_owned());
+                return;
+            }
+            if scope.get() == "profile"
+                && !clashlite::session::status()
+                    .library
+                    .cards
+                    .iter()
+                    .any(|c| format!("native-{}", c.id) == profile.get())
+            {
+                local_msg.set(tr("enhance.ui.choose").to_owned());
+                return;
+            }
+            if kind.get() == "nodes"
+                && !nodes_raw.get()
+                && nodes_delete.get()
+                && delete_names
+                    .get()
+                    .lines()
+                    .all(|name| name.trim().is_empty())
+            {
+                local_msg.set(tr("enhance.ui.nodes_delete_required").to_owned());
+                return;
+            }
+            if kind.get() == "nodes"
+                && !nodes_raw.get()
+                && !nodes_delete.get()
+                && (rename_old.get().trim().is_empty() || rename_new.get().trim().is_empty())
+            {
+                local_msg.set(tr("enhance.ui.rename_required").to_owned());
+                return;
+            }
+            match parse_definition(&kind.get(), &definition.get()) {
+                Ok(mut def) => {
+                    if kind.get() == "nodes" && !nodes_raw.get() && nodes_delete.get() {
+                        let targets: Vec<String> = delete_names
+                            .get()
+                            .lines()
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        def = json!({"format":1, "op":"delete", "delete": targets});
+                    } else if kind.get() == "nodes" && !nodes_raw.get() {
+                        let mut map = serde_json::Map::new();
+                        map.insert(
+                            rename_old.get().trim().to_owned(),
+                            Value::String(rename_new.get().trim().to_owned()),
+                        );
+                        def = json!({"format":1, "op":"rename", "rename": map});
+                    }
+                    let scope_value = scope.get();
+                    let profile_value = if scope_value == "profile" {
+                        Some(profile.get().trim().to_owned())
+                    } else {
+                        None
+                    };
+                    let payload = json!({"item": {
+                    "id": selected.get(), "name": name.get().trim().to_owned(),
+                    "kind": kind.get(), "scope": scope_value, "profile_id": profile_value,
+                    "source": source.get(), "format_version": 1, "definition": def
+                    }});
+                    local_msg.set(String::new());
+                    send("save", payload, None);
+                }
+                Err(_) => local_msg.set(tr("enhance.ui.definition_invalid").to_owned()),
+            }
+        });
+        form.child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .child(action(
+                    clashlite::i18n::t().common.cancel,
+                    true,
+                    move || editing.set(false),
+                ))
+                .child(save_btn),
+        )
         .into_element()
     });
     let editor = card(
@@ -931,26 +947,33 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         let revision = snap["revision"].as_u64().unwrap_or(0);
         let pending_current = belongs && preview_current(&p, revision);
         col = col.child(text(tr("enhance.ui.preview_source")).text_size(px(13.)));
-        col = col.child(segment_button(
-            tr("enhance.ui.preview_global"),
-            selected_source.is_empty(),
-            true,
-            move || {
-                preview_source_id.set(String::new());
-                preview_source_name.set(String::new());
-                publishing.set(false);
-            },
-        ));
+        let mut source_segments = vec![
+            segment_button(
+                tr("enhance.ui.preview_global"),
+                selected_source.is_empty(),
+                true,
+                move || {
+                    preview_source_id.set(String::new());
+                    preview_source_name.set(String::new());
+                    publishing.set(false);
+                },
+            )
+            .into_element(),
+        ];
         for (id, card_name, _) in normal {
             let chosen = selected_source == id;
             let pick_id = id.clone();
             let pick_name = card_name.clone();
-            col = col.child(segment_button(&card_name, chosen, true, move || {
-                preview_source_id.set(pick_id.clone());
-                preview_source_name.set(pick_name.clone());
-                publishing.set(false);
-            }));
+            source_segments.push(
+                segment_button(&card_name, chosen, true, move || {
+                    preview_source_id.set(pick_id.clone());
+                    preview_source_name.set(pick_name.clone());
+                    publishing.set(false);
+                })
+                .into_element(),
+            );
         }
+        col = col.child(view().flex_row().child(segmented_bar(source_segments)));
         if !selected_valid {
             col = col.child(
                 text(tr("enhance.ui.preview_source_missing"))
@@ -974,9 +997,13 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         .text_size(px(12.))
                         .text_color(warn_color()),
                 )
-                .child(action(clashlite::i18n::t().studio.open_files, true, open));
+                .child(view().flex_row().child(action(
+                    clashlite::i18n::t().studio.open_files,
+                    true,
+                    open,
+                )));
         }
-        col = col.child(action(
+        col = col.child(view().flex_row().flex_wrap().gap_2().child(primary_action(
             tr("enhance.ui.preview_current"),
             !pending_busy && available,
             move || {
@@ -993,7 +1020,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     );
                 }
             },
-        ));
+        )));
         if let Some(stale) = snap
             .get("stale_applied")
             .filter(|stale| !stale.is_null())
@@ -1099,10 +1126,14 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 }
             }
             if pending_current && status == "ready" {
-                col = col.child(primary_action(tr("enhance.ui.apply"), true, move || {
-                    publishing.set(false);
-                    send("confirm", json!({}), None)
-                }));
+                col = col.child(view().flex_row().child(primary_action(
+                    tr("enhance.ui.apply"),
+                    true,
+                    move || {
+                        publishing.set(false);
+                        send("confirm", json!({}), None)
+                    },
+                )));
             }
             if status == "ready" && !pending_current {
                 col = col.child(
@@ -1120,9 +1151,11 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         .text_color(warn_color()),
                 );
             }
-            col = col.child(action(tr("enhance.ui.cancel"), true, move || {
-                send("cancel", json!({}), None)
-            }));
+            col = col.child(view().flex_row().child(action(
+                tr("enhance.ui.cancel"),
+                true,
+                move || send("cancel", json!({}), None),
+            )));
         }
         let applied = snap.get("last_applied").cloned().unwrap_or(Value::Null);
         let applied = if applied_belongs(&applied, target.as_deref()) {
@@ -1152,21 +1185,21 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .text_color(muted()),
             );
             if published {
-                col = col.child(primary_action(
+                col = col.child(view().flex_row().child(primary_action(
                     tr("enhance.ui.published"),
                     false,
                     move || {},
-                ));
+                )));
             } else {
                 let publish_digest = digest.clone();
-                col = col.child(primary_action(
+                col = col.child(view().flex_row().child(primary_action(
                     tr("enhance.ui.publish_action"),
                     !service.library.busy && !pending_busy,
                     move || {
                         publishing.set(true);
                         send("activate", json!({"digest": publish_digest}), None);
                     },
-                ));
+                )));
             }
             if publishing.get() && service.library.busy {
                 col = col.child(
@@ -1198,12 +1231,11 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .text_color(muted()),
             );
         }
-        col = col.child(segment_button(
+        col = col.child(view().flex_row().child(compact(
             tr("enhance.ui.candidate"),
-            advanced.get(),
             true,
             move || advanced.set(!advanced.get_untracked()),
-        ));
+        )));
         if !advanced.get() {
             return col.into_element();
         }
@@ -1227,7 +1259,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .bg(surface_alt())
                 .text_size(px(12.)),
         );
-        col = col.child(primary_action(
+        col = col.child(view().flex_row().child(primary_action(
             tr("enhance.ui.run_preview"),
             !pending_busy,
             move || match serde_json::from_str::<Value>(&candidate.get()) {
@@ -1247,7 +1279,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 }
                 Err(_) => local_msg.set(tr("enhance.ui.candidate_invalid").to_owned()),
             },
-        ));
+        )));
         col.into_element()
     });
 

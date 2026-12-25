@@ -237,6 +237,8 @@ fn wake_sender() -> &'static async_channel::Sender<()> {
     WAKE.get().expect("session wake")
 }
 
+pub type TrafficSamples = Arc<std::collections::VecDeque<(u64, u64)>>;
+
 static FLOWS_DIRTY: AtomicBool = AtomicBool::new(false);
 pub fn take_flow_change() -> bool {
     FLOWS_DIRTY.swap(false, Ordering::AcqRel)
@@ -247,7 +249,7 @@ pub fn rate() -> Option<crate::core::Rate> {
 // Keep subscription cards, settings and update notes out of the per-second UI path.
 pub struct HomeTraffic {
     pub rate: Option<crate::core::Rate>,
-    pub samples: Arc<std::collections::VecDeque<(u64, u64)>>,
+    pub samples: TrafficSamples,
     pub traffic: Arc<crate::traffic::Summary>,
 }
 

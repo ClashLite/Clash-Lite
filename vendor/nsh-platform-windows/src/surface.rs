@@ -1916,7 +1916,8 @@ impl Surface {
 
     pub(crate) fn apply(self: &Rc<Self>, batch: &MountBatch) {
         let now = self.clock();
-        let was_suppressed = self.anim.borrow().animating() && !self.anim_wants_frames();
+        let was_animating = self.anim.borrow().animating();
+        let was_suppressed = was_animating && !self.anim_wants_frames();
         let has_anim_ops = batch
             .items
             .iter()
@@ -1934,8 +1935,19 @@ impl Surface {
         // mounter free.
         let mut notifications = Vec::new();
         let mut media_sessions = Vec::new();
+        let mut removed_views = 0usize;
+        let mut created_views = 0usize;
         self.mounter.borrow_mut().begin_batch();
         for item in &batch.items {
+            match item {
+                nsh_core::MountItem::Delete { .. } | nsh_core::MountItem::Remove { .. } => {
+                    removed_views += 1;
+                }
+                nsh_core::MountItem::Create { .. } => {
+                    created_views += 1;
+                }
+                _ => {}
+            }
             self.anim.borrow_mut().apply(item);
             if let MountItem::Command {
                 command: Command::Notification(command),
@@ -1976,7 +1988,20 @@ impl Surface {
             }
         }
         self.mounter.borrow_mut().end_batch(self);
+        if removed_views >= 16 || created_views >= 24 {
+            crate::gfx::schedule_settle_trim(self.hwnd());
+        }
         self.anim.borrow().invalidate_visibility();
+        if has_anim_ops
+            && !was_animating
+            && self.anim.borrow().animating()
+            && self.anim_wants_frames()
+        {
+            // Seed the new driver's `start` timestamp at batch arrival so the
+            // very first DWM vsync advances immediately instead of burning a
+            // full refresh initializing `start = now` with zero displacement.
+            self.anim.borrow_mut().tick(now);
+        }
         if was_suppressed && self.anim_wants_frames() {
             self.anim.borrow_mut().mark_bound_dirty();
             if !has_anim_ops {
@@ -2036,6 +2061,7 @@ impl Surface {
         if !finished.is_empty() {
             if !self.anim.borrow().animating() {
                 crate::render::drop_anim_motion_caches(self.key());
+                crate::gfx::schedule_settle_trim(self.hwnd());
             }
             self.control(|c| c.animations_finished(finished));
         }
@@ -2406,12 +2432,16 @@ impl Surface {
         // Clients added while running stay after the ones kept.
         let mut added = std::mem::take(&mut *self.frame_clients.borrow_mut());
         clients.append(&mut added);
+        let settled = stepped && clients.is_empty();
         *self.frame_clients.borrow_mut() = clients;
         if stepped {
             // Navigation and layout transitions move views by their shift
             // and frame, and scroll glides move nested scroll views: the
             // bars follow where those ended this frame.
             crate::scroll::pin_all_bars(self);
+        }
+        if settled && !self.anim.borrow().animating() {
+            crate::gfx::schedule_settle_trim(self.hwnd());
         }
     }
 }

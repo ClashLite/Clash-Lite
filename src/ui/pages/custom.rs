@@ -329,7 +329,6 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
             .when(!c.error.get().is_empty() && !c.batch_open.get(), |v| {
                 v.child(warning(c.error.get()))
             })
-            .child(library::feedback())
             .when_some(batch_modal, |v, m| v.child(m)),
     )
     .into_element()
@@ -475,8 +474,7 @@ pub(in crate::ui) fn sets_card(i: Inputs, ready: bool) -> impl IntoElement {
             .child(sets)
             .when(!c.error.get().is_empty(), |v| {
                 v.child(warning(c.error.get()))
-            })
-            .child(library::feedback()),
+            }),
     )
     .into_element()
 }
