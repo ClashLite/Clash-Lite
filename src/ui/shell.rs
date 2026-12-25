@@ -460,7 +460,7 @@ pub(super) fn shell(
                 window_buttons()
             }));
         let pane_backdrop = dynamic(move || {
-            if is_welcome.get() || !sidebar_anim.pane_transparent.get() {
+            if !sidebar_anim.pane_transparent.get() {
                 view().into_element()
             } else {
                 view()

@@ -1,5 +1,5 @@
 use super::Page;
-use crate::ui::components::modal_shell;
+use crate::ui::components::{TEXT_TITLE, action, divider, ink, modal_shell};
 use clashlite::i18n::t;
 use nsh_core::prelude::*;
 

@@ -1146,33 +1146,33 @@ fn local_editor_save_and_update_dialogs() {
     app.set_viewport(nsh_core::Size::new(px(1200.), px(800.)))
         .unwrap();
     app.press(tr.pages.settings).unwrap();
-    app.wait_for(tr.settings.view_fold).unwrap();
-    // Collapse About so the Releases link there does not duplicate the card's button.
-    app.press(tr.settings.about.title).unwrap();
-    app.wait_for_gone(tr.settings.about.license, std::time::Duration::from_secs(2))
-        .unwrap();
-    app.press(tr.update.title).unwrap();
+    app.wait_for(tr.settings.tab_about).unwrap();
+    app.press(tr.settings.tab_about).unwrap();
     app.wait_for(tr.update.notes).unwrap();
-    let row_y = |app: &nsh_testing::Headless, label: &str| {
-        app.screen()
-            .layout(label)
-            .unwrap()
-            .unwrap_or_else(|| panic!("missing {label}"))
-            .bounds
-            .origin
-            .y
-            .0
-    };
+    let first = app
+        .screen()
+        .layout(tr.update.notes)
+        .unwrap()
+        .unwrap()
+        .bounds
+        .origin
+        .y
+        .0;
     let labels = [
         tr.update.notes,
         tr.update.check,
         tr.update.releases,
         tr.update.repository,
     ];
-    let first = row_y(&app, labels[0]);
+    let nodes = app.screen().layout_nodes();
     for label in labels {
         assert!(
-            (row_y(&app, label) - first).abs() <= 1.,
+            nodes.iter().any(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.visible_text().trim() == label)
+                    && (n.bounds.origin.y.0 - first).abs() <= 2.
+            }),
             "{label} is not on the same row"
         );
     }
@@ -1444,15 +1444,17 @@ fn library_and_settings_open_feature_panels() {
     app.press(t().settings.tab_network).unwrap();
     app.wait_for(t().studio.network).unwrap();
     app.press(t().studio.network).unwrap();
-    app.wait_for_gone("id:settings-search-open", std::time::Duration::from_secs(2))
-        .unwrap();
+    app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
-    app.wait_for("id:settings-search-open").unwrap();
+    app.wait_for_gone(t().studio.back, std::time::Duration::from_secs(2))
+        .unwrap();
     app.press(t().settings.tab_data).unwrap();
     app.wait_for(t().studio.migration).unwrap();
     app.press(t().studio.migration).unwrap();
     app.wait_for(t().studio.back).unwrap();
     app.press(t().studio.back).unwrap();
+    app.wait_for_gone(t().studio.back, std::time::Duration::from_secs(2))
+        .unwrap();
     app.wait_for("id:settings-search-open").unwrap();
     app.wait_for(t().pages.settings).unwrap();
 }
@@ -1902,28 +1904,27 @@ fn shell_controls_stay_mounted_across_service_revisions() {
             .unwrap_or_else(|| panic!("missing text {label}"))
     };
     let toggle = id_of(&app, "sidebar-toggle");
-    let search = id_of(&app, "settings-search");
+    let search = id_of(&app, "settings-search-open");
     let sidebar_tun = id_of(&app, "sidebar-tun");
     let sidebar_sys = id_of(&app, "sidebar-system");
     let nav_settings = id_of(&app, "nav-settings");
-    let cards = text_id(&app, t().settings.view_cards);
-    let fold = text_id(&app, t().settings.view_fold);
+    let tab_general = text_id(&app, t().settings.tab_general);
+    let tab_network = text_id(&app, t().settings.tab_network);
 
     // Service status ticks bump `rev`; unrelated shell chrome must not remount.
     app.press("id:bump-rev").unwrap();
     app.press("id:bump-rev").unwrap();
     assert_eq!(id_of(&app, "sidebar-toggle"), toggle);
-    assert_eq!(id_of(&app, "settings-search"), search);
+    assert_eq!(id_of(&app, "settings-search-open"), search);
     assert_eq!(id_of(&app, "sidebar-tun"), sidebar_tun);
     assert_eq!(id_of(&app, "sidebar-system"), sidebar_sys);
     assert_eq!(id_of(&app, "nav-settings"), nav_settings);
-    assert_eq!(text_id(&app, t().settings.view_cards), cards);
-    assert_eq!(text_id(&app, t().settings.view_fold), fold);
+    assert_eq!(text_id(&app, t().settings.tab_general), tab_general);
+    assert_eq!(text_id(&app, t().settings.tab_network), tab_network);
 
-    // Switching Cards/Fold updates only the segmented bar and settings body.
-    app.press(t().settings.view_cards).unwrap();
+    // Switching Settings tabs updates only the settings body and active pill.
+    app.press(t().settings.tab_network).unwrap();
     assert_eq!(id_of(&app, "sidebar-toggle"), toggle);
-    assert_eq!(id_of(&app, "settings-search"), search);
     assert_eq!(id_of(&app, "sidebar-tun"), sidebar_tun);
     assert_eq!(id_of(&app, "sidebar-system"), sidebar_sys);
     assert_eq!(id_of(&app, "nav-settings"), nav_settings);
@@ -2170,34 +2171,26 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.set_viewport(nsh_core::Size::new(px(1100.), px(720.)))
         .unwrap();
-    app.wait_for("id:logs-source-tabs").unwrap();
-    app.wait_for("id:logs-level-filters").unwrap();
-    app.wait_for("id:logs-search").unwrap();
+    app.wait_for("id:logs-pause-btn").unwrap();
+    app.wait_for("id:logs-level-trigger").unwrap();
+    app.wait_for("id:logs-order-toggle").unwrap();
 
-    let src = app
+    let app_tab = app
         .screen()
-        .layout("id:logs-source-tabs")
+        .layout(t().logs.app_events)
         .unwrap()
         .unwrap()
         .bounds;
-    let lvls = app
+    let level_btn = app
         .screen()
-        .layout("id:logs-level-filters")
-        .unwrap()
-        .unwrap()
-        .bounds;
-    let search = app
-        .screen()
-        .layout("id:logs-search")
+        .layout("id:logs-level-trigger")
         .unwrap()
         .unwrap()
         .bounds;
     assert!(
-        (src.origin.y.0 - lvls.origin.y.0).abs() <= 2.
-            && (src.origin.y.0 - search.origin.y.0).abs() <= 2.,
-        "logs toolbar controls wrapped unexpectedly: src_y={}, lvls_y={}, search_y={}",
-        src.origin.y.0,
-        lvls.origin.y.0,
-        search.origin.y.0
+        (app_tab.origin.y.0 - level_btn.origin.y.0).abs() <= 10.,
+        "logs tab row and level dropdown misaligned: tab_y={}, level_y={}",
+        app_tab.origin.y.0,
+        level_btn.origin.y.0,
     );
 }

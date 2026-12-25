@@ -485,11 +485,10 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
         #[cfg(any(windows, target_os = "macos"))]
         let native = {
             if let Some(resolved) = native::peek(&name, &path) {
-                match resolved {
-                    Some(src) => Some(src),
-                    None => {
+                #[cfg(windows)]
+                {
+                    resolved.or_else(|| {
                         // Share one Windows stock application icon across unresolved processes.
-                        #[cfg(windows)]
                         if site.is_none() {
                             if let Some(stock) = native::peek("", "") {
                                 stock
@@ -500,10 +499,10 @@ pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> 
                         } else {
                             None
                         }
-                        #[cfg(not(windows))]
-                        None
-                    }
+                    })
                 }
+                #[cfg(not(windows))]
+                resolved
             } else {
                 let _ = i.icon_rev.get();
                 let icon = native::get(i.owner, i.icon_rev, &name, &path);
