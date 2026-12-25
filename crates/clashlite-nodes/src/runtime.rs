@@ -17,9 +17,7 @@ use super::diag::{dx, error};
 use super::group;
 use super::localnode;
 use super::model::*;
-use crate::features::common::{
-    Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity,
-};
+use clashlite_common::{Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity};
 
 const STORE_FILE: &str = "nodes_store.json";
 // Selection clicks are kept in a small durable overlay so a click does not
@@ -35,7 +33,7 @@ const MIN_DELAY_TIMEOUT_MS: u64 = 50;
 const MAX_DELAY_TIMEOUT_MS: u64 = 15000;
 const MAX_DELAY_CONCURRENCY: usize = 8;
 
-pub(crate) const MUTATING_ACTIONS: &[&str] = &[
+pub const MUTATING_ACTIONS: &[&str] = &[
     "compose",
     "preview",
     "confirm",
@@ -97,9 +95,8 @@ struct PendingSelection {
     module_revision: u64,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct RefreshProfileReport {
+pub struct RefreshProfileReport {
     pub profile_id: String,
     /// `updated`, `unchanged`, `stale` or `failed`.
     pub status: String,
@@ -107,9 +104,8 @@ pub(crate) struct RefreshProfileReport {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct SourceRefreshReport {
+pub struct SourceRefreshReport {
     pub source_id: String,
     pub source_revision: u64,
     pub source_digest: String,
@@ -120,7 +116,6 @@ pub(crate) struct SourceRefreshReport {
     pub profiles: Vec<RefreshProfileReport>,
 }
 
-#[cfg(test)]
 impl SourceRefreshReport {
     fn failed(source_id: &str, source_revision: u64, code: &str) -> Self {
         Self {
@@ -134,7 +129,7 @@ impl SourceRefreshReport {
         }
     }
 
-    pub(crate) fn not_initialized(source_id: &str, source_revision: u64) -> Self {
+    pub fn not_initialized(source_id: &str, source_revision: u64) -> Self {
         Self::failed(source_id, source_revision, "not_initialized")
     }
 }
@@ -146,14 +141,14 @@ struct ProbeMsg {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum ProbeOutcome {
+pub enum ProbeOutcome {
     Measured(u64),
     Timeout,
     Failed,
 }
 
 /// Probe abstraction for delay tests and future kernel-backed implementations.
-pub(crate) trait DelayProbe: Send + Sync {
+pub trait DelayProbe: Send + Sync {
     fn probe(&self, node: &Value, timeout: Duration) -> ProbeOutcome;
 }
 
@@ -210,16 +205,13 @@ impl DelayProbe for TcpDelayProbe {
     }
 }
 
-#[cfg(test)]
 static PROBE_OVERRIDE: Mutex<Option<Arc<dyn DelayProbe>>> = Mutex::new(None);
 
-#[cfg(test)]
-pub(crate) fn set_probe_override(probe: Option<Arc<dyn DelayProbe>>) {
+pub fn set_probe_override(probe: Option<Arc<dyn DelayProbe>>) {
     *PROBE_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = probe;
 }
 
 fn active_probe() -> Arc<dyn DelayProbe> {
-    #[cfg(test)]
     if let Some(probe) = PROBE_OVERRIDE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -251,7 +243,7 @@ struct DeleteUndo {
     before: Profile,
 }
 
-pub(crate) struct Runtime {
+pub struct Runtime {
     dir: PathBuf,
     initialized: bool,
     load_error: Option<String>,
@@ -288,7 +280,7 @@ fn diag_reply(
 ) -> FeatureReply {
     let mut envelope = envelope;
     if !diagnostics.is_empty() {
-        envelope.phase = crate::features::common::FeaturePhase::Failed;
+        envelope.phase = clashlite_common::FeaturePhase::Failed;
     }
     FeatureReply {
         module: "nodes".into(),
@@ -331,7 +323,7 @@ fn ok_reply(
     diagnostics: Vec<Diagnostic>,
     data: Value,
 ) -> FeatureReply {
-    envelope.phase = crate::features::common::FeaturePhase::Done;
+    envelope.phase = clashlite_common::FeaturePhase::Done;
     FeatureReply {
         module: "nodes".into(),
         envelope,
@@ -343,7 +335,7 @@ fn ok_reply(
 }
 
 impl Runtime {
-    pub(crate) fn load(dir: &Path) -> Self {
+    pub fn load(dir: &Path) -> Self {
         let mut rt = Self {
             dir: dir.to_path_buf(),
             initialized: true,
@@ -489,7 +481,7 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) fn record_publication(
+    pub fn record_publication(
         &mut self,
         profile_id: &str,
         digest: &str,
@@ -523,8 +515,7 @@ impl Runtime {
     /// Reapply one subscription snapshot to every custom profile bound to it.
     /// Overlays are preserved by `apply_candidate`; each profile commits only
     /// after its composed output validates, and a failed profile stays intact.
-    #[cfg(test)]
-    pub(crate) fn refresh_source(
+    pub fn refresh_source(
         &mut self,
         source_id: &str,
         source_revision: u64,
@@ -698,7 +689,7 @@ impl Runtime {
         envelope.base_revision == self.state.global_revision
     }
 
-    pub(crate) fn handle(&mut self, command: FeatureCommand) -> FeatureReply {
+    pub fn handle(&mut self, command: FeatureCommand) -> FeatureReply {
         let envelope = command.envelope.clone();
         if command.module != "nodes" {
             return fail(
@@ -1914,8 +1905,7 @@ impl Runtime {
     }
     /// Snapshot is a sanitized, read-only projection. It never contains wire
     /// objects, source trees, composed trees, YAML, or credential values.
-    #[cfg(test)]
-    pub(crate) fn composed_group_first_for_test(
+    pub fn composed_group_first_for_test(
         &mut self,
         profile_id: &str,
         group: &str,
@@ -1934,8 +1924,7 @@ impl Runtime {
             .map(str::to_owned)
     }
 
-    #[cfg(test)]
-    pub(crate) fn composed_export_for_test(&mut self, profile_id: &str) -> Option<Value> {
+    pub fn composed_export_for_test(&mut self, profile_id: &str) -> Option<Value> {
         let _ = self.flush_dirty_composed();
         let profile = self.state.profiles.get(profile_id)?;
         Some(json!({
@@ -1946,17 +1935,21 @@ impl Runtime {
         }))
     }
 
-    pub(super) fn publication(&mut self, cmd: &FeatureCommand) -> Option<crate::features::Draft> {
+    pub fn publication(
+        &mut self,
+        cmd: &FeatureCommand,
+        default_label: &str,
+    ) -> Option<clashlite_common::Draft> {
         if !self.base_revision_ok(&cmd.envelope)
             || cmd.envelope.cancelled
             || cmd.envelope.profile_id != self.state.active_profile
         {
             return None;
         }
-        self.draft_for_active()
+        self.draft_for_active(default_label)
     }
 
-    fn draft_for_active(&mut self) -> Option<crate::features::Draft> {
+    fn draft_for_active(&mut self, default_label: &str) -> Option<clashlite_common::Draft> {
         self.flush_dirty_composed().ok()?;
         let id = self.state.active_profile.as_deref()?;
         let p = self.state.profiles.get(id)?;
@@ -1967,19 +1960,19 @@ impl Runtime {
         if digest != p.composed_digest || p.composed_yaml.is_empty() {
             return None;
         }
-        Some(crate::features::Draft {
+        Some(clashlite_common::Draft {
             key: format!("nodes:{id}"),
             name: if p.stage == "custom" {
                 p.name.clone()
             } else {
-                format!("{} · {}", p.name, crate::i18n::t().studio.nodes)
+                format!("{} · {}", p.name, default_label)
             },
             yaml: p.composed_yaml.clone(),
             digest,
         })
     }
 
-    pub(crate) fn snapshot_value(&mut self) -> Value {
+    pub fn snapshot_value(&mut self) -> Value {
         let _ = self.flush_dirty_composed();
         self.drain_batches();
         let active = self.state.active_profile.clone();
@@ -2332,7 +2325,7 @@ impl Runtime {
                 "group_save" => {
                     let raw = payload.get("group").unwrap_or(payload);
                     let check = group::check_group(raw, profile);
-                    if crate::features::nodes::diag::has_blocking(&check.diagnostics) {
+                    if super::diag::has_blocking(&check.diagnostics) {
                         return Err(check.diagnostics);
                     }
                     let def = check.def;
@@ -2404,7 +2397,7 @@ impl Runtime {
                         profile.group_order.push(def.name.clone());
                     }
                     if let Some(cycle) = group::cycle_for_profile(profile, None) {
-                        return Err(vec![crate::features::nodes::diag::blocking(
+                        return Err(vec![super::diag::blocking(
                             "group_cycle",
                             "group.sources",
                             "err.group_cycle",

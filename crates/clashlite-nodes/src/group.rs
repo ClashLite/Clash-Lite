@@ -90,15 +90,15 @@ pub struct GroupEval {
     pub excluded: Vec<ExcludedMember>,
     pub source_stats: Vec<SourceStat>,
     pub empty_reason: Option<String>,
-    pub invalid: Vec<crate::features::common::Diagnostic>,
+    pub invalid: Vec<clashlite_common::Diagnostic>,
     #[serde(skip)]
-    pub diagnostics_extra: Vec<crate::features::common::Diagnostic>,
+    pub diagnostics_extra: Vec<clashlite_common::Diagnostic>,
 }
 
 #[derive(Clone, Debug)]
 pub struct GroupCheck {
     pub def: GroupDef,
-    pub diagnostics: Vec<crate::features::common::Diagnostic>,
+    pub diagnostics: Vec<clashlite_common::Diagnostic>,
 }
 
 /// Split a canonical member ref into (kind, key).
@@ -290,7 +290,7 @@ fn known_provider(profile: &Profile, name: &str) -> bool {
             .is_some_and(|map| map.contains_key(name))
 }
 
-fn validate_name(name: &str) -> Option<crate::features::common::Diagnostic> {
+fn validate_name(name: &str) -> Option<clashlite_common::Diagnostic> {
     let path = "name";
     if name.is_empty() {
         return Some(error(
@@ -333,7 +333,7 @@ fn validate_name(name: &str) -> Option<crate::features::common::Diagnostic> {
 fn parse_source(
     item: &Value,
     path: &str,
-    diags: &mut Vec<crate::features::common::Diagnostic>,
+    diags: &mut Vec<clashlite_common::Diagnostic>,
 ) -> Option<MemberSource> {
     let Some(obj) = item.as_object() else {
         diags.push(error("invalid_source", path, "err.source_object", &[]));
@@ -374,68 +374,66 @@ fn parse_source(
             ));
         }
     }
-    let string_list =
-        |key: &str, diags: &mut Vec<crate::features::common::Diagnostic>| -> Vec<String> {
-            match obj.get(key) {
-                Some(Value::Array(items)) => {
-                    let mut out = Vec::new();
-                    for (i, item) in items.iter().enumerate() {
-                        match item.as_str() {
-                            Some(text) => out.push(text.to_owned()),
-                            None => diags.push(error(
-                                "invalid_type",
-                                format!("{path}.{key}[{i}]"),
-                                "err.expected_string",
-                                &[],
-                            )),
-                        }
+    let string_list = |key: &str, diags: &mut Vec<clashlite_common::Diagnostic>| -> Vec<String> {
+        match obj.get(key) {
+            Some(Value::Array(items)) => {
+                let mut out = Vec::new();
+                for (i, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some(text) => out.push(text.to_owned()),
+                        None => diags.push(error(
+                            "invalid_type",
+                            format!("{path}.{key}[{i}]"),
+                            "err.expected_string",
+                            &[],
+                        )),
                     }
-                    out
                 }
-                Some(_) => {
-                    diags.push(error(
-                        "invalid_type",
-                        format!("{path}.{key}"),
-                        "err.expected_string_list",
-                        &[],
-                    ));
-                    Vec::new()
-                }
-                None => {
-                    diags.push(error(
-                        "invalid_source",
-                        format!("{path}.{key}"),
-                        "err.source_field_missing",
-                        &[("field", key.to_owned())],
-                    ));
-                    Vec::new()
-                }
+                out
             }
-        };
-    let string_field =
-        |key: &str, diags: &mut Vec<crate::features::common::Diagnostic>| -> String {
-            match obj.get(key) {
-                Some(Value::String(text)) => text.clone(),
-                Some(_) => {
-                    diags.push(error(
-                        "invalid_type",
-                        format!("{path}.{key}"),
-                        "err.expected_string",
-                        &[],
-                    ));
-                    String::new()
-                }
-                None => {
-                    diags.push(error(
-                        "invalid_source",
-                        format!("{path}.{key}"),
-                        "err.source_field_missing",
-                        &[("field", key.to_owned())],
-                    ));
-                    String::new()
-                }
+            Some(_) => {
+                diags.push(error(
+                    "invalid_type",
+                    format!("{path}.{key}"),
+                    "err.expected_string_list",
+                    &[],
+                ));
+                Vec::new()
             }
-        };
+            None => {
+                diags.push(error(
+                    "invalid_source",
+                    format!("{path}.{key}"),
+                    "err.source_field_missing",
+                    &[("field", key.to_owned())],
+                ));
+                Vec::new()
+            }
+        }
+    };
+    let string_field = |key: &str, diags: &mut Vec<clashlite_common::Diagnostic>| -> String {
+        match obj.get(key) {
+            Some(Value::String(text)) => text.clone(),
+            Some(_) => {
+                diags.push(error(
+                    "invalid_type",
+                    format!("{path}.{key}"),
+                    "err.expected_string",
+                    &[],
+                ));
+                String::new()
+            }
+            None => {
+                diags.push(error(
+                    "invalid_source",
+                    format!("{path}.{key}"),
+                    "err.source_field_missing",
+                    &[("field", key.to_owned())],
+                ));
+                String::new()
+            }
+        }
+    };
     Some(match kind {
         "hand" => MemberSource::Hand {
             members: string_list("members", diags),
@@ -460,7 +458,7 @@ fn validate_source_params(
     source: &MemberSource,
     path: &str,
     profile: &Profile,
-    diags: &mut Vec<crate::features::common::Diagnostic>,
+    diags: &mut Vec<clashlite_common::Diagnostic>,
 ) {
     match source {
         MemberSource::Hand { members } => {
@@ -574,8 +572,8 @@ struct PatternLimit {
 
 /// Parse fields and type-check values. Semantic validation and resolution are
 /// performed by `check_group`.
-fn parse_group(raw: &Value) -> (GroupDef, Vec<crate::features::common::Diagnostic>) {
-    use crate::features::common::Diagnostic;
+fn parse_group(raw: &Value) -> (GroupDef, Vec<clashlite_common::Diagnostic>) {
+    use clashlite_common::Diagnostic;
     let mut diags: Vec<Diagnostic> = Vec::new();
     let mut def = GroupDef {
         name: String::new(),
@@ -710,7 +708,7 @@ fn parse_group(raw: &Value) -> (GroupDef, Vec<crate::features::common::Diagnosti
 fn resolve_hand_members(
     def: &mut GroupDef,
     profile: &Profile,
-    diags: &mut Vec<crate::features::common::Diagnostic>,
+    diags: &mut Vec<clashlite_common::Diagnostic>,
 ) {
     let own_name = def.name.clone();
     for (si, source) in def.sources.iter_mut().enumerate() {
@@ -788,7 +786,7 @@ fn resolve_hand_members(
     }
 }
 
-fn validate_group_fields(def: &GroupDef, diags: &mut Vec<crate::features::common::Diagnostic>) {
+fn validate_group_fields(def: &GroupDef, diags: &mut Vec<clashlite_common::Diagnostic>) {
     if let Some(diag) = validate_name(&def.name) {
         diags.push(diag);
     }

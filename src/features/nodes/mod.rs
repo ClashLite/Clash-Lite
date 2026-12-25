@@ -1,24 +1,30 @@
 //! Nodes feature: stable identity, groups, selection, delay probes, local edits.
-pub(crate) mod compose;
-pub(crate) mod diag;
-pub mod group;
+//! The engine lives in the `clashlite-nodes` crate; this module keeps the
+//! host-only wiring (locale injection, remote snapshots, native loading).
+
+pub use clashlite_nodes::group;
 pub mod i18n;
-pub(crate) mod identity;
-pub mod localnode;
-pub(crate) mod model;
-pub(crate) mod regexlite;
-pub(crate) mod regions;
-mod runtime;
+pub use clashlite_nodes::localnode;
+#[cfg(test)]
+pub(crate) use clashlite_nodes::model;
+#[cfg(test)]
+pub(crate) use clashlite_nodes::runtime;
 #[cfg(test)]
 mod tests;
 
 use super::common::{FeatureCommand, FeatureReply};
-use runtime::Runtime;
+use clashlite_nodes::Runtime;
 use std::sync::{Mutex, MutexGuard};
 
 static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 
+fn ensure_translator() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| clashlite_nodes::diag::set_translator(i18n::text_args));
+}
+
 fn runtime() -> MutexGuard<'static, Option<Runtime>> {
+    ensure_translator();
     RUNTIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -53,7 +59,9 @@ pub fn snapshot() -> serde_json::Value {
 }
 
 pub(crate) fn publication(cmd: &FeatureCommand) -> Option<super::Draft> {
-    runtime().as_mut()?.publication(cmd)
+    runtime()
+        .as_mut()?
+        .publication(cmd, crate::i18n::t().studio.nodes)
 }
 
 /// Record the host's publish attempt so the page can distinguish a saved

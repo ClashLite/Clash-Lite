@@ -394,7 +394,7 @@ pub fn parse_provider_status(value: Option<&Value>) -> Result<ProviderStatus, St
     }
 }
 
-pub(crate) use crate::features::common::sha256_hex;
+pub use clashlite_common::sha256_hex;
 
 #[cfg(test)]
 mod tests {

@@ -430,7 +430,7 @@ pub fn match_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::nodes::model::NodeOrigin;
+    use crate::model::NodeOrigin;
     use serde_json::json;
 
     fn obj(name: &str, server: &str, port: u16, extra: Value) -> Value {

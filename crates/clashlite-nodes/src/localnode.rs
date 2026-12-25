@@ -12,7 +12,7 @@ use super::identity::{fingerprint, node_kind, node_name};
 use super::model::*;
 use super::regexlite::Regex;
 use super::regions::{is_known_region_code, node_region};
-use crate::features::common::Diagnostic;
+use clashlite_common::Diagnostic;
 
 pub const MAX_NODE_NAME_CHARS: usize = 128;
 pub const MAX_NODE_TEXT_CHARS: usize = 512;

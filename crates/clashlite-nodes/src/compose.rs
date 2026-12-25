@@ -13,7 +13,7 @@ use super::identity::{IncomingNode, Rename, fingerprint, match_nodes, node_kind,
 use super::localnode::{check_node_name, compose_rule, fields_for};
 use super::model::*;
 use super::regions::node_region;
-use crate::features::common::Diagnostic;
+use clashlite_common::Diagnostic;
 
 const TRACKED_KEYS: [&str; 4] = ["proxies", "proxy-groups", "proxy-providers", "rules"];
 
