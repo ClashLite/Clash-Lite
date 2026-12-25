@@ -991,10 +991,11 @@ pub(crate) fn serve(
                         match c.poll() {
                             Ok(Some(rate)) => {
                                 revive.healthy();
-                                if view.samples.len() == 301 {
-                                    view.samples.pop_front();
+                                let samples = std::sync::Arc::make_mut(&mut view.samples);
+                                if samples.len() == 301 {
+                                    samples.pop_front();
                                 }
-                                view.samples.push_back((rate.down, rate.up));
+                                samples.push_back((rate.down, rate.up));
                                 view.totals.0 = view.totals.0.saturating_add(rate.down);
                                 view.totals.1 = view.totals.1.saturating_add(rate.up);
                                 let today = crate::traffic::today();

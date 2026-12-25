@@ -701,7 +701,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             assert!(!mounted.is_empty());
             for n in 1..=2 {
                 let down = n * 101;
-                sample.samples.push_back((down, 0));
+                std::sync::Arc::make_mut(&mut sample.samples).push_back((down, 0));
                 sample.rate = Some(clashlite::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
                 app.wait_for(&dashboard::rate(down)).unwrap();
@@ -845,7 +845,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             .unwrap();
             let with_data = bounds(&app, "id:home-traffic").size.height.0;
             let samples = sample.samples.clone();
-            sample.samples.clear();
+            std::sync::Arc::make_mut(&mut sample.samples).clear();
             sample.rate = None;
             session::note_status(sample.clone());
             app.wait_for(tr.dashboard.waiting).unwrap();

@@ -197,7 +197,7 @@ fn remove_connection(id: u64) {
     }
 }
 
-fn serve_connection(dir: &Path, stream: UnixStream) {
+fn serve_connection(_dir: &Path, stream: UnixStream) {
     let id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let Ok(writer_stream) = stream.try_clone() else {
         return;
@@ -220,10 +220,10 @@ fn serve_connection(dir: &Path, stream: UnixStream) {
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(req) = serde_json::from_str::<ClientReq>(&line) else {
             continue;
         };
-        handle_client_message(dir, &value, &writer);
+        handle_client_message(req, &writer);
     }
     remove_connection(id);
 }
@@ -233,6 +233,87 @@ struct Envelope<'a, T: serde::Serialize> {
     op: &'a str,
     rev: u64,
     data: &'a T,
+}
+
+/// Agent-to-window messages without a payload channel. `Reply` borrows the
+/// service result so sending never builds an intermediate `Value` tree.
+#[derive(serde::Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum WireOut<'a, T: serde::Serialize> {
+    Reply { id: u64, value: &'a T },
+    Show { page: Option<Page>, checks: bool },
+    Close,
+}
+
+/// Window-to-agent requests, borrowed so `client_write` can stream them
+/// straight to the socket with no intermediate `Value`.
+#[derive(serde::Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum ClientOut<'a> {
+    Hello,
+    Message {
+        message: &'a Message,
+    },
+    Visible {
+        visible: bool,
+        page: Page,
+    },
+    Clear,
+    ReadLink {
+        id: u64,
+        flow: u64,
+    },
+    RenderConfig {
+        id: u64,
+    },
+    ReadHistory {
+        id: u64,
+        profile: u64,
+    },
+    ReadVersion {
+        id: u64,
+        profile: u64,
+        version: &'a str,
+    },
+}
+
+/// Window-to-agent requests parsed directly from the wire line. Unknown
+/// ops map to `Unknown` and are ignored, as an unrecognised `op` was before.
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+// Consumed once by value per line; boxing `Message` would add a heap
+// allocation to every client request instead.
+#[allow(clippy::large_enum_variant)]
+enum ClientReq {
+    Hello,
+    Message {
+        message: Message,
+    },
+    Visible {
+        #[serde(default)]
+        visible: bool,
+        #[serde(default)]
+        page: Option<Page>,
+    },
+    Clear,
+    ReadLink {
+        id: u64,
+        flow: u64,
+    },
+    RenderConfig {
+        id: u64,
+    },
+    ReadHistory {
+        id: u64,
+        profile: u64,
+    },
+    ReadVersion {
+        id: u64,
+        profile: u64,
+        version: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 fn send_channel<T: serde::Serialize>(
@@ -322,47 +403,25 @@ fn send_channels(writer: &Writer) {
     }
 }
 
-fn send_reply(writer: &Writer, id: u64, value: serde_json::Value) {
-    let _ = write_line(
-        writer,
-        &serde_json::json!({"op": "reply", "id": id, "value": value}),
-    );
+fn send_reply<T: serde::Serialize>(writer: &Writer, id: u64, value: &T) {
+    let _ = write_line(writer, &WireOut::Reply { id, value });
 }
 
-fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer) {
-    let Some(op) = value.get("op").and_then(|v| v.as_str()) else {
-        return;
-    };
-    match op {
-        "message" => {
-            if let Some(message) = value.get("message")
-                && let Ok(message) = serde_json::from_value::<Message>(message.clone())
-                && let Some(tx) = SERVICE_TX.get()
-            {
+fn handle_client_message(req: ClientReq, writer: &Writer) {
+    match req {
+        ClientReq::Message { message } => {
+            if let Some(tx) = SERVICE_TX.get() {
                 let _ = tx.send(message);
             }
         }
-        "visible" => {
-            let visible = value
-                .get("visible")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let page = value
-                .get("page")
-                .and_then(|page| serde_json::from_value::<Page>(page.clone()).ok());
+        ClientReq::Visible { visible, page } => {
             crate::session::set_remote_visibility(visible, page);
         }
-        "clear" => {
+        ClientReq::Clear => {
             crate::session::clear();
             crate::session::poke();
         }
-        "read_link" => {
-            let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
-                return;
-            };
-            let Some(flow) = value.get("flow").and_then(|v| v.as_u64()) else {
-                return;
-            };
+        ClientReq::ReadLink { id, flow } => {
             let (reply, response) = async_channel::bounded(1);
             let Some(tx) = SERVICE_TX.get() else {
                 return;
@@ -373,14 +432,11 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
             let writer = Arc::clone(writer);
             std::thread::spawn(move || {
                 if let Ok(result) = response.recv_blocking() {
-                    send_reply(&writer, id, serde_json::json!(result));
+                    send_reply(&writer, id, &result);
                 }
             });
         }
-        "render_config" => {
-            let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
-                return;
-            };
+        ClientReq::RenderConfig { id } => {
             let (reply, response) = async_channel::bounded(1);
             let Some(tx) = SERVICE_TX.get() else {
                 return;
@@ -391,17 +447,11 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
             let writer = Arc::clone(writer);
             std::thread::spawn(move || {
                 if let Ok(result) = response.recv_blocking() {
-                    send_reply(&writer, id, serde_json::json!(result));
+                    send_reply(&writer, id, &result);
                 }
             });
         }
-        "read_history" => {
-            let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
-                return;
-            };
-            let Some(profile) = value.get("profile").and_then(|v| v.as_u64()) else {
-                return;
-            };
+        ClientReq::ReadHistory { id, profile } => {
             let (reply, response) = async_channel::bounded(1);
             let Some(tx) = SERVICE_TX.get() else {
                 return;
@@ -412,20 +462,15 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
             let writer = Arc::clone(writer);
             std::thread::spawn(move || {
                 if let Ok(result) = response.recv_blocking() {
-                    send_reply(&writer, id, serde_json::json!(result));
+                    send_reply(&writer, id, &result);
                 }
             });
         }
-        "read_version" => {
-            let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
-                return;
-            };
-            let Some(profile) = value.get("profile").and_then(|v| v.as_u64()) else {
-                return;
-            };
-            let Some(version) = value.get("version").and_then(|v| v.as_str()) else {
-                return;
-            };
+        ClientReq::ReadVersion {
+            id,
+            profile,
+            version,
+        } => {
             let (reply, response) = async_channel::bounded(1);
             let Some(tx) = SERVICE_TX.get() else {
                 return;
@@ -433,7 +478,7 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
             if tx
                 .send(Message::ReadVersion {
                     id: profile,
-                    version: version.to_owned(),
+                    version,
                     tx: reply,
                 })
                 .is_err()
@@ -443,19 +488,17 @@ fn handle_client_message(dir: &Path, value: &serde_json::Value, writer: &Writer)
             let writer = Arc::clone(writer);
             std::thread::spawn(move || {
                 if let Ok(result) = response.recv_blocking() {
-                    send_reply(&writer, id, serde_json::json!(result));
+                    send_reply(&writer, id, &result);
                 }
             });
         }
-        _ => {
-            let _ = dir;
-        }
+        ClientReq::Hello | ClientReq::Unknown => {}
     }
 }
 
 /// Asks every attached helper window process to exit cleanly.
 pub fn close_helpers() {
-    let message = serde_json::json!({ "op": "close" });
+    let message: WireOut<'static, ()> = WireOut::Close;
     let list = connections().lock().unwrap_or_else(|e| e.into_inner());
     for (_, writer) in list.iter() {
         let _ = write_line(writer, &message);
@@ -465,11 +508,7 @@ pub fn close_helpers() {
 /// Shows an existing window at the requested page. Only when no helper is
 /// attached does the agent launch one.
 pub(crate) fn show_helper(page: Option<Page>, checks: bool) {
-    let message = serde_json::json!({
-        "op": "show",
-        "page": page,
-        "checks": checks,
-    });
+    let message: WireOut<'static, ()> = WireOut::Show { page, checks };
     let list = connections().lock().unwrap_or_else(|e| e.into_inner());
     let mut sent = false;
     for (_, writer) in list.iter() {
@@ -502,7 +541,7 @@ fn pending() -> &'static Mutex<HashMap<u64, Pending>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn client_write(value: &serde_json::Value) {
+fn client_write<T: serde::Serialize>(value: &T) {
     let Some(client) = CLIENT.get() else {
         return;
     };
@@ -525,7 +564,7 @@ pub(crate) fn client_message(message: Message) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, Pending::Link(reply));
-            client_write(&serde_json::json!({"op": "read_link", "id": id, "flow": flow}));
+            client_write(&ClientOut::ReadLink { id, flow });
         }
         Message::RenderConfig(reply) => {
             let id = next_request();
@@ -533,7 +572,7 @@ pub(crate) fn client_message(message: Message) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, Pending::Render(reply));
-            client_write(&serde_json::json!({"op": "render_config", "id": id}));
+            client_write(&ClientOut::RenderConfig { id });
         }
         Message::ReadHistory(profile, reply) => {
             let id = next_request();
@@ -541,7 +580,7 @@ pub(crate) fn client_message(message: Message) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, Pending::History(reply));
-            client_write(&serde_json::json!({"op": "read_history", "id": id, "profile": profile}));
+            client_write(&ClientOut::ReadHistory { id, profile });
         }
         Message::ReadVersion {
             id: profile,
@@ -553,27 +592,24 @@ pub(crate) fn client_message(message: Message) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, Pending::Version(reply));
-            client_write(&serde_json::json!({
-                "op": "read_version",
-                "id": id,
-                "profile": profile,
-                "version": version,
-            }));
+            client_write(&ClientOut::ReadVersion {
+                id,
+                profile,
+                version: &version,
+            });
         }
         message => {
-            if let Ok(message) = serde_json::to_value(message) {
-                client_write(&serde_json::json!({"op": "message", "message": message}));
-            }
+            client_write(&ClientOut::Message { message: &message });
         }
     }
 }
 
 pub(crate) fn client_clear_logs() {
-    client_write(&serde_json::json!({"op": "clear"}));
+    client_write(&ClientOut::Clear);
 }
 
 pub fn client_visible(visible: bool, page: Page) {
-    client_write(&serde_json::json!({"op": "visible", "visible": visible, "page": page}));
+    client_write(&ClientOut::Visible { visible, page });
 }
 
 // `rev` is carried for wire debugging and future gap detection; the
@@ -714,7 +750,7 @@ pub fn connect(dir: &Path) -> Result<(), String> {
                     // The agent closed its side or exited: do not leave a zombie window.
                     crate::session::request_local_quit();
                 });
-                client_write(&serde_json::json!({"op": "hello"}));
+                client_write(&ClientOut::Hello);
                 return Ok(());
             }
             Err(_) if !spawned => {
@@ -788,8 +824,9 @@ mod tests {
         let status_line =
             r#"{"op":"ch_status","rev":7,"data":{"status":{"phase":"running"},"toast":null}}"#;
         let bypass = vec!["10.0.0.0/24".to_owned(), "198.51.100.1".to_owned()];
-        let decode_control = |wire: &serde_json::Value| -> Message {
-            serde_json::from_value(wire["message"].clone()).expect("control message")
+        let control = Message::Bypass(bypass.clone());
+        let decode_control = |line: &str| -> ClientReq {
+            serde_json::from_str::<ClientReq>(line).expect("control message")
         };
 
         match serde_json::from_str::<WireIn>(status_line) {
@@ -818,39 +855,93 @@ mod tests {
             }
             _ => panic!("expected ch_rate wire variant"),
         }
-        let wire = serde_json::json!({
-            "op": "message",
-            "message": serde_json::to_value(Message::Bypass(bypass.clone())).unwrap(),
-        });
-        match decode_control(&wire) {
-            Message::Bypass(values) => assert_eq!(values, bypass),
+        let line = serde_json::to_string(&ClientOut::Message { message: &control })
+            .expect("message envelope");
+        match decode_control(&line) {
+            ClientReq::Message {
+                message: Message::Bypass(values),
+            } => assert_eq!(values, bypass),
             _ => panic!("expected Bypass control message"),
         }
-        let wire = serde_json::json!({
-            "op": "message",
-            "message": serde_json::to_value(Message::Quit).unwrap(),
-        });
-        assert!(matches!(decode_control(&wire), Message::Quit));
+        let line = serde_json::to_string(&ClientOut::Message {
+            message: &Message::Quit,
+        })
+        .expect("quit envelope");
+        assert!(matches!(
+            decode_control(&line),
+            ClientReq::Message {
+                message: Message::Quit
+            }
+        ));
+        let line = serde_json::to_string(&ClientOut::Visible {
+            visible: true,
+            page: Page::Links,
+        })
+        .expect("visible envelope");
+        assert!(matches!(
+            decode_control(&line),
+            ClientReq::Visible {
+                visible: true,
+                page: Some(Page::Links)
+            }
+        ));
+        assert!(matches!(
+            decode_control(r#"{"op":"bogus"}"#),
+            ClientReq::Unknown
+        ));
+        let reply: Option<String> = Some("done".to_owned());
+        let line = serde_json::to_string(&WireOut::Reply {
+            id: 3,
+            value: &reply,
+        })
+        .expect("reply");
+        assert_eq!(line, r#"{"op":"reply","id":3,"value":"done"}"#);
+        match serde_json::from_str::<WireIn>(&line) {
+            Ok(WireIn::Reply { id, value }) => {
+                assert_eq!(id, 3);
+                assert_eq!(value, "done");
+            }
+            _ => panic!("expected reply wire variant"),
+        }
+        let line: String = serde_json::to_string(&WireOut::<()>::Show {
+            page: None,
+            checks: true,
+        })
+        .expect("show envelope");
+        assert_eq!(line, r#"{"op":"show","page":null,"checks":true}"#);
 
         const CALLS: u64 = 200;
+        // Reused buffer mirrors `write_line`/`client_write` streaming to a
+        // socket: no fresh `String`/`Value` per call in the measured loop.
+        let mut buf: Vec<u8> = Vec::with_capacity(8192);
         let (allocs0, reallocs0, bytes0) = crate::session::alloc_probe::alloc_snapshot();
         let start = std::time::Instant::now();
         let mut sink = 0usize;
         for _ in 0..CALLS {
-            let line = serde_json::to_string(&Envelope {
-                op: "ch_rate",
-                rev: 9,
-                data: &rate_msg,
-            })
+            buf.clear();
+            serde_json::to_writer(
+                &mut buf,
+                &Envelope {
+                    op: "ch_rate",
+                    rev: 9,
+                    data: &rate_msg,
+                },
+            )
             .expect("rate envelope");
-            sink = sink.wrapping_add(line.len());
-            let decoded = serde_json::from_str::<WireIn>(&line).expect("rate wire");
+            sink = sink.wrapping_add(buf.len());
+            let decoded = serde_json::from_slice::<WireIn>(&buf).expect("rate wire");
             assert!(matches!(decoded, WireIn::Rate { rev: 9, .. }));
-            let wire = serde_json::json!({
-                "op": "message",
-                "message": serde_json::to_value(Message::Bypass(bypass.clone())).unwrap(),
-            });
-            assert!(matches!(decode_control(&wire), Message::Bypass(_)));
+            buf.clear();
+            serde_json::to_writer(&mut buf, &ClientOut::Message { message: &control })
+                .expect("message envelope");
+            sink = sink.wrapping_add(buf.len());
+            let decoded = serde_json::from_slice::<ClientReq>(&buf).expect("control wire");
+            assert!(matches!(
+                decoded,
+                ClientReq::Message {
+                    message: Message::Bypass(_)
+                }
+            ));
         }
         let elapsed_ms = start.elapsed().as_millis();
         let (allocs1, reallocs1, bytes1) = crate::session::alloc_probe::alloc_snapshot();
@@ -862,6 +953,17 @@ mod tests {
             reallocs as f64 / CALLS as f64,
             bytes as f64 / CALLS as f64,
         );
-        assert!(allocs > 0, "serialization round-trip must allocate");
+        // Pre-P2 baseline (intermediate `Value` trees + `to_string`):
+        // 30.00 allocs/call, 4222 B/call. Deserialising the owned payloads
+        // still allocates, but streaming borrowed messages must stay well
+        // under the old cost.
+        assert!(
+            allocs < CALLS * 15,
+            "expected under 15 allocs/call, got {allocs} for {CALLS} calls"
+        );
+        assert!(
+            bytes < CALLS * 2500,
+            "expected under 2500 bytes/call, got {bytes} for {CALLS} calls"
+        );
     }
 }

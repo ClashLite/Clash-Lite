@@ -247,7 +247,7 @@ pub fn rate() -> Option<crate::core::Rate> {
 // Keep subscription cards, settings and update notes out of the per-second UI path.
 pub struct HomeTraffic {
     pub rate: Option<crate::core::Rate>,
-    pub samples: std::collections::VecDeque<(u64, u64)>,
+    pub samples: Arc<std::collections::VecDeque<(u64, u64)>>,
     pub traffic: Arc<crate::traffic::Summary>,
 }
 
@@ -256,7 +256,7 @@ pub fn home_traffic() -> HomeTraffic {
     let s = &state.status;
     HomeTraffic {
         rate: s.rate,
-        samples: s.samples.clone(),
+        samples: Arc::clone(&s.samples),
         traffic: s.traffic.clone(),
     }
 }
@@ -1404,7 +1404,7 @@ fn encode_status(status: &Status) -> serde_json::Value {
             "proxy_authorizing",
             serde_json::to_value(status.proxy_authorizing),
         ),
-        ("samples", serde_json::to_value(&status.samples)),
+        ("samples", serde_json::to_value(&*status.samples)),
         ("totals", serde_json::to_value(status.totals)),
         ("traffic", serde_json::to_value(&*status.traffic)),
         (
@@ -1438,7 +1438,7 @@ fn decode_status(value: serde_json::Value) -> Option<Status> {
     status.delay_node = serde_json::from_value(fields.get("delay_node")?.clone()).ok()?;
     status.tun_authorizing = fields.get("tun_authorizing")?.as_bool()?;
     status.proxy_authorizing = fields.get("proxy_authorizing")?.as_bool()?;
-    status.samples = serde_json::from_value(fields.get("samples")?.clone()).ok()?;
+    status.samples = Arc::new(serde_json::from_value(fields.get("samples")?.clone()).ok()?);
     status.totals = serde_json::from_value(fields.get("totals")?.clone()).ok()?;
     status.traffic = Arc::new(serde_json::from_value(fields.get("traffic")?.clone()).ok()?);
     let geo: RemoteGeo = serde_json::from_value(fields.get("geo")?.clone()).ok()?;
@@ -1461,6 +1461,8 @@ pub(crate) struct StatusMsg {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RateMsg {
     rate: Option<crate::core::Rate>,
+    // Wire copy of the shared deque; `apply_remote_rate` re-wraps it in
+    // an Arc. (serde has no Arc impl without its `rc` feature.)
     samples: std::collections::VecDeque<(u64, u64)>,
     totals: (u64, u64),
     traffic: crate::traffic::Summary,
@@ -1525,7 +1527,7 @@ pub(crate) fn rate_channel() -> RateMsg {
     let status = &state.status;
     RateMsg {
         rate: status.rate,
-        samples: status.samples.clone(),
+        samples: (*status.samples).clone(),
         totals: status.totals,
         traffic: (*status.traffic).clone(),
     }
@@ -1614,7 +1616,7 @@ pub(crate) fn apply_remote_rate(msg: RateMsg) {
     let mut state = state().lock().expect("session");
     let status = Arc::make_mut(&mut state.status);
     status.rate = msg.rate;
-    status.samples = msg.samples;
+    status.samples = Arc::new(msg.samples);
     status.totals = msg.totals;
     status.traffic = Arc::new(msg.traffic);
     drop(state);

@@ -83,7 +83,7 @@ pub struct Status {
     pub http_port: Option<u16>,
     pub rate: Option<Rate>,
     #[serde(skip)]
-    pub samples: std::collections::VecDeque<(u64, u64)>,
+    pub samples: std::sync::Arc<std::collections::VecDeque<(u64, u64)>>,
     /// Bytes down and up since this core started, summed from its once-a-second rates.
     #[serde(skip)]
     pub totals: (u64, u64),
@@ -359,7 +359,7 @@ mod tests {
         let base = Status::default();
         let mut live = base.clone();
         live.rate = Some(crate::core::Rate { down: 10, up: 20 });
-        live.samples.push_back((10, 20));
+        std::sync::Arc::make_mut(&mut live.samples).push_back((10, 20));
         live.totals = (30, 40);
         live.traffic = std::sync::Arc::new(Default::default());
 

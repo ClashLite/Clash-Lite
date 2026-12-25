@@ -433,10 +433,9 @@ fn synthetic_alloc_probe() {
     }
 }
 
-/// P2 guardrail: `home_traffic()` snapshot read. Today the traffic summary
-/// is shared through the `Arc` (no clone) while the 301-entry sample deque
-/// is cloned per call; record that cost so an Arc-sharing change is a
-/// deliberate baseline update. Seeding mutates process-wide session state,
+/// P2 guardrail: `home_traffic()` snapshot read. The traffic summary and
+/// the 301-entry sample deque are both shared through `Arc`, so a snapshot
+/// read must not allocate. Seeding mutates process-wide session state,
 /// so like `synthetic_alloc_probe` this is env-gated and must run
 /// single-threaded:
 /// `CLASH_LITE_ALLOC_PROBE=1 cargo test --locked --lib session::alloc_probe::home_traffic_alloc_baseline -- --exact --test-threads=1 --nocapture`
@@ -446,6 +445,7 @@ fn home_traffic_alloc_baseline() {
         return;
     }
     let samples: VecDeque<(u64, u64)> = (0..301).map(|i| (i * 1024, i * 512)).collect();
+    let shared_samples = std::sync::Arc::new(samples.clone());
     let summary = std::sync::Arc::new(crate::traffic::Summary {
         today: (1_000_000, 2_000_000),
         month: (3_000_000, 4_000_000),
@@ -458,7 +458,7 @@ fn home_traffic_alloc_baseline() {
         state.status = std::sync::Arc::new(Status {
             phase: Phase::Running,
             rate: Some(crate::core::Rate { down: 111, up: 222 }),
-            samples: samples.clone(),
+            samples: std::sync::Arc::clone(&shared_samples),
             traffic: std::sync::Arc::clone(&summary),
             ..Default::default()
         });
@@ -466,7 +466,8 @@ fn home_traffic_alloc_baseline() {
 
     let snap = super::home_traffic();
     assert_eq!(snap.rate.map(|rate| (rate.down, rate.up)), Some((111, 222)));
-    assert_eq!(snap.samples, samples);
+    assert_eq!(&*snap.samples, &samples);
+    assert!(std::sync::Arc::ptr_eq(&snap.samples, &shared_samples));
     assert!(std::sync::Arc::ptr_eq(&snap.traffic, &summary));
     assert_eq!(snap.traffic.today, (1_000_000, 2_000_000));
 
@@ -477,6 +478,7 @@ fn home_traffic_alloc_baseline() {
     for _ in 0..CALLS {
         let snap = super::home_traffic();
         sink = sink.wrapping_add(snap.samples.len() as u64 + snap.traffic.today.0);
+        assert!(std::sync::Arc::ptr_eq(&snap.samples, &shared_samples));
         assert!(std::sync::Arc::ptr_eq(&snap.traffic, &summary));
     }
     let elapsed_ms = start.elapsed().as_millis();
@@ -489,10 +491,13 @@ fn home_traffic_alloc_baseline() {
         reallocs as f64 / CALLS as f64,
         bytes as f64 / CALLS as f64,
     );
-    // Cloning the 301-entry deque allocates at least once per call today.
-    // If P2 shares the samples, update this bound together with the baseline.
-    assert!(
-        allocs >= CALLS,
-        "expected at least one alloc per home_traffic() call, got {allocs} for {CALLS} calls"
+    // P2: samples are shared via Arc, so home_traffic() must not allocate.
+    assert_eq!(
+        allocs, 0,
+        "expected zero allocs, got {allocs} for {CALLS} calls"
+    );
+    assert_eq!(
+        bytes, 0,
+        "expected zero bytes, got {bytes} for {CALLS} calls"
     );
 }
