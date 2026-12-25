@@ -77,6 +77,12 @@ jobs:
               sed -nE "s/^thread '([^']+)'.* panicked at ([^:]+):([0-9]+):([0-9]+): (.*)$/::error file=\2,line=\3,col=\4::\1: \5/p"
             exit 1
           }
+      - name: Verify Windows proxy guard launch and host loss
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked --bin clashlite
+          $env:CLASHLITE_TEST_HOST = (Resolve-Path target/debug/clashlite.exe).Path
+          cargo test --locked --bin clashlite -- --ignored --exact network::tests::live_guard_launch_and_host_loss
       - name: Verify Linux proxy ownership in disposable desktop settings
         if: runner.os == 'Linux'
         run: |

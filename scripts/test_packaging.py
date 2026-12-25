@@ -1,5 +1,6 @@
 """Offline unit tests for packaging, installer builders, and release verification."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 import zipfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -43,6 +45,80 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
 
 
 class PackageVerificationTests(unittest.TestCase):
+    def test_download_file_retries_transient_http_errors(self):
+        calls = []
+
+        def fake_urlopen(url, timeout):
+            calls.append((url, timeout))
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(
+                    url, 503, "Backend.max_conn reached", hdrs=None, fp=None
+                )
+            return io.BytesIO(b"geo-payload")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "geoip.dat"
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), mock.patch(
+                "package.time.sleep"
+            ) as sleep:
+                package.download_file("https://example/geoip.dat", dest, timeout=90, backoff=1.0)
+            self.assertEqual(dest.read_bytes(), b"geo-payload")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [1.0, 2.0])
+
+    def test_download_file_does_not_retry_client_errors(self):
+        def fake_urlopen(url, timeout):
+            raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "missing.dat"
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen) as opener, mock.patch(
+                "package.time.sleep"
+            ) as sleep:
+                with self.assertRaises(urllib.error.HTTPError):
+                    package.download_file("https://example/missing.dat", dest, timeout=90)
+            self.assertEqual(opener.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_verify_windows_zip_requires_bundled_ui_font(self):
+        core_bytes = b"MZfake-concord"
+        core_sha = hashlib.sha256(core_bytes).hexdigest()
+        for include_font in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "ClashLite-0.6.0-windows-x64.zip"
+                geo_map = []
+                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("clashlite.exe", b"MZfake-clashlite")
+                    z.writestr("concord.exe", core_bytes)
+                    for geo_name, _ in package.GEO:
+                        payload = f"synthetic-{geo_name}".encode("utf-8")
+                        geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
+                        z.writestr(geo_name, payload)
+                    for rel, dest_name in package.LICENSE_FILES:
+                        z.write(package.ROOT / rel, dest_name)
+                    for notice_name, text in package.notice_texts().items():
+                        z.writestr(notice_name, text)
+                    if include_font:
+                        for _, dest_name in package.WINDOWS_ASSET_FILES:
+                            z.writestr(dest_name, b"synthetic-font")
+                if include_font:
+                    package.verify_archive(
+                        archive,
+                        system="windows",
+                        binary_sha=core_sha,
+                        geo=geo_map,
+                        check_hashes=True,
+                    )
+                else:
+                    with self.assertRaisesRegex(ValueError, "NotoSansSC-VF.ttf"):
+                        package.verify_archive(
+                            archive,
+                            system="windows",
+                            binary_sha=core_sha,
+                            geo=geo_map,
+                            check_hashes=True,
+                        )
+
     def test_verify_linux_zip_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "ClashLite-0.2.5-linux-x64.zip"
@@ -267,6 +343,46 @@ class PackageVerificationTests(unittest.TestCase):
             notice = (app / "Contents/Resources/Licenses/Concord-NOTICE.txt").read_text(encoding="utf-8")
             self.assertIn(f"SHA-256: {upstream_sha}", notice)
             self.assertNotIn("Bundled SHA-256:", notice)
+
+    def test_mac_bundle_signs_unsigned_agent_before_signing_app(self):
+        signed_bytes = b"macho-concord-already-signed"
+        upstream_sha = hashlib.sha256(signed_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            folder = tmp_path / "release"
+            folder.mkdir()
+            (folder / "clashlite").write_bytes(b"macho-app")
+            (folder / "clashlite-agent").write_bytes(b"macho-agent-unsigned")
+            core = folder / "concord"
+            core.write_bytes(signed_bytes)
+            for name, _ in package.GEO:
+                (folder / name).write_bytes(b"geo")
+            out = tmp_path / "bundle"
+            out.mkdir()
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[:3] == ["codesign", "--verify", "--strict"]:
+                    return mock.Mock(returncode=1 if cmd[3].endswith("clashlite-agent") else 0)
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "build_mac_icns"),
+                mock.patch.object(package.subprocess, "run", side_effect=fake_run),
+            ):
+                package.mac_bundle(folder, core, out)
+
+            self.assertEqual(calls[0][:3], ["codesign", "--verify", "--strict"])
+            self.assertTrue(calls[0][3].endswith("concord"))
+            self.assertEqual(calls[1][:3], ["codesign", "--verify", "--strict"])
+            self.assertTrue(calls[1][3].endswith("clashlite-agent"))
+            self.assertEqual(calls[2][:4], ["codesign", "--force", "--sign", "-"])
+            self.assertTrue(calls[2][4].endswith("clashlite-agent"))
+            self.assertEqual(calls[3][:4], ["codesign", "--force", "--sign", "-"])
+            self.assertTrue(calls[3][4].endswith("Clash Lite.app"))
+            self.assertEqual(calls[4][:4], ["codesign", "--verify", "--deep", "--strict"])
 
     def test_package_signs_unsigned_mac_core_before_cargo_build(self):
         unsigned_bytes = b"macho-concord-unsigned"
@@ -553,13 +669,16 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("Local\\app.clashlite.desktop", iss)
         self.assertIn(r"Local\app.clashlite.desktop.gpui", iss)
         self.assertIn("PrepareToInstall", iss)
-        self.assertIn("ExecAsOriginalUser(Uninstaller", iss)
+        same_dir = iss.index("CompareText(AddBackslash(ExpandFileName(OldDir)), AddBackslash(ExpandConstant('{app}')))")
+        uninstall = iss.index("ExecAsOriginalUser(Uninstaller")
+        self.assertIn("Result := '';\n    Exit;", iss[same_dir:uninstall])
         self.assertNotIn("[UninstallDelete]", iss)
         self.assertIn("InitializeSetup", iss)
         self.assertIn("InitializeUninstall", iss)
         self.assertIn("App Paths\\clashlite.exe", iss)
         self.assertIn("创建桌面快捷方式", iss)
         self.assertIn("VersionInfoVersion={#FileVersion}", iss)
+        self.assertIn("recursesubdirs createallsubdirs", iss)
 
 
 class ReleaseMatrixTests(unittest.TestCase):

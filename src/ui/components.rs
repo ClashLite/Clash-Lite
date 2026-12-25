@@ -302,7 +302,8 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
 const EMOJI_FONT: &str = "Clash Lite Emoji";
 
 /// Registers the bundled emoji font once. Text naming it before then is laid out again when it lands.
-pub(super) fn register_emoji_font() {
+/// The Windows CJK variable font is registered from disk via NSH asset files instead of `include_bytes!`.
+pub(super) fn register_bundled_fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         drop(register_font(
@@ -1072,7 +1073,11 @@ pub(super) fn proxy_switch(
             .rounded(px(CONTROL_RADIUS))
             .border_1()
             .border_color(if active { selected_edge() } else { edge() })
-            .bg(if active { selected_fill() } else { surface() })
+            .bg(if active {
+                selected_fill()
+            } else {
+                surface_alt()
+            })
             .text_color(if active { accent() } else { ink() })
             .when(enabled, |b| {
                 if active {

@@ -531,6 +531,7 @@ pub(crate) fn serve(
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
+        updater.mirror = files.prefs.update_mirror;
         let mut history = crate::traffic::History::load(&dir);
         let traffic = std::cell::RefCell::new(std::sync::Arc::new(
             history.summary(crate::traffic::today()),
@@ -655,6 +656,7 @@ pub(crate) fn serve(
                 publish(&view, pending.is_some(), &updater);
             }
             updater.port = core.as_ref().and_then(|c| c.http_port);
+            updater.mirror = files.prefs.update_mirror;
             let switched = updater
                 .set_beta(files.prefs.update_channel == crate::preferences::UpdateChannel::Beta);
             if switched || updater.tick(files.prefs.auto_update_check) {

@@ -11,6 +11,8 @@ pub struct Options {
     pub watch_pipe: bool,
     pub reload: bool,
     pub proxy_guard: bool,
+    #[cfg(windows)]
+    pub launch_proxy_guard: bool,
     pub data_dir: Option<PathBuf>,
 }
 
@@ -62,6 +64,8 @@ where
             "--tray" => opts.silent = true,
             "--local-once" => opts.local_once = true,
             "--proxy-guard" => opts.proxy_guard = true,
+            #[cfg(windows)]
+            "--launch-proxy-guard" => opts.launch_proxy_guard = true,
             "--dev-host" if cfg!(debug_assertions) => opts.dev_host = true,
             "--watch-pipe" if cfg!(debug_assertions) => opts.watch_pipe = true,
             "--reload" if cfg!(debug_assertions) => opts.reload = true,
@@ -105,6 +109,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_guard_launcher_and_worker_are_distinct() {
+        for (flag, launch) in [("--launch-proxy-guard", true), ("--proxy-guard", false)] {
+            assert_eq!(
+                parse(["clashlite", flag, "--data-dir", "test dir"]),
+                Outcome::Run(Options {
+                    launch_proxy_guard: launch,
+                    proxy_guard: !launch,
+                    data_dir: Some("test dir".into()),
+                    ..Default::default()
+                })
+            );
+        }
+    }
 
     #[test]
     fn parses_known_flags_help_and_rejects_unknown_options() {

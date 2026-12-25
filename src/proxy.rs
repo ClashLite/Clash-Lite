@@ -591,15 +591,14 @@ impl Controller {
         } else {
             crate::i18n::t().proxy.tun_stop
         };
+        // Concord rejects runtime changes to auto-detect-interface, strict-route
+        // and dns-hijack. The generated startup configuration already sets them.
         let patch = json!({
             "tun": {
                 "enable": enable,
                 "device": "ClashLite",
                 "auto-route": true,
-                "auto-detect-interface": true,
-                "strict-route": true,
-                "stack": "mixed",
-                "dns-hijack": ["any:53", "tcp://any:53"]
+                "stack": "mixed"
             }
         });
         let sent = self.call("PATCH", "/configs", Some(patch));
@@ -1121,10 +1120,7 @@ mod tests {
                             "device": "ClashLite",
                             "enable": enabled,
                             "auto-route": true,
-                            "auto-detect-interface": true,
-                            "strict-route": true,
-                            "stack": "mixed",
-                            "dns-hijack": ["any:53", "tcp://any:53"]
+                            "stack": "mixed"
                         }
                     });
                     if patch {

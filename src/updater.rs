@@ -428,6 +428,7 @@ impl Meter {
 struct Worker {
     port: Option<u16>,
     beta: bool,
+    mirror: crate::preferences::UpdateMirror,
     manifest: String,
     repository: String,
     events: mpsc::Sender<State>,
@@ -867,12 +868,16 @@ impl Worker {
     }
 
     fn download(&self, dir: &Path, p: &Package) -> Result<State> {
-        let url = format!(
+        let direct = format!(
             "{}/releases/download/{}/{}",
-            self.repository,
+            self.repository.trim_end_matches('/'),
             p.tag,
             filename(&p.version, p.installer)?
         );
+        // Only the large binary package goes through the acceleration mirror;
+        // manifests and digests stay on official endpoints so SHA-256 verification
+        // remains tamper-evident.
+        let url = self.mirror.rewrite(&direct);
         self.download_from(dir, p, &url)
     }
 
@@ -1124,6 +1129,7 @@ pub struct Manager {
     pub confirm: bool,
     pub port: Option<u16>,
     pub beta: bool,
+    pub mirror: crate::preferences::UpdateMirror,
     pending_check: bool,
     dir: PathBuf,
     next: Option<Instant>,
@@ -1137,6 +1143,7 @@ impl Manager {
             confirm: false,
             port: None,
             beta: false,
+            mirror: crate::preferences::UpdateMirror::default(),
             pending_check: false,
             dir: dir.join("updates"),
             next: enabled.then(|| Instant::now() + Duration::from_secs(15)),
@@ -1311,6 +1318,7 @@ impl Manager {
         let worker = Worker {
             port: self.port,
             beta,
+            mirror: self.mirror,
             manifest: MANIFEST.into(),
             repository: env!("CARGO_PKG_REPOSITORY").into(),
             events,
