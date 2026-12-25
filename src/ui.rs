@@ -596,6 +596,7 @@ pub fn App() -> impl IntoElement {
                 inputs.notify(&msg);
             } else if started
                 && status.library.busy
+                && status.library.refreshing.is_none()
                 && !last_library_busy
                 && !status.library.automatic
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)

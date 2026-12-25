@@ -5,6 +5,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct History {
+    owner: Owner,
     id: Signal<Option<u64>>,
     name: Signal<String>,
     versions: Signal<Vec<clashlite::subscriptions::Version>>,
@@ -20,9 +21,24 @@ pub(in crate::ui) struct History {
     save_name: Signal<String>,
 }
 
+// A stalled service or helper connection must not leave the dialog spinning.
+async fn receive<T: 'static>(
+    rx: async_channel::Receiver<T>,
+) -> Result<T, async_channel::RecvError> {
+    let deadline = rx.clone();
+    let timeout = set_timeout(std::time::Duration::from_secs(12), move || {
+        deadline.close();
+    });
+    let result = rx.recv().await;
+    timeout.cancel();
+    result
+}
+
 impl History {
     pub(in crate::ui) fn new() -> Self {
         Self {
+            // The menu and version rows disappear before asynchronous replies arrive.
+            owner: Owner::current(),
             id: signal(None),
             name: signal(String::new()),
             versions: signal(Vec::new()),
@@ -44,12 +60,15 @@ impl History {
         let request = self.request.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         session::send(Message::ReadHistory(id, tx));
-        run_task(Owner::current(), async move {
-            let versions = rx.recv().await.unwrap_or_default();
+        run_task(self.owner, async move {
+            let versions = receive(rx).await;
             if self.request.get_untracked() != request || self.id.get_untracked() != Some(id) {
                 return;
             }
-            self.versions.set(versions);
+            match versions {
+                Ok(list) => self.versions.set(list),
+                Err(_) => self.notice.set(t().files.history_unreadable.into()),
+            }
             self.loading.set(false);
         });
     }
@@ -106,8 +125,12 @@ impl History {
             version: version.clone(),
             tx,
         });
-        run_task(Owner::current(), async move {
-            let result = rx.recv().await;
+        let request = self.request.get_untracked();
+        run_task(self.owner, async move {
+            let result = receive(rx).await;
+            if self.request.get_untracked() != request {
+                return;
+            }
             // Another version was picked meanwhile.
             if self.selected.get_untracked().as_deref() != Some(version.as_str()) {
                 return;
@@ -193,7 +216,7 @@ impl History {
             }
         }
         let mut list = view().flex_col().gap_1();
-        if versions.is_empty() {
+        if versions.is_empty() && notice.is_empty() {
             list = list.child(subtle(if loading {
                 f.history_loading
             } else {

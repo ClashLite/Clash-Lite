@@ -419,6 +419,7 @@
     "restored_partial": "Restored settings · subscriptions added: {count}. Skipped (failed validation or link already exists): {skipped}",
     "routing_restarted": "Routing saved and the service restarted",
     "routing_later": "Routing saved. It takes effect the next time the service starts",
+    "subscription_updated": "Subscription updated",
     "subscription_saved": "Subscription saved",
     "subscription_save_failed": "Unable to save the subscription. Check folder permissions.",
     "no_profile": "No subscription yet, so the proxy cannot start. Import a subscription link or a local configuration file first.",

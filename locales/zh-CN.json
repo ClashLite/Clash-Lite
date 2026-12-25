@@ -419,6 +419,7 @@
     "restored_partial": "已恢复设置和 {count} 份订阅，{skipped} 份因校验失败或链接重复而跳过",
     "routing_restarted": "分流已保存，服务已重启",
     "routing_later": "分流已保存，下次启动时生效",
+    "subscription_updated": "订阅已更新",
     "subscription_saved": "订阅已保存",
     "subscription_save_failed": "无法保存订阅，请检查目录权限。",
     "no_profile": "尚未导入订阅，无法启动代理。请先导入订阅链接或本地配置文件。",

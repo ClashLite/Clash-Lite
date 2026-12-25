@@ -600,6 +600,9 @@ pub(crate) fn serve(
         let mut dns_pending: Option<Vec<String>> = None;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut dns_restart = false;
+        // Status is rebuilt during a core restart. Keep the operation identity
+        // through download, validation and applying the active profile.
+        let refreshing = std::cell::Cell::new(None);
         let proxy_started_at = std::cell::Cell::new(0u64);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
@@ -621,6 +624,10 @@ pub(crate) fn serve(
             status.traffic = traffic.borrow().clone();
             status.geo = geo.borrow().clone();
             status.library.busy = busy;
+            if !busy {
+                refreshing.set(None);
+            }
+            status.library.refreshing = refreshing.get();
             status.update_prompt = updater.prompt;
             status.update_confirm = updater.confirm;
             (*status.update).clone_from(&updater.state);
@@ -1936,9 +1943,14 @@ pub(crate) fn serve(
                         folder: &dir,
                         port: core.as_ref().and_then(|c| c.http_port),
                     };
+                    let refresh_id = match &op {
+                        Operation::Update(id) => Some(*id),
+                        _ => None,
+                    };
                     match catalog::start_operation(cx, op) {
                         catalog::OperationStart::Busy => continue,
                         catalog::OperationStart::Started(batch) => {
+                            refreshing.set(refresh_id);
                             view.library.automatic = automatic;
                             view.library.result = None;
                             view.library.updates = batch.then(crate::subscriptions::Batch::default);
@@ -2248,6 +2260,8 @@ pub(crate) fn serve(
                                     && old.smart_checked() != files.profiles.smart_checked()
                                 {
                                     t().smart.checked
+                                } else if refreshing.get().is_some() {
+                                    t().service.subscription_updated
                                 } else {
                                     t().service.subscription_saved
                                 }

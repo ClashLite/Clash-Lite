@@ -1828,10 +1828,15 @@ mod tests {
         );
         let recv = || rx.recv_timeout(Duration::from_secs(40)).unwrap();
         let op = |op, ok| {
+            let refreshing = match &op {
+                Operation::Update(id) => Some(*id),
+                _ => None,
+            };
             svc.send(Message::Subscription(op)).unwrap();
             let mut busy = false;
             loop {
                 let s: Status = recv();
+                assert_eq!(s.library.refreshing, refreshing.filter(|_| s.library.busy));
                 if s.library.busy {
                     busy = true;
                 }
@@ -1945,8 +1950,6 @@ mod tests {
         op(Operation::Update(1), true);
         let s = op(Operation::Remove(2), true);
         assert_eq!(s.mode.as_str(), "direct");
-        // The last card stays while the service runs.
-        op(Operation::Remove(1), false);
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         // The card removed before it is kept, with its cache, until it can no longer be
         // undone; coming back it is the enabled configuration again.
@@ -1961,6 +1964,11 @@ mod tests {
         let s = op(save(yaml.replace("direct", "rule")), true);
         assert!(s.library.removed.is_none());
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
+        // Local-only service stops when the final card is removed.
+        assert_eq!(s.network, crate::network::Mode::Local);
+        let removed = op(Operation::Remove(1), true);
+        assert_eq!(removed.phase, Phase::Idle);
+        assert!(removed.library.cards.is_empty());
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             yaml.replace("direct", "rule")

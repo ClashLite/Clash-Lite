@@ -28,17 +28,28 @@ fn card_btn_chrome(active: bool) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor
 
 fn card_action_button(
     active: bool,
-    icon: Option<&'static str>,
-    label: &'static str,
-    accent_text: bool,
+    update: bool,
     enabled: bool,
-    press: impl Fn() + 'static,
+    refreshing: Option<u64>,
+    id: u64,
 ) -> nsh_base::ButtonElement {
     let (bg, border, hover) = card_btn_chrome(active);
-    let fg = if accent_text { accent() } else { ink() };
+    let spinning = update && refreshing == Some(id);
+    let icon_only = update && !active;
+    let fg = if icon_only && !spinning {
+        muted()
+    } else {
+        accent()
+    };
+    let label = if update {
+        t().common.update
+    } else {
+        t().common.switch
+    };
     button()
         .h(px(28.))
-        .px(px(10.))
+        .when(icon_only, |b| b.w(px(28.)))
+        .when(!icon_only, |b| b.px(px(10.)))
         .rounded(px(CONTROL_RADIUS))
         .border_1()
         .border_color(border)
@@ -47,65 +58,46 @@ fn card_action_button(
         .items_center()
         .justify_center()
         .gap(px(5.))
+        .accessibility_label(label)
         .disabled(!enabled)
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when(!enabled && refreshing.is_none(), |b| {
+            b.opacity(DISABLED_OPACITY)
+        })
         .when(enabled, move |b| {
             pressable(b)
                 .hover(move |s| s.bg(hover))
                 .transition()
                 .duration(MOTION_FAST)
         })
-        .on_press(press)
-        .when_some(icon, |b, shape| {
+        .on_press(move || {
+            submit(if update {
+                Operation::Update(id)
+            } else {
+                Operation::Select(id)
+            })
+        })
+        .when(update, |b| {
+            let size = if icon_only { 15. } else { 14. };
             b.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(shape))
-                    .w(px(14.))
-                    .h(px(14.))
+                svg(nsh_core::element::ImageSrc::svg_markup(ICON_REFRESH))
+                    .w(px(size))
+                    .h(px(size))
+                    .text_color(fg)
+                    .when(spinning, |s| {
+                        s.test_id(&format!("library-spinner-{id}")).animate_spin()
+                    }),
+            )
+        })
+        .when(!icon_only, |b| {
+            b.child(
+                text(label)
+                    .text_size(px(TEXT_SMALL))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(fg),
             )
         })
-        .child(
-            text(label)
-                .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg),
-        )
 }
 
-fn card_icon_button(
-    active: bool,
-    icon: &'static str,
-    label: &'static str,
-    enabled: bool,
-    press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    let (bg, border, hover) = card_btn_chrome(active);
-    button()
-        .w(px(28.))
-        .h(px(28.))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .items_center()
-        .justify_center()
-        .accessibility_label(label)
-        .disabled(!enabled)
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
-        .when(enabled, move |b| {
-            pressable(b)
-                .hover(move |s| s.bg(hover))
-                .transition()
-                .duration(MOTION_FAST)
-        })
-        .on_press(press)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(icon))
-                .w(px(15.))
-                .h(px(15.))
-                .text_color(muted()),
-        )
-}
 use nsh_base::editor::{
     Editor as CodeEditor, EditorApi, EditorCommand, EditorFoldRange, EditorPosition,
     EditorSelection,
@@ -157,14 +149,18 @@ pub(in crate::ui) fn header_controls(
             .child(global_enhance)
             .when(s.library.cards.len() >= 2, |v| {
                 let open = e.merge_open.get();
-                v.child(compact(f.merge_title, ready, move || {
-                    e.merge_open.set(!open);
-                }))
+                v.child(
+                    compact(f.merge_title, ready, move || {
+                        e.merge_open.set(!open);
+                    })
+                    .when(s.library.refreshing.is_some(), |b| b.opacity(1.)),
+                )
             })
             .when(remote_count >= 2 && !batch_running, |v| {
-                v.child(compact(f.update_all, ready, move || {
-                    submit(Operation::UpdateAll)
-                }))
+                v.child(
+                    compact(f.update_all, ready, move || submit(Operation::UpdateAll))
+                        .when(s.library.refreshing.is_some(), |b| b.opacity(1.)),
+                )
             })
             .when(batch_running, |v| {
                 v.child(compact(f.batch_cancel, !s.library.cancelling, || {
@@ -184,6 +180,7 @@ pub(in crate::ui) fn files(
     let s = session::status();
     let ready = !s.library.busy && s.phase != Phase::Starting;
     let e = i.files;
+    let refreshing = s.library.refreshing;
     let url = i.url;
     let f = &t().files;
     let do_import = move || {
@@ -223,7 +220,9 @@ pub(in crate::ui) fn files(
         .items_center()
         .justify_center()
         .text_color(muted())
-        .when(!ready, |b| b.opacity(DISABLED_OPACITY))
+        .when(!ready && refreshing.is_none(), |b| {
+            b.opacity(DISABLED_OPACITY)
+        })
         .when(ready, move |b| {
             pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
         })
@@ -247,7 +246,9 @@ pub(in crate::ui) fn files(
         .border_color(fill)
         .bg(fill)
         .text_color(rgb(0xffffff))
-        .when(!ready, |b| b.opacity(DISABLED_OPACITY))
+        .when(!ready && refreshing.is_none(), |b| {
+            b.opacity(DISABLED_OPACITY)
+        })
         .when(ready, move |b| {
             pressable(b).hover(move |s| s.bg(primary_hover).border_color(primary_hover))
         })
@@ -800,30 +801,14 @@ pub(in crate::ui) fn files(
             .child(title_trigger)
             .when(!p.active, |v| {
                 v.child(
-                    card_action_button(false, None, t().common.switch, true, ready, move || {
-                        submit(Operation::Select(id))
-                    })
-                    .test_id(&format!("library-switch-{id}")),
+                    card_action_button(false, false, ready, refreshing, id)
+                        .test_id(&format!("library-switch-{id}")),
                 )
             })
-            .child(if p.active {
-                card_action_button(
-                    true,
-                    Some(ICON_REFRESH),
-                    t().common.update,
-                    true,
-                    ready,
-                    move || submit(Operation::Update(id)),
-                )
-                .test_id(&format!("library-update-{id}"))
-                .into_element()
-            } else {
-                card_icon_button(false, ICON_REFRESH, t().common.update, ready, move || {
-                    submit(Operation::Update(id))
-                })
-                .test_id(&format!("library-update-{id}"))
-                .into_element()
-            })
+            .child(
+                card_action_button(p.active, true, ready, refreshing, id)
+                    .test_id(&format!("library-update-{id}")),
+            )
             .child(more_trigger);
 
         let mut top_body = view().w_full().px(px(18.)).pt(px(16.)).child(header_row);
@@ -873,7 +858,9 @@ pub(in crate::ui) fn files(
                     .flex_row()
                     .items_center()
                     .gap(px(4.))
-                    .when(!ready, |b| b.opacity(DISABLED_OPACITY))
+                    .when(!ready && refreshing.is_none(), |b| {
+                        b.opacity(DISABLED_OPACITY)
+                    })
                     .when(ready, move |b| {
                         pressable(b)
                             .hover(move |s| s.bg(btn_hover))
@@ -900,7 +887,13 @@ pub(in crate::ui) fn files(
             .bg(if p.active { selected_fill() } else { surface() })
             .child(top_trigger)
             .child(view().flex_1().min_h(px(12.)))
-            .child(view().px(px(18.)).child(divider()))
+            .child(
+                view().px(px(18.)).child(view().h(px(1.)).bg(if p.active {
+                    selected_edge()
+                } else {
+                    edge()
+                })),
+            )
             .child(footer_row)
             .into_element();
         card_els.push(card_el);
@@ -1377,6 +1370,34 @@ pub(in crate::ui) fn files(
         .when_some(e.history.modal(ready), |v, m| v.child(m))
         .when(open_document, |v| v.child(document(e, ready)))
         .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)))
+}
+
+#[test]
+fn refresh_spinner_tracks_only_the_requested_card() {
+    #[component]
+    fn RefreshPreview() -> impl IntoElement {
+        let busy = signal(Some(2_u64));
+        view()
+            .child(dynamic(move || {
+                let id = busy.get();
+                view()
+                    .child(card_action_button(true, true, id.is_none(), id, 1))
+                    .child(card_action_button(false, true, id.is_none(), id, 2).test_id("remote"))
+            }))
+            .child(action("next", true, move || busy.set(Some(1))))
+            .child(action("done", true, move || busy.set(None)))
+    }
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RefreshPreview>());
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    let timeout = std::time::Duration::from_secs(2);
+    app.wait_for("id:library-spinner-2").unwrap();
+    assert!(app.press("id:remote").is_err());
+    app.press("next").unwrap();
+    app.wait_for("id:library-spinner-1").unwrap();
+    app.wait_for_gone("id:library-spinner-2", timeout).unwrap();
+    app.press("done").unwrap();
+    app.wait_for_gone("id:library-spinner-1", timeout).unwrap();
+    app.wait_for("id:remote").unwrap();
 }
 
 #[test]
