@@ -374,8 +374,9 @@ pub(super) fn shell(
     };
     let make_root = move || {
         // Continuous full-width lightweight top bar. On macOS the traffic lights
-        // sit at the left with the sidebar toggle right beside them, while the
-        // brand row sits underneath in the sidebar aligned with the nav items.
+        // sit at the left with the sidebar toggle right beside them; on every
+        // desktop the brand row sits underneath in the sidebar, aligned with
+        // the nav items instead of competing with the window controls.
         let toggle = view().window_drag(false).child(dynamic(move || {
             let _ = inputs.locale_rev.get();
             let is_narrow = inputs.narrow.get();
@@ -422,24 +423,8 @@ pub(super) fn shell(
             .flex_row()
             .items_center()
             .bg(rail())
-            // 22px padding + 22px logo / 2 = 33px, matching the nav icon column axis.
             .pl(px(22.))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .text_color(accent())
-                    .child(image(icons::app_icon()).w(px(22.)).h(px(22.)))
-                    .child(
-                        text("Clash Lite")
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink()),
-                    ),
-            )
-            .child(view().pl_2().child(toggle))
+            .child(toggle)
             .child(view().flex_1())
             .child(dynamic(move || {
                 let _ = inputs.locale_rev.get();
@@ -464,10 +449,13 @@ pub(super) fn shell(
             .child(view().flex_1().pb_5().pt_1().child(make_body_frame()));
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
-        view()
-            .flex_1()
-            .bg(rail())
-            .test_id("shell-frame")
+        let frame = view().flex_1().bg(rail()).test_id("shell-frame");
+        // Microsoft YaHei UI has no Medium or Semibold static face, so NSH snaps
+        // those styles to Bold. Segoe UI shapes Latin; the disk-mapped variable
+        // Noto Sans SC covers CJK with the intermediate weights when present.
+        #[cfg(windows)]
+        let frame = frame.font_family("Segoe UI, Noto Sans SC");
+        frame
             .text_color(ink())
             .text_size(px(TEXT_BODY))
             .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -870,9 +858,9 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 .pb_3()
                 .gap_3()
                 .bg(rail());
-            #[cfg(target_os = "macos")]
             let body = body.child(
                 view()
+                    .test_id("sidebar-brand")
                     .flex_row()
                     .items_center()
                     .justify_center()
@@ -885,7 +873,12 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                             .items_center()
                             .justify_center()
                             .text_color(accent())
-                            .child(image(icons::app_icon()).w(px(28.)).h(px(28.))),
+                            .child(
+                                image(icons::app_icon())
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .test_id("brand-logo"),
+                            ),
                     )
                     .when(!small, |v| {
                         v.child(

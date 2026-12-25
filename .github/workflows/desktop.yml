@@ -76,6 +76,12 @@ jobs:
           }
       # Single-point --ignored/--exact system tests stay on `cargo test`:
       # nextest equivalents would risk changing their isolation semantics.
+      - name: Verify Windows proxy guard launch and host loss
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked --bin clashlite
+          $env:CLASHLITE_TEST_HOST = (Resolve-Path target/debug/clashlite.exe).Path
+          cargo test --lib --locked -- --ignored --exact network::tests::live_guard_launch_and_host_loss
       - name: Verify Linux proxy ownership in disposable desktop settings
         if: runner.os == 'Linux'
         run: |

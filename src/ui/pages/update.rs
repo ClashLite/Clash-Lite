@@ -22,6 +22,11 @@ pub(super) fn update_controls() -> impl IntoElement {
             Some(u.channel_hint.to_owned()),
             update_channel(s.prefs.update_channel),
         ))
+        .child(setting_row(
+            u.mirror,
+            Some(u.mirror_hint.to_owned()),
+            update_mirror(s.prefs.update_mirror),
+        ))
         .when(
             matches!(s.update.as_ref(), State::Available(_) | State::Ready(_)),
             |v| v.child(subtle(update_label(&s.update))),
@@ -42,7 +47,7 @@ pub(super) fn update_controls() -> impl IntoElement {
             .child(subtle(format!(
                 "v{} · {}",
                 package.version,
-                route(*retries, *port)
+                route(*retries, *port, s.prefs.update_mirror)
             )))
             .child(progress(*received, *speed, package))
             .child(danger_action(u.cancel_download, true, || {
@@ -124,12 +129,16 @@ fn package(state: &State) -> Option<&Package> {
         _ => None,
     }
 }
-fn route(retries: u8, port: Option<u16>) -> String {
+fn route(retries: u8, port: Option<u16>, mirror: clashlite::preferences::UpdateMirror) -> String {
     let u = &t().update;
-    let route = port.map_or_else(
+    let net = port.map_or_else(
         || u.default_route.to_owned(),
         |p| format!("Clash Lite · 127.0.0.1:{p}"),
     );
+    let route = match mirror.host() {
+        Some(host) => format!("{host} · {net}"),
+        None => net,
+    };
     if retries > 0 {
         u.reconnected(route, retries)
     } else {
@@ -206,6 +215,27 @@ fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoEl
                     _ => UpdateChannel::Stable,
                 };
                 session::send(Message::Set(Change::UpdateChannel(next)));
+            }),
+    )
+}
+fn update_mirror(mirror: clashlite::preferences::UpdateMirror) -> impl IntoElement {
+    use clashlite::preferences::UpdateMirror;
+    let u = &t().update;
+    let label = move || mirror.host().unwrap_or(u.mirror_direct).to_owned();
+    let items: Vec<_> = UpdateMirror::ALL
+        .into_iter()
+        .map(|m| nsh_base::SelectItem::new(m.id(), m.host().unwrap_or(u.mirror_direct)))
+        .collect();
+    view().flex_row().child(
+        dropdown(label)
+            .items(items)
+            .value(Some(SharedString::from(mirror.id())))
+            .on_change(|value: &Option<SharedString>| {
+                let next = value
+                    .as_deref()
+                    .map(UpdateMirror::from_id)
+                    .unwrap_or_default();
+                session::send(Message::Set(Change::UpdateMirror(next)));
             }),
     )
 }
@@ -348,6 +378,9 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
         });
     let notes = pkg.map(|p| p.notes.trim()).filter(|n| !n.is_empty());
     let status = match s.update.as_ref() {
+        State::Available(_) => {
+            Some(setting_row(u.mirror, None, update_mirror(s.prefs.update_mirror)).into_element())
+        }
         State::Downloading {
             received,
             speed,
@@ -357,7 +390,7 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
         } => Some(
             view()
                 .gap_2()
-                .child(subtle(route(*retries, *port)))
+                .child(subtle(route(*retries, *port, s.prefs.update_mirror)))
                 .child(progress(*received, *speed, package))
                 .into_element(),
         ),

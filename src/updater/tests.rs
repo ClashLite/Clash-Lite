@@ -81,6 +81,7 @@ fn mock_with(
         Worker {
             port: None,
             beta: false,
+            mirror: crate::preferences::UpdateMirror::Direct,
             manifest: String::new(),
             repository,
             events,
@@ -588,6 +589,7 @@ fn live_update_via_proxy() {
     let worker = Worker {
         port: Some(port),
         beta: false,
+        mirror: crate::preferences::UpdateMirror::Direct,
         manifest: String::new(),
         repository: env!("CARGO_PKG_REPOSITORY").into(),
         events,

@@ -532,7 +532,7 @@ impl<'a> Session<'a> {
             return Ok(false);
         }
         let current = b.read()?;
-        if current.flags & 2 != 0 && current.server == Settings::local(port).server {
+        if current.matches_with(port, &self.bypass) {
             return Ok(false);
         }
         let backup: Backup = serde_json::from_slice(&std::fs::read(self.path()).map_err(|_| io())?)
@@ -1044,7 +1044,7 @@ impl<'a> Session<'a> {
 
 // The private pipe closes even on TerminateProcess. The helper has no window,
 // network listener or polling timer, and only exists during system proxy use.
-#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
+#[cfg(any(windows, all(not(test), any(target_os = "linux", target_os = "macos"))))]
 struct Guard {
     child: std::process::Child,
     #[cfg(windows)]
@@ -1055,32 +1055,36 @@ struct Guard {
 // launcher hands the two private pipes to the recovery process and exits
 // before takeover. The guard runs only until the host closes its pipe.
 #[cfg(windows)]
-pub fn launch_guard(dev: bool) {
+pub fn launch_guard(dir: &Path) {
     use std::os::windows::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--proxy-guard");
-    if dev {
-        cmd.arg("--dev-host");
-    }
+    cmd.arg("--proxy-guard").arg("--data-dir").arg(dir);
     // The launcher exits immediately. The host monitors the guard's pipe.
     let _ = cmd.creation_flags(0x08000000).spawn();
 }
 
-#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
+#[cfg(any(windows, all(not(test), any(target_os = "linux", target_os = "macos"))))]
 impl Guard {
     fn start(dir: &Path) -> std::io::Result<Self> {
         use std::{
             io::Read,
             process::{Command, Stdio},
         };
-        let mut cmd = Command::new(std::env::current_exe()?);
+        #[cfg(not(test))]
+        let exe = std::env::current_exe()?;
+        #[cfg(test)]
+        let exe = std::env::var_os("CLASHLITE_TEST_HOST").expect("Windows test executable");
+        let mut cmd = Command::new(exe);
+        #[cfg(test)]
+        cmd.env_remove("CLASH_LITE_DATA_DIR");
         #[cfg(windows)]
-        cmd.arg("--launch-proxy-guard");
+        cmd.arg("--launch-proxy-guard").arg("--data-dir").arg(dir);
         #[cfg(unix)]
         cmd.arg("--proxy-guard");
+        #[cfg(unix)]
         if dir.ends_with(crate::DEV_DIR) {
             cmd.arg("--dev-host");
         }
@@ -1135,7 +1139,7 @@ impl Guard {
         return !matches!(self.child.try_wait(), Ok(None));
     }
 }
-#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(test)))]
+#[cfg(any(windows, all(not(test), any(target_os = "linux", target_os = "macos"))))]
 impl Drop for Guard {
     fn drop(&mut self) {
         drop(self.child.stdin.take());
@@ -2190,6 +2194,27 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires the built Windows desktop executable"]
+    fn live_guard_launch_and_host_loss() {
+        // Use a legacy backup. The temporary endpoint is never set as the Windows proxy.
+        let dir = tempfile::tempdir().unwrap();
+        let path = Session::new(dir.path()).path();
+        let before = windows::read().unwrap();
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(!before.matches_local(port));
+        let data = serde_json::json!({"before": before, "port": port});
+        std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let mut guard = Guard::start(dir.path()).unwrap();
+        assert!(!guard.exited());
+        drop(held);
+        drop(guard); // Pipe EOF, as on host loss.
+        assert!(!path.exists());
+        assert!(windows::read().unwrap() == before);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn external_proxy_changes_release_only_our_session() {
         for external in [
             Settings {
@@ -2197,6 +2222,11 @@ mod tests {
                 ..Settings::local(7890)
             },
             Settings::local(9000),
+            Settings::local_with(7890, &["other.example".into()]),
+            Settings {
+                flags: 7, // Another client enabled a PAC on the same endpoint.
+                ..Settings::local(7890)
+            },
             Settings {
                 flags: 5,
                 ..Settings::local(7890)

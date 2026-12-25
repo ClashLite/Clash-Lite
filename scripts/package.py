@@ -1,6 +1,7 @@
 """Prepare the pinned native core or assemble a portable release (Python 3.9+)."""
 import argparse
 import hashlib
+import http.client
 import os
 import platform
 import plistlib
@@ -9,6 +10,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -51,6 +54,13 @@ LICENSE_FILES = [
     ("NOTICE", "NOTICE"),
     ("third_party/Concord-LICENSE.txt", "Concord-LICENSE.txt"),
     ("third_party/Concord-THIRD_PARTY_NOTICES.md", "Concord-THIRD_PARTY_NOTICES.md"),
+]
+
+# Windows-only runtime assets staged beside clashlite.exe so DirectWrite/GDI
+# map the large CJK variable font from disk instead of embedding it in the binary.
+WINDOWS_ASSET_FILES = [
+    ("assets/fonts/NotoSansSC-VF.ttf", "assets/fonts/NotoSansSC-VF.ttf"),
+    ("assets/fonts/LICENSE-NotoSansSC.txt", "assets/fonts/LICENSE-NotoSansSC.txt"),
 ]
 
 
@@ -119,6 +129,26 @@ def matches(path, digest):
     return sha256_file(path) == digest
 
 
+RETRYABLE_HTTP_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+DOWNLOAD_ATTEMPTS = 4
+
+
+def download_file(url, dest, *, timeout, attempts=DOWNLOAD_ATTEMPTS, backoff=2.0):
+    """Download url to dest, retrying transient HTTP and network failures."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response, Path(dest).open("wb") as out:
+                shutil.copyfileobj(response, out)
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_STATUS or attempt == attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+            if attempt == attempts:
+                raise
+        time.sleep(backoff * attempt)
+
+
 def prepare_geo(folder):
     for name, sha in GEO:
         dest = folder / name
@@ -130,9 +160,7 @@ def prepare_geo(folder):
             if matches(cache, sha):
                 shutil.copyfile(cache, staged)
             else:
-                with urllib.request.urlopen(f"{GEO_SOURCE}/{name.lower()}", timeout=90) as response:
-                    with staged.open("wb") as out:
-                        shutil.copyfileobj(response, out)
+                download_file(f"{GEO_SOURCE}/{name.lower()}", staged, timeout=90)
                 if not matches(staged, sha):
                     raise ValueError(f"{name} SHA-256 mismatch")
                 shutil.copyfile(staged, cache)
@@ -154,8 +182,7 @@ def prepare(folder):
             shutil.copyfile(cache, staged)
         else:
             url = f"{UPSTREAM}/releases/download/{TAG}/{ASSET}"
-            with urllib.request.urlopen(url, timeout=120) as response, staged.open("wb") as out:
-                shutil.copyfileobj(response, out)
+            download_file(url, staged, timeout=120)
         if not matches(staged, BINARY_SHA):
             raise ValueError("Concord executable SHA-256 mismatch")
         if not matches(cache, BINARY_SHA):
@@ -217,6 +244,14 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     # ad-hoc sign the helper first. Keep signed upstream cores untouched.
     if core_signed_sha is None:
         core_signed_sha = sign_mac_core_if_needed(binaries / "concord")
+    # x86_64 Rust helpers (e.g. clashlite-agent) may also be unsigned; sign any
+    # unsigned helper in Contents/MacOS/ before signing the outer .app bundle.
+    for file in bundle_bins:
+        if file.name in ("clashlite", "concord"):
+            continue
+        helper = binaries / file.name
+        if not is_codesigned(helper):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(helper)], check=True)
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
@@ -254,7 +289,15 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     return app, core_signed_sha
 
 
-def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GEO, check_hashes=True):
+def verify_archive(
+    archive_path,
+    *,
+    system=SYSTEM,
+    binary_sha=BINARY_SHA,
+    geo=GEO,
+    windows_assets=WINDOWS_ASSET_FILES,
+    check_hashes=True,
+):
     """Validate structure, permissions, license notices, and pinned hashes of a portable ZIP."""
     archive_path = Path(archive_path)
     if not archive_path.is_file():
@@ -289,6 +332,8 @@ def verify_archive(archive_path, *, system=SYSTEM, binary_sha=BINARY_SHA, geo=GE
                 f"concord{exe}",
                 *(name for name, _ in geo),
             }
+            if system == "windows":
+                required.update(dest_name for _, dest_name in windows_assets)
             missing = sorted(required - names)
             if missing:
                 raise ValueError(f"Missing payload entries: {missing}")
@@ -354,6 +399,9 @@ def package(output_dir=None, skip_build=False):
         if SYSTEM != "darwin":
             for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
                 z.write(file, file.name)
+        if SYSTEM == "windows":
+            for rel, dest_name in WINDOWS_ASSET_FILES:
+                z.write(ROOT / rel, dest_name)
         for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
             z.writestr(name, text)
     verify_archive(output)
