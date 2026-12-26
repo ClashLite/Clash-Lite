@@ -275,7 +275,6 @@ pub(in crate::ui) struct Checks {
     result: Signal<[Option<Result<Measurement, String>>; SITES.len()]>,
     busy: Signal<[bool; SITES.len()]>,
     all: Signal<bool>,
-    filter: Signal<u8>,
     tools_open: Signal<[bool; 4]>,
     generation: Signal<u64>,
     diagnosis: Signal<Option<Vec<clashlite::diagnose::Check>>>,
@@ -295,7 +294,6 @@ impl Checks {
             result: signal(Default::default()),
             busy: signal([false; SITES.len()]),
             all: signal(false),
-            filter: signal(0),
             tools_open: signal([false; 4]),
             generation: signal(0),
             diagnosis: signal(None),
@@ -313,7 +311,6 @@ impl Checks {
         self.result.set(Default::default());
         self.busy.set([false; SITES.len()]);
         self.all.set(false);
-        self.filter.set(0);
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
         self.compat_open.set(false);
@@ -340,7 +337,6 @@ impl Checks {
         if failed.is_empty() {
             return;
         }
-        self.filter.set(0);
         for k in failed {
             self.run(k);
         }
@@ -599,7 +595,6 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let is_dark = dark();
     let p = &t().probes;
     let columns = i.probe_cols.get();
-    let filter = checks.filter.get();
     let open_tools = checks.tools_open.get();
 
     let outcomes: Vec<SiteOutcome> = (0..SITES.len())
@@ -607,7 +602,6 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .collect();
     let any_busy = busy.contains(&true);
     let done_count = outcomes.iter().filter(|o| o.is_done()).count();
-    let ok_count = outcomes.iter().filter(|o| o.is_ok()).count();
     let err_count = outcomes.iter().filter(|o| o.is_err()).count();
 
     let scope_label = match route {
@@ -654,7 +648,6 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         })
         .when(!run_all_enabled, |b| b.opacity(DISABLED_OPACITY))
         .on_press(move || {
-            checks.filter.set(0);
             checks.run_all();
         })
         .when(!any_busy, |b| {
@@ -717,7 +710,6 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .cursor_pointer()
                 .tooltip(icon_tooltip((*name).to_string()))
                 .on_press(move || {
-                    checks.filter.set(0);
                     checks.run(index);
                 })
                 .child(
@@ -733,84 +725,42 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         );
     }
 
-    // Filter tabs (全部 / 正常 / 异常) + right-aligned "重试异常".
-    let filter_specs = [
-        (0u8, "probes-filter-all", p.filter_all(SITES.len())),
-        (1u8, "probes-filter-ok", p.filter_ok(ok_count)),
-        (2u8, "probes-filter-bad", p.filter_bad(err_count)),
-    ];
-    let mut filters_bar = view()
+    // Site count summary + right-aligned "重试异常".
+    let summary_bar = view()
         .flex_row()
         .items_center()
         .gap(px(20.))
-        .h(px(44.))
-        .px(px(1.));
-    for (kind, tid, label) in filter_specs {
-        let active = filter == kind;
-        filters_bar = filters_bar.child(
-            button()
-                .test_id(tid)
-                .h(px(30.))
-                .justify_center()
-                .cursor_pointer()
-                .text_color(if active { ink() } else { muted() })
-                .when(!active, |b| b.hover(|s| s.text_color(accent())))
-                .on_press(move || checks.filter.set(kind))
-                .child(
-                    text(label)
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            crate::ui::components::weight_medium()
-                        })
-                        .number_of_lines(1),
-                )
-                .when(active, |b| {
-                    b.child(
-                        view()
-                            .absolute()
-                            .left(px(0.))
-                            .right(px(0.))
-                            .bottom(px(0.))
-                            .h(px(1.5))
-                            .rounded(px(2.))
-                            .bg(ink()),
-                    )
-                }),
-        );
-    }
-    filters_bar =
-        filters_bar
-            .child(view().flex_1().min_w(px(0.)))
-            .when(!any_busy && err_count > 0, |v| {
-                v.child(
-                    button()
-                        .test_id("probes-retry-failed")
-                        .h(px(28.))
-                        .px(px(4.))
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_color(accent())
-                        .hover(|s| s.opacity(PRESSED_OPACITY))
-                        .on_press(move || checks.run_failed())
-                        .child(
-                            text(p.retry_failed)
-                                .text_size(px(TEXT_SMALL))
-                                .font_weight(FontWeight::MEDIUM),
-                        ),
-                )
-            });
+        .h(px(40.))
+        .px(px(1.))
+        .child(
+            text(p.filter_all(SITES.len()))
+                .test_id("probes-filter-all")
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted())
+                .number_of_lines(1),
+        )
+        .child(view().flex_1().min_w(px(0.)))
+        .when(!any_busy && err_count > 0, |v| {
+            v.child(
+                button()
+                    .test_id("probes-retry-failed")
+                    .h(px(28.))
+                    .px(px(4.))
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(accent())
+                    .hover(|s| s.opacity(PRESSED_OPACITY))
+                    .on_press(move || checks.run_failed())
+                    .child(
+                        text(p.retry_failed)
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
+            )
+        });
 
-    // Site keycap tiles (filtered).
-    let visible_indices: Vec<usize> = (0..SITES.len())
-        .filter(|&k| match filter {
-            1 => outcomes[k].is_ok(),
-            2 => outcomes[k].is_err(),
-            _ => true,
-        })
-        .collect();
-
+    // Site keycap tiles.
     let cap_edge_normal = tone(0x383e47, 0xdee2e8);
     let cap_edge_fail = tone(0x784846, 0xedc6c3);
     let cap_edge_refused = tone(0x745939, 0xedd5b0);
@@ -819,8 +769,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let cap_lip_edge = tone(0x101316, 0xdce0e7);
     let badge_ring = tone(0x282c33, 0xffffff);
 
-    let mut tiles = Vec::with_capacity(visible_indices.len());
-    for index in visible_indices {
+    let mut tiles = Vec::with_capacity(SITES.len());
+    for index in 0..SITES.len() {
         let (name, host) = SITES[index];
         let outcome = &outcomes[index];
         let (status_label, status_color, border_color, badge_spec) = match outcome {
@@ -956,35 +906,20 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         );
     }
 
-    let grid: AnyElement = if tiles.is_empty() {
-        view()
-            .w_full()
-            .py(px(40.))
-            .items_center()
-            .justify_center()
-            .child(
-                text(if filter == 2 { p.empty_bad } else { p.empty_ok })
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(muted()),
-            )
-            .into_element()
-    } else {
-        let mut grid = view().gap(px(12.)).pt(px(4.)).pb(px(6.));
-        let mut tiles = tiles.into_iter();
-        while tiles.len() > 0 {
-            let mut row = view().flex_row().gap(px(12.));
-            let mut placed = 0;
-            for tile in tiles.by_ref().take(columns) {
-                row = row.child(tile);
-                placed += 1;
-            }
-            for _ in placed..columns {
-                row = row.child(site_tile_slot());
-            }
-            grid = grid.child(row);
+    let mut grid = view().gap(px(12.)).pt(px(4.)).pb(px(6.));
+    let mut tiles = tiles.into_iter();
+    while tiles.len() > 0 {
+        let mut row = view().flex_row().gap(px(12.));
+        let mut placed = 0;
+        for tile in tiles.by_ref().take(columns) {
+            row = row.child(tile);
+            placed += 1;
         }
-        grid.into_element()
-    };
+        for _ in placed..columns {
+            row = row.child(site_tile_slot());
+        }
+        grid = grid.child(row);
+    }
 
     // Tool 1: Download speed test.
     let groups = session::groups().unwrap_or_default();
@@ -1361,7 +1296,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     view()
         .child(header)
         .child(strip)
-        .child(filters_bar)
+        .child(summary_bar)
         .when(!ready, |v| {
             v.child(view().pb_2().child(empty(page, p.not_ready)))
         })

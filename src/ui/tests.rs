@@ -773,9 +773,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             for tile in ["id:site-tile-1", "id:site-tile-7"] {
                 assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
             }
-            app.press("id:probes-filter-bad").unwrap();
-            app.wait_for(tr.probes.empty_bad).unwrap();
-            app.press("id:probes-filter-all").unwrap();
+            assert!(!app.shows("id:probes-filter-ok"));
+            assert!(!app.shows("id:probes-filter-bad"));
+            assert!(!app.shows("正常 0"));
+            assert!(!app.shows("异常 0"));
             app.wait_for("id:site-tile-0").unwrap();
             app.press("id:probes-tool-speed").unwrap();
             app.wait_for(tr.probes.speed_quota_hint).unwrap();
