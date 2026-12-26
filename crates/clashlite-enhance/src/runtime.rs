@@ -92,6 +92,10 @@ struct Runtime {
     /// Strictly non-sensitive metadata (node names, group names, rule strings,
     /// safe scalar values) derived from `observe_source` for editor previews.
     source_metas: HashMap<String, ObservedMeta>,
+    /// Redacted summary of the latest explicit one-time script dry-run.
+    last_dry_run: Option<Value>,
+    /// Redacted summary of the latest cross-subscription precheck run.
+    last_precheck: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -431,6 +435,8 @@ fn reset_runtime(rt: &mut Runtime, dir: Option<PathBuf>) {
     rt.state_notice = None;
     rt.last_event = None;
     rt.last_applied = None;
+    rt.last_dry_run = None;
+    rt.last_precheck = None;
 }
 
 fn observed(rt: &Runtime, binding: &SourceBinding) -> bool {
@@ -637,6 +643,8 @@ fn snapshot_locked(rt: &Runtime) -> Value {
         },
         "can_undo": rt.undo.is_some(),
         "last_event": rt.last_event,
+        "last_dry_run": rt.last_dry_run,
+        "last_precheck": rt.last_precheck,
         "last_applied": rt.last_applied.as_ref().filter(|applied| applied_current(rt, applied)),
         "applied_stale": rt.last_applied.as_ref().is_some_and(|applied| !applied_current(rt, applied)),
         // The UI shows invalidation on the source that owns the record. Do not
@@ -1855,17 +1863,37 @@ fn action_dry_run_script(command: FeatureCommand) -> FeatureReply {
     ) {
         Ok(out) => {
             let diff = diff::summary(&input_tree, &out);
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let summary = json!({
+                "ok": true,
+                "duration_ms": duration_ms,
+                "added": diff["added"],
+                "removed": diff["removed"],
+                "changed": diff["changed"],
+            });
+            lock_runtime().last_dry_run = Some(summary.clone());
             FeatureReply::ok(
                 envelope,
                 MODULE,
                 json!({
                     "ok": true,
-                    "duration_ms": started.elapsed().as_millis() as u64,
+                    "duration_ms": duration_ms,
                     "diff": diff,
                 }),
             )
         }
-        Err(issues) => validation_reply(envelope, &issues),
+        Err(issues) => {
+            let msg = issues
+                .first()
+                .map(|i| i.message.clone())
+                .unwrap_or_else(|| "Script execution failed".to_owned());
+            lock_runtime().last_dry_run = Some(json!({
+                "ok": false,
+                "error": msg,
+                "duration_ms": started.elapsed().as_millis() as u64,
+            }));
+            validation_reply(envelope, &issues)
+        }
     }
 }
 
@@ -2771,6 +2799,11 @@ pub fn precheck_all(sources: Vec<(String, u64, Value)>) -> Value {
         }
     }
     json!({ "results": results })
+}
+
+/// Stores the latest host-driven cross-subscription precheck summary for the UI.
+pub fn set_last_precheck(value: Value) {
+    lock_runtime().last_precheck = Some(value);
 }
 
 /// Canonical digest of the original tree used by bound previews. Service code

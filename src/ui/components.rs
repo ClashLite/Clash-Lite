@@ -316,6 +316,13 @@ pub(super) const SELECT_CURSOR: &str = include_str!("../../assets/ui/select-curs
 pub(super) const AUTO_GAUGE: &str = include_str!("../../assets/ui/auto-gauge.svg");
 pub(super) const GIT_BRANCH: &str = include_str!("../../assets/ui/git-branch.svg");
 pub(super) const SPLIT: &str = include_str!("../../assets/ui/split.svg");
+pub(super) const CHEVRON_LEFT: &str = include_str!("../../assets/ui/chevron-left.svg");
+pub(super) const CODE: &str = include_str!("../../assets/ui/code.svg");
+pub(super) const SHIELD_CHECK: &str = include_str!("../../assets/ui/shield-check.svg");
+pub(super) const UNDO: &str = include_str!("../../assets/ui/undo.svg");
+pub(super) const PENCIL: &str = include_str!("../../assets/ui/pencil.svg");
+pub(super) const ALIGN_LEFT: &str = include_str!("../../assets/ui/align-left.svg");
+pub(super) const ARROW_LEFT_RIGHT: &str = include_str!("../../assets/ui/arrow-left-right.svg");
 pub(super) const MEDIA_PLAY: &str = include_str!("../../assets/ui/media-play.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
@@ -2122,6 +2129,13 @@ mod tests {
         check_svg("auto-gauge", AUTO_GAUGE);
         check_svg("git-branch", GIT_BRANCH);
         check_svg("split", SPLIT);
+        check_svg("chevron-left", CHEVRON_LEFT);
+        check_svg("code", CODE);
+        check_svg("shield-check", SHIELD_CHECK);
+        check_svg("undo", UNDO);
+        check_svg("pencil", PENCIL);
+        check_svg("align-left", ALIGN_LEFT);
+        check_svg("arrow-left-right", ARROW_LEFT_RIGHT);
         check_svg("media-play", MEDIA_PLAY);
         check_svg("lock", LOCK);
         check_svg("map-pin", MAP_PIN);

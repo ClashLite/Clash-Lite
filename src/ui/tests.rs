@@ -2091,13 +2091,15 @@ fn library_and_settings_open_feature_panels() {
     app.wait_for("id:library-new-menu").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
-    let tr = clashlite::features::enhance::i18n::tr;
-    app.wait_for(tr("enhance.ui.new_script")).unwrap();
+    app.wait_for("id:enhance-v4-panel").unwrap();
+    app.wait_for("id:enhance-empty-card-3").unwrap();
     assert!(!app.shows("id:enhance-editor"));
-    app.press(tr("enhance.ui.new_script")).unwrap();
+    app.press("id:enhance-empty-card-3").unwrap();
     app.wait_for("id:enhance-editor").unwrap();
     app.wait_for("JavaScript").unwrap();
-    app.press(t().studio.back).unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+    app.press("id:enhance-close-btn").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     session::note_status(original.as_ref().clone());
     app.press(t().pages.settings).unwrap();
@@ -2118,6 +2120,73 @@ fn library_and_settings_open_feature_panels() {
         .unwrap();
     app.wait_for("id:settings-search-open").unwrap();
     app.wait_for(t().pages.settings).unwrap();
+}
+
+#[test]
+fn enhance_v4_editors_and_narrow_viewport_render_cleanly() {
+    let _session = preview_session();
+    let original = session::status();
+    let mut state = original.as_ref().clone();
+    state.library.cards = vec![clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        id: 1,
+        name: "Work".into(),
+        origin: "work.yaml".into(),
+        local: None,
+        active: true,
+        updated: 1,
+        remote: false,
+        nodes: None,
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+    }];
+    session::note_status(state);
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(740.), px(520.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    app.press(t().studio.enhance_global).unwrap();
+    app.wait_for("id:enhance-v4-panel").unwrap();
+
+    // Rule editor card
+    app.press("id:enhance-empty-card-0").unwrap();
+    app.wait_for("id:enhance-rule-editor").unwrap();
+    app.wait_for("id:enhance-rule-value-input").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Nodes editor card
+    app.press("id:enhance-empty-card-1").unwrap();
+    app.wait_for("id:enhance-nodes-editor").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Config override editor card
+    app.press("id:enhance-empty-card-2").unwrap();
+    app.wait_for("id:enhance-config-editor").unwrap();
+    app.wait_for("id:enhance-config-path").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Script editor card
+    app.press("id:enhance-empty-card-3").unwrap();
+    app.wait_for("id:enhance-script-editor").unwrap();
+    app.wait_for("id:enhance-editor").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Close panel via header close button
+    app.press("id:enhance-close-btn").unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    session::note_status(original.as_ref().clone());
 }
 
 #[test]

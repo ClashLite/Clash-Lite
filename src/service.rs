@@ -1385,6 +1385,50 @@ pub(crate) fn serve(
                     }
                     continue;
                 }
+                Message::Feature(command)
+                    if command.module == "enhance" && command.action == "precheck_all_native" =>
+                {
+                    let mut sources = Vec::new();
+                    let mut names = serde_json::Map::new();
+                    for card in files.profiles.cards() {
+                        let normal = !card
+                            .draft
+                            .as_ref()
+                            .is_some_and(|(key, _)| key.starts_with("enhanced:"));
+                        if !normal {
+                            continue;
+                        }
+                        if let Some((_, raw)) = files.profiles.snapshot_for_copy(card.id)
+                            && let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&raw)
+                            && tree.is_object()
+                        {
+                            let pid = format!("native-{}", card.id);
+                            crate::features::enhance::runtime::observe_source(
+                                &pid,
+                                card.updated,
+                                &tree,
+                            );
+                            names.insert(pid.clone(), serde_json::Value::String(card.name));
+                            sources.push((pid, card.updated, tree));
+                        }
+                    }
+                    let mut report = crate::features::enhance::precheck_all(sources);
+                    if let Some(arr) = report
+                        .get_mut("results")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        for entry in arr {
+                            if let Some(pid) =
+                                entry.get("profile_id").and_then(serde_json::Value::as_str)
+                                && let Some(name) = names.get(pid)
+                            {
+                                entry["name"] = name.clone();
+                            }
+                        }
+                    }
+                    crate::features::enhance::set_last_precheck(report);
+                    continue;
+                }
                 Message::Feature(ref command)
                     if matches!(command.module.as_str(), "nodes" | "enhance")
                         && command.action == "activate" =>

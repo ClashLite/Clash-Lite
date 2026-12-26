@@ -18,6 +18,6 @@ pub mod runtime;
 pub use clashlite_common::Draft;
 pub use runtime::{
     dynamic_replace_preview, forget_source, handle, init, observe_source, precheck_all,
-    publication, recompute_authorized, snapshot, source_meta, source_tree_digest, worker_available,
-    worker_boot,
+    publication, recompute_authorized, set_last_precheck, snapshot, source_meta,
+    source_tree_digest, worker_available, worker_boot,
 };
