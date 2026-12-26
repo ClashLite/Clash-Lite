@@ -570,6 +570,51 @@ pub(super) fn dialog_footer(children: Vec<AnyElement>) -> impl IntoElement {
     row
 }
 
+/// Read-only dialog header with a borderless, accessible close icon on the right.
+pub(super) fn modal_header_close(
+    heading: impl Into<String>,
+    close: impl Fn() + 'static,
+) -> impl IntoElement {
+    let close_label = clashlite::i18n::t().common.close;
+    let hover = hover_fill();
+    view()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .child(
+            text(heading.into())
+                .flex_1()
+                .min_w(px(0.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(TEXT_TITLE))
+                .text_color(ink())
+                .number_of_lines(2),
+        )
+        .child(
+            button()
+                .test_id("modal-close")
+                .flex_shrink(0.)
+                .w(px(28.))
+                .h(px(28.))
+                .items_center()
+                .justify_center()
+                .rounded(px(CONTROL_RADIUS))
+                .text_color(muted())
+                .cursor_pointer()
+                .tooltip(setting_tip(close_label))
+                .accessibility_label(close_label)
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                .on_press(close)
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
+                        .w(px(16.))
+                        .h(px(16.)),
+                ),
+        )
+}
+
 pub(super) fn task_action(
     label: &str,
     enabled: bool,
@@ -663,6 +708,28 @@ pub(super) fn primary_action(
         .bg(fill)
         .border_color(fill)
         .text_color(on_primary())
+        .hover(move |s| s.bg(hover).border_color(hover))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+/// High-contrast neutral primary button used for edit dialog submissions.
+pub(super) fn dark_primary_action(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = action(label, enabled, press);
+    let fill = inverse_fill();
+    let hover = inverse_fill_hover();
+    let edge = inverse_edge();
+    let fg = inverse_fg();
+    if !enabled {
+        return b.bg(fill).border_color(edge).text_color(fg);
+    }
+    b.cursor_pointer()
+        .bg(fill)
+        .border_color(edge)
+        .text_color(fg)
         .hover(move |s| s.bg(hover).border_color(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }

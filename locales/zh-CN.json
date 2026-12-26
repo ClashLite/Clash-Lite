@@ -939,6 +939,8 @@
     "usage_tooltip": "总量 {total} · 已用 {used} ({pct}%) · 剩余 {remain}",
     "expiry_date": "到期日期",
     "manage_subscription": "管理订阅",
+    "remove_title": "移除订阅「{name}」？",
+    "remove_action": "移除订阅",
     "remove_hint": "仅移除订阅及缓存，保留源文件。",
     "confirm_remove": "确认移除",
     "remove_replaces_active": "移除后改用「{name}」。",

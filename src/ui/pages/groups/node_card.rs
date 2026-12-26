@@ -70,6 +70,8 @@ pub(super) fn node_detail_dialog(
         let copy_name = node_name.clone();
         let probe_name = node_name.clone();
         let can_test = running && !status.testing();
+        let close_label = t().common.close;
+        let hover = hover_fill();
         modal_shell(
             440.,
             None,
@@ -86,9 +88,32 @@ pub(super) fn node_detail_dialog(
                         .child(
                             text(shown.to_owned())
                                 .flex_1()
+                                .min_w(px(0.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(TEXT_TITLE))
                                 .number_of_lines(2),
+                        )
+                        .child(
+                            button()
+                                .test_id("modal-close")
+                                .flex_shrink(0.)
+                                .w(px(28.))
+                                .h(px(28.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(CONTROL_RADIUS))
+                                .text_color(muted())
+                                .cursor_pointer()
+                                .tooltip(setting_tip(close_label))
+                                .accessibility_label(close_label)
+                                .hover(move |s| s.bg(hover).text_color(ink()))
+                                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                                .on_press(close)
+                                .child(
+                                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
+                                        .w(px(16.))
+                                        .h(px(16.)),
+                                ),
                         ),
                 )
                 .child(divider())
@@ -107,7 +132,6 @@ pub(super) fn node_detail_dialog(
                         session::send(Message::Proxy(Request::NodeDelay(probe_name.clone())))
                     })
                     .into_element(),
-                    action(t().common.close, true, close).into_element(),
                 ])),
         )
         .into_element()

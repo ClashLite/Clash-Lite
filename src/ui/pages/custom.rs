@@ -270,7 +270,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                         c.batch_open.set(false);
                     })
                     .into_element(),
-                    primary_action(ct.batch_import, ready, move || {
+                    dark_primary_action(ct.batch_import, ready, move || {
                         let raw = c.batch_text.get_untracked();
                         match clashlite::routing::parse_custom_rules_batch(&raw) {
                             Ok(parsed) => {
@@ -643,7 +643,7 @@ fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
         })
         .child(dialog_footer(vec![
             action(t().common.cancel, true, move || c.group.set(None)).into_element(),
-            primary_action(t().rules.save, ready, move || {
+            dark_primary_action(t().rules.save, ready, move || {
                 let group = Group {
                     name: c.group_name.get_untracked().trim().to_owned(),
                     kind: c.group_kind.get_untracked(),
@@ -1065,7 +1065,7 @@ fn chain_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
         })
         .child(dialog_footer(vec![
             action(t().common.cancel, true, move || c.chain.set(None)).into_element(),
-            primary_action(t().rules.save, ready, move || {
+            dark_primary_action(t().rules.save, ready, move || {
                 let chain = Chain {
                     name: c.chain_name.get_untracked().trim().to_owned(),
                     hops: c.chain_hops.get_untracked(),

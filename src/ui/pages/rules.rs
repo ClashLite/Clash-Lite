@@ -649,9 +649,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(filters)
         .when_some(session::error(), |v, e| v.child(warning(e)))
         .when(!wide && i.route_open.get(), |v| {
-            v.child(popup(editor.take().unwrap_or_else(view), move || {
-                i.route_open.set(false)
-            }))
+            let close = move || i.route_open.set(false);
+            v.child(popup(
+                view()
+                    .gap_3()
+                    .child(modal_header_close(r.title, close))
+                    .child(editor.take().unwrap_or_else(view)),
+                close,
+            ))
         });
     let list = out.child(dynamic(move || {
         let q = f.query.get().trim().to_lowercase();

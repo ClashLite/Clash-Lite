@@ -810,17 +810,26 @@ pub(in crate::ui) fn files(
             &s.library.cards,
             s.phase == Phase::Running && s.network.active(),
         );
-        let title_text = p.name.clone();
+        let title_text = f.remove_title(&p.name);
         Some(
-            popup(
+            popup_sized(
+                440.,
                 view()
                     .gap_3()
                     .child(title(title_text))
-                    .child(warning(f.remove_hint))
-                    .child(subtle(impact))
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(if allowed {
+                                text(impact).text_size(px(TEXT_SMALL)).into_element()
+                            } else {
+                                warning(impact).into_element()
+                            })
+                            .child(subtle(f.remove_hint)),
+                    )
                     .child(dialog_footer(vec![
                         action(t().common.cancel, true, move || e.confirm.set(None)).into_element(),
-                        danger_action(f.confirm_remove, ready && allowed, move || {
+                        danger_action(f.remove_action, ready && allowed, move || {
                             e.close();
                             submit(Operation::Remove(target_id));
                         })
@@ -1040,7 +1049,7 @@ pub(in crate::ui) fn files(
                             }),
                     )
                 });
-            let save_btn = primary_action(
+            let save_btn = dark_primary_action(
                 t().common.save,
                 ready && !e.loading.get() && !e.saving.get(),
                 move || {
@@ -1191,34 +1200,35 @@ pub(in crate::ui) fn files(
         });
     let qr_modal = if let Some(svg_markup) = e.qr_svg.get() {
         Some(
-            popup(
+            popup_sized(
+                380.,
                 view()
                     .gap_3()
-                    .items_center()
-                    .child(title(f.qr_share_title))
+                    .child(modal_header_close(f.qr_share_title, move || {
+                        e.qr_svg.set(None)
+                    }))
                     .child(
-                        view()
-                            .p_3()
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(rgb(0xffffff))
-                            .child(
-                                canvas(nsh_core::svg::drawing(&svg_markup).unwrap_or_default())
-                                    .w(px(220.))
-                                    .h(px(220.)),
-                            ),
+                        view().items_center().child(
+                            view()
+                                .p_3()
+                                .rounded(px(CONTROL_RADIUS))
+                                .bg(rgb(0xffffff))
+                                .child(
+                                    canvas(nsh_core::svg::drawing(&svg_markup).unwrap_or_default())
+                                        .w(px(220.))
+                                        .h(px(220.)),
+                                ),
+                        ),
                     )
-                    .child(subtle(f.qr_share_hint))
-                    .child(dialog_footer(vec![
-                        primary_action(t().common.close, true, move || e.qr_svg.set(None))
-                            .into_element(),
-                    ])),
+                    .child(subtle(f.qr_share_hint)),
                 move || e.qr_svg.set(None),
             )
             .into_element(),
         )
     } else {
         e.qr_confirm.get().map(|target_id| {
-            popup(
+            popup_sized(
+                420.,
                 view()
                     .gap_3()
                     .child(title(f.qr_share_title))
@@ -1226,7 +1236,7 @@ pub(in crate::ui) fn files(
                     .child(dialog_footer(vec![
                         action(t().common.cancel, true, move || e.qr_confirm.set(None))
                             .into_element(),
-                        primary_action(f.qr_share_confirm, true, move || {
+                        dark_primary_action(f.qr_share_confirm, true, move || {
                             e.qr_confirm.set(None);
                             let (tx, rx) = async_channel::bounded(1);
                             session::send(Message::ReadLink(target_id, tx));

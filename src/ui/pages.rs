@@ -113,14 +113,13 @@ use groups::options_bar;
 pub(super) use groups::{mode_bar_wide, node_columns, proxies};
 
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    modal_shell(
-        580.,
-        None,
-        true,
-        close,
-        view()
-            .gap_3()
-            .child(scroll().child(content))
-            .child(action(t().common.close, true, close)),
-    )
+    popup_sized(580., content, close)
+}
+
+fn popup_sized(
+    max_width: f32,
+    content: impl IntoElement,
+    close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    modal_shell(max_width, None, true, close, scroll().child(content))
 }

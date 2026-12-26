@@ -761,7 +761,9 @@ pub(super) fn advanced_sections(
         popup(
             view()
                 .gap_3()
-                .child(title(at.view_config_title))
+                .child(modal_header_close(at.view_config_title, move || {
+                    i.generated_config.set(None)
+                }))
                 .child(
                     scroll()
                         .max_h(px(360.))
@@ -779,8 +781,6 @@ pub(super) fn advanced_sections(
                         });
                     })
                     .into_element(),
-                    primary_action(t().common.close, true, move || i.generated_config.set(None))
-                        .into_element(),
                 ])),
             move || i.generated_config.set(None),
         )

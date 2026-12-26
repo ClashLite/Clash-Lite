@@ -352,7 +352,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             return view().into_element();
         }
         let close = move || i.links_close_confirm.set(false);
-        popup(
+        popup_sized(
+            420.,
             view()
                 .gap_3()
                 .child(title(t().links.close_all))
@@ -765,7 +766,7 @@ fn flow_detail<F: Fn() + Copy + 'static>(
     );
     view()
         .gap_2()
-        .child(title(l.detail_title))
+        .child(modal_header_close(l.detail_title, close))
         .child(info_row(l.process, or_dash(&flow.process), false))
         .child(info_row(l.path, or_dash(&flow.path), true))
         .child(info_row(l.host, or_dash(&flow.host), true))
