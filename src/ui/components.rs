@@ -303,7 +303,7 @@ pub(super) const WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.sv
 
 pub(super) fn chevron(down: bool) -> impl IntoElement {
     let shape = if down { CHEVRON_DOWN } else { CHEVRON_RIGHT };
-    svg(nsh_core::element::ImageSrc::svg_markup(shape))
+    svg(cached_svg(shape))
         .w(px(16.))
         .h(px(16.))
         .text_color(muted())
@@ -327,11 +327,7 @@ pub(super) fn add_button(enabled: bool, press: impl Fn() + 'static) -> nsh_base:
                 .active(|s| s.opacity(PRESSED_OPACITY))
         })
         .on_press(press)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(PLUS))
-                .w(px(16.))
-                .h(px(16.)),
-        )
+        .child(svg(cached_svg(PLUS)).w(px(16.)).h(px(16.)))
 }
 // rain-ui AppIcon (Hugeicons). Keep only the glyphs used by this client.
 const TOGGLE: &str = include_str!("../../assets/ui/panel-left.svg");
@@ -349,17 +345,31 @@ fn glyph_markup(id: Page) -> &'static str {
     }
 }
 
+/// Percent-encoded `data:` URI for a static SVG shape, encoded once per
+/// distinct `&'static str` and reused afterwards. Node cards render hundreds
+/// of icons per rebuild, so re-encoding the markup byte-by-byte on every
+/// render dominated that cost; the cached clone is a shared-string bump.
+/// Dynamically built markup must keep using `ImageSrc::svg_markup` directly.
+pub(super) fn cached_svg(shape: &'static str) -> nsh_core::element::ImageSrc {
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<std::collections::HashMap<usize, nsh_core::element::ImageSrc>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(shape.as_ptr() as usize)
+        .or_insert_with(|| nsh_core::element::ImageSrc::svg_markup(shape))
+        .clone()
+}
+
 pub(super) fn symbol(shape: &'static str, size: f32, color: AdaptiveColor) -> impl IntoElement {
-    svg(nsh_core::element::ImageSrc::svg_markup(shape))
+    svg(cached_svg(shape))
         .w(px(size))
         .h(px(size))
         .text_color(color)
 }
 
 pub(super) fn glyph(id: Page) -> impl IntoElement {
-    svg(nsh_core::element::ImageSrc::svg_markup(glyph_markup(id)))
-        .w(px(18.))
-        .h(px(18.))
+    svg(cached_svg(glyph_markup(id))).w(px(18.)).h(px(18.))
 }
 
 const EMOJI_FONT: &str = "Clash Lite Emoji";
@@ -690,11 +700,7 @@ pub(super) fn modal_header_close(
                 .hover(move |s| s.bg(hover).text_color(ink()))
                 .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                 .on_press(close)
-                .child(
-                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                        .w(px(16.))
-                        .h(px(16.)),
-                ),
+                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
         )
 }
 
@@ -737,12 +743,7 @@ pub(super) fn task_action(
                 .inset_0()
                 .items_center()
                 .justify_center()
-                .child(
-                    svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
-                        .w(px(17.))
-                        .h(px(17.))
-                        .animate_spin(),
-                ),
+                .child(svg(cached_svg(LOADER)).w(px(17.)).h(px(17.)).animate_spin()),
         )
 }
 pub(super) fn action(
@@ -913,7 +914,7 @@ pub(super) fn icon_button(
         .when(!enabled || busy, |b| b.opacity(DISABLED_OPACITY));
     if busy {
         b = b.child(
-            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+            svg(cached_svg(LOADER))
                 .w(px(icon_size))
                 .h(px(icon_size))
                 .animate_spin(),
@@ -1276,11 +1277,7 @@ pub(super) fn top_sidebar_toggle(
         .justify_center()
         .rounded(px(CONTROL_RADIUS))
         .text_color(muted())
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(TOGGLE))
-                .w(px(16.))
-                .h(px(16.)),
-        );
+        .child(svg(cached_svg(TOGGLE)).w(px(16.)).h(px(16.)));
     if enabled {
         b.cursor_pointer()
             .transition()

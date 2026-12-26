@@ -171,7 +171,7 @@ fn toolset_icon_button(
     let tile_edge = tone(0x3c424b, 0xdfe3e9);
     let hover_edge = tone(0x5c6b7e, 0xb5c7dc);
     let hover_bg = tone(0x2d3239, 0xebedf1);
-    let glyph = svg(nsh_core::element::ImageSrc::svg_markup(icon))
+    let glyph = svg(cached_svg(icon))
         .w(px(16.))
         .h(px(16.))
         .when(spinning, |s| s.animate_spin());

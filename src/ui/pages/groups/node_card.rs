@@ -109,11 +109,7 @@ pub(super) fn node_detail_dialog(
                                 .hover(move |s| s.bg(hover).text_color(ink()))
                                 .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                                 .on_press(close)
-                                .child(
-                                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                                        .w(px(16.))
-                                        .h(px(16.)),
-                                ),
+                                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
                         ),
                 )
                 .child(divider())
@@ -504,7 +500,7 @@ pub(super) fn node(
         .on_press(move || session::send(Message::Proxy(Request::NodeDelay((*probe).to_owned()))))
         .when(pending_probe, |b| {
             b.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                svg(cached_svg(LOADER))
                     .w(px(12.))
                     .h(px(12.))
                     .text_color(accent())
