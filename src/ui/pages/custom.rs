@@ -513,11 +513,28 @@ pub(in crate::ui) fn edit_group(i: Inputs, name: &str) {
     }
 }
 
-/// Names of the groups this device adds to the active profile.
+/// Names of the groups this device adds to the active profile. Reads the
+/// shared status snapshot directly so hot paths (the proxy header and board
+/// rebuild on every delay tick) clone only the names they actually use,
+/// never the active profile's rules, rule sets, groups, and chains.
 pub(in crate::ui) fn group_names() -> std::collections::HashSet<String> {
-    Lists::active()
-        .map(|l| l.groups.into_iter().map(|g| g.name).collect())
+    session::status()
+        .library
+        .cards
+        .iter()
+        .find(|v| v.active)
+        .map(|p| p.routes.groups.iter().map(|g| g.name.clone()).collect())
         .unwrap_or_default()
+}
+
+/// Number of custom groups on the active profile, without cloning them.
+pub(in crate::ui) fn group_count() -> usize {
+    session::status()
+        .library
+        .cards
+        .iter()
+        .find(|v| v.active)
+        .map_or(0, |p| p.routes.groups.len())
 }
 
 pub(in crate::ui) fn groups_card(i: Inputs) -> impl IntoElement {
@@ -708,10 +725,25 @@ pub(in crate::ui) fn new_chain(i: Inputs) {
 }
 
 /// Names of the proxy chains this device adds to the active profile.
+/// Zero-clone internals: see [`group_names`].
 pub(in crate::ui) fn chain_names() -> std::collections::HashSet<String> {
-    Lists::active()
-        .map(|l| l.chains.into_iter().map(|ch| ch.name).collect())
+    session::status()
+        .library
+        .cards
+        .iter()
+        .find(|v| v.active)
+        .map(|p| p.routes.chains.iter().map(|ch| ch.name.clone()).collect())
         .unwrap_or_default()
+}
+
+/// Number of proxy chains on the active profile, without cloning them.
+pub(in crate::ui) fn chain_count() -> usize {
+    session::status()
+        .library
+        .cards
+        .iter()
+        .find(|v| v.active)
+        .map_or(0, |p| p.routes.chains.len())
 }
 
 /// Returns `(concrete_nodes, group_names)` from the active snapshot and local definitions,

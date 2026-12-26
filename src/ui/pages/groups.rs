@@ -229,8 +229,8 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
         if mode == ProxyMode::Direct {
             return view();
         }
-        let chain_count = custom::chain_names().len();
-        let group_count = custom::group_names().len();
+        let chain_count = custom::chain_count();
+        let group_count = custom::group_count();
         let chains_label = if chain_count > 0 {
             format!("{} {chain_count}", t().custom.chains_title)
         } else {
