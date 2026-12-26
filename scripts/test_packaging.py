@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import installer
+import misans_subset
 import package
 import release_matrix
 import verify_release
@@ -265,7 +266,6 @@ class PackageVerificationTests(unittest.TestCase):
                 z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
                 z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
                 z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
-                z.writestr("Clash Lite.app/Contents/Resources/MiSansVF.ttf", b"fixture-font")
                 for geo_name, _ in package.GEO:
                     payload = f"geo-{geo_name}".encode("utf-8")
                     geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -289,7 +289,6 @@ class PackageVerificationTests(unittest.TestCase):
             z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
             z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
             z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
-            z.writestr("Clash Lite.app/Contents/Resources/MiSansVF.ttf", b"fixture-font")
             for geo_name, _ in package.GEO:
                 payload = f"geo-{geo_name}".encode("utf-8")
                 geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -399,7 +398,7 @@ class PackageVerificationTests(unittest.TestCase):
             ):
                 app, core_signed_sha = package.mac_bundle(folder, core, out)
 
-            self.assertEqual((app / "Contents/Resources/MiSansVF.ttf").read_bytes(), b"fixture-font")
+            self.assertFalse((app / "Contents/Resources/MiSansVF.ttf").exists())
             icns.assert_called_once_with(
                 package.ROOT / "icons/icon-macos.png", app / "Contents/Resources/AppIcon.icns"
             )
@@ -556,7 +555,6 @@ class PackageVerificationTests(unittest.TestCase):
             (app / "Contents/MacOS/clashlite").write_bytes(b"bin")
             (app / "Contents/MacOS/concord").write_bytes(signed_bytes)
             (app / "Contents/Resources/AppIcon.icns").write_bytes(b"icns")
-            (app / "Contents/Resources/MiSansVF.ttf").write_bytes(b"fixture-font")
             geo_map = []
             for geo_name, _ in package.GEO:
                 payload = f"geo-{geo_name}".encode()
@@ -572,10 +570,10 @@ class PackageVerificationTests(unittest.TestCase):
 
             package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
 
-            (app / "Contents/Resources/MiSansVF.ttf").unlink()
-            with self.assertRaisesRegex(ValueError, "MiSansVF.ttf"):
+            (app / "Contents/Resources/AppIcon.icns").unlink()
+            with self.assertRaisesRegex(ValueError, "AppIcon.icns"):
                 package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
-            (app / "Contents/Resources/MiSansVF.ttf").write_bytes(b"fixture-font")
+            (app / "Contents/Resources/AppIcon.icns").write_bytes(b"icns")
 
             (app / "Contents/MacOS/concord").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
@@ -998,6 +996,14 @@ class ReleaseVerificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "does not match Cargo.toml"):
                 verify_release.verify_release(Path(tmp), "v99.99.99", check_version=True, min_size=64)
+
+    def test_misans_subset_charset_covers_core_and_gb2312_l1(self):
+        charset = misans_subset.collect_charset()
+        for ch in ("A", "z", "0", "•", "…", "代理", "規則", "香港", "臺灣", "日本", "東京", "あ", "カ"):
+            for c in ch:
+                self.assertIn(c, charset, f"missing expected char {c!r}")
+        for rare in ("齉", "龥"):
+            self.assertNotIn(rare, charset, f"unexpected rare char {rare!r}")
 
     def test_verify_release_rejects_bad_magic(self):
         version = verify_release.check_workspace_versions()
