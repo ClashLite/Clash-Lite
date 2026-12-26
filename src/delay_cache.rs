@@ -68,6 +68,7 @@ impl DelayCache {
         profile_id: u64,
         snap: &mut crate::proxy::Snapshot,
         now: u64,
+        hydrate: bool,
     ) -> Option<(PathBuf, Vec<u8>)> {
         if profile_id == 0 {
             return None;
@@ -99,7 +100,7 @@ impl DelayCache {
                     );
                     changed = true;
                 }
-            } else if let Some(cached) = map.get(name) {
+            } else if hydrate && let Some(cached) = map.get(name) {
                 node.delay = Some(cached.delay);
             }
         }
@@ -186,11 +187,11 @@ pub fn init(dir: &Path) {
     }
 }
 
-pub fn sync(profile_id: u64, snap: &mut crate::proxy::Snapshot, now: u64) {
+pub fn sync(profile_id: u64, snap: &mut crate::proxy::Snapshot, now: u64, hydrate: bool) {
     // Serialize under the cache lock, then drop it before touching disk so
     // neither the cache nor any caller-held session lock waits on I/O.
     let pending = match global().lock() {
-        Ok(mut guard) => guard.sync(profile_id, snap, now),
+        Ok(mut guard) => guard.sync(profile_id, snap, now, hydrate),
         Err(_) => None,
     };
     if let Some((path, bytes)) = pending
@@ -230,21 +231,42 @@ mod tests {
         let t0 = 1_700_000_000;
 
         let mut a1 = make_snap(&[("HK 01", Some(42)), ("US 01", Some(0))]);
-        let _ = cache.sync(1, &mut a1, t0);
+        let _ = cache.sync(1, &mut a1, t0, true);
 
         let mut b1 = make_snap(&[("HK 01", Some(180))]);
-        let _ = cache.sync(2, &mut b1, t0 + 10);
+        let _ = cache.sync(2, &mut b1, t0 + 10, true);
 
         // Switching back to profile 1 with empty delays hydrates profile 1's own delays.
         let mut a2 = make_snap(&[("HK 01", None), ("US 01", None)]);
-        let _ = cache.sync(1, &mut a2, t0 + 120);
+        let _ = cache.sync(1, &mut a2, t0 + 120, true);
         assert_eq!(a2.nodes["HK 01"].delay, Some(42));
         assert_eq!(a2.nodes["US 01"].delay, Some(0));
 
         // Past TTL, cached entries expire.
         let mut a3 = make_snap(&[("HK 01", None)]);
-        let _ = cache.sync(1, &mut a3, t0 + TTL_SECS + 10);
+        let _ = cache.sync(1, &mut a3, t0 + TTL_SECS + 10, true);
         assert_eq!(a3.nodes["HK 01"].delay, None);
+    }
+
+    #[test]
+    fn skips_hydration_while_probing_is_active() {
+        let mut cache = DelayCache::in_memory();
+        let t0 = 1_700_000_000;
+        let mut seed = make_snap(&[("HK 01", Some(42)), ("SG 01", Some(60))]);
+        let _ = cache.sync(1, &mut seed, t0, true);
+
+        // During an active probe, cleared `None` nodes must stay `None` so the
+        // UI spinner stays visible until live results arrive.
+        let mut probing = make_snap(&[("HK 01", None), ("SG 01", Some(18))]);
+        let _ = cache.sync(1, &mut probing, t0 + 5, false);
+        assert_eq!(probing.nodes["HK 01"].delay, None);
+        assert_eq!(probing.nodes["SG 01"].delay, Some(18));
+
+        // Live result recorded during probing is returned after probing ends.
+        let mut after = make_snap(&[("HK 01", None), ("SG 01", None)]);
+        let _ = cache.sync(1, &mut after, t0 + 6, true);
+        assert_eq!(after.nodes["HK 01"].delay, Some(42));
+        assert_eq!(after.nodes["SG 01"].delay, Some(18));
     }
 
     #[test]
@@ -256,18 +278,18 @@ mod tests {
         cache.saved = Instant::now() - std::time::Duration::from_secs(10);
         let mut snap = make_snap(&[("HK 01", Some(42))]);
         let (path, bytes) = cache
-            .sync(1, &mut snap, t0)
+            .sync(1, &mut snap, t0, true)
             .expect("changed delays produce a pending write");
         write_atomic(&path, &bytes).unwrap();
 
         // A throttled second sync emits nothing but keeps the values.
         let mut snap2 = make_snap(&[("HK 01", Some(43))]);
-        assert!(cache.sync(1, &mut snap2, t0 + 1).is_none());
+        assert!(cache.sync(1, &mut snap2, t0 + 1, true).is_none());
 
         let reloaded = DelayCache::load(dir.path(), t0 + 10);
         let mut snap3 = make_snap(&[("HK 01", None)]);
         let mut cache = reloaded;
-        let _ = cache.sync(1, &mut snap3, t0 + 20);
+        let _ = cache.sync(1, &mut snap3, t0 + 20, true);
         assert_eq!(snap3.nodes["HK 01"].delay, Some(42));
     }
 }

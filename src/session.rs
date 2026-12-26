@@ -712,14 +712,14 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             let mut reply = reply;
             if let Ok(snap) = &mut reply
                 && snap.providers.is_none()
-                && let Some(active_id) = status()
-                    .library
-                    .cards
-                    .iter()
-                    .find(|c| c.active)
-                    .map(|c| c.id)
             {
-                crate::delay_cache::sync(active_id, snap, crate::subscriptions::now());
+                let cur = status();
+                if let Some(active_id) = cur.library.cards.iter().find(|c| c.active).map(|c| c.id) {
+                    // Never backfill cached delays while a probe is in flight, or
+                    // freshly cleared `None` nodes lose their loading spinners.
+                    let hydrate = cur.delay_group.is_none() && cur.delay_node.is_none();
+                    crate::delay_cache::sync(active_id, snap, crate::subscriptions::now(), hydrate);
+                }
             }
             state().lock().unwrap().apply_groups(reply);
             true
