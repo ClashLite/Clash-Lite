@@ -59,9 +59,6 @@ pub(super) const TEXT_BODY: f32 = 13.5;
 /// Section and card headings.
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
-/// Large metric numerals (quota totals, hero amounts); above the page scale
-/// so figures stay scannable without inventing per-page sizes.
-pub(super) const TEXT_METRIC: f32 = 28.;
 
 /// Adaptive palette: NSH switches light and dark values without rebuilding views.
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
@@ -239,6 +236,7 @@ pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
+pub(super) const CALENDAR: &str = include_str!("../../assets/ui/calendar.svg");
 pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
 pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
@@ -1780,6 +1778,7 @@ mod tests {
         check_svg("loader", LOADER);
         check_svg("zap", ZAP);
         check_svg("refresh", REFRESH);
+        check_svg("calendar", CALENDAR);
         check_svg("sort", SORT);
         check_svg("eye", EYE);
         check_svg("eye-off", EYE_OFF);

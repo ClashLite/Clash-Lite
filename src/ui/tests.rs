@@ -2616,8 +2616,8 @@ fn segmented_bar_stays_compact_and_library_cards_equalize_height() {
         c2.size.height.0
     );
 
-    // Opening Manage Subscription must display the scrollable form body (never collapsed to 0px).
-    app.press("id:library-manage-2").unwrap();
+    // Opening Manage Subscription by clicking card body must display the scrollable form body (never collapsed to 0px).
+    app.press("id:library-card-body-2").unwrap();
     app.wait_for("id:library-manage-form").unwrap();
     let form = app
         .screen()

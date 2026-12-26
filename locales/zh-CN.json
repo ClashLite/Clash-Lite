@@ -935,6 +935,8 @@
     "used_short": "已用",
     "remaining_traffic": "剩余流量",
     "remaining_short": "剩余 {value}",
+    "remaining_unit_suffix": "剩余",
+    "usage_tooltip": "总量 {total} · 已用 {used} ({pct}%) · 剩余 {remain}",
     "expiry_date": "到期日期",
     "manage_subscription": "管理订阅",
     "remove_hint": "仅移除订阅及缓存，保留源文件。",

@@ -10,56 +10,57 @@ use backup::legacy;
 use check::Check;
 use editor::{compare_lines, document};
 use history::History;
-use quota::{QuotaView, active_quota_section, compact_quota_strip, interval, remove_hint};
+use quota::{QuotaView, interval, quota_body, remove_hint};
 pub(in crate::ui) use quota::{age, profile_columns, usage_line};
 pub(in crate::ui) use state::Editor;
 use state::{paste_clipboard_link, paste_qr, pick, pick_qr, submit};
 
-const ICON_REFRESH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 12A9 9 0 0 1 5.6 18.4L3 16M3 12A9 9 0 0 1 18.4 5.6L21 8M21 3V8H16M3 21V16H8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 const ICON_MORE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/><circle cx="5" cy="12" r="1.6" fill="currentColor"/></svg>"#;
 
-fn card_btn_chrome(active: bool) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) {
-    if active {
-        (surface(), selected_edge(), tone(0x233348, 0xf3f7fc))
-    } else {
-        (control(), edge(), hover_fill())
-    }
-}
-
-fn card_action_button(
-    active: bool,
-    update: bool,
-    enabled: bool,
-    refreshing: Option<u64>,
-    id: u64,
-) -> nsh_base::ButtonElement {
-    let (bg, border, hover) = card_btn_chrome(active);
-    let spinning = update && refreshing == Some(id);
-    let icon_only = update && !active;
-    let fg = if icon_only && !spinning {
-        muted()
-    } else {
-        accent()
-    };
-    let label = if update {
-        t().common.update
-    } else {
-        t().common.switch
-    };
+fn card_switch_button(enabled: bool, id: u64) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
     button()
         .h(px(28.))
-        .when(icon_only, |b| b.w(px(28.)))
-        .when(!icon_only, |b| b.px(px(12.)))
+        .px(px(12.))
         .rounded(px(CONTROL_RADIUS))
         .border_1()
-        .border_color(border)
-        .bg(bg)
+        .border_color(edge())
+        .bg(control())
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(4.))
-        .accessibility_label(label)
+        .accessibility_label(t().common.switch)
         .disabled(!enabled)
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when(enabled, move |b| {
+            pressable(b)
+                .hover(move |s| s.bg(hover))
+                .transition()
+                .duration(MOTION_FAST)
+        })
+        .on_press(move || submit(Operation::Select(id)))
+        .child(
+            text(t().common.switch)
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(accent()),
+        )
+}
+
+fn card_refresh_button(enabled: bool, refreshing: Option<u64>, id: u64) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let spinning = refreshing == Some(id);
+    let fg = if spinning { accent() } else { muted() };
+    button()
+        .test_id(&format!("library-update-{id}"))
+        .accessibility_label(t().common.update)
+        .tooltip(icon_tooltip(t().common.update))
+        .disabled(!enabled)
+        .w(px(28.))
+        .h(px(28.))
+        .rounded(px(CONTROL_RADIUS))
+        .items_center()
+        .justify_center()
         .when(!enabled && refreshing.is_none(), |b| {
             b.opacity(DISABLED_OPACITY)
         })
@@ -69,33 +70,16 @@ fn card_action_button(
                 .transition()
                 .duration(MOTION_FAST)
         })
-        .on_press(move || {
-            submit(if update {
-                Operation::Update(id)
-            } else {
-                Operation::Select(id)
-            })
-        })
-        .when(update, |b| {
-            let size = if icon_only { 15. } else { 14. };
-            b.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(ICON_REFRESH))
-                    .w(px(size))
-                    .h(px(size))
-                    .text_color(fg)
-                    .when(spinning, |s| {
-                        s.test_id(&format!("library-spinner-{id}")).animate_spin()
-                    }),
-            )
-        })
-        .when(!icon_only, |b| {
-            b.child(
-                text(label)
-                    .text_size(px(TEXT_SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg),
-            )
-        })
+        .on_press(move || submit(Operation::Update(id)))
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(REFRESH))
+                .w(px(15.))
+                .h(px(15.))
+                .text_color(fg)
+                .when(spinning, |s| {
+                    s.test_id(&format!("library-spinner-{id}")).animate_spin()
+                }),
+        )
 }
 
 use nsh_base::editor::{
@@ -508,7 +492,6 @@ pub(in crate::ui) fn files(
     for (card_idx, p) in s.library.cards.iter().enumerate() {
         let id = p.id;
         let name = p.name.clone();
-        let remote = p.remote;
         let minutes = p.interval;
         let has_patch = p.routes.patch.is_some();
         let source_name = p.name.clone();
@@ -645,77 +628,69 @@ pub(in crate::ui) fn files(
         };
 
         let quota = QuotaView::from_usage(p.usage, now);
-        let show_origin = !p.origin.is_empty() && p.origin != p.name;
-        let nodes_text = p.nodes.map_or_else(|| "YAML".into(), |n| f.nodes(n));
+        let nodes_text = p.nodes.map_or_else(String::new, |n| f.nodes(n));
         let age_text = age(p.updated);
-        let kind_label = if remote { f.remote } else { f.local };
-
-        let mut source_parts = vec![kind_label.to_owned()];
-        if show_origin {
-            source_parts.push(p.origin.clone());
+        let mut meta_parts = Vec::new();
+        if !nodes_text.is_empty() {
+            meta_parts.push(nodes_text);
+        }
+        if !age_text.is_empty() {
+            meta_parts.push(age_text);
         }
         if has_patch {
-            source_parts.push(f.patch_active.to_owned());
+            meta_parts.push(f.patch_active.to_owned());
         }
         if let Some(m) = minutes {
-            source_parts.push(f.auto_every(m));
+            meta_parts.push(f.auto_every(m));
         }
 
-        let title_block = view()
+        let title_trigger = button()
+            .test_id(&format!("library-card-title-{id}"))
+            .accessibility_label(format!("{name} · {}", f.manage_subscription))
+            .tooltip(icon_tooltip(name.clone()))
             .flex_1()
             .min_w(px(0.))
-            .gap(px(4.))
+            .disabled(!ready)
+            .when(ready, |b| b.cursor_pointer())
+            .on_press(move || e.manage(id))
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
             .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
+                text(name.clone())
                     .min_w(px(0.))
-                    .when(p.active, |v| v.child(status_dot(accent(), 8.)))
-                    .child(
-                        text(name.clone())
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(TEXT_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .number_of_lines(1),
-                    ),
+                    .text_size(px(TEXT_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink())
+                    .number_of_lines(1),
             )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(p.active, |v| {
-                        v.child(
+            .when(p.active, |v| {
+                v.child(
+                    view()
+                        .flex_shrink(0.)
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            view()
+                                .w(px(16.))
+                                .h(px(16.))
+                                .rounded(px(PILL_RADIUS))
+                                .bg(accent())
+                                .items_center()
+                                .justify_center()
+                                .child(symbol(CHECK, 10., on_primary())),
+                        )
+                        .child(
                             text(f.in_use)
-                                .text_size(px(TEXT_CAPTION))
+                                .text_size(px(TEXT_SMALL))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(accent()),
-                        )
-                        .child(text("·").text_size(px(TEXT_CAPTION)).text_color(muted()))
-                    })
-                    .child(
-                        text(source_parts.join("  ·  "))
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(muted()),
-                    ),
-            );
-        let title_trigger = if !p.active {
-            button()
-                .flex_1()
-                .min_w(px(0.))
-                .disabled(!ready)
-                .when(ready, |b| b.cursor_pointer())
-                .on_press(move || submit(Operation::Select(id)))
-                .child(title_block)
-                .into_element()
-        } else {
-            title_block.into_element()
-        };
-        let (btn_bg, btn_border, btn_hover) = card_btn_chrome(p.active);
+                        ),
+                )
+            });
+
+        let menu_hover = hover_fill();
         let more_trigger = nsh_base::menu()
             .trigger(
                 view()
@@ -723,15 +698,12 @@ pub(in crate::ui) fn files(
                     .w(px(28.))
                     .h(px(28.))
                     .rounded(px(CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(btn_border)
-                    .bg(btn_bg)
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .transition()
                     .duration(MOTION_FAST)
-                    .hover(move |s| s.bg(btn_hover))
+                    .hover(move |s| s.bg(menu_hover))
                     .child(
                         svg(nsh_core::element::ImageSrc::svg_markup(ICON_MORE))
                             .w(px(15.))
@@ -751,30 +723,57 @@ pub(in crate::ui) fn files(
             .children(build_card_menu_items());
 
         let header_row = view()
+            .w_full()
             .flex_row()
             .items_center()
             .gap_2()
             .child(title_trigger)
-            .when(!p.active, |v| {
-                v.child(
-                    card_action_button(false, false, ready, refreshing, id)
-                        .test_id(&format!("library-switch-{id}")),
-                )
-            })
-            .child(
-                card_action_button(p.active, true, ready, refreshing, id)
-                    .test_id(&format!("library-update-{id}")),
-            )
+            .when(!p.active, |v| v.child(card_switch_button(ready, id)))
+            .child(card_refresh_button(ready, refreshing, id))
             .child(more_trigger);
 
-        let mut top_body = view().w_full().px(px(16.)).pt(px(16.)).child(header_row);
-        if p.active && quota.has_details() {
-            top_body = top_body.child(active_quota_section(&quota));
-        } else if !p.active && quota.has_details() {
-            top_body = top_body.child(compact_quota_strip(&quota));
-        }
-        let top_trigger = nsh_base::context_menu()
-            .trigger(top_body)
+        let body_trigger = button()
+            .test_id(&format!("library-card-body-{id}"))
+            .accessibility_label(f.manage_subscription)
+            .w_full()
+            .flex_1()
+            .flex_col()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .disabled(!ready)
+            .when(ready, |b| b.cursor_pointer())
+            .on_press(move || e.manage(id))
+            .when(!meta_parts.is_empty(), |v| {
+                v.child(
+                    text(meta_parts.join("  ·  "))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1),
+                )
+            })
+            .when(quota.has_details(), |v| v.child(quota_body(&quota)));
+
+        let card_inner = view()
+            .w_full()
+            .flex_1()
+            .p_4()
+            .gap(px(4.))
+            .child(header_row)
+            .child(body_trigger);
+
+        let card_el = nsh_base::context_menu()
+            .trigger(
+                view()
+                    .test_id(&format!("library-card-{id}"))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .rounded(px(CARD_RADIUS))
+                    .border_1()
+                    .border_color(edge())
+                    .bg(surface())
+                    .child(card_inner),
+            )
             .popup_style(|s| {
                 s.bg(surface())
                     .border_1()
@@ -784,73 +783,7 @@ pub(in crate::ui) fn files(
                     .min_w(px(176.))
                     .shadow_lg()
             })
-            .children(build_card_menu_items());
-
-        let footer_row = view()
-            .px(px(16.))
-            .min_h(px(46.))
-            .py(px(8.))
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.))
-            .child(
-                text(nodes_text)
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(muted()),
-            )
-            .child(text(age_text).text_size(px(TEXT_SMALL)).text_color(muted()))
-            .child(view().flex_1())
-            .child(
-                button()
-                    .test_id(&format!("library-manage-{id}"))
-                    .disabled(!ready)
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded(px(CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(btn_border)
-                    .bg(btn_bg)
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .when(!ready && refreshing.is_none(), |b| {
-                        b.opacity(DISABLED_OPACITY)
-                    })
-                    .when(ready, move |b| {
-                        pressable(b)
-                            .hover(move |s| s.bg(btn_hover))
-                            .transition()
-                            .duration(MOTION_FAST)
-                    })
-                    .on_press(move || e.manage(id))
-                    .child(
-                        text(f.manage_subscription)
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ink()),
-                    )
-                    .child(symbol(ARROW_RIGHT, 13., muted())),
-            );
-
-        let card_el = view()
-            .test_id(&format!("library-card-{id}"))
-            .flex_1()
-            .min_w(px(0.))
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(if p.active { selected_edge() } else { edge() })
-            .bg(if p.active { selected_fill() } else { surface() })
-            .child(top_trigger)
-            .child(view().flex_1().min_h(px(12.)))
-            .child(
-                view().px(px(16.)).child(view().h(px(1.)).bg(if p.active {
-                    selected_edge()
-                } else {
-                    edge()
-                })),
-            )
-            .child(footer_row)
+            .children(build_card_menu_items())
             .into_element();
         card_els.push(card_el);
     }
@@ -1333,8 +1266,8 @@ fn refresh_spinner_tracks_only_the_requested_card() {
             .child(dynamic(move || {
                 let id = busy.get();
                 view()
-                    .child(card_action_button(true, true, id.is_none(), id, 1))
-                    .child(card_action_button(false, true, id.is_none(), id, 2).test_id("remote"))
+                    .child(card_refresh_button(id.is_none(), id, 1))
+                    .child(card_refresh_button(id.is_none(), id, 2).test_id("remote"))
             }))
             .child(action("next", true, move || busy.set(Some(1))))
             .child(action("done", true, move || busy.set(None)))

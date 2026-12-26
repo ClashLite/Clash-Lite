@@ -935,6 +935,8 @@
     "used_short": "Used",
     "remaining_traffic": "Remaining",
     "remaining_short": "{value} left",
+    "remaining_unit_suffix": "left",
+    "usage_tooltip": "Total {total} · Used {used} ({pct}%) · Left {remain}",
     "expiry_date": "Expires",
     "manage_subscription": "Manage subscription",
     "remove_hint": "Only the subscription and its cache are removed. The source file is kept.",
