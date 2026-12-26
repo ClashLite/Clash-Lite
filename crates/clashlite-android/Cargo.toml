@@ -1,0 +1,26 @@
+[package]
+name = "clashlite-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "clashlite_android"
+crate-type = ["rlib"]
+
+[dependencies]
+nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", features = ["svg"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+clashlite = { path = "../..", default-features = true }
+nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["editor"] }
+nsh-platform-android = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["editor", "svg"] }
+jni = "0.21"
+ndk-context = "0.1.1"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "bmp"] }
+resvg = { version = "0.48", default-features = false }
+async-channel = "2"
+dirs = "7"
+serde_json = "1"
+tempfile = "3"
+url = "2"

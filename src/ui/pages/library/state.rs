@@ -365,7 +365,8 @@ pub(super) fn submit(op: Operation) {
 }
 pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
     run_task(owner, async move {
-        if let Ok(Some(path)) = file_dialog().title(t().files.pick_title).open_file().await {
+        if let Ok(Some(path)) = crate::ui::platform_io::open_file(Some(t().files.pick_title)).await
+        {
             let source = Source::Local(path);
             submit(match replace {
                 Some((id, name)) => Operation::Edit {
@@ -385,10 +386,7 @@ pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
 }
 pub(super) fn pick_qr(i: Inputs) {
     run_task(i.owner, async move {
-        let Ok(Some(path)) = file_dialog()
-            .title(t().files.qr_pick_title)
-            .open_file()
-            .await
+        let Ok(Some(path)) = crate::ui::platform_io::open_file(Some(t().files.qr_pick_title)).await
         else {
             return;
         };

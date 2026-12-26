@@ -74,11 +74,38 @@ impl VpnWaiter {
     }
 }
 
+type StopCallback = Box<dyn Fn(&str) + Send + Sync>;
+
 static WAITER: OnceLock<VpnWaiter> = OnceLock::new();
-static ON_STOP: OnceLock<Box<dyn Fn(&str) + Send + Sync>> = OnceLock::new();
+static PERM_WAITER: OnceLock<VpnWaiter> = OnceLock::new();
+static ON_STOP: OnceLock<StopCallback> = OnceLock::new();
 
 fn waiter() -> &'static VpnWaiter {
     WAITER.get_or_init(VpnWaiter::new)
+}
+
+fn perm_waiter() -> &'static VpnWaiter {
+    PERM_WAITER.get_or_init(VpnWaiter::new)
+}
+
+/// Begins waiting for the Android VPN consent dialog triggered by
+/// `VpnPermissionActivity`.
+pub fn begin_vpn_permission() -> u64 {
+    perm_waiter().begin()
+}
+
+/// Waits up to `timeout` for the user to respond to the VPN consent dialog.
+pub fn wait_vpn_permission(generation: u64, timeout: Duration) -> Result<(), String> {
+    perm_waiter().wait(generation, timeout)
+}
+
+/// Invoked from JNI when `VpnPermissionActivity` finishes.
+pub fn on_vpn_permission_result(granted: bool) {
+    perm_waiter().complete(if granted {
+        Ok(())
+    } else {
+        Err("VPN permission denied".into())
+    });
 }
 
 /// Registers a callback fired when Android revokes or stops the VPN outside the

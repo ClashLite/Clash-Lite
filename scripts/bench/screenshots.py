@@ -70,7 +70,7 @@ def prepare(tree):
     main = tree / "src/main.rs"
     replace(main, "    let tx = service::start(", FIXTURE)
     replace(main, "        session::note_quit,\n    );", "        session::note_quit,\n    ) };")
-    replace(tree / "src/ui.rs", ".restore_bounds(true)", ".restore_bounds(false)")
+    replace(tree / "src/ui/mod.rs", ".restore_bounds(true)", ".restore_bounds(false)")
     # A hidden window has no regular vsync. Apply the real layout breakpoint
     # immediately, without waiting for the resize animation to finish.
     replace(tree / "src/ui/shell.rs", "|| narrow, !first);",

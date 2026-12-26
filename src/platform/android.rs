@@ -291,6 +291,19 @@ mod jni_bridge {
         })
     }
 
+    pub fn request_vpn_permission() -> Result<(), String> {
+        with_bridge(|env, cls, ctx| {
+            env.call_static_method(
+                cls,
+                "requestVpnPermission",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(ctx)],
+            )
+            .map_err(|e| clear_err(env, e))?;
+            Ok(())
+        })
+    }
+
     pub fn start_vpn_service(cfg: &VpnConfig) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             let arr = env
@@ -384,8 +397,8 @@ mod jni_bridge {
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
     extract_bundled_geo, init as init_bridge, list_installed_apps, open_url, paths,
-    prepare_vpn_intent, read_clipboard_text, start_vpn_service, stop_vpn_service,
-    update_notification, vpn_prepared,
+    prepare_vpn_intent, read_clipboard_text, request_vpn_permission, start_vpn_service,
+    stop_vpn_service, update_notification, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]

@@ -16,6 +16,7 @@ members = [
     "crates/clashlite-enhance",
     "crates/clashlite-nodes",
     "crates/clashlite-migration",
+    "crates/clashlite-android",
 ]
 
 [workspace.package]

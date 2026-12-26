@@ -401,6 +401,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "clashlite-android"
+version = "0.6.0-rc.5"
+dependencies = [
+ "async-channel",
+ "clashlite",
+ "dirs",
+ "image",
+ "jni 0.21.1",
+ "ndk-context",
+ "nsh-base",
+ "nsh-core",
+ "nsh-platform-android",
+ "resvg",
+ "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "clashlite-common"
 version = "0.6.0-rc.5"
 dependencies = [

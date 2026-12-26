@@ -236,7 +236,7 @@ impl Settings {
                         .copied()
                         .eq("localhost;127.*;[::1];127.0.0.1;<local>".encode_utf16()))
     }
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
     fn local(port: u16) -> Self {
         Self::local_with(port, &[])
     }

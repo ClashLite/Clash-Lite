@@ -512,6 +512,7 @@ pub fn start(
 /// Starts the service with explicit core executable and bundled geodata paths
 /// (used on Android where `current_exe()` is `app_process64` and `nativeLibraryDir`
 /// may only contain shared libraries).
+#[allow(clippy::too_many_arguments)]
 pub fn start_with_paths(
     dir: PathBuf,
     exe: PathBuf,
@@ -542,6 +543,7 @@ pub fn saved_prefs(dir: &Path) -> Option<Preferences> {
         .and_then(|b| serde_json::from_slice::<Files>(&b).ok())
         .map(|f| f.prefs)
 }
+#[cfg(test)]
 pub(crate) fn serve(
     dir: PathBuf,
     exe: PathBuf,

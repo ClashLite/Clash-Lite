@@ -333,44 +333,46 @@ pub(super) fn startup_section(
         })
         .w(px(160.));
 
-    let mut body = view()
-        .gap(px(2.))
-        .child(b4_row(
-            if cfg!(windows) {
-                st.startup.login_window_display
-            } else {
-                st.startup.window_display
-            },
-            None,
-            mode_dropdown,
-        ))
-        .child(b4_row(
-            if silent {
-                st.startup.when_window_opens
-            } else {
-                st.startup.default_open
-            },
-            None,
-            page_dropdown,
-        ))
-        .child(b4_toggle(
-            sys.login,
-            None,
-            login.unwrap_or(false),
-            login.is_some(),
-            move || i.toggle_login(),
-        ))
-        .child(b4_toggle(
-            sys.startup_proxy,
-            Some(sys.startup_proxy_hint.into()),
-            s.prefs.startup_proxy,
-            clashlite::network::supported(),
-            || {
-                session::send(Message::Set(Change::StartupProxy(
-                    !session::status().prefs.startup_proxy,
-                )))
-            },
-        ));
+    let mut body = view().gap(px(2.));
+    if !cfg!(target_os = "android") {
+        body = body
+            .child(b4_row(
+                if cfg!(windows) {
+                    st.startup.login_window_display
+                } else {
+                    st.startup.window_display
+                },
+                None,
+                mode_dropdown,
+            ))
+            .child(b4_row(
+                if silent {
+                    st.startup.when_window_opens
+                } else {
+                    st.startup.default_open
+                },
+                None,
+                page_dropdown,
+            ))
+            .child(b4_toggle(
+                sys.login,
+                None,
+                login.unwrap_or(false),
+                login.is_some(),
+                move || i.toggle_login(),
+            ))
+            .child(b4_toggle(
+                sys.startup_proxy,
+                Some(sys.startup_proxy_hint.into()),
+                s.prefs.startup_proxy,
+                clashlite::network::supported(),
+                || {
+                    session::send(Message::Set(Change::StartupProxy(
+                        !session::status().prefs.startup_proxy,
+                    )))
+                },
+            ));
+    }
 
     #[cfg(target_os = "macos")]
     {

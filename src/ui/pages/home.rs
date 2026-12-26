@@ -462,6 +462,9 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             s.network.tun(),
         ),
     ] {
+        if key == "system" && cfg!(target_os = "android") {
+            continue;
+        }
         if key == "tun" && !clashlite::network::tun_supported() {
             continue;
         }
@@ -508,6 +511,20 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             enabled,
             tip,
             move || {
+                #[cfg(target_os = "android")]
+                if key == "tun" && !session::status().network.tun() {
+                    let owner = inputs.owner;
+                    run_task(owner, async move {
+                        if let Err(err) = ensure_android_vpn_consent().await {
+                            inputs.notify(&err);
+                            return;
+                        }
+                        if let Some(msg) = commands::command("tun", &session::status()) {
+                            session::send(msg);
+                        }
+                    });
+                    return;
+                }
                 if let Some(msg) = commands::command(key, &session::status()) {
                     session::send(msg);
                 }
@@ -554,6 +571,33 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             )
         });
     dashboard::layout(page, inputs, &s, dashboard, status.into_element())
+}
+
+#[cfg(target_os = "android")]
+async fn ensure_android_vpn_consent() -> Result<(), String> {
+    // Request notification permission on Android 13+ on a best-effort basis so
+    // the foreground VPN notification can display speed and the Disconnect button.
+    let _ = nsh::permissions::request(&["android.permission.POST_NOTIFICATIONS"]).await;
+    if clashlite::platform::android::vpn_prepared() {
+        return Ok(());
+    }
+    let generation = clashlite::network::android::begin_vpn_permission();
+    if let Err(err) = clashlite::platform::android::request_vpn_permission() {
+        clashlite::network::android::on_vpn_permission_result(false);
+        return Err(err);
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let res = clashlite::network::android::wait_vpn_permission(
+            generation,
+            std::time::Duration::from_secs(60),
+        );
+        let _ = tx.send_blocking(res);
+    });
+    rx.recv()
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| t().home.waiting_auth.to_owned())
 }
 fn system_proxy_detail(proxy: &clashlite::network::SystemProxy) -> String {
     let mut parts = Vec::new();

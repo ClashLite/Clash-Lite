@@ -20,12 +20,13 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                 .child(action(b.export, ready, move || {
                     let links = links.get_untracked();
                     run_task(i.owner, async move {
-                        if let Ok(Some(mut path)) = file_dialog()
-                            .title(b.export_title)
-                            .file_name("clash-lite-backup.json")
-                            .filter(FileFilter::new("JSON", ["json"]))
-                            .save_file()
-                            .await
+                        if let Ok(Some(mut path)) = crate::ui::platform_io::save_file(
+                            b.export_title,
+                            "clash-lite-backup.json",
+                            "JSON",
+                            &["json"],
+                        )
+                        .await
                         {
                             if path.extension().is_none() {
                                 path.set_extension("json");
@@ -36,11 +37,12 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                 }))
                 .child(action(b.restore, ready, move || {
                     run_task(i.owner, async move {
-                        if let Ok(Some(path)) = file_dialog()
-                            .title(b.restore_title)
-                            .filter(FileFilter::new("JSON", ["json"]))
-                            .open_file()
-                            .await
+                        if let Ok(Some(path)) = crate::ui::platform_io::open_file_filtered(
+                            b.restore_title,
+                            "JSON",
+                            &["json"],
+                        )
+                        .await
                         {
                             restore.set(Some(path));
                         }
@@ -100,7 +102,7 @@ pub(super) fn legacy(i: Inputs) -> Option<AnyElement> {
                     action(l.export, true, move || {
                         run_task(i.owner, async move {
                             if let Ok(Some(into)) =
-                                file_dialog().title(l.export_title).open_folder().await
+                                crate::ui::platform_io::open_folder(Some(l.export_title)).await
                             {
                                 // The folder is the user's own; the store is only read.
                                 let (tx, rx) = async_channel::bounded(1);

@@ -614,7 +614,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         ))
         .child(compact(r.pick_app, ready, move || {
             run_task(i.owner, async move {
-                if let Ok(Some(path)) = file_dialog().title(r.pick_app_title).open_file().await
+                if let Ok(Some(path)) =
+                    crate::ui::platform_io::open_file(Some(r.pick_app_title)).await
                     && let Some(name) = path.file_name().and_then(|s| s.to_str())
                 {
                     i.edit_app(name);

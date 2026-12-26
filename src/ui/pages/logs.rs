@@ -638,12 +638,13 @@ fn export(i: Inputs, core: bool) {
     let count = text.lines().count();
     let l = &t().logs;
     run_task(i.owner, async move {
-        let Ok(Some(mut path)) = file_dialog()
-            .title(l.export_title)
-            .file_name("clash-lite-logs.txt")
-            .filter(FileFilter::new("Text", ["txt", "log"]))
-            .save_file()
-            .await
+        let Ok(Some(mut path)) = crate::ui::platform_io::save_file(
+            l.export_title,
+            "clash-lite-logs.txt",
+            "Text",
+            &["txt", "log"],
+        )
+        .await
         else {
             return;
         };

@@ -21,13 +21,18 @@ mod windows_icons;
 #[allow(unused_imports)]
 pub(crate) use clashlite::mac_agent_tray as agent_tray;
 mod motion;
+mod platform_io;
 mod region_map;
 pub(crate) mod regions;
 mod shell;
+#[cfg(target_os = "android")]
+mod shell_mobile;
 mod site_icons;
+#[cfg(not(target_os = "android"))]
 mod tray;
 use components::*;
 use nsh_base::button;
+#[cfg(not(target_os = "android"))]
 use nsh_base::title_bar;
 #[cfg(any(windows, test))]
 const WINDOWS_UI_FONT_REL: &str = "fonts/MiSansVF.ttf";
@@ -90,7 +95,9 @@ pub(crate) fn desktop_widget_registry(
 }
 
 use pages::*;
+#[cfg(not(target_os = "android"))]
 use shell::shell;
+#[cfg(not(target_os = "android"))]
 use tray::menu;
 #[derive(Clone, Copy)]
 struct Inputs {
@@ -217,9 +224,11 @@ struct Inputs {
     port: Signal<String>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 use nsh_core::desktop::TitleBarControls;
+#[cfg(not(target_os = "android"))]
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
+#[cfg(not(target_os = "android"))]
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
 /// The app draws the full-width top bar on every platform.
@@ -255,6 +264,7 @@ fn pages() -> [(Page, &'static str); 8] {
     ]
 }
 
+#[cfg(not(target_os = "android"))]
 #[component]
 pub fn App() -> impl IntoElement {
     set_quit_mode(QuitMode::Explicit);
@@ -732,6 +742,7 @@ pub fn App() -> impl IntoElement {
         })
 }
 
+#[cfg(not(target_os = "android"))]
 fn main_window_attributes() -> WindowAttributes {
     let mut attrs = WindowAttributes::default();
     attrs.close_on_press = Some(false);
@@ -1062,6 +1073,7 @@ impl Inputs {
             });
         });
     }
+    #[cfg(not(target_os = "android"))]
     fn toggle_login(self) {
         let Some(active) = self.login.get_untracked() else {
             return;
@@ -1084,6 +1096,8 @@ impl Inputs {
             });
         });
     }
+    #[cfg(target_os = "android")]
+    fn toggle_login(self) {}
     fn new() -> Self {
         Self {
             owner: Owner::current(),
@@ -1685,6 +1699,227 @@ fn mark_login_launch() -> bool {
         )
     };
     written == 0 && read_login_command(&branch, &key).is_some_and(|current| current == tagged_text)
+}
+
+#[cfg(target_os = "android")]
+pub fn mobile_app() -> impl IntoElement {
+    nsh_core::image::budget().set_limit(8 << 20);
+    register_bundled_fonts();
+    let inputs = Inputs::new();
+    let page = inputs.page;
+    let rev = signal(0u64);
+    let language = signal(session::status().prefs.language);
+    effect(move || {
+        let system: Vec<String> = locale_settings()
+            .languages
+            .iter()
+            .map(|l| l.as_str().to_owned())
+            .collect();
+        if clashlite::i18n::apply(language.get(), system.iter().map(String::as_str)) {
+            rev.set(rev.get_untracked().wrapping_add(1));
+            inputs
+                .locale_rev
+                .set(inputs.locale_rev.get_untracked().wrapping_add(1));
+        }
+    });
+    session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    effect(move || {
+        let current = page.get();
+        session::set_page(current);
+        refresh(current);
+    });
+    let wake = session::take_wake();
+    set_color_scheme(appearance(session::status().prefs.dark));
+    set_accent(session::status().prefs.accent);
+    spawn(async move {
+        let mut started = false;
+        let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
+        let mut last_check = (String::new(), None);
+        let mut last_dns = clashlite::dns::Settings::default();
+        let mut last_port = None;
+        let mut last_bypass = None;
+        let mut last_dark = None;
+        let mut last_accent = Some(session::status().prefs.accent);
+        let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
+        let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
+        let mut last_proxy = ProxySnapshot::from_status(&session::status());
+        let mut last_settings: Option<SettingsSnapshot> = None;
+        let mut last_library_busy = session::status().library.busy;
+        let mut last_notif_at = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        loop {
+            if wake.recv().await.is_err() {
+                break;
+            }
+            let flow_changed = session::take_flow_change();
+            if flow_changed {
+                inputs
+                    .flow_rev
+                    .set(inputs.flow_rev.get_untracked().wrapping_add(1));
+            }
+            if page.get_untracked() == Page::Links
+                && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                inputs.link_rate.set(session::rate());
+            }
+            let sample = session::take_home_sample();
+            if !session::take_shell_change() {
+                if sample {
+                    inputs.live_rate.set(session::rate());
+                    if page.get_untracked() == Page::Home {
+                        inputs
+                            .home_tick
+                            .set(inputs.home_tick.get_untracked().wrapping_add(1));
+                    }
+                    if last_notif_at.elapsed() >= std::time::Duration::from_millis(1500) {
+                        last_notif_at = std::time::Instant::now();
+                        let s = session::status();
+                        if s.phase == Phase::Running && s.network.tun() {
+                            let subtitle = s.rate.map_or_else(
+                                || t().common.on.to_owned(),
+                                |r| {
+                                    format!(
+                                        "↓ {}  ↑ {}",
+                                        dashboard::rate(r.down),
+                                        dashboard::rate(r.up)
+                                    )
+                                },
+                            );
+                            let _ = clashlite::platform::android::update_notification(
+                                "Clash Lite",
+                                &subtitle,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+            inputs.live_rate.set(session::rate());
+            let status = session::status();
+            if !started && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
+                started = true;
+                page.set(status.prefs.page);
+            }
+            if started && last_port != Some(status.prefs.mixed_port) {
+                last_port = Some(status.prefs.mixed_port);
+                inputs.port.set(
+                    status
+                        .prefs
+                        .mixed_port
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                );
+                inputs.port_error.set(false);
+            }
+            if started && last_bypass.as_ref() != Some(&status.bypass) {
+                last_bypass = Some(status.bypass.clone());
+                inputs.bypass.set(status.bypass.join(", "));
+                inputs.bypass_error.set(false);
+            }
+            if started && last_dark != Some(status.prefs.dark) {
+                last_dark = Some(status.prefs.dark);
+                set_color_scheme(appearance(status.prefs.dark));
+            }
+            if started && last_accent != Some(status.prefs.accent) {
+                last_accent = Some(status.prefs.accent);
+                set_accent(status.prefs.accent);
+                inputs.accent_hex.set(
+                    status
+                        .prefs
+                        .accent
+                        .map(clashlite::preferences::format_accent_hex)
+                        .unwrap_or_default(),
+                );
+                inputs.accent_error.set(false);
+                rev.set(rev.get_untracked().wrapping_add(1));
+                inputs
+                    .locale_rev
+                    .set(inputs.locale_rev.get_untracked().wrapping_add(1));
+            }
+            if started && status.prefs.language != language.get_untracked() {
+                language.set(status.prefs.language);
+            }
+            if started && status.dns != last_dns {
+                inputs.reset_dns(&status.dns);
+                last_dns = status.dns.clone();
+            }
+            if status.save_failed != inputs.save_failed.get_untracked() {
+                inputs.save_failed.set(status.save_failed);
+            }
+            if started {
+                if status.prefs.settings_cards != inputs.settings_cards.get_untracked() {
+                    inputs.settings_cards.set(status.prefs.settings_cards);
+                }
+                if status.prefs.settings_open != inputs.settings_open.get_untracked() {
+                    inputs.settings_open.set(status.prefs.settings_open);
+                }
+                if page.get_untracked() == Page::Settings {
+                    let snapshot = SettingsSnapshot::from(&status);
+                    let dirty = last_settings
+                        .as_ref()
+                        .map_or(!0, |previous| previous.dirty(&snapshot));
+                    for (k, rev_sig) in inputs.settings_section_rev.iter().enumerate() {
+                        if dirty & (1 << k) != 0 {
+                            rev_sig.set(rev_sig.get_untracked().wrapping_add(1));
+                        }
+                    }
+                    last_settings = Some(snapshot);
+                } else {
+                    last_settings = None;
+                }
+            }
+            if let Some(msg) = session::take_toast() {
+                inputs.notify(&msg);
+            } else if started
+                && status.library.busy
+                && status.library.refreshing.is_none()
+                && !last_library_busy
+                && !status.library.automatic
+            {
+                inputs.notify(t().files.applying);
+            } else if let Some((prefs, failed)) = previous {
+                if status.save_failed && !failed {
+                    inputs.notify(t().shell.settings_save_failed);
+                } else if prefs.chosen() != status.prefs.chosen() && !status.save_failed {
+                    inputs.notify(t().shell.settings_saved);
+                }
+            }
+            last_library_busy = status.library.busy;
+            previous = Some((status.prefs, status.save_failed));
+            inputs
+                .files
+                .complete(inputs.url, &status, session::library_results());
+            let key = (status.yaml.clone(), status.http_port);
+            if key != last_check {
+                inputs.route_open.set(false);
+                inputs.retarget.set(None);
+                inputs.checks.reset();
+                last_check = key;
+            }
+            let sidebar_status = SidebarStatusSnapshot::from(&status);
+            if sidebar_status != last_sidebar_status {
+                last_sidebar_status = sidebar_status;
+                inputs
+                    .sidebar_status_rev
+                    .set(inputs.sidebar_status_rev.get_untracked().wrapping_add(1));
+            }
+            let update_overlay = UpdateOverlaySnapshot::from(&status);
+            if update_overlay != last_update_overlay {
+                last_update_overlay = update_overlay;
+                inputs
+                    .update_overlay_rev
+                    .set(inputs.update_overlay_rev.get_untracked().wrapping_add(1));
+            }
+            let proxy = ProxySnapshot::from_status(&status);
+            if proxy != last_proxy {
+                last_proxy = proxy;
+                inputs
+                    .proxy_rev
+                    .set(inputs.proxy_rev.get_untracked().wrapping_add(1));
+            }
+            rev.set(rev.get_untracked().wrapping_add(1));
+        }
+    });
+    shell_mobile::shell_mobile(page, rev, inputs)
 }
 
 #[cfg(test)]

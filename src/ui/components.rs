@@ -42,10 +42,11 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
-    PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring, toast_enter_spec,
-    toast_text_enter_spec,
+    MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_TAP, PRESSED_SCALE,
+    expand_enter_spec, pill_spring, toast_enter_spec, toast_text_enter_spec,
 };
+#[cfg(not(target_os = "android"))]
+pub(super) use super::motion::{MOTION_PANEL, SIDEBAR_EASING};
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.
@@ -406,7 +407,7 @@ pub(super) fn register_misans() {
 pub(super) fn register_bundled_fonts() {
     use std::sync::Once;
     static EMOJI: Once = Once::new();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
     register_misans();
     EMOJI.call_once(|| {
         drop(register_font(

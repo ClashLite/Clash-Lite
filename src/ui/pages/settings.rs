@@ -261,9 +261,11 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
             .child(section_region(i, 1, move |i| {
                 system::startup_section(i, &session::status(), narrow)
             }))
-            .child(section_region(i, 0, move |i| {
-                system::shortcuts_section(i, &session::status(), narrow)
-            }))
+            .when(!cfg!(target_os = "android"), |v| {
+                v.child(section_region(i, 0, move |i| {
+                    system::shortcuts_section(i, &session::status(), narrow)
+                }))
+            })
             .into_element(),
         1 => view()
             .test_id("settings-page-network")

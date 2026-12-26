@@ -63,7 +63,7 @@ fn live_windows_diagnostic() {
     assert_ne!(port, 0);
     let input = Input {
         running: true,
-        version: env!("CONCORD_VERSION").into(),
+        version: clashlite::CONCORD_VERSION.into(),
         port: Some(port),
         mode: clashlite::network::Mode::System,
         system_proxy: None,

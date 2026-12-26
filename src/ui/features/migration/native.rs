@@ -219,7 +219,7 @@ fn content(remote: Signal<bool>) -> AnyElement {
                     .gap_2()
                     .child(primary_action(&tr("ui.pick_source"), !busy, move || {
                         run_dialog(async move {
-                            if let Ok(Some(path)) = file_dialog().open_file().await {
+                            if let Ok(Some(path)) = crate::ui::platform_io::open_file(None).await {
                                 let s = path.to_string_lossy().into_owned();
                                 src_sig.set(s.clone());
                                 confirm_sig.set(false);
@@ -229,7 +229,8 @@ fn content(remote: Signal<bool>) -> AnyElement {
                     }))
                     .child(action(&tr("ui.pick_source_folder"), !busy, move || {
                         run_dialog(async move {
-                            if let Ok(Some(path)) = file_dialog().open_folder().await {
+                            if let Ok(Some(path)) = crate::ui::platform_io::open_folder(None).await
+                            {
                                 let s = path.to_string_lossy().into_owned();
                                 src_sig.set(s.clone());
                                 confirm_sig.set(false);

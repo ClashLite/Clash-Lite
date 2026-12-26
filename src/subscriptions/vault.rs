@@ -4,6 +4,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use std::sync::{Arc, Mutex};
 
 type Id = [u8; 16];
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = "app.clashlite.desktop.subscriptions";
 const PREFIX: &str = "vault:v1:";
 fn error() -> &'static str {
