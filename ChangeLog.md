@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **性能·YAML 与 JS 热路径按速度优化**：为 `clashlite-yaml` 标量扫描与 `clashlite-js` 词法/求值热路径添加 Rust 1.101 `#[optimize(speed)]`，提升解析与脚本执行速度。适用于三端。
 - **性能·节点正则复用执行缓冲区**：`clashlite-nodes` 的 `regexlite` 在单次匹配内复用状态表、去重时间戳与遍历栈，消除逐字符堆分配。适用于 Windows、macOS 和 Linux。
 - **性能·热点函数按速度优化**：在全局 `opt-level = "z"` 发布配置下，为节点地区识别、筛选正则与二维码解码热路径添加 Rust 1.101 `#[optimize(speed)]`，不增体积而提升运行速度。适用于三端。
 - **界面·分段滑块保持节点身份**：为 `sliding_segmented_sized` 外层容器补充 `.key(key)` 并使内部滑块使用与侧栏一致的 `.transition().ease_spring(pill_spring())`，修复状态更新重建页面时切换模式滑块丢失滑动动画的问题。适用于 Windows、macOS 和 Linux。
