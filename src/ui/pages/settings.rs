@@ -581,7 +581,8 @@ pub(super) fn split_section(
         .when(!narrow, |v| {
             v.w(px(LEFT_COL_W))
                 .flex_shrink(0.)
-                .pt(px(if align_top { 0. } else { 11. }))
+                .justify_center()
+                .pt(px(if align_top { 10. } else { 16. }))
         })
         .when(narrow, |v| v.pb_2())
         .child(symbol(icon, 17., muted()))
