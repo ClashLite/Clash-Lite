@@ -95,7 +95,7 @@ fn creation(u: Ui, existing: bool) -> AnyElement {
         .child(
             text(tr("ui.title"))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(22.)),
+                .text_size(px(TEXT_PAGE)),
         )
         .child(text(hint).text_color(muted()))
         .child(labeled_input(
@@ -125,7 +125,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
             .child(
                 text(tr("ui.title"))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(22.)),
+                    .text_size(px(TEXT_PAGE)),
             )
             .child(
                 text(tr("ui.subtitle"))
@@ -231,7 +231,7 @@ fn feedback(u: Ui) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .p_2()
-                .rounded(px(8.))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(control())
                 .border_1()
                 .border_color(danger_color())
@@ -252,7 +252,7 @@ fn feedback(u: Ui) -> AnyElement {
                 .flex_wrap()
                 .gap_2()
                 .p_2()
-                .rounded(px(8.))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(surface_alt())
                 .border_1()
                 .border_color(edge())
@@ -274,7 +274,7 @@ fn feedback(u: Ui) -> AnyElement {
             .flex_col()
             .gap_1()
             .p_2()
-            .rounded(px(8.))
+            .rounded(px(CONTROL_RADIUS))
             .bg(surface_alt())
             .border_1()
             .border_color(edge())
@@ -333,7 +333,7 @@ fn feedback(u: Ui) -> AnyElement {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(SUBCARD_RADIUS))
             .bg(surface())
             .border_1()
             .border_color(warn_color())

@@ -277,11 +277,11 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         .child(
             text(tr("enhance.ui.title"))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(18.)),
+                .text_size(px(TEXT_PAGE)),
         )
         .child(
             text(tr("enhance.ui.subtitle"))
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted()),
         );
 
@@ -292,15 +292,19 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         if !ok {
             let code = snap["storage"]["error"].as_str().unwrap_or("");
             col = col.child(
-                view().p_3().rounded(px(8.)).bg(danger_soft()).child(
-                    view()
-                        .flex_col()
-                        .gap_2()
-                        .child(text(code_text(code)).text_color(warn_color()))
-                        .child(action(tr("enhance.ui.recover"), true, move || {
-                            send("recover", json!({"confirm": true}), None);
-                        })),
-                ),
+                view()
+                    .p_3()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(danger_soft())
+                    .child(
+                        view()
+                            .flex_col()
+                            .gap_2()
+                            .child(text(code_text(code)).text_color(warn_color()))
+                            .child(action(tr("enhance.ui.recover"), true, move || {
+                                send("recover", json!({"confirm": true}), None);
+                            })),
+                    ),
             );
         }
         if !snap["worker_available"].as_bool().unwrap_or(false) {
@@ -329,14 +333,14 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     "{label}: {action_name} · rev {}",
                     last["revision"].as_u64().unwrap_or(0)
                 ))
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted()),
             );
             if let Some(diags) = last["diagnostics"].as_array() {
                 for d in diags {
                     col = col.child(
                         text(diagnostic_text(d))
-                            .text_size(px(12.))
+                            .text_size(px(TEXT_SMALL))
                             .text_color(warn_color()),
                     );
                 }
@@ -357,7 +361,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         tr("enhance.ui.revision"),
                         snap["revision"].as_u64().unwrap_or(0)
                     ))
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
                 ),
         );
@@ -433,7 +437,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         tr("enhance.ui.source"),
                         item_source.clone()
                     ))
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
                 )
                 .child(
@@ -442,14 +446,14 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         tr("enhance.ui.authorization_digest"),
                         digest.clone()
                     ))
-                    .text_size(px(11.))
+                    .text_size(px(TEXT_CAPTION))
                     .text_color(muted()),
                 );
             if let Some(issues) = item["issues"].as_array() {
                 for issue in issues {
                     body = body.child(
                         text(diagnostic_text(issue))
-                            .text_size(px(12.))
+                            .text_size(px(TEXT_SMALL))
                             .text_color(warn_color()),
                     );
                 }
@@ -570,7 +574,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             if !trusted {
                 body = body.child(
                     text(tr("enhance.ui.trust_hint"))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 );
             }
@@ -664,7 +668,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         tr("enhance.ui.scope.global")
                     }
                 ))
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted())
             }))
             .child(
@@ -735,7 +739,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 } else {
                     tr("enhance.ui.definition")
                 })
-                .text_size(px(13.))
+                .text_size(px(TEXT_BODY))
             }))
             .child(dynamic(move || {
                 if kind.get() == "nodes" && !nodes_raw.get() {
@@ -748,7 +752,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                             } else {
                                 tr("enhance.ui.rename_hint")
                             })
-                            .text_size(px(12.))
+                            .text_size(px(TEXT_SMALL))
                             .text_color(muted()),
                         )
                         .child(action(
@@ -777,7 +781,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     if kind.get() == "nodes" {
                         raw = raw.child(
                             text(tr("enhance.ui.nodes_advanced"))
-                                .text_size(px(12.))
+                                .text_size(px(TEXT_SMALL))
                                 .text_color(muted()),
                         );
                     }
@@ -790,11 +794,11 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                             .w_full()
                             .min_h(px(150.))
                             .p_3()
-                            .rounded(px(8.))
+                            .rounded(px(CONTROL_RADIUS))
                             .border_1()
                             .border_color(edge())
                             .bg(surface_alt())
-                            .text_size(px(12.)),
+                            .text_size(px(TEXT_SMALL)),
                     )
                     .into_element()
                 }
@@ -804,7 +808,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     view().into_element()
                 } else {
                     text(local_msg.get())
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(warn_color())
                         .into_element()
                 }
@@ -978,7 +982,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         if !selected_valid {
             col = col.child(
                 text(tr("enhance.ui.preview_source_missing"))
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(warn_color()),
             );
         } else if !selected_source.is_empty() {
@@ -988,14 +992,14 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     tr("enhance.ui.preview_selected"),
                     preview_source_name.get()
                 ))
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted()),
             );
         } else if active_normal.is_none() {
             col = col
                 .child(
                     text(tr("enhance.ui.preview_no_source"))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(warn_color()),
                 )
                 .child(view().flex_row().child(action(
@@ -1034,7 +1038,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             col = col.child(
                 text(tr("enhance.ui.applied_invalidated"))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(warn_color()),
             );
             col = col.child(
@@ -1043,7 +1047,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     tr("enhance.ui.tree_digest"),
                     stale["tree_digest"].as_str().unwrap_or("")
                 ))
-                .text_size(px(11.))
+                .text_size(px(TEXT_CAPTION))
                 .text_color(muted()),
             );
         }
@@ -1056,7 +1060,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     p["job_id"].as_u64().unwrap_or(0),
                     p["base_revision"].as_u64().unwrap_or(0)
                 ))
-                .text_size(px(13.)),
+                .text_size(px(TEXT_BODY)),
             );
             col = col.child(
                 text(format!(
@@ -1064,7 +1068,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     tr("enhance.ui.chain_digest"),
                     p["chain_digest"].as_str().unwrap_or("")
                 ))
-                .text_size(px(11.))
+                .text_size(px(TEXT_CAPTION))
                 .text_color(muted()),
             );
             if let Some(chain) = p["chain"].as_array() {
@@ -1077,7 +1081,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                             step["kind"].as_str().unwrap_or(""),
                             clipped(step["digest"].as_str().unwrap_or(""), 16)
                         ))
-                        .text_size(px(12.)),
+                        .text_size(px(TEXT_SMALL)),
                     );
                 }
             }
@@ -1097,7 +1101,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                             step["duration_ms"].as_u64().unwrap_or(0),
                             clipped(step["output_digest"].as_str().unwrap_or(""), 16)
                         ))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(step_color),
                     );
                 }
@@ -1106,7 +1110,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 for d in diags {
                     col = col.child(
                         text(diagnostic_text(d))
-                            .text_size(px(12.))
+                            .text_size(px(TEXT_SMALL))
                             .text_color(warn_color()),
                     );
                 }
@@ -1118,7 +1122,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                         tr("enhance.ui.tree_digest"),
                         p["tree_digest"].as_str().unwrap_or("")
                     ))
-                    .text_size(px(11.))
+                    .text_size(px(TEXT_CAPTION))
                     .text_color(muted()),
                 );
                 if let Some(diff) = p.get("diff").filter(|v| !v.is_null()) {
@@ -1139,7 +1143,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             if status == "ready" && !pending_current {
                 col = col.child(
                     text(tr("enhance.ui.preview_outdated"))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(warn_color()),
                 );
             }
@@ -1148,7 +1152,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             if !belongs {
                 col = col.child(
                     text(tr("enhance.ui.preview_other_running"))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(warn_color()),
                 );
             }
@@ -1174,7 +1178,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             col = col.child(
                 text(tr("enhance.ui.applied_title"))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.)),
+                    .text_size(px(TEXT_BODY)),
             );
             col = col.child(
                 text(if published {
@@ -1182,7 +1186,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 } else {
                     tr("enhance.ui.confirmed_hint")
                 })
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted()),
             );
             if published {
@@ -1205,7 +1209,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             if publishing.get() && service.library.busy {
                 col = col.child(
                     text(tr("enhance.ui.publishing"))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 );
             } else if publishing.get()
@@ -1213,13 +1217,13 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             {
                 col = col.child(
                     text(format!("{}: {error}", tr("enhance.ui.publish_failed")))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(warn_color()),
                 );
             }
             col = col.child(
                 text(format!("{}: {}", tr("enhance.ui.tree_digest"), digest))
-                    .text_size(px(11.))
+                    .text_size(px(TEXT_CAPTION))
                     .text_color(muted()),
             );
             col = col.child(
@@ -1228,7 +1232,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     tr("enhance.ui.chain_digest"),
                     applied["chain_digest"].as_str().unwrap_or("")
                 ))
-                .text_size(px(11.))
+                .text_size(px(TEXT_CAPTION))
                 .text_color(muted()),
             );
         }
@@ -1242,7 +1246,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         }
         col = col.child(
             text(tr("enhance.ui.candidate_hint"))
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted()),
         );
         col = col.child(
@@ -1254,11 +1258,11 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .w_full()
                 .min_h(px(120.))
                 .p_3()
-                .rounded(px(8.))
+                .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(edge())
                 .bg(surface_alt())
-                .text_size(px(12.)),
+                .text_size(px(TEXT_SMALL)),
         );
         col = col.child(view().flex_row().child(primary_action(
             tr("enhance.ui.run_preview"),

@@ -240,7 +240,7 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
                         .child(
                             text(num)
                                 .number_of_lines(1)
-                                .text_size(px(22.))
+                                .text_size(px(TEXT_PAGE))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if value.is_some() { ink() } else { muted() }),
                         )
@@ -541,12 +541,12 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                         .items_center()
                         .child(
                             text(format!("{pct}%"))
-                                .text_size(px(16.))
+                                .text_size(px(TEXT_TITLE))
                                 .font_weight(FontWeight::BOLD),
                         )
                         .child(
                             text(t().files.used_short)
-                                .text_size(px(10.5))
+                                .text_size(px(TEXT_CAPTION))
                                 .text_color(muted()),
                         ),
                 );
@@ -576,7 +576,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                         .child(
                             text(rem_num)
                                 .number_of_lines(1)
-                                .text_size(px(20.))
+                                .text_size(px(TEXT_PAGE))
                                 .font_weight(FontWeight::BOLD),
                         )
                         .child(
@@ -959,7 +959,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                             .child(
                                 text(ip_text)
                                     .number_of_lines(1)
-                                    .text_size(px(17.))
+                                    .text_size(px(TEXT_TITLE))
                                     .font_weight(FontWeight::BOLD),
                             )
                             .child(icon_button(

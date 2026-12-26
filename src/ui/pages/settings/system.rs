@@ -83,7 +83,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     .items_center()
                     .gap(px(9.))
                     .w(px(card_w + 8.))
-                    .rounded(px(12.))
+                    .rounded(px(CARD_RADIUS))
                     .active(|b| b.opacity(PRESSED_OPACITY))
                     .on_press(move || {
                         set_color_scheme(appearance(value));
@@ -94,7 +94,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     .child(
                         view()
                             .p(px(2.))
-                            .rounded(px(10.))
+                            .rounded(px(SUBCARD_RADIUS))
                             .border(px(2.))
                             .border_color(if selected {
                                 accent()
@@ -105,7 +105,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                                 view()
                                     .w(px(card_w))
                                     .h(px(card_h))
-                                    .rounded(px(8.))
+                                    .rounded(px(CONTROL_RADIUS))
                                     .overflow_hidden()
                                     .border_1()
                                     .border_color(if selected {
@@ -118,7 +118,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     )
                     .child(
                         text(label)
-                            .text_size(px(12.5))
+                            .text_size(px(TEXT_SMALL))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -153,7 +153,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         let swatch = button()
             .w(px(24.))
             .h(px(24.))
-            .rounded(px(12.))
+            .rounded(px(CARD_RADIUS))
             .items_center()
             .justify_center()
             .border(px(if selected { 1.5 } else { 0. }))
@@ -171,9 +171,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                     .bg(color)
                     .items_center()
                     .justify_center()
-                    .when(selected, |v| {
-                        v.child(symbol(ICON_CHECK, 12., tone(0xffffff, 0xffffff)))
-                    }),
+                    .when(selected, |v| v.child(symbol(ICON_CHECK, 12., on_primary()))),
             );
         swatches = swatches.child(swatch);
     }
@@ -182,7 +180,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let custom_ring = button()
         .w(px(22.))
         .h(px(22.))
-        .rounded(px(11.))
+        .rounded(px(SUBCARD_RADIUS))
         .border(px(2.5))
         .border_color(accent())
         .bg(surface())
@@ -611,7 +609,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
                 )
                 .child(
                     text(label)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(symbol(ICON_ARROW_UP_RIGHT, 12., muted())),
@@ -859,7 +857,7 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                 .gap(px(3.))
                 .child(
                     text("Clash Lite")
-                        .text_size(px(21.))
+                        .text_size(px(TEXT_PAGE))
                         .font_weight(FontWeight::BOLD)
                         .text_color(ink()),
                 )
@@ -869,7 +867,7 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                         a.version(env!("CARGO_PKG_VERSION")),
                         a.tagline
                     ))
-                    .text_size(px(12.5))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
                 ),
         )
@@ -941,7 +939,7 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
                 .on_press(move || commands::open_url(url))
                 .child(
                     text(label)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(symbol(ICON_ARROW_UP_RIGHT, 13., accent())),

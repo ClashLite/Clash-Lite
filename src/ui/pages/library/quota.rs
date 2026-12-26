@@ -158,11 +158,15 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                     .items_center()
                     .child(
                         text(format!("{}%", q.percent))
-                            .text_size(px(18.))
+                            .text_size(px(TEXT_PAGE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if q.near_limit { warn_color() } else { ink() }),
                     )
-                    .child(text(f.used_short).text_size(px(11.)).text_color(muted())),
+                    .child(
+                        text(f.used_short)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    ),
             );
         let remaining_block = view()
             .gap(px(2.))
@@ -178,7 +182,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                     .gap(px(6.))
                     .child(
                         text(rem_num)
-                            .text_size(px(28.))
+                            .text_size(px(TEXT_METRIC))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if q.near_limit { warn_color() } else { ink() }),
                     )
@@ -186,7 +190,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                         v.child(
                             text(rem_unit)
                                 .pb(px(4.))
-                                .text_size(px(15.))
+                                .text_size(px(TEXT_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(muted()),
                         )
@@ -221,7 +225,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                         )
                         .child(
                             text(if expired { f.expired(date) } else { date })
-                                .text_size(px(16.))
+                                .text_size(px(TEXT_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if expired { danger_color() } else { ink() }),
                         ),
@@ -247,7 +251,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                         )
                         .child(
                             text(bytes(q.used))
-                                .text_size(px(16.))
+                                .text_size(px(TEXT_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
@@ -264,7 +268,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                         )
                         .child(
                             text(if expired { f.expired(date) } else { date })
-                                .text_size(px(16.))
+                                .text_size(px(TEXT_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if expired { danger_color() } else { ink() }),
                         ),

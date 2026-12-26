@@ -40,7 +40,7 @@ fn empty_subscription_jump_card(
         .w_full()
         .h(px(112.))
         .px(px(24.))
-        .rounded(px(14.))
+        .rounded(px(CARD_RADIUS))
         .bg(jump_bg)
         .group()
         .cursor_pointer()
@@ -60,7 +60,7 @@ fn empty_subscription_jump_card(
                 .gap(px(10.))
                 .child(
                     text(t().groups.empty_title)
-                        .text_size(px(17.))
+                        .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink()),
                 )
@@ -255,7 +255,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     .child(
                         text(display)
                             .number_of_lines(1)
-                            .text_size(px(19.))
+                            .text_size(px(TEXT_PAGE))
                             .font_weight(FontWeight::BOLD)
                             .text_color(ink()),
                     )

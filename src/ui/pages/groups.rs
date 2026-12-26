@@ -623,7 +623,7 @@ fn group_keycap(
         .w_full()
         .h(px(38.))
         .justify_center()
-        .rounded(px(9.))
+        .rounded(px(SUBCARD_RADIUS))
         .border_1()
         .border_color(if chosen { rec_edge } else { rim })
         .bg(if chosen { recess } else { face })
@@ -669,7 +669,7 @@ fn group_keycap(
                 .child(
                     text(g.name.clone())
                         .number_of_lines(1)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(if chosen {
                             FontWeight::SEMIBOLD
                         } else {
@@ -690,7 +690,7 @@ fn group_keycap(
                 .right(px(0.))
                 .top(px(3.))
                 .bottom(px(0.))
-                .rounded(px(9.))
+                .rounded(px(SUBCARD_RADIUS))
                 .bg(if chosen { rec_edge } else { side })
                 .border_1()
                 .border_color(if chosen { rec_edge } else { lip })
@@ -985,7 +985,7 @@ fn group_board(
                 .rounded(px(CHIP_RADIUS))
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .bg(if active { ink() } else { idle_bg })
                 .text_color(if active { surface() } else { muted() })
                 .cursor_pointer()
@@ -1107,39 +1107,43 @@ fn group_board(
                     } else {
                         g.now.clone()
                     };
-                    v.child(text(gt.current_node).text_size(px(12.)).text_color(muted()))
-                        .child(
-                            button()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(5.))
-                                .h(px(26.))
-                                .px(px(8.))
-                                .rounded(px(CHIP_RADIUS))
-                                .bg(selected_fill())
-                                .text_color(accent())
-                                .cursor_pointer()
-                                .transition()
-                                .duration(MOTION_FAST)
-                                .on_press(move || {
-                                    set_map_value(i.group_queries, &clear_for_now, String::new());
-                                    set_map_value(i.group_regions, &clear_for_now, String::new());
-                                    set_remove(i.group_hide_timeouts, &clear_for_now);
-                                    set_remove(i.group_only_favorites, &clear_for_now);
-                                })
-                                .when_some(now_flag, |b, f| b.child(emoji(f, 12.)))
-                                .child(
-                                    text(shown_now)
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .number_of_lines(1),
-                                ),
-                        )
+                    v.child(
+                        text(gt.current_node)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted()),
+                    )
+                    .child(
+                        button()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(px(26.))
+                            .px(px(8.))
+                            .rounded(px(CHIP_RADIUS))
+                            .bg(selected_fill())
+                            .text_color(accent())
+                            .cursor_pointer()
+                            .transition()
+                            .duration(MOTION_FAST)
+                            .on_press(move || {
+                                set_map_value(i.group_queries, &clear_for_now, String::new());
+                                set_map_value(i.group_regions, &clear_for_now, String::new());
+                                set_remove(i.group_hide_timeouts, &clear_for_now);
+                                set_remove(i.group_only_favorites, &clear_for_now);
+                            })
+                            .when_some(now_flag, |b, f| b.child(emoji(f, 12.)))
+                            .child(
+                                text(shown_now)
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .number_of_lines(1),
+                            ),
+                    )
                 })
                 .child(view().flex_1())
                 .child(
                     text(gt.nodes_ratio(total_filtered, g.members.len()))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 ),
         );

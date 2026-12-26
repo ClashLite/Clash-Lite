@@ -223,7 +223,7 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
         })
         .child(
             text(gt.switch_to_rule)
-                .text_size(px(13.))
+                .text_size(px(TEXT_BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(accent()),
         )
@@ -245,14 +245,14 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
         .child(
             text(gt.direct_heading)
                 .mt(px(25.))
-                .text_size(px(18.))
+                .text_size(px(TEXT_PAGE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink()),
         )
         .child(
             text(gt.direct_desc)
                 .mt(px(8.))
-                .text_size(px(13.))
+                .text_size(px(TEXT_BODY))
                 .text_color(muted()),
         )
         .child(switch_btn)
@@ -297,7 +297,7 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(
                     text(gt.empty_title)
                         .mt(px(20.))
-                        .text_size(px(16.))
+                        .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink()),
                 )

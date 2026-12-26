@@ -92,7 +92,7 @@ fn settings_header(i: Inputs) -> impl IntoElement {
             .child(
                 text(t().pages.settings)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(21.))
+                    .text_size(px(TEXT_PAGE))
                     .text_color(ink())
                     .number_of_lines(1),
             )
@@ -121,7 +121,7 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                         .accessibility_label(t().shell.search_settings)
                         .w(px(34.))
                         .h(px(34.))
-                        .rounded(px(17.))
+                        .rounded(px(CARD_RADIUS))
                         .bg(search_btn_bg)
                         .text_color(muted())
                         .items_center()
@@ -154,7 +154,7 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                                 .accessibility_label(t().common.close)
                                 .w(px(30.))
                                 .h(px(30.))
-                                .rounded(px(15.))
+                                .rounded(px(CARD_RADIUS))
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
@@ -509,7 +509,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
 
     let mut list = view().pt_2().pb_6().gap_1().child(
         text(st.search_results)
-            .text_size(px(14.))
+            .text_size(px(TEXT_BODY))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink())
             .pb_2(),
@@ -533,7 +533,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
                 .min_h(px(44.))
                 .px(px(10.))
                 .mx(px(-10.))
-                .rounded(px(7.))
+                .rounded(px(CONTROL_RADIUS))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -547,13 +547,13 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
                 })
                 .child(
                     text(entry.label)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
                 .child(
                     text(format!("{tab_name} › {}", entry.section))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted())
                         .number_of_lines(1),
                 ),
@@ -589,7 +589,7 @@ pub(super) fn split_section(
         .child(symbol(icon, 17., muted()))
         .child(
             text(heading)
-                .text_size(px(14.))
+                .text_size(px(TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink())
                 .number_of_lines(1),
@@ -636,7 +636,7 @@ pub(super) fn b4_toggle_track(active: bool) -> impl IntoElement {
     view()
         .w(px(40.))
         .h(px(22.))
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(track_bg)
         .border_1()
         .border_color(track_edge)
@@ -678,8 +678,8 @@ pub(super) fn b4_toggle_track(active: bool) -> impl IntoElement {
                 .top(px(1.))
                 .w(px(19.))
                 .h(px(18.))
-                .rounded(px(6.))
-                .bg(rgb(0xffffff))
+                .rounded(px(CHIP_RADIUS))
+                .bg(on_primary())
                 .shadow_sm()
                 .flex_row()
                 .items_center()
@@ -710,7 +710,7 @@ pub(super) fn b4_toggle(
         .w_full()
         .min_h(px(if has_sub { 54. } else { 44. }))
         .py(px(if has_sub { 8. } else { 5. }))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_row()
         .items_center()
         .justify_between()
@@ -732,7 +732,7 @@ pub(super) fn b4_toggle(
                 .gap(px(2.))
                 .child(
                     text(label)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
@@ -754,7 +754,7 @@ pub(super) fn b4_row(
         .w_full()
         .min_h(px(if has_sub { 54. } else { 44. }))
         .py(px(if has_sub { 8. } else { 5. }))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -767,7 +767,7 @@ pub(super) fn b4_row(
                 .gap(px(2.))
                 .child(
                     text(label)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
@@ -783,7 +783,7 @@ pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl In
         .accessibility_label(label)
         .w_full()
         .min_h(px(44.))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_row()
         .items_center()
         .justify_between()
@@ -794,7 +794,7 @@ pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl In
         .on_press(press)
         .child(
             text(label)
-                .text_size(px(13.5))
+                .text_size(px(TEXT_BODY))
                 .text_color(ink())
                 .number_of_lines(1),
         )
@@ -810,8 +810,13 @@ pub(super) fn b4_info_row(label: impl Into<String>, value: impl Into<String>) ->
         .justify_between()
         .gap_3()
         .child(
+            text(label.into())
+                .text_size(px(TEXT_BODY))
+                .text_color(ink()),
+        )
+        .child(
             text(value.into())
-                .text_size(px(12.5))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted())
                 .number_of_lines(1),
         )
@@ -832,7 +837,7 @@ pub(super) fn b4_collapsible(
                     .accessibility_label(label)
                     .w_full()
                     .min_h(px(44.))
-                    .rounded(px(7.))
+                    .rounded(px(CONTROL_RADIUS))
                     .flex_row()
                     .items_center()
                     .justify_between()
@@ -842,7 +847,7 @@ pub(super) fn b4_collapsible(
                     .on_press(move || open.set(!open.get_untracked()))
                     .child(
                         text(label)
-                            .text_size(px(13.5))
+                            .text_size(px(TEXT_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink()),
                     )

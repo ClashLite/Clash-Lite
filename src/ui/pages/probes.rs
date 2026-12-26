@@ -499,14 +499,14 @@ fn tool_row(
                 ))
                 .child(
                     text(heading)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .number_of_lines(1),
                 )
                 .child(view().flex_1().min_w(px(0.)))
                 .child(
                     text(summary_text)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted())
                         .number_of_lines(1),
                 )
@@ -567,7 +567,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .test_id("probes-run-all")
         .h(px(33.))
         .px(px(13.))
-        .rounded(px(9.))
+        .rounded(px(SUBCARD_RADIUS))
         .border_1()
         .border_color(inverse_edge())
         .bg(inverse_fill())
@@ -594,7 +594,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         })
         .child(
             text(run_all_label)
-                .text_size(px(12.5))
+                .text_size(px(TEXT_SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .number_of_lines(1),
         );
@@ -616,7 +616,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(view().w(px(1.)).h(px(14.)).bg(edge()))
         .child(
             text(scope_label)
-                .text_size(px(12.))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted())
                 .number_of_lines(1),
         )
@@ -690,7 +690,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .on_press(move || checks.filter.set(kind))
                 .child(
                     text(label)
-                        .text_size(px(12.5))
+                        .text_size(px(TEXT_SMALL))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -728,7 +728,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .on_press(move || checks.run_failed())
                         .child(
                             text(p.retry_failed)
-                                .text_size(px(12.5))
+                                .text_size(px(TEXT_SMALL))
                                 .font_weight(FontWeight::MEDIUM),
                         ),
                 )
@@ -797,7 +797,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             image(src).w(px(31.)).h(px(31.)).into_element()
         } else {
             text(&name[..name.len().min(2)])
-                .text_size(px(16.))
+                .text_size(px(TEXT_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted())
                 .into_element()
@@ -817,7 +817,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .bottom(px(-3.))
                         .w(px(16.))
                         .h(px(16.))
-                        .rounded(px(8.))
+                        .rounded(px(CONTROL_RADIUS))
                         .bg(bg_color)
                         .border_2()
                         .border_color(badge_ring)
@@ -832,7 +832,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .test_id(&format!("site-tile-{index}"))
             .w_full()
             .h(px(117.))
-            .rounded(px(13.))
+            .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(border_color)
             .bg(if is_dark { surface_alt() } else { surface() })
@@ -854,14 +854,14 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(brand)
             .child(
                 text(name)
-                    .text_size(px(13.5))
+                    .text_size(px(TEXT_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink())
                     .number_of_lines(1),
             )
             .child(
                 text(status_label)
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_SMALL))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(status_color)
                     .number_of_lines(1),
@@ -878,7 +878,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .right(px(0.))
                         .top(px(3.))
                         .bottom(px(0.))
-                        .rounded(px(13.))
+                        .rounded(px(CARD_RADIUS))
                         .bg(cap_lip_bg)
                         .border_1()
                         .border_color(cap_lip_edge)
@@ -896,7 +896,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .justify_center()
             .child(
                 text(if filter == 2 { p.empty_bad } else { p.empty_ok })
-                    .text_size(px(12.5))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
             )
             .into_element()

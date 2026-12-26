@@ -150,7 +150,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .h(px(30.))
         .px(px(10.))
         .mr(px(5.))
-        .rounded(px(6.))
+        .rounded(px(CHIP_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
@@ -187,7 +187,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .gap(px(6.))
             .h(px(30.))
             .px(px(8.))
-            .rounded(px(6.))
+            .rounded(px(CHIP_RADIUS))
             .text_size(px(TEXT_SMALL))
             .text_color(muted())
             .when(true, pressable)
@@ -209,7 +209,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .gap(px(6.))
             .h(px(30.))
             .px(px(8.))
-            .rounded(px(6.))
+            .rounded(px(CHIP_RADIUS))
             .text_size(px(TEXT_SMALL))
             .text_color(muted())
             .when(true, pressable)
@@ -234,7 +234,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .h(px(30.))
         .ml(px(10.))
         .px(px(9.))
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
@@ -252,7 +252,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .placeholder(l.search)
                 .flex_1()
                 .h(px(28.))
-                .text_size(px(12.5))
+                .text_size(px(TEXT_SMALL))
                 .bg(rgba(0)),
         );
 
@@ -359,8 +359,8 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .gap(px(6.))
                 .h(px(30.))
                 .px(px(8.))
-                .rounded(px(6.))
-                .text_size(px(12.))
+                .rounded(px(CHIP_RADIUS))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted())
                 .cursor_pointer()
                 .transition()
@@ -378,7 +378,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             s.bg(surface())
                 .border_1()
                 .border_color(edge())
-                .rounded(px(10.))
+                .rounded(px(SUBCARD_RADIUS))
                 .p(px(5.))
                 .min_w(px(155.))
                 .shadow_lg()
@@ -395,7 +395,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 })
                 .h(px(30.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(CHIP_RADIUS))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -406,7 +406,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .child(
                     text(lvl)
                         .number_of_lines(1)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -418,7 +418,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     text(count.to_string())
                         .number_of_lines(1)
                         .font_family(MONO_FONT)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 ),
         );
@@ -505,7 +505,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                         text(clock)
                             .w(px(67.))
                             .font_family(MONO_FONT)
-                            .text_size(px(12.))
+                            .text_size(px(TEXT_SMALL))
                             .text_color(muted()),
                     )
                     .child(
@@ -518,7 +518,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                             .child(
                                 text(lvl.clone())
                                     .font_family(MONO_FONT)
-                                    .text_size(px(12.))
+                                    .text_size(px(TEXT_SMALL))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(color),
                             ),
@@ -615,10 +615,18 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     .items_center()
                     .gap(px(7.))
                     .child(status_dot(status_color, 6.))
-                    .child(text(status_label).text_size(px(11.5)).text_color(muted())),
+                    .child(
+                        text(status_label)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    ),
             )
             .child(view().w(px(1.)).h(px(11.)).bg(edge()))
-            .child(text(count_text).text_size(px(11.5)).text_color(muted()))
+            .child(
+                text(count_text)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
             .child(view().flex_1())
             .child(
                 button()
@@ -628,8 +636,8 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     .gap(px(5.))
                     .h(px(28.))
                     .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(11.5))
+                    .rounded(px(CHIP_RADIUS))
+                    .text_size(px(TEXT_CAPTION))
                     .text_color(muted())
                     .cursor_pointer()
                     .transition()
