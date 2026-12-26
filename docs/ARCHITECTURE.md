@@ -8,7 +8,8 @@
 
 | 组件 | 入口 | 生命周期与职责 |
 | --- | --- | --- |
-| 桌面界面 | [main.rs](../src/main.rs)、[ui.rs](../src/ui.rs)、[ui/](../src/ui/) | NSH 窗口和托盘。关窗隐藏，退出才结束进程 |
+| 桌面界面 | [main.rs](../src/main.rs)、[ui/mod.rs](../src/ui/mod.rs)、[ui/](../src/ui/) | NSH 窗口和托盘。关窗隐藏，退出才结束进程 |
+| 安卓端（实验性） | [crates/clashlite-android/](../crates/clashlite-android/src/lib.rs)、[shell_mobile.rs](../src/ui/shell_mobile.rs)、[android/java/](../android/java/)、[nsh.json](../nsh.json) | 挂载共享 NSH 界面与移动端底部导航壳，通过 JNI 与 `ClashLiteVpnService`、`VpnPermissionActivity`、`ClashLiteTileService` 及 `hev-socks5-tunnel` 协作；打包由 GitHub Actions 执行（[.github/workflows/android.yml](../.github/workflows/android.yml)） |
 | 独立后台（macOS） | [agent_main.rs](../src/agent_main.rs) | 无 UI 依赖的 `clashlite-agent` 轻量托盘与常驻进程，通过本地域套接字与窗口通信 |
 | 服务线程 | [service.rs](../src/service.rs)、[queries.rs](../src/service/queries.rs)、[catalog.rs](../src/service/catalog.rs)、[net.rs](../src/service/net.rs)、[lifecycle.rs](../src/service/lifecycle.rs)、[revive.rs](../src/service/revive.rs) | 串行执行启停和配置变更，协调异步工作，发布状态。内核意外退出时按退避自动重启 |
 | 界面状态 | [session.rs](../src/session.rs)、[commands.rs](../src/commands.rs) | 把服务线程的状态交给窗口，并把点击变成 `Message` |
@@ -27,7 +28,7 @@
 
 | 层 | 入口 | 职责与边界 |
 | --- | --- | --- |
-| 界面层 (NSH) | [ui.rs](../src/ui.rs)、[ui/](../src/ui/)、[shell.rs](../src/ui/shell.rs)、[pages/](../src/ui/pages/) | 窗口、托盘、页面与控件；只维护输入草稿并发出 `Message`，不在界面线程等待内核、写配置或读大文件 |
+| 界面层 (NSH) | [ui/mod.rs](../src/ui/mod.rs)、[ui/](../src/ui/)、[shell.rs](../src/ui/shell.rs)、[shell_mobile.rs](../src/ui/shell_mobile.rs)、[pages/](../src/ui/pages/) | 桌面窗口、托盘或安卓底部导航壳、页面与控件；只维护输入草稿并发出 `Message`，不在界面线程等待内核、写配置或读大文件 |
 | 服务层 (Rust 服务线程) | [service.rs](../src/service.rs)、[session.rs](../src/session.rs)、[commands.rs](../src/commands.rs)、[subscriptions.rs](../src/subscriptions.rs)、[routing.rs](../src/routing.rs)、[preferences.rs](../src/preferences.rs) | 串行执行启停与配置变更，生成运行配置，发布 `Status`；失败保留错误与恢复路径 |
 | 内核与平台层 | [core.rs](../src/core.rs)、[network.rs](../src/network.rs)、[platform/](../src/platform/)、[geo.rs](../src/geo.rs) | 校验并启动 Concord、准备运行目录、回收进程；管理系统代理/TUN 与状态备份恢复，实际流量由 Concord 转发 |
 
@@ -57,7 +58,7 @@
 
 ## NSH 界面如何构建
 
-[App](../src/ui.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 [shell.rs](../src/ui/shell.rs) 的 `page_body` 里按 [Page](../src/preferences.rs) 切换。首页卡片及可见性编辑见 [dashboard.rs](../src/ui/dashboard.rs)。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
+[App](../src/ui/mod.rs) 声明 NSH 窗口和托盘。关窗把窗口的 `open` 设为假，进程和托盘留着。托盘「退出」发送 `Message::Quit`。页面在 [shell.rs](../src/ui/shell.rs)（安卓端为 [shell_mobile.rs](../src/ui/shell_mobile.rs)）的 `page_body` 里按 [Page](../src/preferences.rs) 切换。首页卡片及可见性编辑见 [dashboard.rs](../src/ui/dashboard.rs)。新增页面时先扩展 `Page`，再接入侧栏。副作用只通过 `session::send` 进入服务线程。避免在渲染函数中扫描进程、读取大文件或等待网络。
 
 ## 界面语言
 
@@ -67,14 +68,17 @@
 
 关窗后检查窗口是否隐藏、后台服务是否保留、托盘能否再次打开、现有连接是否继续传输。网络恢复要核对实际占用的端口及当前代理归属。若其他软件已接管设置，不能写回过期备份。测试分层和提交要求见[贡献指南](../CONTRIBUTING.md)。
 
-## 双入口依赖图与共享库边界
+## 多入口依赖图与共享库边界
 
-当前 Cargo 工作区包含根包 `clashlite`（一个共享库目标加两个二进制目标）与八个独立 workspace crate：
+当前 Cargo 工作区包含根包 `clashlite`（一个共享库目标加两个二进制目标）与九个独立 workspace crate（含安卓壳 `clashlite-android`）：
 
 ```mermaid
 flowchart TD
     UI_BIN["clashlite (默认 ui 特性)"] --> UI["src/ui/* (main.rs 本地 mod ui) + NSH/image/resvg/qrcode"]
     UI_BIN --> LIB["clashlite 库 src/lib.rs (全部非 UI 模块: service/session/commands/subscriptions/routing/core/network/features 等)"]
+    ANDROID_LIB["crates/clashlite-android (rlib, Android)"] --> UI
+    ANDROID_LIB --> LIB
+    ANDROID_LIB --> ANDROID_GLUE["android/java/* (VpnService/Permission/Tile) + hev-socks5-tunnel"]
     AGENT_BIN["clashlite-agent (--no-default-features, macOS)"] --> LIB
     UI --> LIB
     LIB --> COMPAT["crates/clashlite-compat (兼容筛查/差异/脱敏)"]
@@ -98,6 +102,7 @@ flowchart TD
 - 八个独立 crate 均为根包的路径依赖，不反向依赖根包，均可单独执行 `cargo test --locked -p <crate>`：
   - 基础叶 crate：`clashlite-regions`（零外部依赖）、`clashlite-yaml`（受限 YAML 前端）、`clashlite-js`（JS 子集解释器）、`clashlite-common`（共享特征契约、摘要与 raw DEFLATE 解码）。
   - 独立业务引擎 crate：`clashlite-compat`（兼容筛查、差异与脱敏）、`clashlite-enhance`（配置增强运行期与脚本执行）、`clashlite-nodes`（自定义节点与分组编辑引擎）、`clashlite-migration`（迁移来源分类、ZIP 读取与纯 Rust SQLite 解析）。
+- `crates/clashlite-android`（`rlib`）通过 `#[path = "../../../src/ui/mod.rs"]` 直接挂载共享界面，并导出 `AndroidApp` 与 VPN/权限/磁贴 JNI 回调；在非 Android 目标上仅编译轻量的 `#[native_module("clashlite/android")]` 桩组件以供 `nsh-cli` 的宿主 `describe` 步骤与工作区检查使用。Android APK 打包统一在 GitHub Actions（[.github/workflows/android.yml](../.github/workflows/android.yml)）中执行，调用 [scripts/android.py](../scripts/android.py) 交叉编译 Bionic Concord、封装 Geo 数据 AAR，并通过 `nsh package --target android` 产出 `arm64-v8a` APK。
 
 ## Windows NSH 本地补丁与升级步骤
 

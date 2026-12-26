@@ -1,6 +1,10 @@
 # 更新日志
 
 ## Unreleased
+- **安卓·核心库交叉编译与密钥存储**：适配 aarch64/x86_64 Android 目标，新增应用私有目录文件密钥存储、独立 Geo 数据目录与子进程退出保护。仅适用于 Android（实验性，待真机验证）。
+- **安卓·共享 NSH 界面与底部导航**：新增 `crates/clashlite-android` 复用共享 NSH 界面与安全区底部四标签导航，隐藏桌面端托盘、系统代理与快捷键设置。仅适用于 Android（实验性，待真机验证）。
+- **安卓·VpnService 接管与磁贴**：新增 `ClashLiteVpnService`、`VpnPermissionActivity` 与快捷开关磁贴，经 `hev-socks5-tunnel` 转发 TUN 流量至 Concord 本地混合端口并支持分应用代理。仅适用于 Android（实验性，待真机验证）。
+- **安卓·GitHub Actions 打包**：新增 `nsh.json`、`scripts/android.py` 与 `.github/workflows/android.yml`，在云端交叉编译 Bionic Concord 并通过 `nsh package` 打包 `arm64-v8a` APK。仅适用于 Android（实验性，待真机验证）。
 - **代理组·展开节点改为虚拟列表**：展开全部节点后按行虚拟化渲染，仅挂载视口附近的节点行，千级节点滚动不再一次性构建全部卡片。适用于 Windows、macOS 和 Linux。
 - **代理组·节点卡片去掉重复悬停浮层**：重复节点卡不再逐卡挂载收藏与测速的悬停提示浮层，改由无障碍标签与右键菜单文字传达相同含义。适用于 Windows、macOS 和 Linux。
 - **代理组·地区筛选计数缓存**：节点地区分布按成员指纹缓存复用，搜索输入与筛选切换不再逐键重扫全组节点。适用于 Windows、macOS 和 Linux。
