@@ -35,6 +35,8 @@ pub(in crate::ui) fn settings(
     view()
         .w_full()
         .items_center()
+        // Discrete <520px breakpoint only; guarded set keeps drags from
+        // rebuilding the settings tree per pixel (no shell signal covers it).
         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
             let next = frame.size.width.0 > 0. && frame.size.width.0 < 520.;
             if next != stacked.get_untracked() {
@@ -149,22 +151,20 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                                 .child(field(i.settings_query, t().shell.search_settings)),
                         )
                         .child(
-                            button()
-                                .test_id("settings-search-close")
-                                .accessibility_label(t().common.close)
-                                .w(px(30.))
-                                .h(px(30.))
-                                .rounded(px(CARD_RADIUS))
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(muted())
-                                .hover(|s| s.bg(hover_fill()).text_color(ink()))
-                                .on_press(move || {
+                            icon_button(
+                                ICON_CLOSE,
+                                30.,
+                                15.,
+                                true,
+                                false,
+                                false,
+                                t().common.close,
+                                move || {
                                     i.settings_query.set(String::new());
                                     i.settings_search_open.set(false);
-                                })
-                                .child(symbol(ICON_CLOSE, 15., muted())),
+                                },
+                            )
+                            .test_id("settings-search-close"),
                         ),
                 )
             })
@@ -598,7 +598,7 @@ pub(super) fn split_section(
     let outer = view().test_id("settings-group").w_full();
     // A hairline belongs to the group that follows it and spans both columns.
     let outer = if first {
-        outer.pt(px(10.))
+        outer.pt(px(12.))
     } else {
         outer
             .mt(px(16.))
@@ -860,7 +860,7 @@ pub(super) fn b4_collapsible(
                     ),
             )
             .when(expanded, |v| {
-                v.child(view().pl(px(14.)).pt_1().pb_2().child(body()))
+                v.child(view().pl(px(12.)).pt_1().pb_2().child(body()))
             })
     })
 }

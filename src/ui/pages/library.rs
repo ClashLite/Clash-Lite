@@ -49,7 +49,7 @@ fn card_action_button(
     button()
         .h(px(28.))
         .when(icon_only, |b| b.w(px(28.)))
-        .when(!icon_only, |b| b.px(px(10.)))
+        .when(!icon_only, |b| b.px(px(12.)))
         .rounded(px(CONTROL_RADIUS))
         .border_1()
         .border_color(border)
@@ -116,9 +116,12 @@ pub(in crate::ui) fn header_controls(
         let f = &t().files;
         let remote_count = s.library.cards.iter().filter(|c| c.remote).count();
         let batch_running = s.library.busy && s.library.updates.is_some();
-        let hover = hover_fill();
-        let global_enhance = button()
-            .on_press(move || {
+        let global_enhance = chip_action(
+            t().studio.enhance_global,
+            Some(SLIDERS),
+            false,
+            true,
+            move || {
                 crate::ui::features::enhance::open(None);
                 selected.set(Some(crate::ui::features::Tab::Enhance))
             })
@@ -209,29 +212,18 @@ pub(in crate::ui) fn files(
     let hover = hover_fill();
     let primary_hover = tone(0x3695f8, 0x1266c7);
     let fill = primary_fill();
-    let paste_button = button()
-        .test_id("library-paste")
-        .accessibility_label(f.paste)
-        .tooltip(icon_tooltip(f.paste))
-        .disabled(!ready)
-        .w(px(24.))
-        .h(px(24.))
-        .rounded(px(CHIP_RADIUS))
-        .items_center()
-        .justify_center()
-        .text_color(muted())
-        .when(!ready && refreshing.is_none(), |b| {
-            b.opacity(DISABLED_OPACITY)
-        })
-        .when(ready, move |b| {
-            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
-        })
-        .on_press(move || paste_clipboard_link(i))
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(CLIPBOARD))
-                .w(px(15.))
-                .h(px(15.)),
-        );
+    let paste_button = icon_button(
+        CLIPBOARD,
+        24.,
+        15.,
+        ready,
+        false,
+        false,
+        f.paste,
+        move || paste_clipboard_link(i),
+    )
+    .test_id("library-paste")
+    .tooltip(icon_tooltip(f.paste));
     let import_button = button()
         .test_id("library-import")
         .accessibility_label(f.import)
@@ -789,7 +781,7 @@ pub(in crate::ui) fn files(
             )
             .child(more_trigger);
 
-        let mut top_body = view().w_full().px(px(18.)).pt(px(16.)).child(header_row);
+        let mut top_body = view().w_full().px(px(16.)).pt(px(16.)).child(header_row);
         if p.active && quota.has_details() {
             top_body = top_body.child(active_quota_section(&quota));
         } else if !p.active && quota.has_details() {
@@ -866,7 +858,7 @@ pub(in crate::ui) fn files(
             .child(top_trigger)
             .child(view().flex_1().min_h(px(12.)))
             .child(
-                view().px(px(18.)).child(view().h(px(1.)).bg(if p.active {
+                view().px(px(16.)).child(view().h(px(1.)).bg(if p.active {
                     selected_edge()
                 } else {
                     edge()

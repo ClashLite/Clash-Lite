@@ -141,92 +141,30 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     };
 
     // Header row: Title + raised Pause/Resume button + Export + Clear + Search
-    let pause_btn = button()
-        .test_id("logs-pause-btn")
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .h(px(30.))
-        .px(px(10.))
-        .mr(px(5.))
-        .rounded(px(CHIP_RADIUS))
-        .bg(surface())
-        .border_1()
-        .border_color(edge())
-        .shadow_sm()
-        .text_size(px(TEXT_SMALL))
-        .text_color(ink())
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
-        .hover(|s| s.bg(surface_alt()))
-        .active(|s| s.translate_y(px(1.)))
-        .on_press(move || {
+    let pause_btn = chip_action(
+        if is_paused { l.resume } else { l.pause },
+        Some(if is_paused { ICON_RESUME } else { ICON_PAUSE }),
+        false,
+        true,
+        move || {
             i.log_snapshot.set((!is_paused).then(|| Snapshot {
                 events: session::events(),
                 core: session::core_logs(),
             }));
-        })
-        .child(symbol(
-            if is_paused { ICON_RESUME } else { ICON_PAUSE },
-            15.,
-            ink(),
-        ))
-        .child(
-            text(if is_paused { l.resume } else { l.pause })
-                .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM),
-        );
+        },
+    )
+    .test_id("logs-pause-btn");
 
-    let export_btn = {
-        let hover = hover_fill();
-        button()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(CHIP_RADIUS))
-            .text_size(px(TEXT_SMALL))
-            .text_color(muted())
-            .when(true, pressable)
-            .hover(move |s| s.bg(hover).text_color(ink()))
-            .on_press(move || export(i, i.log_core.get_untracked()))
-            .child(symbol(ICON_EXPORT, 16., muted()))
-            .child(
-                text(l.export)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM),
-            )
-    };
+    let export_btn = chip_action(l.export, Some(ICON_EXPORT), false, true, move || {
+        export(i, i.log_core.get_untracked())
+    });
 
-    let clear_btn = {
-        let hover = hover_fill();
-        button()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(CHIP_RADIUS))
-            .text_size(px(TEXT_SMALL))
-            .text_color(muted())
-            .when(true, pressable)
-            .hover(move |s| s.bg(hover).text_color(danger_color()))
-            .on_press(move || {
-                session::clear();
-                i.log_expanded.set(None);
-                i.log_snapshot.set(None);
-                i.logs.page.set(0);
-            })
-            .child(symbol(ICON_CLEAR, 16., muted()))
-            .child(
-                text(l.clear)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM),
-            )
-    };
+    let clear_btn = chip_action(l.clear, Some(ICON_CLEAR), false, true, move || {
+        session::clear();
+        i.log_expanded.set(None);
+        i.log_snapshot.set(None);
+        i.logs.page.set(0);
+    });
 
     let search_box = view()
         .w(px(210.))
@@ -599,7 +537,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     } else {
         l.count(total)
     };
-    let footer = view().px(px(22.)).items_center().child(
+    let footer = view().px(px(24.)).items_center().child(
         view()
             .w_full()
             .max_w(px(CONTENT_MAX_WIDTH))
@@ -629,26 +567,17 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             )
             .child(view().flex_1())
             .child(
-                button()
-                    .test_id("logs-order-toggle")
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(CHIP_RADIUS))
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted())
-                    .cursor_pointer()
-                    .transition()
-                    .duration(MOTION_FAST)
-                    .hover(|s| s.bg(hover_fill()).text_color(ink()))
-                    .on_press(move || {
+                chip_action(
+                    if ascending { l.oldest } else { l.newest },
+                    Some(ICON_SORT),
+                    false,
+                    true,
+                    move || {
                         i.log_ascending.set(!ascending);
                         f.page.set(0);
-                    })
-                    .child(symbol(ICON_SORT, 13., muted()))
-                    .child(text(if ascending { l.oldest } else { l.newest })),
+                    },
+                )
+                .test_id("logs-order-toggle"),
             ),
     );
 
@@ -668,7 +597,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .flex_1()
         .child(top_gradient)
         .child(
-            view().px(px(22.)).items_center().child(
+            view().px(px(24.)).items_center().child(
                 view()
                     .w_full()
                     .max_w(px(CONTENT_MAX_WIDTH))

@@ -13,8 +13,8 @@ use model::{
     group_kind_label, group_regions,
 };
 use node_card::{
-    chip, ctx_menu_item, ctx_separator, direct_mode_view, no_subscription, node,
-    node_detail_dialog, providers_card,
+    ctx_menu_item, ctx_separator, direct_mode_view, no_subscription, node, node_detail_dialog,
+    providers_card,
 };
 
 const KEYCAP_MOTION_MS: f32 = 95.;
@@ -156,28 +156,7 @@ fn header_tool_button(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    let b = button()
-        .disabled(!enabled)
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .px(px(8.))
-        .h(px(30.))
-        .rounded(px(CHIP_RADIUS))
-        .text_color(ink())
-        .text_size(px(TEXT_SMALL))
-        .transition()
-        .duration(MOTION_FAST)
-        .child(symbol(icon, 15., muted()))
-        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
-    if !enabled {
-        return b.opacity(DISABLED_OPACITY);
-    }
-    b.cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+    chip_action(label, Some(icon), false, enabled, press)
 }
 
 fn toolset_icon_button(
@@ -458,6 +437,8 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             })
             .or_else(|| (!snapshot.nodes.is_empty()).then(|| synthetic_all(&snapshot)));
 
+        // Column count comes from the shell breakpoint signal (same effective
+        // content width); no page-local on_layout needed here.
         return out
             .child(
                 view()
@@ -914,11 +895,9 @@ fn group_board(
 
     let unpin_btn = (g.fixed && running).then(|| {
         let id = g_name.clone();
-        chip(true, move || {
+        chip_action(gt.unpin, Some(PIN), true, true, move || {
             session::send(Message::Proxy(Request::Unpin(id.clone())))
         })
-        .child(symbol(PIN, 13., accent()))
-        .child(text(gt.unpin))
     });
 
     let toolbar = view()
@@ -935,7 +914,7 @@ fn group_board(
                 .child(fav_btn)
                 .child(sort_btn)
                 .child(hide_btn)
-                .child(view().w(px(1.)).h(px(17.)).bg(edge()).mx(px(3.)))
+                .child(view().w(px(1.)).h(px(17.)).bg(edge()).mx(px(4.)))
                 .child(test_btn),
         );
 
@@ -975,35 +954,10 @@ fn group_board(
         let any_filter = !group_q.is_empty() || hide || only_fav || region.is_some();
 
         let region_pill = |label: String, active: bool, press: Box<dyn Fn()>| {
-            let idle_bg = tone(0x2d3239, 0xebedf1);
-            let hover_bg = edge();
-            let b = button()
-                .on_press(press)
-                .h(px(26.))
-                .min_w(px(43.))
-                .px(px(10.))
-                .rounded(px(CHIP_RADIUS))
-                .items_center()
-                .justify_center()
-                .text_size(px(TEXT_SMALL))
-                .bg(if active { ink() } else { idle_bg })
-                .text_color(if active { surface() } else { muted() })
-                .cursor_pointer()
-                .transition()
-                .duration(MOTION_FAST)
-                .child(text(label).font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                }));
-            if active {
-                pressable(b)
-            } else {
-                pressable(b).hover(move |s| s.bg(hover_bg).text_color(ink()))
-            }
+            filter_chip(label, active, true, press)
         };
 
-        let mut body = view().gap(px(10.));
+        let mut body = view().gap(px(12.));
 
         if regions.len() > 1 {
             let g_all = g.name.clone();
@@ -1151,5 +1105,5 @@ fn group_board(
         body.child(footer)
     });
 
-    view().gap(px(10.)).child(toolbar).child(body)
+    view().gap(px(12.)).child(toolbar).child(body)
 }

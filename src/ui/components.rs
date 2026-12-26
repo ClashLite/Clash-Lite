@@ -758,6 +758,18 @@ pub(super) fn filter_chip(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    chip_action(label, None, selected, enabled, press)
+}
+
+/// Filter capsule variant with a leading icon (same states/width rules).
+pub(super) fn chip_action(
+    label: impl Into<String>,
+    icon: Option<&'static str>,
+    selected: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let tint = if selected { accent() } else { muted() };
     let b = button()
         .disabled(!enabled)
         .on_press(press)

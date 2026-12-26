@@ -114,34 +114,6 @@ pub(super) fn node_detail_dialog(
     })
 }
 
-/// A filter chip that is on or off inside an expanded proxy group.
-pub(super) fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    button()
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .h(px(28.))
-        .px(px(9.))
-        .rounded(px(CONTROL_RADIUS))
-        .when(active, |b| b.bg(selected_fill()))
-        .text_color(if active { accent() } else { muted() })
-        .text_size(px(TEXT_SMALL))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
-        .when(!active, move |b| {
-            b.hover(move |v| v.bg(hover).text_color(ink()))
-        })
-        .active(|v| v.opacity(PRESSED_OPACITY))
-}
-
 /// Direct-mode route diagram: Clash Lite cat laptop -> dashed path + blue paper
 /// plane -> tilted globe. Light and dark palettes match the preview specification.
 pub(super) fn direct_route_svg(is_dark: bool) -> String {
@@ -470,26 +442,21 @@ pub(super) fn node(
         });
     let fav_name = Arc::clone(&id);
     let is_fav = status.favorites.contains(n);
-    let fav = button()
-        .w(px(22.))
-        .h(px(22.))
-        .items_center()
-        .justify_center()
-        .rounded(px(CHIP_RADIUS))
-        .cursor_pointer()
-        .hover(|v| v.bg(hover_fill()))
-        .accessibility_label(gt.favorite_toggle)
-        .tooltip(icon_tooltip(gt.favorite_toggle))
-        .on_press(move || {
+    let fav = icon_button(
+        if is_fav { STAR_FILLED } else { STAR },
+        22.,
+        14.,
+        true,
+        is_fav,
+        false,
+        gt.favorite_toggle,
+        move || {
             session::send(Message::Proxy(Request::ToggleFavorite(
                 (*fav_name).to_owned(),
             )))
-        })
-        .child(
-            text(if is_fav { "★" } else { "☆" })
-                .text_size(px(TEXT_CAPTION))
-                .text_color(if is_fav { accent() } else { muted() }),
-        );
+        },
+    )
+    .tooltip(icon_tooltip(gt.favorite_toggle));
     let probe = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
     let test = button()
