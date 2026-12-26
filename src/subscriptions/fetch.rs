@@ -82,15 +82,128 @@ pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn clean_title(raw: &str) -> Option<String> {
+    let title = raw.trim();
+    (!title.is_empty() && title.chars().count() <= 64 && !title.chars().any(char::is_control))
+        .then(|| title.to_owned())
+}
+
+fn percent_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+fn split_disposition_params(header: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in header.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == ';' && !in_quotes {
+            parts.push(&header[start..idx]);
+            start = idx + 1;
+        }
+    }
+    parts.push(&header[start..]);
+    parts
+}
+
+fn unquote_disposition(value: &str) -> String {
+    let trimmed = value.trim();
+    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return trimmed.to_owned();
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else {
+            out.push(ch);
+        }
+    }
+    if escaped {
+        out.push('\\');
+    }
+    out
+}
+
+fn strip_profile_ext(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for ext in [".yaml", ".yml", ".json"] {
+        if lower.ends_with(ext) {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
+}
+
 pub(crate) fn profile_title(header: &str) -> Option<String> {
     let header = header.trim();
     let title = match header.strip_prefix("base64:") {
         Some(encoded) => String::from_utf8(decode_base64(encoded)?).ok()?,
         None => header.to_owned(),
     };
-    let title = title.trim();
-    (!title.is_empty() && title.chars().count() <= 64 && !title.chars().any(char::is_control))
-        .then(|| title.to_owned())
+    clean_title(&title)
+}
+
+pub(crate) fn content_disposition_title(header: &str) -> Option<String> {
+    let mut extended = None;
+    let mut plain = None;
+    for param in split_disposition_params(header).into_iter().skip(1) {
+        let Some((key, value)) = param.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "filename*" {
+            let mut segs = value.splitn(3, '\'');
+            let charset = segs.next().unwrap_or_default().trim();
+            let _lang = segs.next()?;
+            let encoded = segs.next()?.trim();
+            let cs = charset.to_ascii_lowercase();
+            if matches!(cs.as_str(), "" | "utf-8" | "utf8" | "us-ascii" | "ascii")
+                && let Some(bytes) = percent_decode(encoded)
+                && let Ok(decoded) = String::from_utf8(bytes)
+            {
+                extended = Some(decoded);
+            }
+        } else if key == "filename" && plain.is_none() {
+            plain = Some(unquote_disposition(value));
+        }
+    }
+    let raw = extended.or(plain)?;
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(&raw);
+    clean_title(strip_profile_ext(base.trim()))
 }
 
 // Keep only the final response's headers, after any redirects.
@@ -101,18 +214,28 @@ pub(super) fn response_headers(dump: &str) -> (Option<Usage>, Option<String>) {
         .last()
         .unwrap_or_default();
     let mut usage = None;
-    let mut title = None;
+    let mut profile = None;
+    let mut disposition = None;
     for line in last.lines().skip(1) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         match name.trim().to_ascii_lowercase().as_str() {
             "subscription-userinfo" => usage = Usage::parse(value),
-            "profile-title" => title = profile_title(value),
+            "profile-title" => {
+                if let Some(t) = profile_title(value) {
+                    profile = Some(t);
+                }
+            }
+            "content-disposition" => {
+                if let Some(t) = content_disposition_title(value) {
+                    disposition = Some(t);
+                }
+            }
             _ => {}
         }
     }
-    (usage, title)
+    (usage, profile.or(disposition))
 }
 
 pub(crate) fn looks_like_html(body: &str) -> bool {
