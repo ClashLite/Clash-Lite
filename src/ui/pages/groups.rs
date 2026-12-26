@@ -492,13 +492,12 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             keycap_row.w_full().into_element()
         };
 
-                view()
-                    .gap(px(6.))
-                    .child(keycaps)
-                    .child(group_board(i, active_source, running, s.clone()))
-                    .into_element()
-            })),
-    )
+        view()
+            .gap(px(6.))
+            .child(keycaps)
+            .child(group_board(i, active_source, running, s.clone()))
+            .into_element()
+    })))
     .when_some(sources, |v, c| v.child(c))
     .child(proxy_management_modal(i))
     .child(detail)
