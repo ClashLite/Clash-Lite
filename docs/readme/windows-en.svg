@@ -26,7 +26,7 @@ text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fi
 <text x="432" y="114" font-size="16" font-weight="600" text-anchor="start" class="accent">18.6</text>
 <rect x="432" y="124" width="164" height="7" rx="3.5" class="track"/>
 <rect x="432" y="124" width="6.1" height="7" rx="3.5" class="bar"/>
-<text x="610" y="123" font-size="14" font-weight="400" text-anchor="start" class="muted">Unavailable</text>
+<text x="610" y="123" font-size="14" font-weight="400" text-anchor="start" class="muted">—</text>
 <rect x="1" y="146" width="838" height="1" rx="0" class="rule"/>
 <text x="20" y="179" font-size="15" font-weight="600" text-anchor="start" class="">Clash Verge</text>
 <text x="217" y="170" font-size="16" font-weight="600" text-anchor="start" class="">317.1</text>
@@ -46,7 +46,7 @@ text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fi
 <text x="432" y="226" font-size="16" font-weight="600" text-anchor="start" class="">458.6</text>
 <rect x="432" y="236" width="164" height="7" rx="3.5" class="track"/>
 <rect x="432" y="236" width="150.42" height="7" rx="3.5" class="other"/>
-<text x="610" y="235" font-size="14" font-weight="400" text-anchor="start" class="muted">Unavailable</text>
+<text x="610" y="235" font-size="14" font-weight="400" text-anchor="start" class="muted">—</text>
 <rect x="1" y="258" width="838" height="1" rx="0" class="rule"/>
 <text x="20" y="282" font-size="13" font-weight="400" text-anchor="start" class="muted">Clash Lite: 2026-12-26 Win11 ARM64 VM via Argus, private working set (MiB; Geo loaded, commit 45.0 / 31.4 MiB).</text>
 <text x="20" y="301" font-size="13" font-weight="400" text-anchor="start" class="muted">*Clash Verge / FlClash: 2026-12-22 website records (MB; different hardware and workloads). Not comparable to macOS.</text>

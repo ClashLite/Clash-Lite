@@ -190,7 +190,7 @@ def graphics(lang, compact):
         win.append(label(20, y + 33, client, 15, color, 600))
         for x, value in zip(columns[1:], values):
             if value is None:
-                win.append(label(x, y + 33, tr("无此模式", "Unavailable"), 14, "muted"))
+                win.append(label(x, y + 33, "—", 14, "muted"))
             else:
                 win.append(label(x, y + 24, f"{value:.1f}", 16, color, 600))
                 win.extend(bar(x, y + 34, 164, value, 500, i == 0))
@@ -235,7 +235,7 @@ def compact_memory(tr):
         win.extend([rect(14, y, 332, 1, "rule"), label(14, y + 22, client, 14, color, 600)])
         for x, value in zip((14, 129, 244), values):
             if value is None:
-                win.append(label(x, y + 45, tr("无此模式", "Unavailable"), 12, "muted"))
+                win.append(label(x, y + 45, "—", 12, "muted"))
             else:
                 win.append(label(x, y + 45, f"{value:.1f}", 14, color, 500))
                 win.extend(bar(x, y + 56, 98, value, 500, i == 0))
