@@ -2255,7 +2255,7 @@ fn settings_snapshot_only_marks_changed_sections() {
     let b = SettingsSnapshot::from(&next);
     assert_eq!(a.dirty(&b), 1 << 3);
     let mut next = base.clone();
-    next.prefs.geo_days = 7;
+    next.prefs.geo_days = if base.prefs.geo_days == 7 { 0 } else { 7 };
     assert_eq!(a.dirty(&SettingsSnapshot::from(&next)), 1 << 5);
     let mut next = base.clone();
     next.prefs.silent_start = !next.prefs.silent_start;
