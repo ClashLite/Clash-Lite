@@ -631,7 +631,7 @@ pub(in crate::ui) fn files(
                 items.push(menu_separator().into_element());
                 if let Some(path) = ctx_local.clone() {
                     items.push(
-                        menu_item(f.edit_file, ready, move || e.load(id, path.clone()))
+                        menu_item(f.edit_file, ready, move || e.load(i, id, path.clone()))
                             .into_element(),
                     );
                 }

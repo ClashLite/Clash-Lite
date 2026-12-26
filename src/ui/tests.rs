@@ -697,7 +697,8 @@ fn library_card_menu_copy_edit_and_missing_file() {
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
-    app.wait_for(tr.subscription.io).unwrap();
+    app.wait_for(&toast::clean_toast_text(tr.subscription.io))
+        .unwrap();
     std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
@@ -921,7 +922,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 std::sync::Arc::make_mut(&mut sample.samples).push_back((down, 0));
                 sample.rate = Some(clashlite::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
-                app.wait_for(&dashboard::rate(down)).unwrap();
+                let formatted = dashboard::rate(down);
+                let (num, unit) = formatted.split_once(' ').unwrap();
+                app.wait_for(num).unwrap();
+                app.wait_for(unit).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
                 assert_eq!(full_size_nodes(&app), mounted);
@@ -1100,7 +1104,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             sample.samples = samples;
             sample.rate = Some(clashlite::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
-            app.wait_for(&dashboard::rate(202)).unwrap();
+            let formatted = dashboard::rate(202);
+            let (num, unit) = formatted.split_once(' ').unwrap();
+            app.wait_for(num).unwrap();
+            app.wait_for(unit).unwrap();
             app.wait_for(&figures[0]).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
@@ -1522,16 +1529,30 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     app.press(tr.settings.tab_about).unwrap();
     app.wait_for("id:settings-page-about").unwrap();
     let about = check(&app, "id:settings-page-about", 3);
-    let auto = button_row(&app, tr.update.auto_check);
-    assert!((auto.size.height.0 - 44.).abs() <= 1.);
-    let mirror = app
-        .screen()
-        .layout(&format!("text:{}", tr.update.mirror))
-        .unwrap()
-        .unwrap()
-        .bounds;
-    assert!(auto.origin.y.0 >= about[0].3);
-    assert!(mirror.origin.y.0 + mirror.size.height.0 <= about[0].3 + about[0].5 + 1.);
+    if clashlite::IS_RELEASE {
+        let auto = button_row(&app, tr.update.auto_check);
+        assert!((auto.size.height.0 - 44.).abs() <= 1.);
+        let mirror = app
+            .screen()
+            .layout(&format!("text:{}", tr.update.mirror))
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(auto.origin.y.0 >= about[0].3);
+        assert!(mirror.origin.y.0 + mirror.size.height.0 <= about[0].3 + about[0].5 + 1.);
+    } else {
+        let latest = app
+            .screen()
+            .layout(&format!("text:{}", tr.update.latest))
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let repo = button_row(&app, tr.update.repository);
+        assert!(latest.origin.y.0 >= about[0].3);
+        assert!(repo.origin.y.0 + repo.size.height.0 <= about[0].3 + about[0].5 + 1.);
+        assert!(!app.shows(tr.update.auto_check));
+        assert!(!app.shows(tr.update.mirror));
+    }
 
     // Stacked layout keeps a hairline between the groups.
     app.set_viewport(nsh_core::Size::new(px(640.), px(720.)))
@@ -1695,24 +1716,35 @@ fn local_editor_save_and_update_dialogs() {
     app.press(tr.pages.settings).unwrap();
     app.wait_for(tr.settings.tab_about).unwrap();
     app.press(tr.settings.tab_about).unwrap();
-    app.wait_for(tr.update.notes).unwrap();
+    let anchor = if clashlite::IS_RELEASE {
+        tr.update.notes
+    } else {
+        tr.update.repository
+    };
+    app.wait_for(anchor).unwrap();
     let first = app
         .screen()
-        .layout(tr.update.notes)
+        .layout(anchor)
         .unwrap()
         .unwrap()
         .bounds
         .origin
         .y
         .0;
-    let labels = [
-        tr.update.notes,
-        tr.update.check,
-        tr.update.releases,
-        tr.update.repository,
-    ];
+    let labels: &[&str] = if clashlite::IS_RELEASE {
+        &[
+            tr.update.notes,
+            tr.update.check,
+            tr.update.releases,
+            tr.update.repository,
+        ]
+    } else {
+        assert!(!app.shows(tr.update.notes));
+        assert!(!app.shows(tr.update.check));
+        &[tr.update.releases, tr.update.repository]
+    };
     let nodes = app.screen().layout_nodes();
-    for label in labels {
+    for &label in labels {
         assert!(
             nodes.iter().any(|n| {
                 n.text
@@ -2089,14 +2121,15 @@ fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     app.wait_for("id:library-import").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     assert!(!app.shows("id:library-onboarding-begin"));
-    // Pressing import with an empty input shows the inline validation hint.
+    // Pressing import with an empty input shows the floating warning toast.
     app.press("id:library-import").unwrap();
-    app.wait_for(t().files.link_required).unwrap();
-    // Pressing paste with a link fills the input, clears the hint, and reveals clear.
+    let link_required = toast::clean_toast_text(t().files.link_required);
+    app.wait_for(&link_required).unwrap();
+    // Pressing paste with a link fills the input, clears the warning, and reveals clear.
     app.set_clipboard(Some("https://example.invalid/sub".into()));
     app.press("id:library-paste").unwrap();
     app.wait_for("id:library-clear").unwrap();
-    app.wait_for_gone(t().files.link_required, std::time::Duration::from_secs(2))
+    app.wait_for_gone(&link_required, std::time::Duration::from_secs(2))
         .unwrap();
     app.press("id:library-clear").unwrap();
     app.wait_for_gone("id:library-clear", std::time::Duration::from_secs(2))

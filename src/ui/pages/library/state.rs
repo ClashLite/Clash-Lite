@@ -318,7 +318,7 @@ impl Editor {
             self.close();
         }
     }
-    pub(super) fn load(self, id: u64, path: std::path::PathBuf) {
+    pub(super) fn load(self, i: Inputs, id: u64, path: std::path::PathBuf) {
         self.close();
         self.path.set(Some(path.clone()));
         self.id.set(Some(id));
@@ -356,7 +356,7 @@ impl Editor {
                     }
                     Err(e) => {
                         self.close();
-                        self.notice.set(e.into());
+                        i.notify_error(e);
                     }
                 }
             }
