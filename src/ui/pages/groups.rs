@@ -7,11 +7,11 @@ use std::sync::Arc;
 mod model;
 mod node_card;
 
-pub(in crate::ui) use model::node_columns;
 use model::{
     effective_delay, effective_delay_indexed, filtered_members, format_delay, group_index,
     group_kind_label, group_regions,
 };
+pub(in crate::ui) use model::{node_columns, node_rows};
 use node_card::{
     ctx_menu_item, ctx_separator, direct_mode_view, no_subscription, node, node_detail_dialog,
     providers_card,
@@ -974,10 +974,11 @@ fn group_board(
             body = body.child(scroll().horizontal().w_full().child(places));
         }
 
-        let more = members.len() > cols * 10;
+        let page_limit = cols * i.node_rows.get().max(2);
+        let more = members.len() > page_limit;
         let expanded = all.contains(&g.name);
         if !expanded {
-            members.truncate(cols * 10);
+            members.truncate(page_limit);
         }
 
         if members.is_empty() {

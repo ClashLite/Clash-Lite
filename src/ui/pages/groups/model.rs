@@ -4,6 +4,15 @@ use std::borrow::Cow;
 pub(in crate::ui) fn node_columns(width: f32) -> usize {
     ((width - 26. + 8.) / 180.).floor().max(1.) as usize
 }
+
+/// Number of collapsed node rows that fit inside the viewport without vertical scrolling.
+/// Reserving chrome (scroll padding, keycaps, toolbar, region bar, expand button, footer)
+/// keeps the default view on one page until the user expands all nodes.
+pub(in crate::ui) fn node_rows(body_height: f32) -> usize {
+    const CHROME: f32 = 292.;
+    const ROW_PITCH: f32 = 70.;
+    ((body_height - CHROME + 8.) / ROW_PITCH).floor().max(2.) as usize
+}
 // Measured nodes first by delay, then timeouts, then untested. Ties keep profile order.
 fn sort_members(members: &mut [&String], nodes: &BTreeMap<String, Node>, by_delay: bool) {
     if by_delay {
@@ -216,6 +225,16 @@ pub(super) fn format_delay(ms: Option<u64>) -> String {
 #[test]
 fn compact_rows() {
     assert_eq!([520., 750., 1330.].map(node_columns), [2, 4, 7]);
+}
+
+#[test]
+fn node_rows_fits_single_viewport() {
+    assert_eq!(node_rows(400.), 2);
+    assert_eq!(node_rows(500.), 3);
+    assert_eq!(node_rows(600.), 4);
+    assert_eq!(node_rows(660.), 5);
+    assert_eq!(node_rows(730.), 6);
+    assert_eq!(node_rows(860.), 8);
 }
 
 #[test]

@@ -456,6 +456,9 @@ pub(super) fn shell(
                     set_usize(inputs.probe_cols, pages::site_columns(width));
                     set_usize(inputs.profile_cols, pages::profile_columns(width));
                     set_usize(inputs.columns, pages::node_columns(width as f32));
+                    if frame.size.height.0 > 0. {
+                        set_usize(inputs.node_rows, pages::node_rows(frame.size.height.0));
+                    }
                     // Keep the compact process column switch below the 860px
                     // auto-collapse band (~630px expanded <-> ~753px collapsed).
                     let links_tier = u8::from(width >= 1010) | (u8::from(width < 600) << 1);

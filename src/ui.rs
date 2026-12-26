@@ -148,6 +148,7 @@ struct Inputs {
     geo_mmdb: Signal<String>,
     more: Signal<std::collections::HashSet<String>>,
     columns: Signal<usize>,
+    node_rows: Signal<usize>,
     /// Discrete layout breakpoints updated only when a threshold is crossed,
     /// so pages never rebuild on every pixel of a resize or sidebar glide.
     home_two_col: Signal<bool>,
@@ -967,6 +968,7 @@ impl Inputs {
             geo_mmdb: signal(String::new()),
             more: signal(Default::default()),
             columns: signal(4),
+            node_rows: signal(5),
             home_two_col: signal(true),
             home_top_split: signal(false),
             probe_cols: signal(3),

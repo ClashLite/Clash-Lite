@@ -110,7 +110,7 @@ pub(super) fn bytes(n: u64) -> String {
 }
 pub(in crate::ui) mod groups;
 use groups::options_bar;
-pub(super) use groups::{mode_bar_wide, node_columns, proxies};
+pub(super) use groups::{mode_bar_wide, node_columns, node_rows, proxies};
 
 fn popup(content: impl IntoElement, close: impl Fn() + Copy + 'static) -> impl IntoElement {
     popup_sized(580., content, close)
