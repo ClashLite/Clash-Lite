@@ -882,13 +882,25 @@ fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {
     route
 }
 
-/// Share the IP card's request and generation guard. A local lookup must
-/// never label a proxy endpoint, including while a new route is pending.
+/// Share the IP card's request and generation guard for live proxy exit lookups,
+/// then fall back to the selected node's region code so the map stays lit even
+/// when takeover is off or IP lookup has not succeeded yet. Direct mode always
+/// shows the plain world map.
 pub(super) fn exit_map(i: Inputs, s: &Status) -> AnyElement {
+    if s.mode == clashlite::proxy::ProxyMode::Direct {
+        return region_map::world_view();
+    }
     if matches!(sync_ip(i, s), Some(Route::Proxy(_)))
-        && s.mode != clashlite::proxy::ProxyMode::Direct
         && let Some(Ok(info)) = i.ip.result.get()
         && let Some(map) = region_map::region_map_view(&info.country)
+    {
+        return map;
+    }
+    if let Some(snap) = session::groups()
+        && let Some((_, name)) = exit_node(&snap, s.mode)
+        && let Some(code) =
+            regions::node_region(&name, snap.nodes.get(&name).map(|n| n.kind.as_str()))
+        && let Some(map) = region_map::region_map_view(&code)
     {
         return map;
     }

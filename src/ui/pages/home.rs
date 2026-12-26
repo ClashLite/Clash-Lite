@@ -345,7 +345,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             (name, flag, delay)
         })
     });
-    let map_widget = if proxy_active {
+    let map_widget = if proxy_active || active_node.is_some() {
         dashboard::exit_map(inputs, &s)
     } else {
         region_map::world_view()

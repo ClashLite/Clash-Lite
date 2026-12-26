@@ -549,6 +549,47 @@ fn home_map_uses_proxy_lookup_even_without_a_node_label() {
 }
 
 #[test]
+fn home_map_falls_back_to_selected_node_region_when_takeover_is_off() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _path, mut state, initial) = start_demo_app(dir.path());
+    state.phase = Phase::Running;
+    state.network = clashlite::network::Mode::default();
+    state.mode = ProxyMode::Rule;
+    state.http_port = Some(7890);
+    state.prefs.dashboard.ip = false;
+    let mut snap = Snapshot::default();
+    snap.groups.push(Group {
+        name: "Proxy".into(),
+        kind: "Selector".into(),
+        now: "HK03-Mieru".into(),
+        members: vec!["HK03-Mieru".into()],
+        ..Group::default()
+    });
+    snap.nodes.insert(
+        "HK03-Mieru".into(),
+        Node {
+            kind: "Mieru".into(),
+            delay: Some(384),
+            ..Node::default()
+        },
+    );
+    session::note_status(state.clone());
+    session::note_groups(Ok(snap));
+    app.press(t().pages.home).unwrap();
+    app.wait_for("id:home-exit-map").unwrap();
+
+    // Direct mode still shows the plain world map.
+    state.mode = ProxyMode::Direct;
+    session::note_status(state);
+    app.press(t().pages.files).unwrap();
+    app.press(t().pages.home).unwrap();
+    app.wait_for("id:home-world-map").unwrap();
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
 fn history_reply_survives_popup_and_check_update_takes_one_click() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
