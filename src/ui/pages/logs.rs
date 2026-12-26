@@ -288,6 +288,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
 
     let level_label = levels[tab];
     let mut level_menu = nsh_base::menu()
+        .align(nsh_core::overlay::Align::End)
+        .offset(px(4.))
+        .margin(px(8.))
         .trigger(
             view()
                 .test_id("logs-level-trigger")
@@ -312,15 +315,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 )
                 .child(symbol(ARROW_DOWN, 12., muted())),
         )
-        .popup_style(|s| {
-            s.bg(surface())
-                .border_1()
-                .border_color(edge())
-                .rounded(px(SUBCARD_RADIUS))
-                .p(px(5.))
-                .min_w(px(155.))
-                .shadow_lg()
-        });
+        .popup_style(|s| menu_popup_style(s, 155., SUBCARD_RADIUS, 5., true))
+        .popup_starting_style(|s| menu_starting_style(s, true))
+        .popup_ending_style(|s| menu_ending_style(s, true));
     for (idx, &lvl) in levels.iter().enumerate() {
         let active = tab == idx;
         let count = level_counts.get(idx).copied().unwrap_or(0);

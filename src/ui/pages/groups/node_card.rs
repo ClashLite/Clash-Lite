@@ -621,16 +621,11 @@ pub(super) fn node(
     let can_custom = !status.library.busy;
     view().flex_1().min_w(px(0.)).child(
         nsh_base::context_menu()
+            .margin(px(8.))
             .trigger(tile)
-            .popup_style(|s| {
-                s.bg(surface())
-                    .border_1()
-                    .border_color(edge())
-                    .rounded(px(CONTROL_RADIUS))
-                    .p_1()
-                    .min_w(px(164.))
-                    .shadow_lg()
-            })
+            .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
+            .popup_starting_style(|s| menu_starting_style(s, false))
+            .popup_ending_style(|s| menu_ending_style(s, false))
             .child(ctx_menu_item(
                 gt.select_node,
                 enabled && !selected,

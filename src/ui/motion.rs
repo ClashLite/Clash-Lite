@@ -16,6 +16,11 @@ use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
 pub(super) const MOTION_TAP: f32 = 120.;
 /// Toggles and segmented controls (snappy color sync with spring slide).
 pub(super) const MOTION_CONTROL: f32 = 140.;
+/// Popover menus, context menus, and select dropdowns opening/closing.
+pub(super) const MOTION_MENU_IN: f32 = 150.;
+pub(super) const MOTION_MENU_OUT: f32 = 100.;
+/// Collapsible sections unfolding downward.
+pub(super) const MOTION_EXPAND: f32 = 200.;
 /// Lightweight transient feedback such as toast pills.
 pub(super) const MOTION_TOAST: f32 = 300.;
 /// Page switch and accordion/group expansions.
@@ -61,6 +66,13 @@ pub(super) fn toast_text_enter_spec() -> MotionSpec {
     .values(MotionChannel::Opacity, [0., 1.])
 }
 
+/// Crisp downward reveal for collapsible sections and expanding panels.
+pub(super) fn expand_enter_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(MOTION_EXPAND).easing(EASE_OUT_EXPO))
+        .values(MotionChannel::Opacity, [0., 1.])
+        .values(MotionChannel::TranslateY, [-6., 0.])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +91,11 @@ mod tests {
         assert_eq!(text.timing.delay_ms, 55.);
         assert_eq!(text.timing.duration_ms, MOTION_TOAST - 55.);
         assert!(text_starts.contains(&(MotionChannel::Opacity, 0.)));
+
+        let expand = expand_enter_spec();
+        let expand_starts: Vec<_> = expand.start_values().collect();
+        assert_eq!(expand.timing.duration_ms, MOTION_EXPAND);
+        assert!(expand_starts.contains(&(MotionChannel::Opacity, 0.)));
+        assert!(expand_starts.contains(&(MotionChannel::TranslateY, -6.)));
     }
 }

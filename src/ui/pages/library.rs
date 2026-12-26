@@ -217,6 +217,9 @@ pub(in crate::ui) fn files(
                 .h(px(16.)),
         );
     let new_menu = nsh_base::menu()
+        .align(nsh_core::overlay::Align::End)
+        .offset(px(4.))
+        .margin(px(8.))
         .trigger(
             view()
                 .test_id("library-new-menu")
@@ -244,15 +247,9 @@ pub(in crate::ui) fn files(
                         .text_color(muted()),
                 ),
         )
-        .popup_style(|s| {
-            s.bg(surface())
-                .border_1()
-                .border_color(edge())
-                .rounded(px(CONTROL_RADIUS))
-                .p_1()
-                .min_w(px(164.))
-                .shadow_lg()
-        })
+        .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., true))
+        .popup_starting_style(|s| menu_starting_style(s, true))
+        .popup_ending_style(|s| menu_ending_style(s, true))
         .child(menu_item(f.local_file, ready, move || pick(i.owner, None)))
         .child(menu_item(f.qr_import, ready, move || pick_qr(i)))
         .child(menu_item(f.qr_clipboard, ready, move || paste_qr(i)))
@@ -692,6 +689,9 @@ pub(in crate::ui) fn files(
 
         let menu_hover = hover_fill();
         let more_trigger = nsh_base::menu()
+            .align(nsh_core::overlay::Align::End)
+            .offset(px(4.))
+            .margin(px(8.))
             .trigger(
                 view()
                     .test_id(&format!("library-card-menu-{id}"))
@@ -711,15 +711,9 @@ pub(in crate::ui) fn files(
                             .text_color(muted()),
                     ),
             )
-            .popup_style(|s| {
-                s.bg(surface())
-                    .border_1()
-                    .border_color(edge())
-                    .rounded(px(CONTROL_RADIUS))
-                    .p_1()
-                    .min_w(px(176.))
-                    .shadow_lg()
-            })
+            .popup_style(|s| menu_popup_style(s, 176., CONTROL_RADIUS, 4., true))
+            .popup_starting_style(|s| menu_starting_style(s, true))
+            .popup_ending_style(|s| menu_ending_style(s, true))
             .children(build_card_menu_items());
 
         let header_row = view()
@@ -763,6 +757,7 @@ pub(in crate::ui) fn files(
             .child(body_trigger);
 
         let card_el = nsh_base::context_menu()
+            .margin(px(8.))
             .trigger(
                 view()
                     .test_id(&format!("library-card-{id}"))
@@ -774,15 +769,9 @@ pub(in crate::ui) fn files(
                     .bg(surface())
                     .child(card_inner),
             )
-            .popup_style(|s| {
-                s.bg(surface())
-                    .border_1()
-                    .border_color(edge())
-                    .rounded(px(CONTROL_RADIUS))
-                    .p_1()
-                    .min_w(px(176.))
-                    .shadow_lg()
-            })
+            .popup_style(|s| menu_popup_style(s, 176., CONTROL_RADIUS, 4., false))
+            .popup_starting_style(|s| menu_starting_style(s, false))
+            .popup_ending_style(|s| menu_ending_style(s, false))
             .children(build_card_menu_items())
             .into_element();
         card_els.push(card_el);

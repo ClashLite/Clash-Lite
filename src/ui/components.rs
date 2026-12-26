@@ -42,8 +42,9 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, SIDEBAR_EASING,
-    pill_spring, toast_enter_spec, toast_text_enter_spec,
+    MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
+    PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring, toast_enter_spec,
+    toast_text_enter_spec,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
@@ -1725,6 +1726,63 @@ pub(super) fn info_row(
     )
 }
 
+/// Shared popup look + native entrance transition for menus and context menus.
+/// Right-edge triggers pass `align_end = true` so the popup scales from top-right.
+pub(super) fn menu_popup_style(
+    s: nsh_core::element::StyleRefinement,
+    min_width: f32,
+    radius: f32,
+    padding: f32,
+    align_end: bool,
+) -> nsh_core::element::StyleRefinement {
+    let s = s
+        .bg(surface())
+        .border_1()
+        .border_color(edge())
+        .rounded(px(radius))
+        .p(px(padding))
+        .min_w(px(min_width))
+        .shadow_lg()
+        .transition_all()
+        .duration(MOTION_MENU_IN)
+        .ease_out();
+    if align_end {
+        s.origin_top_right()
+    } else {
+        s.origin_top_left()
+    }
+}
+
+pub(super) fn menu_starting_style(
+    s: nsh_core::element::StyleRefinement,
+    align_end: bool,
+) -> nsh_core::element::StyleRefinement {
+    let s = s.opacity(0.).scale(0.95).translate_y(px(-4.));
+    if align_end {
+        s.origin_top_right()
+    } else {
+        s.origin_top_left()
+    }
+}
+
+pub(super) fn menu_ending_style(
+    s: nsh_core::element::StyleRefinement,
+    align_end: bool,
+) -> nsh_core::element::StyleRefinement {
+    let s = s
+        .opacity(0.)
+        .scale(0.97)
+        .translate_y(px(-2.))
+        .transition_all()
+        .duration(MOTION_MENU_OUT)
+        .ease_in();
+    if align_end {
+        s.origin_top_right()
+    } else {
+        s.origin_top_left()
+    }
+}
+
 pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::SelectElement {
     dropdown_state(label, true)
 }
@@ -1754,14 +1812,47 @@ pub(super) fn dropdown_state(
         .child(chevron(true));
     nsh_base::select()
         .disabled(!enabled)
+        .offset(px(4.))
+        .margin(px(8.))
         .trigger(trigger)
         .popup_style(|s| {
-            s.bg(surface())
+            let s = s
+                .bg(surface())
                 .border_1()
                 .border_color(edge())
                 .rounded(px(CONTROL_RADIUS))
                 .p_1()
                 .max_h(px(290.))
+                .shadow_lg()
+                .transition_all()
+                .duration(MOTION_MENU_IN)
+                .ease_out();
+            if cfg!(target_os = "macos") {
+                s.origin_center()
+            } else {
+                s.origin_top()
+            }
+        })
+        .popup_starting_style(|s| {
+            let s = s.opacity(0.).scale(0.96);
+            if cfg!(target_os = "macos") {
+                s.origin_center()
+            } else {
+                s.origin_top().translate_y(px(-4.))
+            }
+        })
+        .popup_ending_style(|s| {
+            let s = s
+                .opacity(0.)
+                .scale(0.97)
+                .transition_all()
+                .duration(MOTION_MENU_OUT)
+                .ease_in();
+            if cfg!(target_os = "macos") {
+                s.origin_center()
+            } else {
+                s.origin_top().translate_y(px(-2.))
+            }
         })
         .search_style(|s| s.h(px(BTN_H)).px_2().bg(control()).text_color(ink()))
         .render_group(|g: &nsh_base::SelectGroup| {

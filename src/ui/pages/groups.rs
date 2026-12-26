@@ -671,16 +671,11 @@ fn group_keycap(
     let can_custom = !status.library.busy;
 
     nsh_base::context_menu()
+        .margin(px(8.))
         .trigger(keycap)
-        .popup_style(|s| {
-            s.bg(surface())
-                .border_1()
-                .border_color(edge())
-                .rounded(px(CONTROL_RADIUS))
-                .p_1()
-                .min_w(px(168.))
-                .shadow_lg()
-        })
+        .popup_style(|s| menu_popup_style(s, 168., CONTROL_RADIUS, 4., false))
+        .popup_starting_style(|s| menu_starting_style(s, false))
+        .popup_ending_style(|s| menu_ending_style(s, false))
         .child(ctx_menu_item(
             gt.test_delay,
             can_test && !status.testing(),

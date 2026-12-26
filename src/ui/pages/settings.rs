@@ -774,8 +774,14 @@ pub(super) fn b4_collapsible(
     open: Signal<bool>,
     body: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
+    let body_motion = motion();
+    let was_open = signal(open.get_untracked());
     dynamic(move || {
         let expanded = open.get();
+        if expanded && !was_open.get_untracked() {
+            body_motion.entering(expand_enter_spec());
+        }
+        was_open.set(expanded);
         view()
             .w_full()
             .child(
@@ -806,7 +812,14 @@ pub(super) fn b4_collapsible(
                     ),
             )
             .when(expanded, |v| {
-                v.child(view().pl(px(12.)).pt_1().pb_2().child(body()))
+                v.child(
+                    view()
+                        .pl(px(12.))
+                        .pt_1()
+                        .pb_2()
+                        .bind_motion(&body_motion)
+                        .child(body()),
+                )
             })
     })
 }
