@@ -693,6 +693,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .h(px(12.))
         .w_full();
     for (index, (name, _)) in SITES.iter().enumerate() {
+        let working = matches!(outcomes[index], SiteOutcome::Working);
         let seg_color = match &outcomes[index] {
             SiteOutcome::Untested => edge(),
             SiteOutcome::Working => accent(),
@@ -700,6 +701,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             SiteOutcome::Fail { .. } => danger_color(),
             SiteOutcome::Refused { .. } => warn_color(),
         };
+        let bar_motion = working.then(|| {
+            let m = nsh_core::element::motion();
+            m.play(crate::ui::motion::probe_strip_wave_spec(index));
+            m
+        });
         strip = strip.child(
             button()
                 .group()
@@ -714,10 +720,12 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })
                 .child(
                     view()
+                        .test_id(&format!("probes-strip-bar-{index}"))
                         .w_full()
                         .h(px(4.))
                         .rounded(px(2.))
                         .bg(seg_color)
+                        .when_some(bar_motion, |v, m| v.bind_motion(&m))
                         .transition()
                         .duration(140.)
                         .group_hover(|s| s.h(px(7.))),

@@ -73,6 +73,18 @@ pub(super) fn expand_enter_spec() -> MotionSpec {
         .values(MotionChannel::TranslateY, [-6., 0.])
 }
 
+/// Staggered wave pulse for the 8 connectivity-probe strip bars while testing.
+pub(super) fn probe_strip_wave_spec(index: usize) -> MotionSpec {
+    MotionSpec::new(
+        KeyframeTiming::new(720.)
+            .delay(index as f32 * 60.)
+            .infinite()
+            .easing(Easing::EaseInOut),
+    )
+    .values(MotionChannel::ScaleY, [1., 1.85, 1.])
+    .values(MotionChannel::Opacity, [0.45, 1., 0.45])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +109,12 @@ mod tests {
         assert_eq!(expand.timing.duration_ms, MOTION_EXPAND);
         assert!(expand_starts.contains(&(MotionChannel::Opacity, 0.)));
         assert!(expand_starts.contains(&(MotionChannel::TranslateY, -6.)));
+
+        let bar0 = probe_strip_wave_spec(0);
+        let bar3 = probe_strip_wave_spec(3);
+        assert_eq!(bar0.timing.duration_ms, 720.);
+        assert_eq!(bar0.timing.delay_ms, 0.);
+        assert_eq!(bar3.timing.delay_ms, 180.);
+        assert_eq!(bar0.timing.iterations, None);
     }
 }
