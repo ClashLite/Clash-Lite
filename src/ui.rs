@@ -943,7 +943,7 @@ impl Inputs {
             smart_draft: signal(None),
             custom: CustomForm::new(),
             logs: Filter::new(),
-            log_core: signal(false),
+            log_core: signal(true),
             log_snapshot: signal(None),
             log_ascending: signal(false),
             log_expanded: signal(None),

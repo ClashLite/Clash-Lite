@@ -214,8 +214,8 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
 
     // Tab bar with linear icons, brand-blue active state, sliding underline, and level dropdown
     let source_specs = [
-        (l.app_events, ICON_APP_EVENTS, false),
         (l.core_logs, ICON_CORE_LOGS, true),
+        (l.app_events, ICON_APP_EVENTS, false),
     ];
     let source_widths: Vec<f32> = source_specs
         .iter()
@@ -228,7 +228,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         })
         .collect();
     let source_gap = 25_f32;
-    let source_active_idx = usize::from(core);
+    let source_active_idx = usize::from(!core);
     let source_indicator_x = if source_active_idx == 0 {
         0.
     } else {

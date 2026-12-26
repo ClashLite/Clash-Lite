@@ -294,20 +294,19 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     let _session = preview_session();
     session::clear();
     let tr = t();
-    let config = nsh_engine::EngineConfig {
-        ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
-    };
-    let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.wait_for(tr.logs.updating).unwrap();
-    app.wait_for("id:logs-level-trigger").unwrap();
     let entry = |time, message: &str| clashlite::logs::Entry {
         time,
         level: clashlite::logs::Level::Info,
         text: message.to_owned(),
     };
     session::note_core_logs(vec![entry(10, "repeat"), entry(11, "repeat")]);
-    app.press(tr.logs.core_logs).unwrap();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("id:logs-level-trigger").unwrap();
+    // Core logs are selected by default, so repeated core entries show right away.
     assert!(!app.shows(tr.logs.record_level));
     app.wait_for("×2").unwrap();
     app.press("×2").unwrap();
@@ -325,6 +324,7 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     app.press(tr.logs.clear).unwrap();
     app.wait_for(tr.common.no_records).unwrap();
     app.press(tr.logs.app_events).unwrap();
+    app.wait_for(tr.logs.updating).unwrap();
 }
 
 fn install_demo_session() {
@@ -2711,12 +2711,24 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
     app.wait_for("id:logs-level-trigger").unwrap();
     app.wait_for("id:logs-order-toggle").unwrap();
 
+    let core_tab = app
+        .screen()
+        .layout(t().logs.core_logs)
+        .unwrap()
+        .unwrap()
+        .bounds;
     let app_tab = app
         .screen()
         .layout(t().logs.app_events)
         .unwrap()
         .unwrap()
         .bounds;
+    assert!(
+        core_tab.origin.x.0 < app_tab.origin.x.0,
+        "core logs tab must appear left of app events tab: core_x={}, app_x={}",
+        core_tab.origin.x.0,
+        app_tab.origin.x.0,
+    );
     let level_btn = app
         .screen()
         .layout("id:logs-level-trigger")
