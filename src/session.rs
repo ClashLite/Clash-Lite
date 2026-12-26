@@ -653,16 +653,9 @@ impl State {
                     self.provider_busy = None;
                     bump(&CH_PROVIDERS);
                 } else {
-                    if let Some(active_id) = self
-                        .status
-                        .library
-                        .cards
-                        .iter()
-                        .find(|c| c.active)
-                        .map(|c| c.id)
-                    {
-                        crate::delay_cache::sync(active_id, &mut snap, crate::subscriptions::now());
-                    }
+                    // The delay cache is synced by `note_groups` before the
+                    // session lock is taken, so lock-held code never serializes
+                    // or waits on filesystem I/O here.
                     self.groups = Some(Arc::new(snap));
                     bump(&CH_GROUPS);
                 }
@@ -712,6 +705,22 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             error_changed || rules_changed
         }
         reply => {
+            // Sync the delay cache before taking the session lock: hydration
+            // and throttled serialization must not stall UI readers behind
+            // the state mutex, and the disk write runs unlocked (see
+            // `delay_cache::sync`).
+            let mut reply = reply;
+            if let Ok(snap) = &mut reply
+                && snap.providers.is_none()
+                && let Some(active_id) = status()
+                    .library
+                    .cards
+                    .iter()
+                    .find(|c| c.active)
+                    .map(|c| c.id)
+            {
+                crate::delay_cache::sync(active_id, snap, crate::subscriptions::now());
+            }
             state().lock().unwrap().apply_groups(reply);
             true
         }
