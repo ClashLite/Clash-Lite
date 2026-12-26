@@ -1024,25 +1024,6 @@ pub(super) fn chip_action(
     }
 }
 
-pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
-    let mut bar = view()
-        .flex_row()
-        .flex_wrap()
-        .max_w_full()
-        .min_w(px(0.))
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(PILL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge());
-    for child in children {
-        bar = bar.child(child);
-    }
-    bar
-}
-
 /// Visual size preset for [`sliding_segmented_sized`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SegmentSize {
