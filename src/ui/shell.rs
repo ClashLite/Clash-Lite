@@ -452,7 +452,7 @@ pub(super) fn shell(
             .flex_row()
             .items_center()
             .bg(rail())
-            .pl(px(22.))
+            .pl(px(24.))
             .child(toggle)
             .child(view().flex_1())
             .child(dynamic(move || {
@@ -769,7 +769,7 @@ fn service_status(
             b.px_2().py(px(6.)).child(
                 view()
                     .flex_1()
-                    .gap(px(5.))
+                    .gap(px(4.))
                     .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
@@ -932,7 +932,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                         .test_id("sidebar-brand")
                         .flex_row()
                         .items_center()
-                        .pl(px(7.))
+                        .pl(px(8.))
                         .gap(move || px(if small.get() { 0. } else { 8. }))
                         .h(px(44.))
                         .child(
