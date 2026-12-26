@@ -202,7 +202,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .child(
             text(t().pages.logs)
                 .number_of_lines(1)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_PAGE))
                 .text_color(ink()),
         )
@@ -265,9 +265,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 })
                 .child(symbol(icon, 17., tab_color))
                 .child(text(label).number_of_lines(1).font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })),
         );
     }
@@ -346,9 +346,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                         .number_of_lines(1)
                         .text_size(px(TEXT_SMALL))
                         .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
                             FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
                         })
                         .text_color(if active { accent() } else { ink() }),
                 )

@@ -226,7 +226,7 @@ fn dark_action_btn(
         .child(
             text(label.into())
                 .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )
         .when_some(trailing_icon, |b, icon| b.child(symbol(icon, 14., fg)))
@@ -569,7 +569,7 @@ fn tool_row(
                 .child(
                     text(heading)
                         .text_size(px(TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1),
                 )
                 .child(view().flex_1().min_w(px(0.)))
@@ -664,7 +664,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(
             text(run_all_label)
                 .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         );
 
@@ -677,7 +677,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .min_h(px(52.))
         .child(
             text(p.sites)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_PAGE))
                 .text_color(ink())
                 .number_of_lines(1),
@@ -761,9 +761,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     text(label)
                         .text_size(px(TEXT_SMALL))
                         .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
                             FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
                         })
                         .number_of_lines(1),
                 )
@@ -867,7 +867,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         } else {
             text(&name[..name.len().min(2)])
                 .text_size(px(TEXT_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(muted())
                 .into_element()
         };
@@ -924,7 +924,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(
                 text(name)
                     .text_size(px(TEXT_BODY))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(ink())
                     .number_of_lines(1),
             )
@@ -1053,7 +1053,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         view().min_w(px(84.)).flex_row().justify_end().child(
                             text(clashlite::bandwidth::speed(**rate))
                                 .text_size(px(TEXT_SMALL))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(ink())
                                 .number_of_lines(1),
                         ),
@@ -1227,7 +1227,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .child(
                                     text(name)
                                         .text_size(px(TEXT_BODY))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(ink())
                                         .number_of_lines(1),
                                 )
@@ -1526,7 +1526,7 @@ fn capability_line(i: Inputs, status: &clashlite::service::Status) -> impl IntoE
                             .child(
                                 text(d.compat_details_title(&name))
                                     .text_size(px(TEXT_SMALL))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(ink()),
                             )
                             .child(
@@ -1716,7 +1716,7 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                         .child(
                             text(headline)
                                 .text_size(px(TEXT_BODY))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(headline_color)
                                 .number_of_lines(2),
                         )
@@ -1871,7 +1871,7 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                             .gap_2()
                             .child(
                                 text(d.repair_result_failed)
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(warn_color()),
                             )
                             .children(report.steps.iter().map(|step| {
@@ -1913,7 +1913,7 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                     .child(
                         view()
                             .flex_1()
-                            .child(text(check.name).font_weight(FontWeight::SEMIBOLD))
+                            .child(text(check.name).font_weight(FontWeight::MEDIUM))
                             .child(subtle(check.detail)),
                     ),
             );

@@ -89,7 +89,7 @@ pub(super) fn node_detail_dialog(
                             text(shown.to_owned())
                                 .flex_1()
                                 .min_w(px(0.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(TEXT_TITLE))
                                 .number_of_lines(2),
                         )
@@ -242,7 +242,7 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
             text(gt.direct_heading)
                 .mt(px(25.))
                 .text_size(px(TEXT_PAGE))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ink()),
         )
         .child(
@@ -294,7 +294,7 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                     text(gt.empty_title)
                         .mt(px(20.))
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(ink()),
                 )
                 .child(
@@ -430,7 +430,7 @@ pub(super) fn node(
         .child(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .number_of_lines(1)
                 .flex_1(),
         );

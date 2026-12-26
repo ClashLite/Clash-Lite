@@ -276,7 +276,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         .gap_1()
         .child(
             text(tr("enhance.ui.title"))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_PAGE)),
         )
         .child(
@@ -407,7 +407,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .gap_2()
                 .items_center()
                 .flex_wrap()
-                .child(text(item_name.clone()).font_weight(FontWeight::SEMIBOLD))
+                .child(text(item_name.clone()).font_weight(FontWeight::MEDIUM))
                 .child(tag(kind_name(&item_kind), accent()))
                 .child(tag(scope_text, muted()))
                 .child(tag(
@@ -589,7 +589,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
             .gap_2()
             .flex_wrap()
             .items_center()
-            .child(text(tr("enhance.ui.editor")).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("enhance.ui.editor")).font_weight(FontWeight::MEDIUM))
     };
     let new_buttons = view()
         .flex_row()
@@ -1037,7 +1037,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         {
             col = col.child(
                 text(tr("enhance.ui.applied_invalidated"))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(TEXT_SMALL))
                     .text_color(warn_color()),
             );
@@ -1126,7 +1126,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     .text_color(muted()),
                 );
                 if let Some(diff) = p.get("diff").filter(|v| !v.is_null()) {
-                    col = col.child(text(tr("enhance.ui.diff")).font_weight(FontWeight::SEMIBOLD));
+                    col = col.child(text(tr("enhance.ui.diff")).font_weight(FontWeight::MEDIUM));
                     col = col.child(text(clipped(&pretty(diff), 6000)).text_size(px(TEXT_SMALL)));
                 }
             }
@@ -1177,7 +1177,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 .any(|c| draft_is_published(&c.draft, &draft_key, &digest));
             col = col.child(
                 text(tr("enhance.ui.applied_title"))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(TEXT_BODY)),
             );
             col = col.child(

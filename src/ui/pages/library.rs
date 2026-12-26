@@ -660,7 +660,7 @@ pub(in crate::ui) fn files(
                 text(name.clone())
                     .min_w(px(0.))
                     .text_size(px(TEXT_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(ink())
                     .number_of_lines(1),
             )

@@ -51,9 +51,13 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
             .child(
                 text(d.proxy_switch_style)
                     .text_size(px(TEXT_SMALL))
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .font_weight(FontWeight::MEDIUM),
             )
-            .child(sliding_segmented("dashboard-switch-style", styles)),
+            .child(home_segmented(
+                "dashboard-switch-style",
+                SegmentSize::Default,
+                styles,
+            )),
     );
     modal_shell(
         420.,
@@ -240,7 +244,7 @@ fn traffic(i: Inputs) -> View {
                             text(num)
                                 .number_of_lines(1)
                                 .text_size(px(TEXT_PAGE))
-                                .font_weight(FontWeight::BOLD)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if value.is_some() { ink() } else { muted() }),
                         )
                         .when(!unit.is_empty(), |v| {
@@ -308,8 +312,9 @@ fn traffic(i: Inputs) -> View {
     let window_tabs = dynamic(move || {
         let d = &t().dashboard;
         let secs = window.get();
-        sliding_segmented(
+        home_segmented(
             "home-traffic-window",
+            SegmentSize::Default,
             [(60usize, d.window_1m), (300usize, d.window_5m)]
                 .into_iter()
                 .map(|(w, label)| SegmentSpec::new(label, secs == w, true, move || window.set(w)))
@@ -492,7 +497,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                     .min_w(px(0.))
                     .number_of_lines(1)
                     .text_size(px(TEXT_TITLE))
-                    .font_weight(FontWeight::BOLD),
+                    .font_weight(FontWeight::SEMIBOLD),
             ),
     );
     let mut body = view().gap_2().child(header);
@@ -552,7 +557,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                         .child(
                             text(format!("{pct}%"))
                                 .text_size(px(TEXT_TITLE))
-                                .font_weight(FontWeight::BOLD),
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             text(t().files.used_short)
@@ -587,7 +592,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                             text(rem_num)
                                 .number_of_lines(1)
                                 .text_size(px(TEXT_PAGE))
-                                .font_weight(FontWeight::BOLD),
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             text(format!("{rem_unit} / {}", bytes(u.total)))
@@ -698,7 +703,7 @@ fn exit(running: bool, mode: clashlite::proxy::ProxyMode) -> Option<AnyElement> 
                         text(regions::without_flag(&name).to_owned())
                             .flex_1()
                             .number_of_lines(1)
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(TEXT_TITLE)),
                     )
                     .when_some(delay, |v, ms| {
@@ -764,7 +769,7 @@ fn groups(page: Signal<Page>, running: bool, mode: clashlite::proxy::ProxyMode) 
                             .child(
                                 text(display)
                                     .number_of_lines(1)
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(ink())
                                     .text_size(px(TEXT_SMALL)),
                             ),
@@ -972,7 +977,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                         .min_w(px(0.))
                         .number_of_lines(1)
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::BOLD),
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
                     view()
@@ -1058,7 +1063,7 @@ fn ip_risk(score: Option<u8>) -> impl IntoElement {
         .child(
             text(val)
                 .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(color),
         )
 }
@@ -1087,7 +1092,7 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                     text(name)
                         .number_of_lines(1)
                         .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::MEDIUM),
                 )
                 .child(
                     text(if ready && label == t().probes.untested {

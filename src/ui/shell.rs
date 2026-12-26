@@ -213,7 +213,7 @@ fn full_page_header(
             .child(
                 text(title)
                     .number_of_lines(1)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(TEXT_PAGE)),
             )
             .when(current == Page::Links, |v| {
@@ -754,7 +754,7 @@ fn service_status(
             text(value)
                 .text_size(px(TEXT_CAPTION))
                 .font_weight(if enabled {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
@@ -976,7 +976,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                                 text("Clash Lite")
                                     .number_of_lines(1)
                                     .text_size(px(TEXT_PAGE))
-                                    .font_weight(FontWeight::BOLD)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ink())
                             },
                         )),

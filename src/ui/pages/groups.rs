@@ -112,7 +112,7 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
 
 /// Prominent home outbound mode switcher using the shared `SegmentSize::Large` pill bar.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    sliding_segmented_sized(
+    home_segmented(
         "home-mode-pill",
         SegmentSize::Large,
         ProxyMode::ALL
@@ -623,9 +623,9 @@ fn group_keycap(
                         .number_of_lines(1)
                         .text_size(px(TEXT_BODY))
                         .font_weight(if chosen {
-                            FontWeight::SEMIBOLD
-                        } else {
                             FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
                         }),
                 ),
         );

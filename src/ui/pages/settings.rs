@@ -93,7 +93,7 @@ fn settings_header(i: Inputs) -> impl IntoElement {
             .min_h(px(64.))
             .child(
                 text(t().pages.settings)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(TEXT_PAGE))
                     .text_color(ink())
                     .number_of_lines(1),
@@ -196,7 +196,7 @@ fn update_banners(rev: Signal<u64>) -> impl IntoElement {
                             .gap(px(2.))
                             .child(
                                 text(u.available(&pkg.version, bytes(pkg.size)))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_size(px(TEXT_BODY)),
                             )
                             .child(subtle(u.title)),
@@ -225,7 +225,7 @@ fn update_banners(rev: Signal<u64>) -> impl IntoElement {
                             .gap(px(2.))
                             .child(
                                 text(format!("v{}", pkg.version))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_size(px(TEXT_BODY)),
                             )
                             .child(subtle(u.title)),
@@ -510,7 +510,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
     let mut list = view().pt_2().pb_6().gap_1().child(
         text(st.search_results)
             .text_size(px(TEXT_BODY))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_color(ink())
             .pb_2(),
     );
@@ -590,7 +590,7 @@ pub(super) fn split_section(
         .child(
             text(heading)
                 .text_size(px(TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
                 .number_of_lines(1),
         );

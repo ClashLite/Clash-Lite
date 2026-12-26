@@ -284,7 +284,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .child(
                                     text(num)
                                         .number_of_lines(1)
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_size(px(big))
                                         .text_color(ink()),
                                 )
@@ -610,7 +610,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .gap(px(2.))
-                                    .child(cell(&host_text, ink(), FontWeight::SEMIBOLD, TEXT_BODY))
+                                    .child(cell(&host_text, ink(), FontWeight::MEDIUM, TEXT_BODY))
                                     .child(cell(&second, muted(), FontWeight::NORMAL, TEXT_SMALL)),
                             );
                         let mut content = view()

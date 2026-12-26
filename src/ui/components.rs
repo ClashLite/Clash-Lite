@@ -517,7 +517,7 @@ pub(super) fn title_link(
         .on_press(press)
         .child(
             text(label)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_TITLE))
                 .text_color(ink()),
         )
@@ -545,7 +545,7 @@ pub(super) fn section_header(
                 .flex_wrap()
                 .child(
                     text(heading.into())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_size(px(TEXT_TITLE)),
                 )
                 .when_some(inline, |v, m| v.child(caption(m).number_of_lines(1)))
@@ -586,7 +586,7 @@ pub(super) fn modal_header_close(
             text(heading.into())
                 .flex_1()
                 .min_w(px(0.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_TITLE))
                 .text_color(ink())
                 .number_of_lines(2),
@@ -984,13 +984,29 @@ fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
 }
 
 pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> View {
-    sliding_segmented_sized(key, SegmentSize::Default, items)
+    sliding_segmented_sized(
+        key,
+        SegmentSize::Default,
+        items,
+        FontWeight::MEDIUM,
+        FontWeight::NORMAL,
+    )
 }
 
-pub(super) fn sliding_segmented_sized(
+pub(super) fn home_segmented(
     key: &'static str,
     size: SegmentSize,
     items: Vec<SegmentSpec>,
+) -> View {
+    sliding_segmented_sized(key, size, items, FontWeight::MEDIUM, FontWeight::NORMAL)
+}
+
+fn sliding_segmented_sized(
+    key: &'static str,
+    size: SegmentSize,
+    items: Vec<SegmentSpec>,
+    active_weight: FontWeight,
+    inactive_weight: FontWeight,
 ) -> View {
     let seg_h = match size {
         SegmentSize::Default => BTN_H - 6.,
@@ -1038,9 +1054,9 @@ pub(super) fn sliding_segmented_sized(
             .gap(px(if has_icon { 6. } else { 8. }))
             .when_some(item.icon, |b, icon| b.child(icon))
             .child(text(item.label).number_of_lines(1).font_weight(if active {
-                FontWeight::SEMIBOLD
+                active_weight
             } else {
-                FontWeight::MEDIUM
+                inactive_weight
             }));
         let b = if !enabled {
             b.opacity(DISABLED_OPACITY)
@@ -1128,9 +1144,9 @@ pub(super) fn segment_button_with_icon(
         .gap(px(if has_icon { 6. } else { 8. }))
         .when_some(icon, |b, icon| b.child(icon))
         .child(text(label.to_owned()).font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
             FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
         }));
     if !enabled {
         return b
@@ -1231,9 +1247,9 @@ pub(super) fn nav_button_bare(
                     .flex_1()
                     .number_of_lines(1)
                     .font_weight(if selected {
-                        FontWeight::SEMIBOLD
-                    } else {
                         FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
                     })
             },
         ))
@@ -1322,7 +1338,7 @@ pub(super) fn switch_tile(
                 .child(
                     text(label)
                         .number_of_lines(1)
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::MEDIUM),
                 )
                 .child(
                     text(detail)
@@ -1366,7 +1382,7 @@ pub(super) fn proxy_switch(
         text(label)
             .number_of_lines(1)
             .text_size(px(TEXT_BODY))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
     };
     let caption = |value: &'static str, color: AdaptiveColor| {
         text(value)

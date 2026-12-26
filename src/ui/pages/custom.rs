@@ -376,7 +376,7 @@ pub(in crate::ui) fn match_tester_card(
                     v.child(
                         text(ct.match_result(source, &m.line, &m.target))
                             .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .when(m.saw_dynamic, |v| v.child(subtle(ct.match_dynamic_note)))
                 }

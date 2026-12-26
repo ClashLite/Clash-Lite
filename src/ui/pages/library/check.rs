@@ -308,7 +308,7 @@ impl Check {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text(f.check_confirm_title).font_weight(FontWeight::SEMIBOLD))
+                            .child(text(f.check_confirm_title).font_weight(FontWeight::MEDIUM))
                             .child(subtle(f.check_confirm_hint))
                             .children(report.needs_confirmation.iter().map(|path| {
                                 let on = acknowledged.iter().any(|p| p == path);
@@ -333,7 +333,7 @@ impl Check {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text(f.check_issues).font_weight(FontWeight::SEMIBOLD))
+                            .child(text(f.check_issues).font_weight(FontWeight::MEDIUM))
                             .children(report.diagnostics.iter().map(|d| {
                                 let (label, color) = match d.severity {
                                     clashlite::features::common::Severity::Error
@@ -355,7 +355,7 @@ impl Check {
                                             .flex_1()
                                             .child(
                                                 text(d.path.clone())
-                                                    .font_weight(FontWeight::SEMIBOLD),
+                                                    .font_weight(FontWeight::MEDIUM),
                                             )
                                             .child(subtle(d.message.clone())),
                                     )

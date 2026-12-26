@@ -57,7 +57,7 @@ pub(super) fn section(
                         .child(
                             text(heading)
                                 .text_size(px(TEXT_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(ink()),
                         )
                         .child(action(t().studio.back, true, close)),

@@ -94,7 +94,7 @@ fn creation(u: Ui, existing: bool) -> AnyElement {
         .test_id("custom-create")
         .child(
             text(tr("ui.title"))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(TEXT_PAGE)),
         )
         .child(text(hint).text_color(muted()))
@@ -124,7 +124,7 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
             .gap_1()
             .child(
                 text(tr("ui.title"))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(TEXT_PAGE)),
             )
             .child(
@@ -293,7 +293,7 @@ fn feedback(u: Ui) -> AnyElement {
                         color,
                         true,
                     ))
-                    .child(text(action_label).font_weight(FontWeight::SEMIBOLD))
+                    .child(text(action_label).font_weight(FontWeight::MEDIUM))
                     .child(
                         text(r.request_id)
                             .text_color(muted())
@@ -339,7 +339,7 @@ fn feedback(u: Ui) -> AnyElement {
             .border_color(warn_color())
             .child(
                 text(format!("{} · {}", tr("ui.preview_banner"), intent_label))
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .font_weight(FontWeight::MEDIUM),
             )
             .child(
                 text(tr("ui.preview_summary"))

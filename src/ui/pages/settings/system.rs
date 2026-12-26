@@ -122,9 +122,9 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                         text(label)
                             .text_size(px(TEXT_SMALL))
                             .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
                                 FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
                             })
                             .text_color(if selected { ink() } else { muted() }),
                     );
@@ -860,7 +860,7 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                 .child(
                     text("Clash Lite")
                         .text_size(px(TEXT_PAGE))
-                        .font_weight(FontWeight::BOLD)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink()),
                 )
                 .child(

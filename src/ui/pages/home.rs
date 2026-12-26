@@ -61,7 +61,7 @@ fn empty_subscription_jump_card(
                 .child(
                     text(t().groups.empty_title)
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(ink()),
                 )
                 .child(
@@ -411,7 +411,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         text(display)
                             .number_of_lines(1)
                             .text_size(px(TEXT_PAGE))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink()),
                     )
                     .child(chevron(true)),
@@ -635,7 +635,7 @@ pub(in crate::ui) fn system_proxy_status(
                 .gap(px(2.))
                 .child(
                     text(label)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_size(px(TEXT_SMALL))
                         .text_color(if warn { warn_color() } else { ink() }),
                 )
