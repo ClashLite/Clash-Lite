@@ -53,13 +53,13 @@ pub(super) struct SidebarAnim {
     /// clamped value actually changes so idle ends do not wake 11 label closures.
     label_opacity: Signal<f32>,
     /// Unified expand progress `p ∈ [0, 1]` derived directly from `rail_width`
-    /// (`0` = collapsed, `1` = expanded) so the status card shares the exact
+    /// (`0` = collapsed, `1` = expanded) so the status stack shares the exact
     /// same easing curve and timeline as the sidebar curtain.
     pub(super) expand_progress: Signal<f32>,
-    pub(super) status_label_opacity: Signal<f32>,
-    pub(super) details_opacity: Signal<f32>,
-    pub(super) sparkline_opacity: Signal<f32>,
-    pub(super) divider_opacity: Signal<f32>,
+    /// Expanded header + proxy rows opacity (`smoothstep(0.80, 1.0, p)`).
+    pub(super) info_opacity: Signal<f32>,
+    /// Rate stack-to-row morph, chevron arc & sparkline reveal (`smoothstep(0.42, 0.89, p)`).
+    pub(super) rate_progress: Signal<f32>,
     /// Latest measured shell width in DIPs.
     shell_width: Signal<f32>,
     /// True while a frame-by-frame transition is running so `on_layout` does
@@ -90,10 +90,8 @@ impl SidebarAnim {
             rail_width: signal(width),
             label_opacity: signal(p),
             expand_progress: signal(p),
-            status_label_opacity: signal(p),
-            details_opacity: signal(p),
-            sparkline_opacity: signal(p),
-            divider_opacity: signal(p),
+            info_opacity: signal(p),
+            rate_progress: signal(p),
             shell_width: signal(0.),
             animating: signal(false),
             target_small: signal(initial_small),
@@ -108,17 +106,8 @@ impl SidebarAnim {
         set_cached_f32(self.label_opacity, next_op);
         let p = super::sidebar_status::expand_progress(width);
         set_cached_f32(self.expand_progress, p);
-        set_cached_f32(
-            self.status_label_opacity,
-            super::sidebar_status::smoothstep(0.42, 0.78, p),
-        );
-        set_cached_f32(
-            self.details_opacity,
-            super::sidebar_status::smoothstep(0.85, 1.0, p),
-        );
-        let tail = super::sidebar_status::smoothstep(0.82, 1.0, p);
-        set_cached_f32(self.sparkline_opacity, tail);
-        set_cached_f32(self.divider_opacity, tail);
+        set_cached_f32(self.info_opacity, super::sidebar_status::info_opacity(p));
+        set_cached_f32(self.rate_progress, super::sidebar_status::rate_progress(p));
     }
 
     fn set_small(self, small: bool, animate: bool) {

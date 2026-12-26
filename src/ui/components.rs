@@ -263,8 +263,6 @@ pub(super) fn animate_next(moves: bool) {
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
-pub(super) const SPEED_UP: &str = include_str!("../../assets/ui/arrow-up-line.svg");
-pub(super) const SPEED_DOWN: &str = include_str!("../../assets/ui/arrow-down-line.svg");
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
 pub(super) const CALENDAR: &str = include_str!("../../assets/ui/calendar.svg");
@@ -2087,8 +2085,6 @@ mod tests {
         assert_eq!(logo.pixels[3], 0, "logo corner must be transparent");
         check_svg("upload", ARROW_UP);
         check_svg("download", ARROW_DOWN);
-        check_svg("speed-up", SPEED_UP);
-        check_svg("speed-down", SPEED_DOWN);
         #[cfg(not(target_os = "macos"))]
         for (name, icon) in [
             ("minimize", WIN_MINIMIZE),

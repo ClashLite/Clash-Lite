@@ -420,7 +420,8 @@ fn shell_sidebar_and_home_status_states() {
     assert!((down_b.origin.y.0 - up_b.origin.y.0).abs() <= 1.);
     assert!(down_b.origin.x.0 < up_b.origin.x.0);
 
-    // Card and Settings button share exact left/right bounds; dot stays centered at x = 33pt.
+    // Expanded status stack and Settings button share exact left/right bounds;
+    // the status dot center stays aligned with nav glyphs at x = 33pt.
     let card_expanded = bounds(&app, "sidebar-status-card");
     let settings_expanded = bounds(&app, "nav-settings");
     let dot_expanded = bounds(&app, "sidebar-status-dot");
@@ -445,18 +446,18 @@ fn shell_sidebar_and_home_status_states() {
     .unwrap();
     let card_compact = bounds(&app, "sidebar-status-card");
     let settings_compact = bounds(&app, "nav-settings");
-    let dot_compact = bounds(&app, "sidebar-status-dot");
+    let down_compact = bounds(&app, "sidebar-download");
+    let up_compact = bounds(&app, "sidebar-upload");
     assert!((card_compact.origin.x.0 - settings_compact.origin.x.0).abs() <= 0.5);
     assert!((card_compact.size.width.0 - settings_compact.size.width.0).abs() <= 0.5);
-    assert!((card_compact.size.height.0 - 36.).abs() <= 1.);
     let card_bottom_compact = card_compact.origin.y.0 + card_compact.size.height.0;
     assert!((card_bottom_compact - card_bottom_expanded).abs() <= 1.);
-    let dot_cx_compact = dot_compact.origin.x.0 + dot_compact.size.width.0 / 2.;
-    let dot_cy_compact = dot_compact.origin.y.0 + dot_compact.size.height.0 / 2.;
-    assert!((dot_cx_compact - dot_cx_expanded).abs() <= 0.5);
-    assert!(
-        (dot_cy_compact - (card_compact.origin.y.0 + card_compact.size.height.0 / 2.)).abs() <= 1.
-    );
+    // Compact mode stacks download above upload, both centered at x = 33pt.
+    assert!(down_compact.origin.y.0 + down_compact.size.height.0 <= up_compact.origin.y.0);
+    let down_cx = down_compact.origin.x.0 + down_compact.size.width.0 / 2.;
+    let up_cx = up_compact.origin.x.0 + up_compact.size.width.0 / 2.;
+    assert!((down_cx - 33.).abs() <= 1.);
+    assert!((up_cx - 33.).abs() <= 1.);
 
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
