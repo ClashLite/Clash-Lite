@@ -98,6 +98,7 @@ class AndroidHelperTests(unittest.TestCase):
             self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
             self.assertEqual(env["CMAKE_TOOLCHAIN_FILE_aarch64_linux_android"], str(toolchain))
             self.assertEqual(env["BORING_BSSL_RUST_CPPLIB"], "c++_static")
+            self.assertEqual(env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"], "-C link-arg=-lc++abi")
             self.assertEqual(env["CFLAGS"], "-DNDEBUG")
             self.assertEqual(env["CXXFLAGS"], "-DNDEBUG")
             self.assertIn("--target=aarch64-linux-android26", env["BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android"])

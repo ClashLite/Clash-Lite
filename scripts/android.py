@@ -344,6 +344,13 @@ def build_concord_env(
         f"--sysroot={host_dir / 'sysroot'} --target={clang_prefix}26"
     )
     env["BORING_BSSL_RUST_CPPLIB"] = "c++_static"
+    # Android NDK splits static C++ runtime into libc++_static.a + libc++abi.a
+    # (concord-net/concord bins/android/build.rs links c++abi; bins/desktop does not).
+    existing_rustflags = env.get(f"CARGO_TARGET_{upper}_RUSTFLAGS", "").strip()
+    cxxabi_flag = "-C link-arg=-lc++abi"
+    env[f"CARGO_TARGET_{upper}_RUSTFLAGS"] = (
+        f"{existing_rustflags} {cxxabi_flag}".strip() if existing_rustflags else cxxabi_flag
+    )
     env["CFLAGS"] = "-DNDEBUG"
     env["CXXFLAGS"] = "-DNDEBUG"
     return target, env

@@ -138,8 +138,16 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
             cargo build --release --locked -p nsh-cli
           cargo xtask android --release --dex-only
+      - name: Cache Bionic Concord (arm64-v8a)
+        id: concord-cache
+        uses: actions/cache@v6
+        with:
+          path: /tmp/concord/target/aarch64-linux-android/release/concord
+          key: concord-bionic-arm64-v8a-${{ inputs.concord_ref || 'v0.1.1+3' }}-ndk28-cxxabi
       - name: Cross-compile Bionic Concord for arm64-v8a
+        if: steps.concord-cache.outputs.cache-hit != 'true'
         run: |
+          rm -rf /tmp/concord
           git clone --depth 1 --branch "${{ inputs.concord_ref || 'v0.1.1+3' }}" https://github.com/concord-net/concord.git /tmp/concord
           (cd /tmp/concord && rustup target add aarch64-linux-android)
           python3 scripts/android.py build-concord --source /tmp/concord --abi arm64-v8a
@@ -147,7 +155,7 @@ jobs:
         run: |
           CONCORD_SHA="$(sha256sum /tmp/concord/target/aarch64-linux-android/release/concord | awk '{print $1}')"
           python3 scripts/android.py prepare --abi arm64-v8a --concord /tmp/concord/target/aarch64-linux-android/release/concord
-          NSH_BIN=/tmp/nsh/target/release/nsh python3 scripts/android.py build --abi arm64-v8a --concord-sha256 "$CONCORD_SHA"
+          NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi arm64-v8a --concord-sha256 "$CONCORD_SHA"
       - uses: actions/upload-artifact@v7
         with:
           name: clashlite-android-v0.6.0-arm64-v8a
