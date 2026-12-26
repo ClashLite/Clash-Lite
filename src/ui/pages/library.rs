@@ -499,7 +499,11 @@ pub(in crate::ui) fn files(
     let open_document = e.loading.get() || e.hash.get().is_some();
     let total_cards = s.library.cards.len();
     let now = clashlite::subscriptions::now();
-    let cols = i.profile_cols.get().clamp(1, 2);
+    let cols = if total_cards == 1 {
+        1
+    } else {
+        i.profile_cols.get().clamp(1, 2)
+    };
     let mut card_els: Vec<AnyElement> = Vec::with_capacity(total_cards);
     for (card_idx, p) in s.library.cards.iter().enumerate() {
         let id = p.id;
