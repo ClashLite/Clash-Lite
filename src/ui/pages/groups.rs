@@ -1,11 +1,12 @@
 use super::*;
-use crate::ui::regions::{node_flag, node_region, region_pill_label, without_flag};
+use crate::ui::regions::{node_flag, node_region, without_flag};
 use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 mod model;
 mod node_card;
+mod region_bar;
 
 use model::{
     effective_delay, effective_delay_indexed, filtered_members, format_delay, group_index,
@@ -1080,6 +1081,7 @@ fn group_board(
     // filters, so memoize them by a member fingerprint: typing in the search
     // box or toggling filters must not rescan every member on each keystroke.
     let regions_cache: RegionsCache = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let region_state = region_bar::RegionBarState::new();
     let body = dynamic(move || {
         let g = source.group();
         let chains = custom::chain_names();
@@ -1145,41 +1147,16 @@ fn group_board(
         let total_filtered = members.len();
         let any_filter = !group_q.is_empty() || hide || only_fav || region.is_some();
 
-        let region_pill = |label: String, active: bool, press: Box<dyn Fn()>| {
-            filter_chip(label, active, true, press)
-        };
-
         let mut body = view().gap(px(12.));
 
         if regions.len() > 1 {
-            let g_all = g.name.clone();
-            let mut places = view()
-                .test_id("proxy-region-bar")
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(region_pill(
-                    gt.all_regions.to_owned(),
-                    region.is_none(),
-                    Box::new(move || set_map_value(i.group_regions, &g_all, String::new())),
-                ));
-            for (code, _n) in regions {
-                let active = region.as_deref() == Some(code.as_str());
-                let label = region_pill_label(&code);
-                let g_pick = g.name.clone();
-                places = places.child(region_pill(
-                    label,
-                    active,
-                    Box::new(move || {
-                        set_map_value(
-                            i.group_regions,
-                            &g_pick,
-                            if active { String::new() } else { code.clone() },
-                        )
-                    }),
-                ));
-            }
-            body = body.child(scroll().horizontal().w_full().child(places));
+            body = body.child(region_bar::region_filter_bar(
+                i,
+                g.name.clone(),
+                regions,
+                region.clone(),
+                region_state,
+            ));
         }
 
         let page_limit = cols * i.node_rows.get().max(2);

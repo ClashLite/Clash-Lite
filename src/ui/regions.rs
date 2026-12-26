@@ -1,8 +1,165 @@
-//! Flags for proxy nodes, drawn from the shared region matcher.
+//! Flags and metadata for proxy nodes, drawn from the shared region matcher.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub(super) use clashlite::regions::node_region;
 
 pub(super) const GLOBE: &str = "🌐";
+
+/// Geographic group order shown inside the Proxy Groups "More regions" popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Continent {
+    Asia,
+    Europe,
+    Americas,
+    Oceania,
+    Africa,
+    Other,
+}
+
+impl Continent {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Asia,
+        Self::Europe,
+        Self::Americas,
+        Self::Oceania,
+        Self::Africa,
+        Self::Other,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        let g = &clashlite::i18n::t().groups;
+        match self {
+            Self::Asia => g.continent_asia,
+            Self::Europe => g.continent_europe,
+            Self::Americas => g.continent_americas,
+            Self::Oceania => g.continent_oceania,
+            Self::Africa => g.continent_africa,
+            Self::Other => g.continent_other,
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "asia" => Self::Asia,
+            "europe" => Self::Europe,
+            "americas" => Self::Americas,
+            "oceania" => Self::Oceania,
+            "africa" => Self::Africa,
+            _ => Self::Other,
+        }
+    }
+}
+
+pub(super) struct CountryMeta {
+    pub(super) continent: Continent,
+    pub(super) en: String,
+    pub(super) zh: String,
+}
+
+fn meta_table() -> &'static HashMap<String, CountryMeta> {
+    static TABLE: OnceLock<HashMap<String, CountryMeta>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let raw: HashMap<String, [String; 3]> =
+            serde_json::from_str(include_str!("../../assets/flags/meta.json")).unwrap_or_default();
+        raw.into_iter()
+            .map(|(code, [cont, en, zh])| {
+                (
+                    code.to_ascii_uppercase(),
+                    CountryMeta {
+                        continent: Continent::parse(&cont),
+                        en,
+                        zh,
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+pub(super) fn country_meta(code: &str) -> Option<&'static CountryMeta> {
+    if code.is_empty() {
+        return None;
+    }
+    meta_table().get(&code.to_ascii_uppercase())
+}
+
+pub(super) fn region_continent(code: &str) -> Continent {
+    country_meta(code).map_or(Continent::Other, |m| m.continent)
+}
+
+fn is_zh_locale() -> bool {
+    clashlite::i18n::t().language.name.contains("中文") // l10n: data
+}
+
+/// Full display name for a region code used in the "More regions" popover
+/// (localized Chinese in `zh-*` locales, English elsewhere).
+pub(super) fn region_display_name(code: &str) -> String {
+    if code.is_empty() {
+        return clashlite::i18n::t().groups.region_labels.other.to_owned();
+    }
+    if let Some(meta) = country_meta(code) {
+        if is_zh_locale() && !meta.zh.is_empty() {
+            return meta.zh.clone();
+        }
+        if !meta.en.is_empty() {
+            return meta.en.clone();
+        }
+    }
+    region_pill_label(code)
+}
+
+/// Label for the compact shortcut bar: Chinese uses full localized names
+/// (covering rare codes too), while non-Chinese locales keep compact ISO codes
+/// from `region_labels`.
+pub(super) fn region_short_label(code: &str) -> String {
+    if code.is_empty() {
+        return clashlite::i18n::t().groups.region_labels.other.to_owned();
+    }
+    if is_zh_locale() {
+        region_display_name(code)
+    } else {
+        region_pill_label(code)
+    }
+}
+
+/// Case-insensitive match against ISO code, Chinese name, English name, and
+/// localized label so users can search `HK`, `Hong Kong`, or `香港` in any UI language.
+pub(super) fn region_matches_query(code: &str, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    if code.is_empty() {
+        return clashlite::i18n::t()
+            .groups
+            .region_labels
+            .other
+            .to_lowercase()
+            .contains(query_lower)
+            || clashlite::i18n::t()
+                .groups
+                .continent_other
+                .to_lowercase()
+                .contains(query_lower)
+            || "other".contains(query_lower);
+    }
+    if code.to_ascii_lowercase().contains(query_lower) {
+        return true;
+    }
+    if region_pill_label(code).to_lowercase().contains(query_lower) {
+        return true;
+    }
+    if let Some(meta) = country_meta(code) {
+        if !meta.en.is_empty() && meta.en.to_lowercase().contains(query_lower) {
+            return true;
+        }
+        if !meta.zh.is_empty() && meta.zh.to_lowercase().contains(query_lower) {
+            return true;
+        }
+    }
+    false
+}
 
 /// The flag for a server named `name`, a globe when its region is unknown, and
 /// `None` for groups and built-ins such as DIRECT.
@@ -150,6 +307,29 @@ mod tests {
             assert_eq!(region_pill_label(code), name, "{code}");
         }
         assert_eq!(region_pill_label("ZZ"), "ZZ");
+    }
+
+    #[test]
+    fn metadata_search_and_continents_cover_regions() {
+        assert_eq!(region_continent("HK"), Continent::Asia);
+        assert_eq!(region_continent("DE"), Continent::Europe);
+        assert_eq!(region_continent("US"), Continent::Americas);
+        assert_eq!(region_continent("BR"), Continent::Americas);
+        assert_eq!(region_continent("AU"), Continent::Oceania);
+        assert_eq!(region_continent("ZA"), Continent::Africa);
+        assert_eq!(region_continent(""), Continent::Other);
+        assert_eq!(region_continent("ZZ"), Continent::Other);
+
+        assert!(region_matches_query("HK", "hk"));
+        assert!(region_matches_query("HK", "hong kong"));
+        assert!(region_matches_query("HK", "香港"));
+        assert!(region_matches_query("GB", "united kingdom"));
+        assert!(region_matches_query("GB", "英国"));
+        assert!(!region_matches_query("HK", "japan"));
+        assert!(region_matches_query("", "other"));
+        for code in clashlite::regions::region_codes() {
+            assert!(country_meta(code).is_some(), "missing meta for {code}");
+        }
     }
 
     #[test]

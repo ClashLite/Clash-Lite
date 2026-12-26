@@ -1,13 +1,14 @@
+#[path = "build/flags.rs"]
+mod flags;
 #[path = "build/i18n.rs"]
 mod i18n;
 #[path = "build/macos.rs"]
 mod macos;
 
 fn main() {
-    i18n::generate(
-        std::path::Path::new("locales"),
-        &std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("strings.rs"),
-    );
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    i18n::generate(std::path::Path::new("locales"), &out_dir.join("strings.rs"));
+    flags::generate(std::path::Path::new("assets/flags"), &out_dir);
     println!("cargo:rerun-if-env-changed=CLASHLITE_OFFICIAL_RELEASE");
     let is_release = std::env::var("CLASHLITE_OFFICIAL_RELEASE").ok().as_deref() == Some("1");
     let build_time = local_build_time();

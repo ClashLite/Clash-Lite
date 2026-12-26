@@ -12,6 +12,7 @@ mod dashboard;
 mod exe_icon;
 mod features;
 mod feedback;
+mod flags;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
@@ -47,6 +48,7 @@ pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     nsh_base::registry_of([
         parts::core as parts::Part,
         parts::menu,
+        parts::overlays,
         parts::select,
         parts::editor,
     ])

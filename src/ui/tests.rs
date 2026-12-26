@@ -3225,3 +3225,136 @@ fn library_empty_submit_shows_single_floating_toast_without_shifting_neighbors()
     let import_repeat = rect(&mut app, "id:library-import");
     assert!((import_repeat.origin.y.0 - import_before.origin.y.0).abs() <= 0.5);
 }
+
+#[test]
+fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
+    use std::collections::BTreeMap;
+
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+
+    let regions = [
+        ("HK", "香港 01"),
+        ("SG", "新加坡 01"),
+        ("JP", "日本 01"),
+        ("US", "美国 01"),
+        ("TW", "台湾 01"),
+        ("KR", "韩国 01"),
+        ("GB", "英国 01"),
+        ("DE", "德国 01"),
+        ("FR", "法国 01"),
+        ("NL", "荷兰 01"),
+        ("CA", "加拿大 01"),
+        ("AU", "澳大利亚 01"),
+        ("BR", "巴西 01"),
+        ("AR", "阿根廷 01"),
+        ("TH", "泰国 01"),
+        ("IN", "印度 01"),
+        ("VN", "越南 01"),
+        ("ZA", "南非 01"),
+    ];
+    let mut members = Vec::new();
+    let mut nodes = BTreeMap::new();
+    for (_code, name) in regions {
+        members.push(name.to_owned());
+        nodes.insert(
+            name.to_owned(),
+            Node {
+                kind: "Shadowsocks".into(),
+                delay: Some(120),
+                udp: true,
+            },
+        );
+    }
+    let mut snap = Snapshot {
+        mode: ProxyMode::Rule,
+        groups: vec![Group {
+            name: "Proxy".into(),
+            kind: "Selector".into(),
+            now: "香港 01".into(),
+            members,
+            fixed: false,
+        }],
+        nodes,
+        providers: Default::default(),
+        rules: Default::default(),
+    };
+    snap.groups.shrink_to_fit();
+
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        mode: ProxyMode::Rule,
+        ..Default::default()
+    };
+    status.prefs.page = Page::Proxy;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status);
+    session::note_groups(Ok(snap));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(900.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-region-bar").unwrap();
+    app.wait_for("id:proxy-region-all").unwrap();
+    app.wait_for("id:proxy-region-chip-hk").unwrap();
+    app.wait_for("id:proxy-region-more").unwrap();
+
+    // Open "More regions" popover without pushing node cards downward.
+    let node_before = app.screen().layout("新加坡 01").unwrap().unwrap().bounds;
+    app.press("id:proxy-region-more").unwrap();
+    app.wait_for("id:proxy-region-popover").unwrap();
+    app.wait_for("id:proxy-region-search").unwrap();
+    let node_after = app.screen().layout("新加坡 01").unwrap().unwrap().bounds;
+    assert!((node_before.origin.y.0 - node_after.origin.y.0).abs() <= 0.5);
+
+    // Search by English name and pick a non-shortcut region (South Africa).
+    app.type_text("id:proxy-region-search", "south africa")
+        .unwrap();
+    app.wait_for("id:proxy-region-option-za").unwrap();
+    assert!(
+        app.screen()
+            .layout("id:proxy-region-option-hk")
+            .unwrap()
+            .is_none()
+    );
+    app.press("id:proxy-region-option-za").unwrap();
+    app.wait_for_gone("id:proxy-region-popover", std::time::Duration::from_secs(2))
+        .unwrap();
+    // Selected rare region is promoted into the shortcut bar and filters nodes.
+    app.wait_for("id:proxy-region-chip-za").unwrap();
+    app.wait_for("南非 01").unwrap();
+    assert!(!app.shows("新加坡 01"));
+
+    // Resetting back to "All" clears the filter and restores preferred order.
+    app.press("id:proxy-region-all").unwrap();
+    app.wait_for("新加坡 01").unwrap();
+
+    // Narrow minimum window (740x520): "More regions" stays inside the bar without clipping.
+    app.set_viewport(nsh_core::Size::new(px(740.), px(520.)))
+        .unwrap();
+    app.wait_until(
+        "narrow region bar reflow",
+        std::time::Duration::from_secs(2),
+        |s| {
+            let Some(bar) = s.layout("id:proxy-region-bar").ok().flatten() else {
+                return false;
+            };
+            let Some(more) = s.layout("id:proxy-region-more").ok().flatten() else {
+                return false;
+            };
+            more.bounds.origin.x.0 + more.bounds.size.width.0
+                <= bar.bounds.origin.x.0 + bar.bounds.size.width.0 + 1.
+        },
+    )
+    .unwrap();
+}
