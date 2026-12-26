@@ -214,7 +214,9 @@ fn close_icon_button(label: &'static str, press: impl Fn() + 'static) -> nsh_bas
 }
 
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
-    dynamic(move || {
+    // Split tools and mode tabs into separate dynamic slots so toggling Direct
+    // mode never shifts or remounts the sliding segmented pill control.
+    let tools = dynamic(move || {
         let _ = rev.get();
         let _ = i.locale_rev.get();
         let status = session::status();
@@ -224,7 +226,9 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
         let running = status.phase == Phase::Running;
         let snapshot = session::groups().unwrap_or_default();
         let mode = if running { status.mode } else { snapshot.mode };
-        let show_tools = mode != ProxyMode::Direct;
+        if mode == ProxyMode::Direct {
+            return view();
+        }
         let chain_count = custom::chain_names().len();
         let group_count = custom::group_names().len();
         let chains_label = if chain_count > 0 {
@@ -239,31 +243,40 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
         };
         view()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .gap(px(12.))
-            .when(show_tools, |v| {
-                v.child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            header_tool_button(LINK, &chains_label, true, move || {
-                                i.proxy_modal.set(Some(0));
-                            })
-                            .test_id("proxy-chains-btn"),
-                        )
-                        .child(
-                            header_tool_button(LAYERS, &groups_label, true, move || {
-                                i.proxy_modal.set(Some(1));
-                            })
-                            .test_id("proxy-custom-groups-btn"),
-                        ),
-                )
-            })
-            .child(mode_tabs(mode, running))
-    })
+            .gap(px(4.))
+            .mr(px(12.))
+            .child(
+                header_tool_button(LINK, &chains_label, true, move || {
+                    i.proxy_modal.set(Some(0));
+                })
+                .test_id("proxy-chains-btn"),
+            )
+            .child(
+                header_tool_button(LAYERS, &groups_label, true, move || {
+                    i.proxy_modal.set(Some(1));
+                })
+                .test_id("proxy-custom-groups-btn"),
+            )
+    });
+    let tabs = dynamic(move || {
+        let _ = rev.get();
+        let _ = i.locale_rev.get();
+        let status = session::status();
+        if status.yaml.is_empty() {
+            return view().into_element();
+        }
+        let running = status.phase == Phase::Running;
+        let snapshot = session::groups().unwrap_or_default();
+        let mode = if running { status.mode } else { snapshot.mode };
+        mode_tabs(mode, running).into_element()
+    });
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .child(tools)
+        .child(tabs)
 }
 
 fn proxy_management_modal(i: Inputs) -> impl IntoElement {
