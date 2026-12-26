@@ -675,6 +675,102 @@ pub(super) fn ghost_action(
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 
+/// Pure-icon button at a caller-chosen box size. Selected uses the shared
+/// selected fill/edge; busy shows the shared spinner and blocks presses.
+/// Callers chain `.test_id(..)` / `.tooltip(..)` as needed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn icon_button(
+    shape: &'static str,
+    box_size: f32,
+    icon_size: f32,
+    enabled: bool,
+    selected: bool,
+    busy: bool,
+    label: impl Into<String>,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let tint = if selected { accent() } else { muted() };
+    let radius = if box_size <= 24. {
+        CHIP_RADIUS
+    } else {
+        CONTROL_RADIUS
+    };
+    let mut b = button()
+        .disabled(!enabled || busy)
+        .accessibility_label(label.into())
+        .w(px(box_size))
+        .h(px(box_size))
+        .rounded(px(radius))
+        .items_center()
+        .justify_center()
+        .text_color(tint)
+        .on_press(press)
+        .when(selected, |b| {
+            b.bg(selected_fill())
+                .border_1()
+                .border_color(selected_edge())
+        })
+        .when(!enabled || busy, |b| b.opacity(DISABLED_OPACITY));
+    if busy {
+        b = b.child(
+            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                .w(px(icon_size))
+                .h(px(icon_size))
+                .animate_spin(),
+        );
+    } else {
+        b = b.child(symbol(shape, icon_size, tint));
+    }
+    if enabled && !busy {
+        b = pressable(b).hover(move |s| s.bg(hover).text_color(ink()));
+        if selected {
+            b = b.hover(move |s| s.bg(selected_fill()));
+        }
+    }
+    b
+}
+
+/// Content-width clickable filter capsule: never stretches to the parent,
+/// so rows of chips keep their natural widths. Selected uses the shared
+/// selected fill/edge/accent text.
+pub(super) fn filter_chip(
+    label: impl Into<String>,
+    selected: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .h(px(28.))
+        .px_3()
+        .items_center()
+        .justify_center()
+        .rounded(px(PILL_RADIUS))
+        .border_1()
+        .border_color(if selected { selected_edge() } else { edge() })
+        .bg(if selected { selected_fill() } else { control() })
+        .text_size(px(TEXT_SMALL))
+        .text_color(if selected { accent() } else { muted() })
+        .transition()
+        .duration(MOTION_FAST)
+        .child(text(label.into()).font_weight(if selected {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        }));
+    if !enabled {
+        return b.opacity(DISABLED_OPACITY);
+    }
+    if selected {
+        // interactive() would repaint the hover over the selected fill.
+        pressable(b).hover(move |s| s.opacity(PRESSED_OPACITY))
+    } else {
+        interactive(b).hover(move |s| s.text_color(ink()))
+    }
+}
+
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
     let mut bar = view()
         .flex_row()
