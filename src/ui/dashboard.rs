@@ -64,7 +64,7 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
         None,
         true,
         close,
-        options.child(divider()).child(
+        options.child(
             view()
                 .flex_row()
                 .gap_2()
