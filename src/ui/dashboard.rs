@@ -794,7 +794,7 @@ impl IpLookup {
         Self {
             result: signal(None),
             busy: signal(false),
-            masked: signal(false),
+            masked: signal(true),
             key: signal(None),
             generation: signal(0),
             fetch: clashlite::ipinfo::lookup,
@@ -912,7 +912,7 @@ pub(super) fn exit_map(i: Inputs, s: &Status) -> AnyElement {
     region_map::world_view()
 }
 
-fn ip(i: Inputs, s: &Status) -> AnyElement {
+pub(super) fn ip(i: Inputs, s: &Status) -> AnyElement {
     let it = &t().exit_ip;
     let lookup = i.ip;
     let route = sync_ip(i, s);
@@ -984,16 +984,19 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                         .flex_row()
                         .items_center()
                         .gap(px(2.))
-                        .child(icon_button(
-                            if masked { EYE_OFF } else { EYE },
-                            28.,
-                            14.,
-                            true,
-                            false,
-                            false,
-                            String::new(),
-                            move || lookup.masked.set(!masked),
-                        ))
+                        .child(
+                            icon_button(
+                                if masked { EYE_OFF } else { EYE },
+                                28.,
+                                14.,
+                                true,
+                                false,
+                                false,
+                                String::new(),
+                                move || lookup.masked.set(!masked),
+                            )
+                            .test_id("home-ip-mask-toggle"),
+                        )
                         .when_some(route, |v, r| v.child(refresh_btn(r))),
                 );
             body.child(

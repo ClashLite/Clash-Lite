@@ -2730,3 +2730,51 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
         level_btn.origin.y.0,
     );
 }
+
+#[test]
+fn home_ip_masks_by_default_and_toggles_visibility() {
+    let _session = preview_session();
+
+    #[component]
+    fn HomeIpMaskPreview() -> impl IntoElement {
+        let mut inputs = Inputs::new();
+        inputs.ip.fetch = |_| {
+            Ok(clashlite::ipinfo::IpInfo {
+                ip: "198.51.100.42".parse().unwrap(),
+                city: "Test City".into(),
+                country: "SG".into(),
+                hosting: Some(true),
+                mobile: false,
+                risk: Some(0),
+            })
+        };
+        let status = clashlite::service::Status {
+            phase: clashlite::service::Phase::Idle,
+            ..clashlite::service::Status::default()
+        };
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .child(dynamic(move || dashboard::ip(inputs, &status)))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HomeIpMaskPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(640.), px(360.)))
+        .unwrap();
+    app.wait_for("198.51.•••.•••").unwrap();
+    assert!(
+        app.screen().layout("198.51.100.42").unwrap().is_none(),
+        "full IP must be hidden by default"
+    );
+
+    app.press("id:home-ip-mask-toggle").unwrap();
+    app.wait_for("198.51.100.42").unwrap();
+
+    app.press("id:home-ip-mask-toggle").unwrap();
+    app.wait_for("198.51.•••.•••").unwrap();
+}
