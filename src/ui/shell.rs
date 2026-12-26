@@ -192,7 +192,7 @@ fn header_actions(
     inputs: Inputs,
 ) -> AnyElement {
     match current {
-        Page::Proxy => pages::groups::header_controls(inputs, rev).into_element(),
+        Page::Proxy => pages::groups::header_controls(inputs, inputs.proxy_rev).into_element(),
         Page::Home => {
             let hover = hover_fill();
             button()
@@ -247,7 +247,7 @@ fn full_page_header(
         }
         let title = match current {
             Page::Proxy => {
-                let _ = rev.get();
+                let _ = inputs.proxy_rev.get();
                 let status = session::status();
                 if status.yaml.is_empty() {
                     t().groups.title
@@ -469,9 +469,12 @@ pub(super) fn shell(
                 })
                 .child(dynamic(move || {
                     let current = page.get();
-                    // Settings and Logs manage their own targeted revisions and
-                    // keep their mounted search/scroll controls across service updates.
-                    if (current != Page::Settings || sections[1].get().is_some())
+                    // Settings, Logs, and Proxy manage their own targeted
+                    // revisions and keep their mounted search/scroll controls
+                    // across unrelated service updates.
+                    if current == Page::Proxy {
+                        let _ = inputs.proxy_rev.get();
+                    } else if (current != Page::Settings || sections[1].get().is_some())
                         && current != Page::Logs
                     {
                         let _ = rev.get();

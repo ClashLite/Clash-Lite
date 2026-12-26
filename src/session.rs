@@ -756,6 +756,15 @@ pub fn reload_providers() {
 pub fn provider_busy() -> Option<String> {
     state().lock().unwrap().provider_busy.clone()
 }
+/// Identity of the providers snapshot for change detection without cloning it.
+pub fn providers_ptr() -> usize {
+    state()
+        .lock()
+        .unwrap()
+        .providers
+        .as_ref()
+        .map_or(0, |p| std::sync::Arc::as_ptr(p) as usize)
+}
 pub fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
     let mut s = state().lock().unwrap();
     if s.provider_busy.is_some() {

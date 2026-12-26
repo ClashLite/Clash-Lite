@@ -167,6 +167,10 @@ struct Inputs {
     sidebar_status_rev: Signal<u64>,
     /// Incremented only when the update modal visibility or visible state changes.
     update_overlay_rev: Signal<u64>,
+    /// Incremented only when proxy-page state (groups, providers, error,
+    /// phase, mode, delay progress, favorites, active custom lists) changes,
+    /// so unrelated service updates never rebuild the Proxy page tree.
+    proxy_rev: Signal<u64>,
     /// Mirrors `Status::save_failed` so the settings page can stay mounted
     /// across service updates instead of waiting for `rev`.
     save_failed: Signal<bool>,
@@ -440,6 +444,8 @@ pub fn App() -> impl IntoElement {
         let mut last_accent = Some(session::status().prefs.accent);
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
+        let mut last_proxy = ProxySnapshot::from_status(&session::status());
+        let mut last_tray = TraySnapshot::from_status(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
         loop {
@@ -509,7 +515,13 @@ pub fn App() -> impl IntoElement {
                     #[cfg(target_os = "macos")]
                     tray::sync_speed(&session::status(), false);
                     #[cfg(not(target_os = "macos"))]
-                    set_tray(menu(open_task, page_task, show_panel, inputs));
+                    {
+                        let tray = TraySnapshot::from_status(&session::status());
+                        if tray != last_tray {
+                            last_tray = tray;
+                            set_tray(menu(open_task, page_task, show_panel, inputs));
+                        }
+                    }
                 }
                 continue;
             }
@@ -656,9 +668,20 @@ pub fn App() -> impl IntoElement {
                     .update_overlay_rev
                     .set(inputs.update_overlay_rev.get_untracked().wrapping_add(1));
             }
+            let proxy = ProxySnapshot::from_status(&status);
+            if proxy != last_proxy {
+                last_proxy = proxy;
+                inputs
+                    .proxy_rev
+                    .set(inputs.proxy_rev.get_untracked().wrapping_add(1));
+            }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            if !session::is_helper() {
-                set_tray(menu(open_task, page_task, show_panel, inputs));
+            let tray = TraySnapshot::from_status(&status);
+            if tray != last_tray {
+                last_tray = tray;
+                if !session::is_helper() {
+                    set_tray(menu(open_task, page_task, show_panel, inputs));
+                }
             }
         }
     });
@@ -776,6 +799,123 @@ impl UpdateOverlaySnapshot {
             prompt: status.update_prompt,
             confirm: status.update_confirm,
             update: visible.then(|| (*status.update).clone()),
+        }
+    }
+}
+
+/// Everything the Proxy page renders, fingerprinted so the wake loop bumps
+/// `proxy_rev` only when the page's own inputs change. Snapshot identity
+/// (Arc pointer) covers delay progress without comparing node maps; the
+/// favorites and active-custom-list hashes cover status-only changes the
+/// pointer cannot see (favorite toggles, custom group edits).
+#[derive(Clone, PartialEq)]
+struct ProxySnapshot {
+    phase: Phase,
+    mode: clashlite::proxy::ProxyMode,
+    groups_ptr: usize,
+    providers_ptr: usize,
+    provider_busy: Option<String>,
+    error: Option<String>,
+    delay_group: Option<String>,
+    delay_node: Option<String>,
+    favorites_hash: u64,
+    active_hash: u64,
+    library_busy: bool,
+    yaml_empty: bool,
+}
+impl ProxySnapshot {
+    fn from_status(status: &clashlite::service::Status) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut favorites = std::collections::hash_map::DefaultHasher::new();
+        status.favorites.hash(&mut favorites);
+        let mut active = std::collections::hash_map::DefaultHasher::new();
+        if let Some(card) = status.library.cards.iter().find(|c| c.active) {
+            card.id.hash(&mut active);
+            for group in &card.routes.groups {
+                group.name.hash(&mut active);
+            }
+            for chain in &card.routes.chains {
+                chain.name.hash(&mut active);
+            }
+        }
+        Self {
+            phase: status.phase,
+            mode: status.mode,
+            groups_ptr: session::groups().map_or(0, |g| std::sync::Arc::as_ptr(&g) as usize),
+            providers_ptr: session::providers_ptr(),
+            provider_busy: session::provider_busy(),
+            error: session::error(),
+            delay_group: status.delay_group.clone(),
+            delay_node: status.delay_node.clone(),
+            favorites_hash: favorites.finish(),
+            active_hash: active.finish(),
+            library_busy: status.library.busy,
+            yaml_empty: status.yaml.is_empty(),
+        }
+    }
+}
+
+/// Everything the tray menu renders. Delay progress republishes the groups
+/// snapshot several times a second but changes none of these fields (node
+/// delays are not in the tray), so those ticks skip the menu rebuild; a
+/// selection change (`now`), mode, profile, or rate change still rebuilds.
+#[derive(Clone, PartialEq)]
+struct TraySnapshot {
+    phase: Phase,
+    mode: clashlite::proxy::ProxyMode,
+    network: clashlite::network::Mode,
+    http_port: Option<u16>,
+    library_busy: bool,
+    proxy_authorizing: bool,
+    tun_authorizing: bool,
+    has_error: bool,
+    profiles_hash: u64,
+    nodes_hash: u64,
+    rate: Option<(u64, u64)>,
+}
+impl TraySnapshot {
+    fn from_status(status: &clashlite::service::Status) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut profiles = std::collections::hash_map::DefaultHasher::new();
+        for card in status.library.cards.iter().take(40) {
+            card.id.hash(&mut profiles);
+            card.name.hash(&mut profiles);
+            card.active.hash(&mut profiles);
+        }
+        let mut nodes = std::collections::hash_map::DefaultHasher::new();
+        if status.phase == Phase::Running
+            && let Some(snapshot) = session::groups()
+        {
+            for group in &snapshot.groups {
+                group.name.hash(&mut nodes);
+                group.now.hash(&mut nodes);
+            }
+            for group in snapshot
+                .groups
+                .iter()
+                .filter(|g| g.selectable() && g.shown(snapshot.mode))
+                .take(12)
+            {
+                for member in group.members.iter().take(32) {
+                    member.hash(&mut nodes);
+                }
+            }
+        }
+        Self {
+            phase: status.phase,
+            mode: status.mode,
+            network: status.network,
+            http_port: status.http_port,
+            library_busy: status.library.busy,
+            proxy_authorizing: status.proxy_authorizing,
+            tun_authorizing: status.tun_authorizing,
+            has_error: status.error.is_some() || status.network_error.is_some(),
+            profiles_hash: profiles.finish(),
+            nodes_hash: nodes.finish(),
+            rate: (status.phase == Phase::Running)
+                .then(|| status.rate)
+                .flatten()
+                .map(|r| (r.down, r.up)),
         }
     }
 }
@@ -1011,6 +1151,7 @@ impl Inputs {
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),
+            proxy_rev: signal(0),
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_tab: signal(0),
