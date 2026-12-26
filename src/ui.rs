@@ -124,6 +124,9 @@ struct Inputs {
     custom: pages::CustomForm,
     logs: Filter,
     log_core: Signal<bool>,
+    /// Multi-select level bitmask for Core logs (`DEBUG=1, INFO=2, WARN=4, ERROR=8`).
+    /// Defaults to `INFO | WARN | ERROR` so `DEBUG` stays off until requested.
+    log_core_levels: Signal<u8>,
     log_snapshot: Signal<Option<pages::logs::Snapshot>>,
     log_ascending: Signal<bool>,
     log_expanded: Signal<Option<(u64, String, String)>>,
@@ -1119,6 +1122,7 @@ impl Inputs {
             custom: CustomForm::new(),
             logs: Filter::new(),
             log_core: signal(true),
+            log_core_levels: signal(pages::logs::DEFAULT_CORE_LEVELS),
             log_snapshot: signal(None),
             log_ascending: signal(false),
             log_expanded: signal(None),
