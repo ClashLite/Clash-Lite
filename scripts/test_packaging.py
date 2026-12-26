@@ -972,7 +972,11 @@ class ReleaseVerificationTests(unittest.TestCase):
             root = tmp_path / "repo"
             notes = root / "ChangeLog.md"
             root.mkdir()
-            (root / "Cargo.toml").write_text(f'version = "{version}"\n', encoding="utf-8")
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "clashlite"\nversion.workspace = true\n\n'
+                f'[workspace.package]\nversion = "{version}"\n',
+                encoding="utf-8",
+            )
             notes.write_text(f"# 更新日志\n\n## Unreleased\n\n## {tag} - 2026-01-01\n\n1. **A**：说明\n", encoding="utf-8")
             artifacts = tmp_path / "artifacts"
             artifacts.mkdir()
@@ -996,7 +1000,8 @@ class ReleaseVerificationTests(unittest.TestCase):
                 verify_release.verify_release(Path(tmp), "v99.99.99", check_version=True, min_size=64)
 
     def test_verify_release_rejects_bad_magic(self):
-        version = verify_release.cargo_version()
+        version = verify_release.check_workspace_versions()
+        self.assertEqual(package.APP_VERSION, version)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             self._populate_release_dir(tmp_path, version)

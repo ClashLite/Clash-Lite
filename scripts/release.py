@@ -9,7 +9,11 @@ import subprocess
 
 from changelog import VERSION, archive, changes, read_log, render, version_key
 from release_matrix import matrix
-from verify_release import cargo_version
+from verify_release import (
+    check_workspace_versions,
+    replace_section_version,
+    workspace_package_names,
+)
 
 
 def git(*args):
@@ -43,7 +47,7 @@ def plan(ref, platform, mode, bump, channel, resume=""):
     if publishing and platform != "all":
         raise ValueError("Every release requires all platforms")
     tags = [t[1:] for t in git("tag", "--list", "v*").splitlines() if VERSION.fullmatch(t[1:])]
-    local = cargo_version(Path.cwd())
+    local = check_workspace_versions(Path.cwd())
     latest = max([local, *tags], key=version_key)
     base = latest
     sections = read_log()
@@ -81,15 +85,26 @@ def plan(ref, platform, mode, bump, channel, resume=""):
 
 def prepare(version):
     version_key(version)
-    old = cargo_version(Path.cwd())
-    for filename in ("Cargo.toml", "Cargo.lock"):
-        path = Path(filename)
-        text = path.read_text(encoding="utf-8")
-        pattern = r'(^name = "clashlite"\nversion = ")' + re.escape(old) + r'"'
-        updated, count = re.subn(pattern, lambda m: m[1] + version + '"', text, flags=re.M)
+    root = Path.cwd()
+    old = check_workspace_versions(root)
+    names = workspace_package_names(root)
+
+    cargo_path = root / "Cargo.toml"
+    cargo_text = cargo_path.read_text(encoding="utf-8")
+    cargo_path.write_text(
+        replace_section_version(cargo_text, "workspace.package", old, version),
+        encoding="utf-8",
+    )
+
+    lock_path = root / "Cargo.lock"
+    lock_text = lock_path.read_text(encoding="utf-8")
+    for name in names:
+        pattern = r'(^name = "' + re.escape(name) + r'"\nversion = ")' + re.escape(old) + r'"'
+        lock_text, count = re.subn(pattern, lambda m: m[1] + version + '"', lock_text, flags=re.M)
         if count != 1:
-            raise ValueError(f"Expected one clashlite {old} in {filename}")
-        path.write_text(updated, encoding="utf-8")
+            raise ValueError(f"Expected one {name} {old} in Cargo.lock")
+    lock_path.write_text(lock_text, encoding="utf-8")
+    check_workspace_versions(root)
 
 
 if __name__ == "__main__":

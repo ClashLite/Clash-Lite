@@ -65,12 +65,14 @@ class Bench:
             ["git", "-C", str(ROOT), "status", "--porcelain"], text=True
         ).strip()
         cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+        cargo_toml = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        pkg_version = cargo_toml["package"]["version"]
+        if isinstance(pkg_version, dict) and pkg_version.get("workspace"):
+            pkg_version = cargo_toml["workspace"]["package"]["version"]
         self.meta = {
             "git_head": self.head,
             "worktree_dirty_ignored": bool(dirty),
-            "crate_version": tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))[
-                "package"
-            ]["version"],
+            "crate_version": pkg_version,
             "platform": platform.platform(),
             "machine": platform.machine(),
             "python": sys.version.split()[0],

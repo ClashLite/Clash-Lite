@@ -12,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changelog
 import publish
 from release import git, next_version, plan, prepare
+import verify_release
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 MAIN = "refs/heads/main"
 FEATURE = "refs/heads/feature"
@@ -36,8 +39,23 @@ def repository():
             git("config", "core.hooksPath", "unused-hooks")
             git("remote", "add", "origin", "../remote.git")
             LOG.write_text(BASE + "- **A**：one\n", encoding="utf-8")
-            for filename in ("Cargo.toml", "Cargo.lock"):
-                Path(filename).write_text('name = "clashlite"\nversion = "1.0.0"\n')
+            Path("Cargo.toml").write_text(
+                '[package]\nname = "clashlite"\nversion.workspace = true\n\n'
+                '[workspace]\nmembers = [\n    ".",\n    "crates/sample",\n]\n\n'
+                '[workspace.package]\nversion = "1.0.0"\n',
+                encoding="utf-8",
+            )
+            Path("crates/sample").mkdir(parents=True)
+            Path("crates/sample/Cargo.toml").write_text(
+                '[package]\nname = "clashlite-sample"\nversion.workspace = true\n',
+                encoding="utf-8",
+            )
+            Path("Cargo.lock").write_text(
+                '[[package]]\nname = "clashlite"\nversion = "1.0.0"\n\n'
+                '[[package]]\nname = "clashlite-sample"\nversion = "1.0.0"\n\n'
+                '[[package]]\nname = "other-dep"\nversion = "1.0.0"\n',
+                encoding="utf-8",
+            )
             git("add", ".")
             git("commit", "-qm", "Start")
             git("tag", "v1.0.0")
@@ -154,6 +172,45 @@ class ReleaseTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(changelog.audit_warnings(changelog.read_log(), "v1.0.0"), [])
+
+    def test_prepare_updates_workspace_and_lock_members(self):
+        with repository():
+            prepare("1.0.1")
+            self.assertEqual(verify_release.check_workspace_versions(Path.cwd()), "1.0.1")
+            lock_text = Path("Cargo.lock").read_text(encoding="utf-8")
+            self.assertIn('name = "clashlite"\nversion = "1.0.1"', lock_text)
+            self.assertIn('name = "clashlite-sample"\nversion = "1.0.1"', lock_text)
+            self.assertIn('name = "other-dep"\nversion = "1.0.0"', lock_text)
+
+    def test_check_workspace_versions_catches_drift(self):
+        self.assertEqual(
+            verify_release.check_workspace_versions(REPO_ROOT),
+            verify_release.cargo_version(REPO_ROOT),
+        )
+        with repository():
+            Path("Cargo.toml").write_text(
+                '[package]\nname = "clashlite"\nversion = "1.0.0"\n\n'
+                '[workspace]\nmembers = [".", "crates/sample"]\n\n'
+                '[workspace.package]\nversion = "1.0.0"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "version.workspace = true"):
+                verify_release.check_workspace_versions(Path.cwd())
+        with repository():
+            Path("crates/sample/Cargo.toml").write_text(
+                '[package]\nname = "clashlite-sample"\nversion = "1.0.0"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "crates/sample/Cargo.toml"):
+                verify_release.check_workspace_versions(Path.cwd())
+        with repository():
+            Path("Cargo.lock").write_text(
+                '[[package]]\nname = "clashlite"\nversion = "1.0.0"\n\n'
+                '[[package]]\nname = "clashlite-sample"\nversion = "0.9.9"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "clashlite-sample: 0.9.9 != 1.0.0"):
+                verify_release.check_workspace_versions(Path.cwd())
 
     def test_global_tags_local_history(self):
         with repository():

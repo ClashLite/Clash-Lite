@@ -23,12 +23,142 @@ MAGIC_BY_EXT = {
 }
 
 
-def cargo_version(root=ROOT):
+def _section_span(lines, section):
+    """Return `(start, end)` line indices for a top-level `[section]` table body."""
+    target = f"[{section}]"
+    start = None
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            if start is not None:
+                return (start, idx)
+            if not stripped.startswith("[[") and stripped.split("#", 1)[0].strip() == target:
+                start = idx + 1
+    if start is not None:
+        return (start, len(lines))
+    return None
+
+
+def _toml_section(text, section):
+    """Return the raw body text of a top-level `[section]` table, or None."""
+    lines = text.splitlines(keepends=True)
+    span = _section_span(lines, section)
+    return "".join(lines[span[0]:span[1]]) if span is not None else None
+
+
+def _parse_section_version(text, section):
+    """Return `('workspace', True)` or `('literal', str)` for a section's version."""
+    body = _toml_section(text, section)
+    if body is None:
+        return None
+    if re.search(r"^version\.workspace\s*=\s*true\s*(?:#.*)?$", body, re.M):
+        return ("workspace", True)
+    match = re.search(r'^version\s*=\s*"([^"]+)"\s*(?:#.*)?$', body, re.M)
+    if match:
+        return ("literal", match.group(1))
+    return None
+
+
+def workspace_members(root=ROOT):
+    """Return member directories declared in root `[workspace].members`."""
     text = (Path(root) / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version = "([^"]+)"', text, re.M)
+    body = _toml_section(text, "workspace")
+    if body is None:
+        return ["."]
+    cleaned = "\n".join(line.split("#", 1)[0] for line in body.splitlines())
+    match = re.search(r"^members\s*=\s*\[(.*?)\]", cleaned, re.M | re.S)
     if not match:
-        raise ValueError("Could not parse version from Cargo.toml")
-    return match.group(1)
+        return ["."]
+    return re.findall(r'"([^"]+)"', match.group(1))
+
+
+def workspace_package_names(root=ROOT):
+    """Return package names for all members in the Cargo workspace."""
+    root = Path(root)
+    names = []
+    for member in workspace_members(root):
+        manifest = (root / member / "Cargo.toml").read_text(encoding="utf-8")
+        body = _toml_section(manifest, "package")
+        if body is None:
+            raise ValueError(f"Missing [package] section in {member}/Cargo.toml")
+        match = re.search(r'^name\s*=\s*"([^"]+)"\s*(?:#.*)?$', body, re.M)
+        if not match:
+            raise ValueError(f"Missing package name in {member}/Cargo.toml")
+        names.append(match.group(1))
+    return names
+
+
+def cargo_version(root=ROOT):
+    """Read the single workspace version from `[workspace.package]` in root `Cargo.toml`."""
+    text = (Path(root) / "Cargo.toml").read_text(encoding="utf-8")
+    ws = _parse_section_version(text, "workspace.package")
+    pkg = _parse_section_version(text, "package")
+    if ws is None or ws[0] != "literal":
+        raise ValueError("Could not parse [workspace.package].version from Cargo.toml")
+    if pkg is not None and pkg[0] == "literal":
+        raise ValueError(
+            f"Root [package] must use version.workspace = true instead of version = {pkg[1]!r}"
+        )
+    return ws[1]
+
+
+def check_workspace_versions(root=ROOT):
+    """Verify root manifest, every workspace member, and Cargo.lock share one version."""
+    root = Path(root)
+    version = cargo_version(root)
+    root_text = (root / "Cargo.toml").read_text(encoding="utf-8")
+    if _parse_section_version(root_text, "package") != ("workspace", True):
+        raise ValueError("Root [package] must use version.workspace = true")
+    names = []
+    for member in workspace_members(root):
+        member_path = root / member / "Cargo.toml"
+        text = member_path.read_text(encoding="utf-8")
+        parsed = _parse_section_version(text, "package")
+        if parsed != ("workspace", True):
+            raise ValueError(
+                f"{member}/Cargo.toml must use version.workspace = true (got {parsed!r})"
+            )
+        body = _toml_section(text, "package")
+        name_match = re.search(r'^name\s*=\s*"([^"]+)"\s*(?:#.*)?$', body, re.M)
+        if not name_match:
+            raise ValueError(f"Missing package name in {member}/Cargo.toml")
+        names.append(name_match.group(1))
+    lock_path = root / "Cargo.lock"
+    if lock_path.is_file():
+        lock_text = lock_path.read_text(encoding="utf-8")
+        for name in names:
+            pattern = r'(^name = "' + re.escape(name) + r'"\nversion = ")([^"]+)"'
+            matches = re.findall(pattern, lock_text, flags=re.M)
+            if len(matches) != 1:
+                raise ValueError(f"Expected one {name} entry in Cargo.lock (found {len(matches)})")
+            actual = matches[0][1]
+            if actual != version:
+                raise ValueError(
+                    f"Cargo.lock version mismatch for {name}: {actual} != {version}"
+                )
+    return version
+
+
+def replace_section_version(text, section, old, new):
+    """Replace the single `version = "<old>"` entry inside `[section]` with `<new>`."""
+    lines = text.splitlines(keepends=True)
+    span = _section_span(lines, section)
+    if span is None:
+        raise ValueError(f"Missing [{section}] section in Cargo.toml")
+    pattern = re.compile(r'^(version\s*=\s*")' + re.escape(old) + r'("(?:\s*(?:#.*)?)?\r?\n?)$')
+    start, end = span
+    hits = []
+    for idx in range(start, end):
+        match = pattern.match(lines[idx])
+        if match:
+            hits.append((idx, match))
+    if len(hits) != 1:
+        raise ValueError(
+            f"Expected one [{section}] version {old} in Cargo.toml (found {len(hits)})"
+        )
+    idx, match = hits[0]
+    lines[idx] = f"{match.group(1)}{new}{match.group(2)}"
+    return "".join(lines)
 
 
 def sha256_file(path):
@@ -78,7 +208,7 @@ def verify_release(
         raise ValueError(f"Release tag must start with 'v': {tag!r}")
     version = tag[1:]
     if check_version:
-        pkg_ver = cargo_version(root)
+        pkg_ver = check_workspace_versions(root)
         if pkg_ver != version:
             raise ValueError(f"Tag version {version} does not match Cargo.toml version {pkg_ver}")
     if check_release_notes:

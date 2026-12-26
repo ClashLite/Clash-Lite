@@ -5,7 +5,6 @@ import http.client
 import os
 import platform
 import plistlib
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,7 +43,9 @@ TAG = VERSION.replace("+", "%2B")
 GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"
 GEO = [tuple(line.split()) for line in (ROOT / "scripts/geodata.lock").read_text(encoding="utf-8").splitlines()]
 
-APP_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+from verify_release import cargo_version
+
+APP_VERSION = cargo_version(ROOT)
 OS_NAME = "macos" if SYSTEM == "darwin" else SYSTEM
 ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 
