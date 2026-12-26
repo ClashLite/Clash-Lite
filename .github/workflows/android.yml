@@ -34,21 +34,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
       - name: Install Android platform, build-tools and NDK
+        shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
+          test -d "$ANDROID_HOME/ndk/28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Install Android Rust targets
@@ -81,22 +86,29 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install SDK, NDK, cmake, ninja and libclang
+        shell: bash
         run: |
+          (grep -rls packages.microsoft.com /etc/apt/sources.list.d || true) | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
+          test -d "$ANDROID_HOME/ndk/28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Add Android Rust target
@@ -113,7 +125,7 @@ jobs:
           git -C /tmp/nsh checkout --detach FETCH_HEAD
       - name: Cache nsh CLI & Android dex runtime
         id: nsh-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /tmp/nsh/target/release/nsh
@@ -136,8 +148,8 @@ jobs:
           CONCORD_SHA="$(sha256sum /tmp/concord/target/aarch64-linux-android/release/concord | awk '{print $1}')"
           python3 scripts/android.py prepare --abi arm64-v8a --concord /tmp/concord/target/aarch64-linux-android/release/concord
           NSH_BIN=/tmp/nsh/target/release/nsh python3 scripts/android.py build --abi arm64-v8a --concord-sha256 "$CONCORD_SHA"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: clashlite-android-arm64-v8a
+          name: clashlite-android-v0.6.0-arm64-v8a
           path: .nsh/out/*.apk
           if-no-files-found: error
