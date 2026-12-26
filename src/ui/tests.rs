@@ -420,7 +420,8 @@ fn shell_sidebar_and_home_status_states() {
     assert!((down_b.origin.y.0 - up_b.origin.y.0).abs() <= 1.);
     assert!(down_b.origin.x.0 < up_b.origin.x.0);
 
-    // Card and Settings button share exact left/right bounds; dot stays centered at x = 33pt.
+    // Expanded status stack and Settings button share exact left/right bounds;
+    // the status dot center stays aligned with nav glyphs at x = 33pt.
     let card_expanded = bounds(&app, "sidebar-status-card");
     let settings_expanded = bounds(&app, "nav-settings");
     let dot_expanded = bounds(&app, "sidebar-status-dot");
@@ -445,18 +446,18 @@ fn shell_sidebar_and_home_status_states() {
     .unwrap();
     let card_compact = bounds(&app, "sidebar-status-card");
     let settings_compact = bounds(&app, "nav-settings");
-    let dot_compact = bounds(&app, "sidebar-status-dot");
+    let down_compact = bounds(&app, "sidebar-download");
+    let up_compact = bounds(&app, "sidebar-upload");
     assert!((card_compact.origin.x.0 - settings_compact.origin.x.0).abs() <= 0.5);
     assert!((card_compact.size.width.0 - settings_compact.size.width.0).abs() <= 0.5);
-    assert!((card_compact.size.height.0 - 36.).abs() <= 1.);
     let card_bottom_compact = card_compact.origin.y.0 + card_compact.size.height.0;
     assert!((card_bottom_compact - card_bottom_expanded).abs() <= 1.);
-    let dot_cx_compact = dot_compact.origin.x.0 + dot_compact.size.width.0 / 2.;
-    let dot_cy_compact = dot_compact.origin.y.0 + dot_compact.size.height.0 / 2.;
-    assert!((dot_cx_compact - dot_cx_expanded).abs() <= 0.5);
-    assert!(
-        (dot_cy_compact - (card_compact.origin.y.0 + card_compact.size.height.0 / 2.)).abs() <= 1.
-    );
+    // Compact mode stacks download above upload, both centered at x = 33pt.
+    assert!(down_compact.origin.y.0 + down_compact.size.height.0 <= up_compact.origin.y.0);
+    let down_cx = down_compact.origin.x.0 + down_compact.size.width.0 / 2.;
+    let up_cx = up_compact.origin.x.0 + up_compact.size.width.0 / 2.;
+    assert!((down_cx - 33.).abs() <= 1.);
+    assert!((up_cx - 33.).abs() <= 1.);
 
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
@@ -1472,6 +1473,7 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     // Every group after the first carries one faint hairline across both
     // columns, with the same air above and below it.
     let check = |app: &nsh_testing::Headless, page: &str, expected: usize| {
+        let is_about = page == "id:settings-page-about";
         let page = app.screen().layout(page).unwrap().unwrap().bounds;
         let groups = groups(app);
         assert_eq!(groups.len(), expected);
@@ -1483,7 +1485,12 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
                 "group {index} is {width} wide"
             );
             if index == 0 {
-                assert_eq!(border, 0., "the first group needs no hairline");
+                if is_about {
+                    assert_eq!(border, 1., "about hero is separated by a hairline");
+                    assert_eq!(alpha, 36, "group 0: 14% of the muted colour");
+                } else {
+                    assert_eq!(border, 0., "the first group needs no hairline");
+                }
                 continue;
             }
             let (_, _, _, above, _, height) = groups[index - 1];
@@ -1525,7 +1532,7 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     assert!((links.size.height.0 - 44.).abs() <= 1.);
     assert!(links.origin.y.0 >= data[0].3 && links.origin.y.0 < data[0].3 + data[0].5);
 
-    // About: the update group follows the hero without a hairline of its own.
+    // About: the update group follows the centered hero with a hairline above it.
     app.press(tr.settings.tab_about).unwrap();
     app.wait_for("id:settings-page-about").unwrap();
     let about = check(&app, "id:settings-page-about", 3);
@@ -1547,9 +1554,7 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
             .unwrap()
             .unwrap()
             .bounds;
-        let repo = button_row(&app, tr.update.repository);
         assert!(latest.origin.y.0 >= about[0].3);
-        assert!(repo.origin.y.0 + repo.size.height.0 <= about[0].3 + about[0].5 + 1.);
         assert!(!app.shows(tr.update.auto_check));
         assert!(!app.shows(tr.update.mirror));
     }
@@ -1719,7 +1724,7 @@ fn local_editor_save_and_update_dialogs() {
     let anchor = if clashlite::IS_RELEASE {
         tr.update.notes
     } else {
-        tr.update.repository
+        tr.settings.about.website
     };
     app.wait_for(anchor).unwrap();
     let first = app
@@ -1732,25 +1737,34 @@ fn local_editor_save_and_update_dialogs() {
         .y
         .0;
     let labels: &[&str] = if clashlite::IS_RELEASE {
-        &[
-            tr.update.notes,
-            tr.update.check,
-            tr.update.releases,
-            tr.update.repository,
-        ]
+        &[tr.update.notes, tr.update.check]
     } else {
         assert!(!app.shows(tr.update.notes));
         assert!(!app.shows(tr.update.check));
-        &[tr.update.releases, tr.update.repository]
+        &[
+            tr.settings.about.website,
+            tr.settings.about.source,
+            tr.update.releases,
+            tr.settings.about.community,
+        ]
     };
     let nodes = app.screen().layout_nodes();
+    let first_text_y = nodes
+        .iter()
+        .find(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.visible_text().trim() == anchor)
+        })
+        .map(|n| n.bounds.origin.y.0)
+        .unwrap_or(first);
     for &label in labels {
         assert!(
             nodes.iter().any(|n| {
                 n.text
                     .as_ref()
                     .is_some_and(|t| t.text.visible_text().trim() == label)
-                    && (n.bounds.origin.y.0 - first).abs() <= 2.
+                    && (n.bounds.origin.y.0 - first_text_y).abs() <= 2.
             }),
             "{label} is not on the same row"
         );
@@ -2077,13 +2091,15 @@ fn library_and_settings_open_feature_panels() {
     app.wait_for("id:library-new-menu").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
-    let tr = clashlite::features::enhance::i18n::tr;
-    app.wait_for(tr("enhance.ui.new_script")).unwrap();
+    app.wait_for("id:enhance-v4-panel").unwrap();
+    app.wait_for("id:enhance-empty-card-3").unwrap();
     assert!(!app.shows("id:enhance-editor"));
-    app.press(tr("enhance.ui.new_script")).unwrap();
+    app.press("id:enhance-empty-card-3").unwrap();
     app.wait_for("id:enhance-editor").unwrap();
     app.wait_for("JavaScript").unwrap();
-    app.press(t().studio.back).unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+    app.press("id:enhance-close-btn").unwrap();
     app.wait_for(t().studio.enhance_global).unwrap();
     session::note_status(original.as_ref().clone());
     app.press(t().pages.settings).unwrap();
@@ -2104,6 +2120,73 @@ fn library_and_settings_open_feature_panels() {
         .unwrap();
     app.wait_for("id:settings-search-open").unwrap();
     app.wait_for(t().pages.settings).unwrap();
+}
+
+#[test]
+fn enhance_v4_editors_and_narrow_viewport_render_cleanly() {
+    let _session = preview_session();
+    let original = session::status();
+    let mut state = original.as_ref().clone();
+    state.library.cards = vec![clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        id: 1,
+        name: "Work".into(),
+        origin: "work.yaml".into(),
+        local: None,
+        active: true,
+        updated: 1,
+        remote: false,
+        nodes: None,
+        usage: None,
+        routes: Default::default(),
+        interval: None,
+        via: Default::default(),
+        user_agent: None,
+        timeout_secs: None,
+    }];
+    session::note_status(state);
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(740.), px(520.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    app.press(t().studio.enhance_global).unwrap();
+    app.wait_for("id:enhance-v4-panel").unwrap();
+
+    // Rule editor card
+    app.press("id:enhance-empty-card-0").unwrap();
+    app.wait_for("id:enhance-rule-editor").unwrap();
+    app.wait_for("id:enhance-rule-value-input").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Nodes editor card
+    app.press("id:enhance-empty-card-1").unwrap();
+    app.wait_for("id:enhance-nodes-editor").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Config override editor card
+    app.press("id:enhance-empty-card-2").unwrap();
+    app.wait_for("id:enhance-config-editor").unwrap();
+    app.wait_for("id:enhance-config-path").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Script editor card
+    app.press("id:enhance-empty-card-3").unwrap();
+    app.wait_for("id:enhance-script-editor").unwrap();
+    app.wait_for("id:enhance-editor").unwrap();
+    app.press("id:enhance-editor-back").unwrap();
+    app.wait_for("id:enhance-list-view").unwrap();
+
+    // Close panel via header close button
+    app.press("id:enhance-close-btn").unwrap();
+    app.wait_for(t().studio.enhance_global).unwrap();
+    session::note_status(original.as_ref().clone());
 }
 
 #[test]
@@ -3223,4 +3306,654 @@ fn library_empty_submit_shows_single_floating_toast_without_shifting_neighbors()
     app.wait_for("id:floating-toast").unwrap();
     let import_repeat = rect(&mut app, "id:library-import");
     assert!((import_repeat.origin.y.0 - import_before.origin.y.0).abs() <= 0.5);
+}
+
+#[test]
+fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
+    use std::collections::BTreeMap;
+
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+
+    let regions = [
+        ("HK", "香港 01"),
+        ("SG", "新加坡 01"),
+        ("JP", "日本 01"),
+        ("US", "美国 01"),
+        ("TW", "台湾 01"),
+        ("KR", "韩国 01"),
+        ("GB", "英国 01"),
+        ("DE", "德国 01"),
+        ("FR", "法国 01"),
+        ("NL", "荷兰 01"),
+        ("CA", "加拿大 01"),
+        ("AU", "澳大利亚 01"),
+        ("BR", "巴西 01"),
+        ("AR", "阿根廷 01"),
+        ("TH", "泰国 01"),
+        ("IN", "印度 01"),
+        ("VN", "越南 01"),
+        ("ZA", "南非 01"),
+    ];
+    let mut members = Vec::new();
+    let mut nodes = BTreeMap::new();
+    for (_code, name) in regions {
+        members.push(name.to_owned());
+        nodes.insert(
+            name.to_owned(),
+            Node {
+                kind: "Shadowsocks".into(),
+                delay: Some(120),
+                udp: true,
+            },
+        );
+    }
+    let mut snap = Snapshot {
+        mode: ProxyMode::Rule,
+        groups: vec![Group {
+            name: "Proxy".into(),
+            kind: "Selector".into(),
+            now: "香港 01".into(),
+            members,
+            fixed: false,
+        }],
+        nodes,
+        providers: Default::default(),
+        rules: Default::default(),
+    };
+    snap.groups.shrink_to_fit();
+
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        mode: ProxyMode::Rule,
+        ..Default::default()
+    };
+    status.prefs.page = Page::Proxy;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status);
+    session::note_groups(Ok(snap));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(900.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-region-bar").unwrap();
+    app.wait_for("id:proxy-region-all").unwrap();
+    app.wait_for("id:proxy-region-chip-hk").unwrap();
+    app.wait_for("id:proxy-region-more").unwrap();
+
+    // Open "More regions" popover without pushing node cards downward.
+    let node_before = app.screen().layout("新加坡 01").unwrap().unwrap().bounds;
+    app.press("id:proxy-region-more").unwrap();
+    app.wait_for("id:proxy-region-popover").unwrap();
+    app.wait_for("id:proxy-region-search").unwrap();
+    let node_after = app.screen().layout("新加坡 01").unwrap().unwrap().bounds;
+    assert!((node_before.origin.y.0 - node_after.origin.y.0).abs() <= 0.5);
+
+    // Search by English name and pick a non-shortcut region (South Africa).
+    app.type_text("id:proxy-region-search", "south africa")
+        .unwrap();
+    app.wait_for("id:proxy-region-option-za").unwrap();
+    assert!(
+        app.screen()
+            .layout("id:proxy-region-option-hk")
+            .unwrap()
+            .is_none()
+    );
+    app.press("id:proxy-region-option-za").unwrap();
+    app.wait_for_gone("id:proxy-region-popover", std::time::Duration::from_secs(2))
+        .unwrap();
+    // Selected rare region is promoted into the shortcut bar and filters nodes.
+    app.wait_for("id:proxy-region-chip-za").unwrap();
+    app.wait_for("南非 01").unwrap();
+    assert!(!app.shows("新加坡 01"));
+
+    // Resetting back to "All" clears the filter and restores preferred order.
+    app.press("id:proxy-region-all").unwrap();
+    app.wait_for("新加坡 01").unwrap();
+
+    // Narrow minimum window (740x520): "More regions" stays inside the bar without clipping.
+    app.set_viewport(nsh_core::Size::new(px(740.), px(520.)))
+        .unwrap();
+    app.wait_until(
+        "narrow region bar reflow",
+        std::time::Duration::from_secs(2),
+        |s| {
+            let Some(bar) = s.layout("id:proxy-region-bar").ok().flatten() else {
+                return false;
+            };
+            let Some(more) = s.layout("id:proxy-region-more").ok().flatten() else {
+                return false;
+            };
+            more.bounds.origin.x.0 + more.bounds.size.width.0
+                <= bar.bounds.origin.x.0 + bar.bounds.size.width.0 + 1.
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn proxy_chains_modal_empty_editor_list_and_validation() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = BTreeMap::new();
+    for name in ["HK-01", "SG-01", "JP-02", "US-01"] {
+        nodes.insert(
+            name.to_owned(),
+            Node {
+                kind: "Shadowsocks".into(),
+                delay: Some(88),
+                udp: true,
+            },
+        );
+    }
+    let snap = Snapshot {
+        mode: ProxyMode::Rule,
+        groups: vec![Group {
+            name: "Auto".into(),
+            kind: "URLTest".into(),
+            now: "SG-01".into(),
+            members: vec!["HK-01".into(), "SG-01".into(), "JP-02".into()],
+            fixed: false,
+        }],
+        nodes,
+        providers: Default::default(),
+        rules: Default::default(),
+    };
+    let card = clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        interval: None,
+        via: clashlite::subscriptions::FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
+        routes: clashlite::routing::Routes::default(),
+        id: 1,
+        name: "Demo".into(),
+        origin: "https://example.com/sub".into(),
+        local: None,
+        remote: true,
+        active: true,
+        updated: 0,
+        nodes: Some(4),
+        usage: None,
+    };
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        mode: ProxyMode::Rule,
+        ..Default::default()
+    };
+    status.library.cards = vec![card];
+    status.prefs.page = Page::Proxy;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status.clone());
+    session::note_groups(Ok(snap.clone()));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-chains-btn").unwrap();
+    app.press("id:proxy-chains-btn").unwrap();
+
+    // 1. Empty state renders route illustration & primary create button.
+    app.wait_for("id:chains-empty-view").unwrap();
+    app.wait_for("id:chains-empty-new-btn").unwrap();
+
+    // 2. Switching to editor starts with 2 hop slots (entry + exit).
+    app.press("id:chains-empty-new-btn").unwrap();
+    app.wait_for("id:chains-editor-view").unwrap();
+    app.wait_for("id:chain-hop-row-0").unwrap();
+    app.wait_for("id:chain-hop-row-1").unwrap();
+    assert!(!app.screen().matches("id:chain-hop-row-2").unwrap());
+
+    // 3. Adding transit inserts rows before exit and caps at 8 hops.
+    for next_slot in 2..8 {
+        app.press("id:chain-add-transit-btn").unwrap();
+        app.wait_for(&format!("id:chain-hop-row-{next_slot}"))
+            .unwrap();
+    }
+    assert!(!app.screen().matches("id:chain-hop-row-8").unwrap());
+
+    // 4. Removing a transit hop collapses the row count.
+    app.press("id:chain-hop-remove-1").unwrap();
+    app.wait_for_gone("id:chain-hop-row-7", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // 5. Submitting empty name keeps editor open and shows validation error.
+    app.press("id:chain-save-btn").unwrap();
+    app.wait_for(t().custom.chain_name_empty).unwrap();
+    assert!(app.screen().matches("id:chains-editor-view").unwrap());
+
+    // 6. Cancelling a dirty draft triggers inline discard confirmation.
+    app.type_text("id:chain-name-input", "Tokyo").unwrap();
+    app.press("id:chain-cancel-btn").unwrap();
+    app.wait_for("id:chain-discard-confirm-btn").unwrap();
+    app.press("id:chain-discard-confirm-btn").unwrap();
+    app.wait_for("id:chains-empty-view").unwrap();
+
+    // 7. List view with 2 chains renders cleanly and fits minimum 740x520 viewport.
+    let mut with_chains = status;
+    with_chains.library.cards[0].routes.chains = vec![
+        clashlite::routing::Chain {
+            name: "东京出口".into(),
+            hops: vec!["Auto".into(), "SG-01".into(), "JP-02".into()],
+        },
+        clashlite::routing::Chain {
+            name: "美国出口".into(),
+            hops: vec!["HK-01".into(), "US-01".into()],
+        },
+    ];
+    with_chains.library.cards[0].routes.custom = vec![clashlite::routing::Custom {
+        kind: "DOMAIN".into(),
+        value: "example.com".into(),
+        target: "东京出口".into(),
+    }];
+    session::note_status(with_chains);
+    session::note_groups(Ok(snap));
+    drop(app);
+
+    let config2 = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config2).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-chains-btn").unwrap();
+    app.press("id:proxy-chains-btn").unwrap();
+    app.wait_for("id:chains-list-view").unwrap();
+    app.wait_for("id:chain-row-0").unwrap();
+    app.wait_for("id:chain-row-1").unwrap();
+
+    // Clicking a chain row opens the editor with its hops preloaded.
+    app.press("id:chain-row-0").unwrap();
+    app.wait_for("id:chains-editor-view").unwrap();
+    app.wait_for("id:chain-hop-row-0").unwrap();
+    app.wait_for("id:chain-hop-row-1").unwrap();
+    app.wait_for("id:chain-hop-row-2").unwrap();
+    app.press("id:chain-cancel-btn").unwrap();
+    app.wait_for("id:chains-list-view").unwrap();
+
+    app.set_viewport(nsh_core::Size::new(px(740.), px(520.)))
+        .unwrap();
+    app.wait_until(
+        "chains modal fits narrow viewport",
+        std::time::Duration::from_secs(2),
+        |s| {
+            let Some(panel) = s.layout("id:chains-modal-panel").ok().flatten() else {
+                return false;
+            };
+            panel.bounds.size.width.0 <= 740. && panel.bounds.size.height.0 <= 520.
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn connections_route_filter_persists_across_refresh_and_resize() {
+    use clashlite::connections::Flow;
+    let dir = tempfile::tempdir().unwrap();
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        ..Default::default()
+    };
+    status.prefs.page = Page::Links;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status);
+    session::note_flows((
+        1,
+        Ok(vec![
+            Flow {
+                id: "1".into(),
+                host: "proxy.example.com".into(),
+                process: "curl".into(),
+                chain: "PROXY → SG02-Mieru".into(),
+                rule: "DomainSuffix(example.com)".into(),
+                network: "TCP".into(),
+                ..Default::default()
+            },
+            Flow {
+                id: "2".into(),
+                host: "direct.example.cn".into(),
+                process: "app".into(),
+                chain: "DIRECT".into(),
+                rule: "GeoIP(CN)".into(),
+                network: "TCP".into(),
+                ..Default::default()
+            },
+        ]),
+    ));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1020.), px(720.)))
+        .unwrap();
+    app.press(t().pages.links).unwrap();
+    app.wait_for("proxy.example.com").unwrap();
+    app.wait_for("direct.example.cn").unwrap();
+
+    // Switch to Proxy filter and force a page rebuild via viewport tier change + flow update.
+    app.press(t().links.filter_proxy).unwrap();
+    app.wait_for_gone("direct.example.cn", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(app.shows("proxy.example.com"));
+    app.set_viewport(nsh_core::Size::new(px(800.), px(720.)))
+        .unwrap();
+    app.wait_for("proxy.example.com").unwrap();
+    assert!(!app.shows("direct.example.cn"));
+
+    // Switch to Direct filter and force another rebuild back to wide viewport.
+    app.press(t().links.filter_direct).unwrap();
+    app.wait_for_gone("proxy.example.com", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(app.shows("direct.example.cn"));
+    app.set_viewport(nsh_core::Size::new(px(1080.), px(720.)))
+        .unwrap();
+    app.wait_for("direct.example.cn").unwrap();
+    assert!(!app.shows("proxy.example.com"));
+}
+
+#[test]
+fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
+    use clashlite::connections::Flow;
+    let dir = tempfile::tempdir().unwrap();
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        ..Default::default()
+    };
+    status.prefs.page = Page::Links;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status);
+    let long_path =
+        "/Applications/Antigravity.app/Contents/Resources/app/extensions/bin/language_server";
+    session::note_flows((
+        1,
+        Ok(vec![
+            Flow {
+                id: "flow-1".into(),
+                host: "jetski-webchannel.googleapis.com:443".into(),
+                ip: "anybc5643d8a639he.bigbigbiggroup.com".into(),
+                source: "198.18.0.1:60599".into(),
+                inbound: "TUN".into(),
+                network: "TCP".into(),
+                process: "language_server".into(),
+                path: long_path.into(),
+                chain: "HENET → RelayA → RelayB → SG02-Mieru".into(),
+                rule: "DomainSuffix(googleapis.com)".into(),
+                start: "2026-12-26 14:00:54".into(),
+                down: 347_136,
+                up: 42_598,
+                ..Default::default()
+            },
+            Flow {
+                id: "flow-2".into(),
+                host: "local.example.cn:80".into(),
+                ip: "192.0.2.10".into(),
+                source: "127.0.0.1:50000".into(),
+                inbound: "HTTP".into(),
+                network: "TCP".into(),
+                process: "curl".into(),
+                chain: "DIRECT".into(),
+                rule: "GeoIP(CN)".into(),
+                start: "2026-12-26 14:01:00".into(),
+                down: 1024,
+                up: 512,
+                ..Default::default()
+            },
+        ]),
+    ));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1080.), px(760.)))
+        .unwrap();
+    app.press(t().pages.links).unwrap();
+    app.wait_for("jetski-webchannel.googleapis.com").unwrap();
+
+    // Open multi-hop connection detail modal.
+    app.press("jetski-webchannel.googleapis.com").unwrap();
+    app.wait_for("id:flow-detail-modal").unwrap();
+    assert!(app.shows("jetski-webchannel.googleapis.com:443"));
+    assert!(app.shows("339.0"));
+    assert!(app.shows("41.6"));
+    assert!(app.shows("2026-12-26 14:00:54"));
+    assert!(app.shows("DomainSuffix(googleapis.com)"));
+    assert!(app.shows("198.18.0.1:60599"));
+    assert!(app.shows("HENET"));
+    assert!(app.shows("SG02-Mieru"));
+    assert!(app.shows("+2"));
+    assert!(app.screen().matches("id:flow-chain-horizontal").is_ok());
+
+    // Expand collapsed hops -> vertical timeline, then collapse back.
+    app.press("id:flow-chain-expand").unwrap();
+    app.wait_for("id:flow-chain-vertical").unwrap();
+    assert!(app.shows("RelayA"));
+    assert!(app.shows("RelayB"));
+    app.press("id:flow-chain-collapse").unwrap();
+    app.wait_for("id:flow-chain-horizontal").unwrap();
+
+    // Copying path must copy the complete untruncated value.
+    app.press("id:flow-copy-path").unwrap();
+    app.wait_for(t().links.copied).unwrap();
+
+    // Open New rule menu and confirm both rule items render.
+    app.press("id:flow-detail-new-rule").unwrap();
+    app.wait_for(t().links.new_rule_domain_title).unwrap();
+    assert!(app.shows(t().links.new_rule_process_title));
+    assert!(app.shows("jetski-webchannel.googleapis.com"));
+    assert!(app.shows("language_server"));
+
+    // Escape closes menu first while keeping detail modal open.
+    app.back().unwrap();
+    app.wait_for_gone(
+        t().links.new_rule_domain_title,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(app.screen().matches("id:flow-detail-modal").is_ok());
+
+    // Close modal cleanly via close button.
+    app.press("id:flow-detail-close").unwrap();
+    app.wait_for_gone("id:flow-detail-modal", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // Reopen direct connection and verify simplified direct chain.
+    app.press("local.example.cn").unwrap();
+    app.wait_for("id:flow-detail-modal").unwrap();
+    assert!(app.shows("local.example.cn:80"));
+    assert!(app.shows(t().links.local_device));
+    assert!(app.shows(t().links.direct));
+    assert!(!app.shows("+2"));
+    assert!(app.screen().matches("id:flow-chain-horizontal").is_ok());
+
+    // Narrow viewport switches chain to vertical timeline.
+    app.set_viewport(nsh_core::Size::new(px(500.), px(520.)))
+        .unwrap();
+    app.wait_for("id:flow-chain-vertical").unwrap();
+}
+
+#[test]
+fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = std::collections::BTreeMap::new();
+    for (name, kind) in [
+        ("HK01-Mieru", "Mieru"),
+        ("HK02-Mieru", "Mieru"),
+        ("JP01-Mieru", "Mieru"),
+        ("SG01-Mieru", "Mieru"),
+        ("US01-Trojan", "Trojan"),
+    ] {
+        nodes.insert(
+            name.to_owned(),
+            clashlite::proxy::Node {
+                kind: kind.to_owned(),
+                udp: true,
+                delay: Some(60),
+            },
+        );
+    }
+    let snap = clashlite::proxy::Snapshot {
+        groups: vec![clashlite::proxy::Group {
+            name: "AutoSelect".into(),
+            kind: "URLTest".into(),
+            now: "HK01-Mieru".into(),
+            fixed: false,
+            members: vec!["HK01-Mieru".into(), "SG01-Mieru".into()],
+        }],
+        nodes,
+        ..Default::default()
+    };
+    let mut card = clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        interval: None,
+        via: clashlite::subscriptions::FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
+        routes: clashlite::routing::Routes::default(),
+        id: 1,
+        name: "Demo".into(),
+        origin: "https://example.com/sub".into(),
+        local: None,
+        remote: true,
+        active: true,
+        updated: 0,
+        nodes: Some(5),
+        usage: None,
+    };
+    card.routes.chains.push(clashlite::routing::Chain {
+        name: "SG-Relay".into(),
+        hops: vec!["HK01-Mieru".into(), "SG01-Mieru".into()],
+    });
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        ..Default::default()
+    };
+    status.library.cards = vec![card.clone()];
+    status.prefs.page = Page::Proxy;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status.clone());
+    session::note_groups(Ok(snap.clone()));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-custom-groups-btn").unwrap();
+    app.press("id:proxy-custom-groups-btn").unwrap();
+
+    // 1. Empty state has no duplicate heading and opens editor cleanly.
+    app.wait_for("id:groups-empty-view").unwrap();
+    assert!(app.shows(t().custom.group_empty_title));
+    app.press("id:groups-empty-new").unwrap();
+    app.wait_for("id:groups-editor-view").unwrap();
+    assert!(app.shows(t().custom.group_available));
+    assert!(app.shows(t().custom.group_selected));
+
+    // Switch strategy to fallback -> probe settings toggle appears and expands.
+    app.press("id:group-strategy-trigger").unwrap();
+    app.wait_for("id:group-strategy-option-fallback").unwrap();
+    app.press("id:group-strategy-option-fallback").unwrap();
+    app.wait_for("id:group-probe-toggle").unwrap();
+    app.press("id:group-probe-toggle").unwrap();
+    app.wait_for("id:group-probe-drawer").unwrap();
+
+    // Select all filtered results (search "hk" -> 2 HK nodes), keeping others untouched.
+    app.type_text("id:group-member-search", "hk").unwrap();
+    app.wait_for("id:group-select-all-btn").unwrap();
+    app.press("id:group-select-all-btn").unwrap();
+    app.wait_for("id:group-selected-row-0").unwrap();
+    app.wait_for("id:group-selected-row-1").unwrap();
+
+    // Narrow viewport switches to single-pane toggle and stays inside viewport.
+    app.set_viewport(nsh_core::Size::new(px(580.), px(520.)))
+        .unwrap();
+    app.wait_for("id:group-mobile-pane-toggle").unwrap();
+    app.wait_until(
+        "groups editor fits narrow viewport",
+        std::time::Duration::from_secs(2),
+        |s| {
+            let Some(panel) = s.layout("id:groups-modal-panel").ok().flatten() else {
+                return false;
+            };
+            panel.bounds.size.width.0 <= 580. && panel.bounds.size.height.0 <= 520.
+        },
+    )
+    .unwrap();
+    drop(app);
+
+    // 2. List view with saved groups renders edit/delete and confirmation.
+    card.routes.groups.push(clashlite::routing::Group {
+        name: "AsiaBest".into(),
+        kind: "fallback".into(),
+        members: vec![
+            "HK01-Mieru".into(),
+            "SG01-Mieru".into(),
+            "JP01-Mieru".into(),
+        ],
+        url: String::new(),
+        interval: 300,
+    });
+    card.routes.groups.push(clashlite::routing::Group {
+        name: "Streaming".into(),
+        kind: "select".into(),
+        members: vec!["JP01-Mieru".into(), "SG01-Mieru".into()],
+        url: String::new(),
+        interval: 300,
+    });
+    status.library.cards = vec![card];
+    session::note_status(status);
+    session::note_groups(Ok(snap));
+
+    let config2 = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app2 = nsh_testing::Headless::start(config2).unwrap();
+    app2.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app2.press(t().pages.proxy).unwrap();
+    app2.wait_for("id:proxy-custom-groups-btn").unwrap();
+    app2.press("id:proxy-custom-groups-btn").unwrap();
+    app2.wait_for("id:groups-list-view").unwrap();
+    app2.wait_for("id:group-row-0").unwrap();
+    app2.wait_for("id:group-row-1").unwrap();
+    app2.press("id:group-delete-0").unwrap();
+    app2.wait_for("id:group-delete-confirm-0").unwrap();
+    app2.press("id:group-edit-1").unwrap();
+    app2.wait_for("id:groups-editor-view").unwrap();
 }

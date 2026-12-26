@@ -1,56 +1,77 @@
-//! Continuous morphing sidebar network status card.
+//! Borderless morphing sidebar service status & live speed region.
 //!
-//! Expands to a 152×116pt status card (running state + sparkline, system
-//! proxy & TUN rows, hairline divider, download/upload speeds) and contracts
-//! to a 42×36pt status button anchored at the bottom-left above Settings.
-//! A single persistent dot+halo element stays horizontally locked at x = 33pt
-//! across the entire transition and glides vertically with the card top.
+//! Directly integrated onto the sidebar rail background (no card fill, border,
+//! or shadow). Expands to show a hairline service-status header, system proxy &
+//! TUN mode rows, and side-by-side download/upload speeds with smoothed area
+//! sparklines. Collapses smoothly into a centered vertical download/upload
+//! stack (chevron -> semibold tabular number -> unit) anchored above Settings.
 
 use super::components::{
-    CARD_RADIUS, SPEED_DOWN, SPEED_UP, SUBCARD_RADIUS, accent, busy_dot, edge, group_rule, ink,
-    mint, mint_hex, muted, symbol, tone, warn_color, weight_semibold, with_alpha,
+    accent_hex, busy_dot, edge, group_rule, ink, mint, mint_hex, muted, warn_color,
+    weight_semibold, with_alpha,
 };
 use super::{
     Inputs, Page, Phase, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH, commands, navigate, session, t,
 };
 use nsh_base::button;
-use nsh_core::canvas::{CanvasOp, LineCap, LineJoin, Num, Paint, PathOp};
+use nsh_core::canvas::{
+    CanvasGradient, CanvasOp, FillRule, GradientShape, LineCap, LineJoin, Num, Paint, PathOp,
+};
 use nsh_core::element::*;
 use nsh_core::prelude::dark;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-pub(super) const CARD_HEIGHT_COMPACT: f32 = 36.;
-pub(super) const CARD_HEIGHT_EXPANDED: f32 = 116.;
-pub(super) const CARD_PAD_X: f32 = 12.;
-pub(super) const CARD_WIDTH_EXPANDED: f32 = SIDEBAR_WIDTH - CARD_PAD_X * 2.; // 152pt
-pub(super) const CARD_RADIUS_COMPACT: f32 = SUBCARD_RADIUS; // 10pt
-pub(super) const CARD_RADIUS_EXPANDED: f32 = CARD_RADIUS; // 12pt
-pub(super) const DOT_SIZE: f32 = 8.;
-pub(super) const HALO_SIZE: f32 = 18.;
-/// Keeps the dot centered at x = 33pt inside the sidebar (`12 + 21`), matching
-/// `nav_button_bare` glyphs in both expanded and collapsed states.
-pub(super) const DOT_CENTER_X: f32 = 21.;
-/// Exact vertical center of the compact 36pt button and Row 1 in the expanded card.
-pub(super) const DOT_CENTER_Y: f32 = 18.;
-const SPARKLINE_W: f32 = 44.;
-const SPARKLINE_H: f32 = 16.;
-const SPARKLINE_SAMPLES: usize = 28;
+pub(super) const STACK_HEIGHT: f32 = 128.;
+pub(super) const RAIL_PAD_X: f32 = 12.;
+/// Inner horizontal centers relative to the `footer_status` container
+/// (whose left edge sits at `x = 12pt` inside the sidebar).
+/// - Compact (`p = 0`): both lanes center at `21pt` (`12 + 21 = 33pt`, midpoint of `66pt`).
+/// - Expanded (`p = 1`): download at `32pt` (`44pt`), upload at `120pt` (`132pt`) — symmetric quarters of `176pt`.
+pub(super) const LANE_X_COMPACT: f32 = 21.;
+pub(super) const DOWN_X_EXPANDED: f32 = 32.;
+pub(super) const UP_X_EXPANDED: f32 = 120.;
+/// Vertical centers inside the fixed `128pt` container (matches `motion.swift` shifted by `-78pt`).
+pub(super) const DOWN_Y_COMPACT: f32 = 39.;
+pub(super) const UP_Y_COMPACT: f32 = 100.;
+pub(super) const RATE_Y_EXPANDED: f32 = 78.;
+/// Rate typography sizes interpolated from compact (`13pt`) to expanded (`14pt`).
+pub(super) const NUM_SIZE_COMPACT: f32 = 13.;
+pub(super) const NUM_SIZE_EXPANDED: f32 = 14.;
+const UNIT_SIZE: f32 = 10.;
+/// Chevron geometry: `9×4.5pt` rounded V/Λ with `2pt` stroke inside a `14×10pt` canvas.
+const CHEVRON_W: f32 = 14.;
+const CHEVRON_H: f32 = 10.;
+const CHEVRON_HALF_W: f32 = 4.5;
+const CHEVRON_HALF_H: f32 = 2.25;
+const CHEVRON_STROKE: f32 = 2.0;
+/// Status dot + concentric halo in the expanded header row (`x = 33pt` in rail).
+pub(super) const DOT_SIZE: f32 = 7.;
+pub(super) const HALO_SIZE: f32 = 14.;
+/// Mini smoothed area sparklines (download & upload).
+const SPARKLINE_W: f32 = 54.;
+const SPARKLINE_H: f32 = 18.;
+const SPARKLINE_SAMPLES: usize = 18;
 /// Floor prevents tiny idle background pings from spiking across the sparkline.
 const SPARKLINE_FLOOR_BPS: f64 = 4096.;
+/// Wrapper dimensions around each rate lane so chevron, number, unit, and
+/// sparkline share one smoothly moving coordinate frame.
+const LANE_W: f32 = 72.;
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct CardMetrics {
+pub(super) struct StackMetrics {
     pub p: f32,
     pub width: f32,
-    pub height: f32,
-    pub radius: f32,
-    pub status_label_opacity: f32,
-    pub details_opacity: f32,
-    pub sparkline_opacity: f32,
-    pub divider_opacity: f32,
-    pub details_offset_y: f32,
+    pub info_opacity: f32,
+    pub rate_progress: f32,
+    pub down_x: f32,
+    pub down_y: f32,
+    pub up_x: f32,
+    pub up_y: f32,
+    pub num_size: f32,
+    pub unit_offset_y: f32,
+    pub spark_scale: f32,
 }
 
 pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -70,37 +91,56 @@ pub(super) fn expand_progress(rail_width: f32) -> f32 {
         .clamp(0., 1.)
 }
 
-#[cfg(test)]
-pub(super) fn card_metrics(rail_width: f32) -> CardMetrics {
-    let p = expand_progress(rail_width);
-    let details_opacity = smoothstep(0.85, 1.0, p);
-    CardMetrics {
-        p,
-        width: (rail_width - CARD_PAD_X * 2.).max(0.),
-        height: lerp(CARD_HEIGHT_COMPACT, CARD_HEIGHT_EXPANDED, p),
-        radius: lerp(CARD_RADIUS_COMPACT, CARD_RADIUS_EXPANDED, p),
-        status_label_opacity: smoothstep(0.42, 0.78, p),
-        details_opacity,
-        sparkline_opacity: smoothstep(0.82, 1.0, p),
-        divider_opacity: smoothstep(0.82, 1.0, p),
-        details_offset_y: (1. - details_opacity) * 3.,
+/// Header + proxy rows fade in during the final 20% of expansion (`motion.swift`).
+pub(super) fn info_opacity(p: f32) -> f32 {
+    smoothstep(0.80, 1.0, p)
+}
+
+/// Rate layout morph, chevron arc, and sparkline reveal run across `p ∈ [0.42, 0.89]`.
+pub(super) fn rate_progress(p: f32) -> f32 {
+    smoothstep(0.42, 0.89, p)
+}
+
+/// Quarter-circle arc offset of the chevron center relative to the lane anchor `(x, y)`.
+/// At `k = 0` (compact) the chevron sits directly above the number `(0, -17)`.
+/// At `k = 1` (expanded) the chevron sits directly to the left of the number `(-(num_w/2 + 2.5), 0)`.
+pub(super) fn chevron_offset(num_w: f32, k: f32) -> (f32, f32) {
+    let angle = k * std::f32::consts::FRAC_PI_2;
+    let dx = -(num_w * 0.5 + 2.5) * angle.sin();
+    let dy = -17. * angle.cos();
+    (dx, dy)
+}
+
+fn estimated_rate_width(s: &str, font_size: f32) -> f32 {
+    let mut units = 0.0_f32;
+    for ch in s.chars() {
+        units += match ch {
+            '0'..='9' => 0.60,
+            '.' => 0.28,
+            '—' => 0.90,
+            _ => 0.55,
+        };
     }
+    units * font_size
 }
 
-pub(super) fn card_bg() -> AdaptiveColor {
-    tone(0x1e2025, 0xfefeff)
-}
-
-pub(super) fn card_hover_bg() -> AdaptiveColor {
-    tone(0x25282f, 0xf5f7fa)
-}
-
-pub(super) fn card_border() -> AdaptiveColor {
-    tone(0x2e323a, 0xe0e4ea)
-}
-
-pub(super) fn card_hover_border() -> AdaptiveColor {
-    tone(0x3c424d, 0xcfd5df)
+#[cfg(test)]
+pub(super) fn stack_metrics(rail_width: f32) -> StackMetrics {
+    let p = expand_progress(rail_width);
+    let k = rate_progress(p);
+    StackMetrics {
+        p,
+        width: (rail_width - RAIL_PAD_X * 2.).max(0.),
+        info_opacity: info_opacity(p),
+        rate_progress: k,
+        down_x: lerp(LANE_X_COMPACT, DOWN_X_EXPANDED, p),
+        down_y: lerp(DOWN_Y_COMPACT, RATE_Y_EXPANDED, k),
+        up_x: lerp(LANE_X_COMPACT, UP_X_EXPANDED, p),
+        up_y: lerp(UP_Y_COMPACT, RATE_Y_EXPANDED, k),
+        num_size: lerp(NUM_SIZE_COMPACT, NUM_SIZE_EXPANDED, k),
+        unit_offset_y: 16. - 2. * k,
+        spark_scale: lerp(0.72, 1.0, k),
+    }
 }
 
 /// Preserves the existing service-status color priority without collapsing
@@ -114,21 +154,6 @@ pub(super) fn status_color(s: &clashlite::service::Status) -> AdaptiveColor {
         mint()
     } else {
         muted()
-    }
-}
-
-pub(super) fn status_hex(s: &clashlite::service::Status) -> u32 {
-    let is_dark = dark();
-    if s.error.is_some() || s.network_error.is_some() {
-        if is_dark { 0xf06e6e } else { 0xc83741 }
-    } else if commands::takeover_warning(s).is_some() {
-        if is_dark { 0xeab348 } else { 0xb06a00 }
-    } else if s.phase == Phase::Running && s.network.active() {
-        mint_hex()
-    } else if is_dark {
-        0x727884
-    } else {
-        0x9aa2b1
     }
 }
 
@@ -163,8 +188,9 @@ pub(super) fn system_proxy_label(s: &clashlite::service::Status) -> (&'static st
     }
 }
 
-/// Formats a byte rate into `(value, unit)` compact enough for one half of the
-/// 152pt card without ellipsis or layout jitter across B/s through GiB/s.
+/// Formats a byte rate into `(value, unit)` compact enough for both the
+/// `66pt` collapsed rail and half of the `176pt` expanded sidebar without
+/// clipping, ellipsis, or mid-morph precision jumps.
 pub(super) fn compact_rate_parts(value: u64) -> (String, &'static str) {
     const KIB: f64 = 1024.;
     const MIB: f64 = 1024. * 1024.;
@@ -195,58 +221,136 @@ fn compact_rate_text(value: u64) -> String {
     format!("{num} {unit}")
 }
 
-/// Extracts up to `count` normalized total-rate samples (`down + up`).
-pub(super) fn sparkline_points(samples: &VecDeque<(u64, u64)>, count: usize) -> Vec<f32> {
+/// Extracts up to `count` normalized single-direction samples (`down` or `up`).
+pub(super) fn sparkline_points(
+    samples: &VecDeque<(u64, u64)>,
+    count: usize,
+    down: bool,
+) -> Vec<f32> {
     if count == 0 || samples.is_empty() {
         return Vec::new();
     }
     let start = samples.len().saturating_sub(count);
-    let mut totals = Vec::with_capacity(samples.len() - start);
+    let mut values = Vec::with_capacity(samples.len() - start);
     let mut peak = SPARKLINE_FLOOR_BPS;
-    for &(down, up) in samples.iter().skip(start) {
-        let total = down.saturating_add(up) as f64;
-        if total > peak {
-            peak = total;
+    for &(d, u) in samples.iter().skip(start) {
+        let v = (if down { d } else { u }) as f64;
+        if v > peak {
+            peak = v;
         }
-        totals.push(total);
+        values.push(v);
     }
-    totals
+    values
         .into_iter()
         .map(|v| (v / peak).clamp(0., 1.) as f32)
         .collect()
 }
 
+/// Draws a rounded `9×4.5pt` chevron (`down = true` -> blue V, `false` -> green Λ)
+/// with `2pt` stroke and rounded caps/joins.
+pub(super) fn chevron_drawing(down: bool, color_rgb: u32) -> nsh_core::canvas::Drawing {
+    let mut drawing = super::view_box_drawing(CHEVRON_W, CHEVRON_H, false);
+    let cx = CHEVRON_W * 0.5;
+    let cy = CHEVRON_H * 0.5;
+    let dir = if down { 1.0_f32 } else { -1.0_f32 };
+    let ops = [
+        PathOp::MoveTo(
+            Num::Const(cx - CHEVRON_HALF_W),
+            Num::Const(cy - CHEVRON_HALF_H * dir),
+        ),
+        PathOp::LineTo(Num::Const(cx), Num::Const(cy + CHEVRON_HALF_H * dir)),
+        PathOp::LineTo(
+            Num::Const(cx + CHEVRON_HALF_W),
+            Num::Const(cy - CHEVRON_HALF_H * dir),
+        ),
+    ];
+    drawing
+        .ops
+        .push(CanvasOp::LineWidth(Num::Const(CHEVRON_STROKE)));
+    drawing.ops.push(CanvasOp::LineCap(LineCap::Round));
+    drawing.ops.push(CanvasOp::LineJoin(LineJoin::Round));
+    drawing
+        .ops
+        .push(CanvasOp::StrokeStyle(Paint::Color(super::color_rgba(
+            color_rgb, 1.0,
+        ))));
+    drawing.ops.push(CanvasOp::Stroke(Some(Arc::from(ops))));
+    drawing
+}
+
+/// Draws a smoothed cubic Bézier sparkline with a faint vertical gradient fill
+/// underneath. Falls back to a muted flat baseline when inactive or all-zero.
 pub(super) fn sparkline_drawing(
     values: &[f32],
     color_rgb: u32,
     active: bool,
 ) -> nsh_core::canvas::Drawing {
-    let mut drawing = super::view_box_drawing(SPARKLINE_W, SPARKLINE_H, false);
-    let pad_y = 2.0_f32;
-    let base_y = SPARKLINE_H - pad_y;
-    let usable_h = SPARKLINE_H - pad_y * 2.;
-    let mut ops = Vec::with_capacity(values.len().max(2));
+    let mut drawing = super::view_box_drawing(SPARKLINE_W, SPARKLINE_H, true);
+    let pad_top = 2.0_f32;
+    let base_y = SPARKLINE_H - 1.5;
+    let usable_h = base_y - pad_top;
+    let mut stroke_ops = Vec::with_capacity(values.len().max(2));
     if !active || values.len() < 2 {
-        ops.push(PathOp::MoveTo(Num::Const(0.75), Num::Const(base_y)));
-        ops.push(PathOp::LineTo(
+        stroke_ops.push(PathOp::MoveTo(Num::Const(0.75), Num::Const(base_y)));
+        stroke_ops.push(PathOp::LineTo(
             Num::Const(SPARKLINE_W - 0.75),
             Num::Const(base_y),
         ));
     } else {
         let span_x = SPARKLINE_W - 1.5;
         let step = span_x / (values.len() - 1) as f32;
-        for (idx, &v) in values.iter().enumerate() {
-            let x = 0.75 + idx as f32 * step;
-            let y = base_y - usable_h * v.clamp(0., 1.);
-            ops.push(if idx == 0 {
-                PathOp::MoveTo(Num::Const(x), Num::Const(y))
-            } else {
-                PathOp::LineTo(Num::Const(x), Num::Const(y))
-            });
+        let pts: Vec<(f32, f32)> = values
+            .iter()
+            .enumerate()
+            .map(|(idx, &v)| {
+                (
+                    0.75 + idx as f32 * step,
+                    base_y - usable_h * v.clamp(0., 1.),
+                )
+            })
+            .collect();
+        stroke_ops.push(PathOp::MoveTo(Num::Const(pts[0].0), Num::Const(pts[0].1)));
+        for pair in pts.windows(2) {
+            let (prev, cur) = (pair[0], pair[1]);
+            let mid_x = (prev.0 + cur.0) * 0.5;
+            stroke_ops.push(PathOp::CubicTo([
+                Num::Const(mid_x),
+                Num::Const(prev.1),
+                Num::Const(mid_x),
+                Num::Const(cur.1),
+                Num::Const(cur.0),
+                Num::Const(cur.1),
+            ]));
         }
+        let mut fill_ops = stroke_ops.clone();
+        fill_ops.push(PathOp::LineTo(
+            Num::Const(pts[pts.len() - 1].0),
+            Num::Const(SPARKLINE_H),
+        ));
+        fill_ops.push(PathOp::LineTo(
+            Num::Const(pts[0].0),
+            Num::Const(SPARKLINE_H),
+        ));
+        fill_ops.push(PathOp::Close);
+        let gradient = CanvasGradient {
+            shape: GradientShape::Linear {
+                start: nsh_core::Point::new(px(0.), px(pad_top)),
+                end: nsh_core::Point::new(px(0.), px(SPARKLINE_H)),
+            },
+            stops: vec![
+                (Percentage(0.0), super::color_rgba(color_rgb, 0.16)),
+                (Percentage(1.0), super::color_rgba(color_rgb, 0.0)),
+            ],
+        };
+        drawing
+            .ops
+            .push(CanvasOp::FillStyle(Paint::Gradient(Arc::new(gradient))));
+        drawing
+            .ops
+            .push(CanvasOp::Fill(Some(Arc::from(fill_ops)), FillRule::NonZero));
     }
-    let alpha = if active { 0.95 } else { 0.35 };
-    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.35)));
+    let alpha = if active { 1.0 } else { 0.28 };
+    drawing.ops.push(CanvasOp::LineWidth(Num::Const(1.2)));
     drawing.ops.push(CanvasOp::LineCap(LineCap::Round));
     drawing.ops.push(CanvasOp::LineJoin(LineJoin::Round));
     drawing
@@ -254,7 +358,9 @@ pub(super) fn sparkline_drawing(
         .push(CanvasOp::StrokeStyle(Paint::Color(super::color_rgba(
             color_rgb, alpha,
         ))));
-    drawing.ops.push(CanvasOp::Stroke(Some(Arc::from(ops))));
+    drawing
+        .ops
+        .push(CanvasOp::Stroke(Some(Arc::from(stroke_ops))));
     drawing
 }
 
@@ -291,19 +397,25 @@ fn compact_tooltip_text(
     )
 }
 
-/// Builds the single persistent status card shared between expanded and
-/// collapsed sidebar states. Driven exclusively by `SidebarAnim` signals so
-/// toggling the sidebar never remounts or jumps the card or indicator dot.
+/// Builds the borderless persistent service-status & live-speed region shared
+/// across expanded and collapsed sidebar states. Driven solely by `SidebarAnim`
+/// signals so toggling never remounts rate lanes or jumps Settings.
 pub(super) fn sidebar_status_card(
     page: Signal<Page>,
     anim: super::shell::SidebarAnim,
     inputs: Inputs,
 ) -> impl IntoElement {
-    let spark_drawing = signal_with(
+    let spark_down = signal_with(
         None::<nsh_core::canvas::Drawing>,
         nsh_core::element::reactive::SignalEquals::Never,
     );
-    let last_spark = std::rc::Rc::new(std::cell::RefCell::new(None::<(bool, u32, usize, bool)>));
+    let spark_up = signal_with(
+        None::<nsh_core::canvas::Drawing>,
+        nsh_core::element::reactive::SignalEquals::Never,
+    );
+    let last_spark = std::rc::Rc::new(std::cell::RefCell::new(
+        None::<(bool, u32, u32, usize, bool)>,
+    ));
     let last_spark_eff = last_spark.clone();
     effect(move || {
         let _ = inputs.live_rate.get();
@@ -315,7 +427,8 @@ pub(super) fn sidebar_status_card(
         let s = session::status();
         let active = s.phase == Phase::Running;
         let is_dark = dark();
-        let rgb = status_hex(&s);
+        let down_rgb = accent_hex();
+        let up_rgb = mint_hex();
         let traffic = session::home_traffic();
         let len = traffic.samples.len().min(SPARKLINE_SAMPLES);
         let all_zero = traffic
@@ -325,216 +438,43 @@ pub(super) fn sidebar_status_card(
             .take(SPARKLINE_SAMPLES)
             .all(|&(d, u)| d == 0 && u == 0);
         let idle = !active || len < 2 || all_zero;
-        let key = (is_dark, rgb, if active { len } else { 0 }, idle);
+        let key = (
+            is_dark,
+            down_rgb,
+            up_rgb,
+            if active { len } else { 0 },
+            idle,
+        );
         if idle && *last_spark_eff.borrow() == Some(key) {
             return;
         }
         *last_spark_eff.borrow_mut() = Some(key);
-        let points = if active {
-            sparkline_points(&traffic.samples, SPARKLINE_SAMPLES)
+        let down_pts = if active {
+            sparkline_points(&traffic.samples, SPARKLINE_SAMPLES, true)
         } else {
             Vec::new()
         };
-        spark_drawing.set(Some(sparkline_drawing(&points, rgb, active)));
-    });
-
-    let title_label = dynamic(move || {
-        let _ = inputs.sidebar_status_rev.get();
-        let _ = inputs.locale_rev.get();
-        let s = session::status();
-        text(short_phase_label(&s))
-            .text_size(px(12.))
-            .font_weight(weight_semibold())
-            .text_color(ink())
-            .number_of_lines(1)
-    });
-
-    let sparkline = view()
-        .absolute()
-        .right(px(CARD_PAD_X))
-        .top(px(10.))
-        .w(px(SPARKLINE_W))
-        .h(px(SPARKLINE_H))
-        .opacity(move || anim.sparkline_opacity.get())
-        .child(dynamic(move || match spark_drawing.get() {
-            Some(drawing) => canvas(drawing)
-                .w(px(SPARKLINE_W))
-                .h(px(SPARKLINE_H))
-                .into_element(),
-            None => view().into_element(),
-        }));
-
-    let proxy_rows = dynamic(move || {
-        let _ = inputs.sidebar_status_rev.get();
-        let _ = inputs.locale_rev.get();
-        let s = session::status();
-        let (sys_text, sys_on) = system_proxy_label(&s);
-        let tun_on = s.network.tun();
-        let tun_text = if tun_on {
-            t().common.on
+        let up_pts = if active {
+            sparkline_points(&traffic.samples, SPARKLINE_SAMPLES, false)
         } else {
-            t().common.off
+            Vec::new()
         };
-        let row = |id: &'static str, label: &'static str, value: &'static str, on: bool| {
-            view()
-                .test_id(id)
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .h(px(18.))
-                .gap(px(4.))
-                .child(
-                    text(label)
-                        .text_size(px(11.5))
-                        .text_color(muted())
-                        .number_of_lines(1),
-                )
-                .child(
-                    text(value)
-                        .text_size(px(11.5))
-                        .font_weight(if on {
-                            weight_semibold()
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if on { mint() } else { muted() })
-                        .number_of_lines(1)
-                        .flex_shrink(0.),
-                )
-        };
-        view()
-            .gap(px(2.))
-            .child(row(
-                "sidebar-system",
-                t().common.system_proxy,
-                sys_text,
-                sys_on,
-            ))
-            .child(row("sidebar-tun", t().common.tun_mode, tun_text, tun_on))
+        spark_down.set(Some(sparkline_drawing(
+            &down_pts,
+            down_rgb,
+            active && !idle,
+        )));
+        spark_up.set(Some(sparkline_drawing(&up_pts, up_rgb, active && !idle)));
     });
 
-    let speed_cell =
-        |id: &'static str, icon: &'static str, arrow_color: AdaptiveColor, down: bool| {
-            let label = if down {
-                t().links.down_speed
-            } else {
-                t().links.up_speed
-            };
-            view()
-                .test_id(id)
-                .label(label)
-                .flex_row()
-                .items_center()
-                .gap(px(3.))
-                .min_w(px(0.))
-                .child(symbol(icon, 11., arrow_color))
-                .child(dynamic(move || {
-                    let _ = inputs.sidebar_status_rev.get();
-                    let running = session::status().phase == Phase::Running;
-                    match inputs.live_rate.get() {
-                        Some(r) if running => {
-                            let (num, unit) = compact_rate_parts(if down { r.down } else { r.up });
-                            view()
-                                .flex_row()
-                                .items_baseline()
-                                .gap(px(2.))
-                                .child(
-                                    text(num)
-                                        .tabular_nums()
-                                        .text_size(px(12.))
-                                        .font_weight(weight_semibold())
-                                        .text_color(ink())
-                                        .number_of_lines(1),
-                                )
-                                .child(
-                                    text(unit)
-                                        .text_size(px(10.))
-                                        .text_color(muted())
-                                        .number_of_lines(1),
-                                )
-                                .into_element()
-                        }
-                        _ => text("—")
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted())
-                            .number_of_lines(1)
-                            .into_element(),
-                    }
-                }))
-        };
-
-    let speed_row = view()
-        .absolute()
-        .left(px(CARD_PAD_X))
-        .right(px(CARD_PAD_X))
-        .top(px(87.))
-        .h(px(20.))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(4.))
-        .child(speed_cell("sidebar-download", SPEED_DOWN, accent(), true))
-        .child(speed_cell("sidebar-upload", SPEED_UP, mint(), false));
-
-    let expanded_content = view()
-        .absolute()
-        .top(px(0.))
-        .left(px(0.))
-        .w(px(CARD_WIDTH_EXPANDED))
-        .h(px(CARD_HEIGHT_EXPANDED))
-        .pointer_events(PointerEvents::None)
-        .child(
-            view()
-                .absolute()
-                .left(px(36.))
-                .top(px(9.))
-                .h(px(18.))
-                .max_w(px(58.))
-                .justify_center()
-                .opacity(move || anim.status_label_opacity.get())
-                .child(title_label),
-        )
-        .child(sparkline)
-        .child(
-            view()
-                .absolute()
-                .inset_0()
-                .pointer_events(PointerEvents::None)
-                .opacity(move || anim.details_opacity.get())
-                .translate_y(move || px((1. - anim.details_opacity.get()) * 3.))
-                .child(
-                    view()
-                        .absolute()
-                        .left(px(CARD_PAD_X))
-                        .right(px(CARD_PAD_X))
-                        .top(px(38.))
-                        .child(proxy_rows),
-                )
-                .child(speed_row),
-        )
-        .child(
-            view()
-                .absolute()
-                .left(px(CARD_PAD_X))
-                .right(px(CARD_PAD_X))
-                .top(px(80.))
-                .h(px(1.))
-                .bg(group_rule())
-                .opacity(move || anim.divider_opacity.get()),
-        );
-
-    // Single persistent indicator dot + halo shared across expanded/compact.
-    // Anchored to card top so as the card shrinks downward, the dot glides
-    // vertically while staying locked at x = 33pt in the sidebar.
-    let shared_dot = view()
+    // Expanded header row: `── ● 运行中 ───────────`
+    // Outer `left=0, w=10` hairline + `gap=4` puts the `14×14` halo center
+    // at local `x = 21pt` (`12 + 21 = 33pt` in sidebar, matching nav icons).
+    let status_dot_el = view()
         .test_id("sidebar-status-dot")
-        .absolute()
-        .left(px(DOT_CENTER_X - HALO_SIZE / 2.))
-        .top(px(DOT_CENTER_Y - HALO_SIZE / 2.))
         .w(px(HALO_SIZE))
         .h(px(HALO_SIZE))
-        .pointer_events(PointerEvents::None)
+        .flex_shrink(0.)
         .child(dynamic(move || {
             let _ = inputs.sidebar_status_rev.get();
             let s = session::status();
@@ -544,7 +484,7 @@ pub(super) fn sidebar_status_card(
                 .w(px(HALO_SIZE))
                 .h(px(HALO_SIZE))
                 .rounded(px(HALO_SIZE / 2.))
-                .bg(with_alpha(color, 33))
+                .bg(with_alpha(color, 36))
                 .items_center()
                 .justify_center()
                 .when(pulsing, |v| v.animate_pulse())
@@ -556,6 +496,237 @@ pub(super) fn sidebar_status_card(
                         .bg(color),
                 )
         }));
+
+    let header_row = view()
+        .absolute()
+        .left(px(0.))
+        .right(px(0.))
+        .top(px(1.))
+        .h(px(20.))
+        .flex_row()
+        .items_center()
+        .child(view().w(px(10.)).h(px(1.)).flex_shrink(0.).bg(group_rule()))
+        .child(view().w(px(4.)).flex_shrink(0.))
+        .child(status_dot_el)
+        .child(view().w(px(6.)).flex_shrink(0.))
+        .child(
+            text(move || {
+                let _ = inputs.sidebar_status_rev.get();
+                let _ = inputs.locale_rev.get();
+                SharedString::from(short_phase_label(&session::status()))
+            })
+            .text_size(px(11.))
+            .font_weight(weight_semibold())
+            .text_color(muted())
+            .number_of_lines(1)
+            .flex_shrink(1.),
+        )
+        .child(view().w(px(6.)).flex_shrink(0.))
+        .child(view().flex_1().min_w(px(4.)).h(px(1.)).bg(group_rule()));
+
+    // Statically mounted proxy rows so their NodeIds remain invariant across
+    // status ticks and page/tab switches.
+    let proxy_row = |id: &'static str, is_tun: bool| {
+        view()
+            .test_id(id)
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(20.))
+            .gap(px(4.))
+            .child(
+                text(move || {
+                    let _ = inputs.locale_rev.get();
+                    SharedString::from(if is_tun {
+                        t().common.tun_mode
+                    } else {
+                        t().common.system_proxy
+                    })
+                })
+                .text_size(px(11.5))
+                .text_color(muted())
+                .number_of_lines(1),
+            )
+            .child(dynamic(move || {
+                let _ = inputs.sidebar_status_rev.get();
+                let _ = inputs.locale_rev.get();
+                let s = session::status();
+                let (label, on) = if is_tun {
+                    let on = s.network.tun();
+                    (if on { t().common.on } else { t().common.off }, on)
+                } else {
+                    system_proxy_label(&s)
+                };
+                text(label)
+                    .text_size(px(11.5))
+                    .font_weight(if on {
+                        weight_semibold()
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if on { mint() } else { muted() })
+                    .number_of_lines(1)
+                    .flex_shrink(0.)
+            }))
+    };
+
+    let info_layer = view()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .w(px(SIDEBAR_WIDTH - RAIL_PAD_X * 2.))
+        .h(px(66.))
+        .pointer_events(PointerEvents::None)
+        .opacity(move || anim.info_opacity.get())
+        .child(header_row)
+        .child(
+            view()
+                .absolute()
+                .left(px(8.))
+                .right(px(8.))
+                .top(px(24.))
+                .child(proxy_row("sidebar-system", false))
+                .child(proxy_row("sidebar-tun", true)),
+        );
+
+    let rate_lane =
+        |id: &'static str, down: bool, spark: Signal<Option<nsh_core::canvas::Drawing>>| {
+            let rate_parts = move || -> (String, &'static str) {
+                let _ = inputs.sidebar_status_rev.get();
+                let running = session::status().phase == Phase::Running;
+                match inputs.live_rate.get() {
+                    Some(r) if running => compact_rate_parts(if down { r.down } else { r.up }),
+                    _ => ("—".to_owned(), ""),
+                }
+            };
+            let spark_view = view()
+                .absolute()
+                .left(px(LANE_W * 0.5 - SPARKLINE_W * 0.5))
+                .top(move || px(lerp(22., 12., anim.rate_progress.get()) + 21.))
+                .w(px(SPARKLINE_W))
+                .h(px(SPARKLINE_H))
+                .opacity(move || anim.rate_progress.get())
+                .scale(move || lerp(0.72, 1.0, anim.rate_progress.get()))
+                .child(dynamic(move || match spark.get() {
+                    Some(drawing) => canvas(drawing)
+                        .w(px(SPARKLINE_W))
+                        .h(px(SPARKLINE_H))
+                        .into_element(),
+                    None => view().into_element(),
+                }));
+
+            let chevron_view = view()
+                .absolute()
+                .left(move || {
+                    let k = anim.rate_progress.get();
+                    let (num, _) = rate_parts();
+                    let size = lerp(NUM_SIZE_COMPACT, NUM_SIZE_EXPANDED, k);
+                    let (dx, _) = chevron_offset(estimated_rate_width(&num, size), k);
+                    px(LANE_W * 0.5 + dx - CHEVRON_W * 0.5)
+                })
+                .top(move || {
+                    let k = anim.rate_progress.get();
+                    let cy = lerp(22., 12., k);
+                    let (_, dy) = chevron_offset(0., k);
+                    px(cy + dy - CHEVRON_H * 0.5)
+                })
+                .w(px(CHEVRON_W))
+                .h(px(CHEVRON_H))
+                .child(
+                    canvas(move || {
+                        let _ = dark();
+                        let rgb = if down { accent_hex() } else { mint_hex() };
+                        chevron_drawing(down, rgb)
+                    })
+                    .w(px(CHEVRON_W))
+                    .h(px(CHEVRON_H)),
+                );
+
+            let num_view = view()
+                .absolute()
+                .left(move || px(LANE_W * 0.5 + 7. * anim.rate_progress.get() - 30.))
+                .top(move || px(lerp(22., 12., anim.rate_progress.get()) - 10.))
+                .w(px(60.))
+                .h(px(20.))
+                .items_center()
+                .justify_center()
+                .child(
+                    text(move || SharedString::from(rate_parts().0))
+                        .tabular_nums()
+                        .text_size(move || {
+                            px(lerp(
+                                NUM_SIZE_COMPACT,
+                                NUM_SIZE_EXPANDED,
+                                anim.rate_progress.get(),
+                            ))
+                        })
+                        .font_weight(weight_semibold())
+                        .text_color(move || {
+                            let _ = inputs.sidebar_status_rev.get();
+                            let running = session::status().phase == Phase::Running;
+                            if running && inputs.live_rate.get().is_some() {
+                                ink()
+                            } else {
+                                muted()
+                            }
+                        })
+                        .number_of_lines(1),
+                );
+
+            let unit_view = view()
+                .absolute()
+                .left(px(LANE_W * 0.5 - 28.))
+                .top(move || {
+                    let k = anim.rate_progress.get();
+                    let cy = lerp(22., 12., k);
+                    px(cy + (16. - 2. * k) - 7.)
+                })
+                .w(px(56.))
+                .h(px(14.))
+                .items_center()
+                .justify_center()
+                .child(
+                    text(move || SharedString::from(rate_parts().1))
+                        .text_size(px(UNIT_SIZE))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(muted())
+                        .number_of_lines(1),
+                );
+
+            view()
+                .test_id(id)
+                .label(if down {
+                    t().links.down_speed
+                } else {
+                    t().links.up_speed
+                })
+                .absolute()
+                .left(move || {
+                    let p = anim.expand_progress.get();
+                    let x = lerp(
+                        LANE_X_COMPACT,
+                        if down { DOWN_X_EXPANDED } else { UP_X_EXPANDED },
+                        p,
+                    );
+                    px(x - LANE_W * 0.5)
+                })
+                .top(move || {
+                    let k = anim.rate_progress.get();
+                    let y = lerp(
+                        if down { DOWN_Y_COMPACT } else { UP_Y_COMPACT },
+                        RATE_Y_EXPANDED,
+                        k,
+                    );
+                    px(y - lerp(22., 12., k))
+                })
+                .w(px(LANE_W))
+                .h(move || px(lerp(44., 62., anim.rate_progress.get())))
+                .pointer_events(PointerEvents::None)
+                .child(spark_view)
+                .child(chevron_view)
+                .child(num_view)
+                .child(unit_view)
+        };
 
     let tip = view()
         .pointer_events(PointerEvents::None)
@@ -570,7 +741,7 @@ pub(super) fn sidebar_status_card(
             view()
                 .px_2()
                 .py(px(6.))
-                .rounded(px(SUBCARD_RADIUS))
+                .rounded(px(super::components::SUBCARD_RADIUS))
                 .bg(super::components::surface_alt())
                 .border_1()
                 .border_color(edge())
@@ -578,8 +749,6 @@ pub(super) fn sidebar_status_card(
                 .into_element()
         }));
 
-    let hover_bg = card_hover_bg();
-    let hover_edge = card_hover_border();
     button()
         .test_id("sidebar-status-card")
         .accessibility_label(move || {
@@ -592,30 +761,13 @@ pub(super) fn sidebar_status_card(
         .tooltip(tip)
         .on_press(move || navigate(page, Page::Home))
         .cursor_pointer()
-        .w(move || px((anim.rail_width.get() - CARD_PAD_X * 2.).max(0.)))
-        .h(move || {
-            px(lerp(
-                CARD_HEIGHT_COMPACT,
-                CARD_HEIGHT_EXPANDED,
-                anim.expand_progress.get(),
-            ))
-        })
-        .rounded(move || {
-            px(lerp(
-                CARD_RADIUS_COMPACT,
-                CARD_RADIUS_EXPANDED,
-                anim.expand_progress.get(),
-            ))
-        })
-        .overflow_hidden()
-        .bg(card_bg())
-        .border_1()
-        .border_color(card_border())
-        .shadow_2xs()
-        .hover(move |s| s.bg(hover_bg).border_color(hover_edge))
-        .active(|s| s.opacity(super::components::PRESSED_OPACITY).scale(0.985))
-        .child(expanded_content)
-        .child(shared_dot)
+        .relative()
+        .w(move || px((anim.rail_width.get() - RAIL_PAD_X * 2.).max(0.)))
+        .h(px(STACK_HEIGHT))
+        .active(|s| s.opacity(super::components::PRESSED_OPACITY))
+        .child(info_layer)
+        .child(rate_lane("sidebar-download", true, spark_down))
+        .child(rate_lane("sidebar-upload", false, spark_up))
 }
 
 #[cfg(test)]
@@ -623,46 +775,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_metrics_interpolate_and_keep_dot_and_bottom_anchor_continuous() {
-        let compact = card_metrics(SIDEBAR_COLLAPSED_WIDTH);
+    fn stack_metrics_match_motion_swift_endpoints_and_midpoint() {
+        let compact = stack_metrics(SIDEBAR_COLLAPSED_WIDTH);
         assert_eq!(compact.p, 0.);
         assert_eq!(compact.width, 42.);
-        assert_eq!(compact.height, CARD_HEIGHT_COMPACT);
-        assert_eq!(compact.radius, CARD_RADIUS_COMPACT);
-        assert_eq!(compact.status_label_opacity, 0.);
-        assert_eq!(compact.details_opacity, 0.);
-        assert_eq!(compact.sparkline_opacity, 0.);
-        assert_eq!(compact.divider_opacity, 0.);
+        assert_eq!(compact.info_opacity, 0.);
+        assert_eq!(compact.rate_progress, 0.);
+        assert_eq!(compact.down_x, LANE_X_COMPACT);
+        assert_eq!(compact.up_x, LANE_X_COMPACT);
+        assert_eq!(compact.down_y, DOWN_Y_COMPACT);
+        assert_eq!(compact.up_y, UP_Y_COMPACT);
+        assert_eq!(compact.num_size, NUM_SIZE_COMPACT);
+        assert_eq!(compact.unit_offset_y, 16.);
+        assert_eq!(RAIL_PAD_X + compact.down_x, 33.);
 
-        let expanded = card_metrics(SIDEBAR_WIDTH);
+        let expanded = stack_metrics(SIDEBAR_WIDTH);
         assert_eq!(expanded.p, 1.);
         assert_eq!(expanded.width, 152.);
-        assert_eq!(expanded.height, CARD_HEIGHT_EXPANDED);
-        assert_eq!(expanded.radius, CARD_RADIUS_EXPANDED);
-        assert_eq!(expanded.status_label_opacity, 1.);
-        assert_eq!(expanded.details_opacity, 1.);
-        assert_eq!(expanded.sparkline_opacity, 1.);
-        assert_eq!(expanded.divider_opacity, 1.);
-        assert_eq!(expanded.details_offset_y, 0.);
+        assert_eq!(expanded.info_opacity, 1.);
+        assert_eq!(expanded.rate_progress, 1.);
+        assert_eq!(expanded.down_y, RATE_Y_EXPANDED);
+        assert_eq!(expanded.up_y, RATE_Y_EXPANDED);
+        assert_eq!(expanded.num_size, NUM_SIZE_EXPANDED);
+        assert_eq!(expanded.unit_offset_y, 14.);
+        // Symmetric quarters of the 176pt sidebar.
+        assert_eq!(RAIL_PAD_X + expanded.down_x, 44.);
+        assert_eq!(RAIL_PAD_X + expanded.up_x, 132.);
 
-        // Staged fade order: at 50% expanded, details/sparkline/divider are hidden
-        // while the status label is partially visible.
-        let half = card_metrics(lerp(SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH, 0.5));
-        assert!(half.status_label_opacity > 0. && half.status_label_opacity < 0.5);
-        assert_eq!(half.details_opacity, 0.);
-        assert_eq!(half.sparkline_opacity, 0.);
-        assert_eq!(half.divider_opacity, 0.);
+        // Midpoint `p = 0.52` matches `motion.swift` `mid.png`:
+        // header/proxy rows still hidden, rate lanes mid-morph, sparklines faint.
+        let mid = stack_metrics(lerp(SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH, 0.52));
+        assert_eq!(mid.info_opacity, 0.);
+        assert!(mid.rate_progress > 0. && mid.rate_progress < 0.3);
+        assert!(mid.down_y > DOWN_Y_COMPACT && mid.down_y < RATE_Y_EXPANDED);
+        assert!(mid.up_y < UP_Y_COMPACT && mid.up_y > RATE_Y_EXPANDED);
+        assert!(mid.down_x < mid.up_x);
 
-        // At 90% expanded, status label is fully shown and details are mid-fade.
-        let late = card_metrics(lerp(SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH, 0.9));
-        assert_eq!(late.status_label_opacity, 1.);
-        assert!(late.details_opacity > 0. && late.details_opacity < 1.);
-        assert!(late.sparkline_opacity > 0. && late.sparkline_opacity < 1.);
-        assert!(late.details_offset_y > 0. && late.details_offset_y < 3.);
+        // Late `p = 0.90`: rates settled, header/proxy rows mid-fade.
+        let late = stack_metrics(lerp(SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH, 0.90));
+        assert_eq!(late.rate_progress, 1.);
+        assert!(late.info_opacity > 0. && late.info_opacity < 1.);
+    }
 
-        // Dot center stays locked at sidebar x = 33pt and centered vertically when compact.
-        assert_eq!(CARD_PAD_X + DOT_CENTER_X, 33.);
-        assert_eq!(DOT_CENTER_Y, CARD_HEIGHT_COMPACT / 2.);
+    #[test]
+    fn chevron_offset_traces_quarter_circle_arc() {
+        let (dx0, dy0) = chevron_offset(36., 0.);
+        assert!(dx0.abs() < 1e-4);
+        assert!((dy0 + 17.).abs() < 1e-4);
+
+        let (dx1, dy1) = chevron_offset(36., 1.);
+        assert!((dx1 + 20.5).abs() < 1e-4);
+        assert!(dy1.abs() < 1e-4);
+
+        let (dxm, dym) = chevron_offset(36., 0.5);
+        assert!(dxm < 0. && dym < 0.);
     }
 
     #[test]
@@ -691,27 +857,36 @@ mod tests {
     }
 
     #[test]
-    fn sparkline_normalizes_with_floor_and_draws_valid_path() {
+    fn sparklines_separate_download_and_upload_and_draw_valid_ops() {
         let mut samples = VecDeque::new();
-        assert!(sparkline_points(&samples, SPARKLINE_SAMPLES).is_empty());
+        assert!(sparkline_points(&samples, SPARKLINE_SAMPLES, true).is_empty());
 
         // Small background traffic stays low thanks to the 4 KiB/s floor.
-        samples.push_back((100, 100));
-        samples.push_back((200, 0));
-        let low = sparkline_points(&samples, SPARKLINE_SAMPLES);
-        assert_eq!(low.len(), 2);
-        assert!(low.iter().all(|&v| v < 0.1));
-        assert!(!sparkline_drawing(&low, 0x0e8363, true).ops.is_empty());
+        samples.push_back((100, 1000));
+        samples.push_back((200, 2000));
+        let down_low = sparkline_points(&samples, SPARKLINE_SAMPLES, true);
+        let up_low = sparkline_points(&samples, SPARKLINE_SAMPLES, false);
+        assert!(down_low.iter().all(|&v| v < 0.1));
+        assert!(up_low[1] > down_low[1]);
 
-        // Large peak scales to 1.0 and caps at SPARKLINE_SAMPLES.
-        for i in 0..40u64 {
-            samples.push_back((i * 1024, 512));
+        for i in 0..30u64 {
+            samples.push_back((i * 2048, (30 - i) * 1024));
         }
-        let scaled = sparkline_points(&samples, SPARKLINE_SAMPLES);
-        assert_eq!(scaled.len(), SPARKLINE_SAMPLES);
-        assert!((*scaled.last().unwrap() - 1.0).abs() < 1e-4);
-        assert!(!sparkline_drawing(&scaled, 0x0e8363, true).ops.is_empty());
-        assert!(!sparkline_drawing(&[], 0x9aa2b1, false).ops.is_empty());
+        let down_scaled = sparkline_points(&samples, SPARKLINE_SAMPLES, true);
+        let up_scaled = sparkline_points(&samples, SPARKLINE_SAMPLES, false);
+        assert_eq!(down_scaled.len(), SPARKLINE_SAMPLES);
+        assert_eq!(up_scaled.len(), SPARKLINE_SAMPLES);
+        assert!((*down_scaled.last().unwrap() - 1.0).abs() < 1e-4);
+        assert!(*up_scaled.first().unwrap() > *up_scaled.last().unwrap());
+
+        assert!(
+            !sparkline_drawing(&down_scaled, 0x146cd6, true)
+                .ops
+                .is_empty()
+        );
+        assert!(!sparkline_drawing(&[], 0x0e8363, false).ops.is_empty());
+        assert!(!chevron_drawing(true, 0x146cd6).ops.is_empty());
+        assert!(!chevron_drawing(false, 0x0e8363).ops.is_empty());
     }
 
     #[test]

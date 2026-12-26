@@ -411,14 +411,12 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
         _ => view()
             .test_id("settings-page-about")
             .pb_6()
-            .child(section_region(i, 8, move |_| {
-                system::about_hero(&session::status())
-            }))
+            .child(system::about_hero(i))
             .child(section_region(i, 8, move |_| {
                 split_section(
                     ICON_REFRESH,
                     t().update.title,
-                    true,
+                    false,
                     false,
                     narrow,
                     update_controls().into_element(),

@@ -263,8 +263,6 @@ pub(super) fn animate_next(moves: bool) {
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
-pub(super) const SPEED_UP: &str = include_str!("../../assets/ui/arrow-up-line.svg");
-pub(super) const SPEED_DOWN: &str = include_str!("../../assets/ui/arrow-down-line.svg");
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
 pub(super) const CALENDAR: &str = include_str!("../../assets/ui/calendar.svg");
@@ -284,6 +282,31 @@ pub(super) const SLIDERS: &str = include_str!("../../assets/ui/sliders-horizonta
 pub(super) const EMPTY_SUBSCRIPTIONS: &str =
     include_str!("../../assets/ui/empty-subscriptions.svg");
 pub(super) const LINK: &str = include_str!("../../assets/ui/link.svg");
+pub(super) const UNLINK: &str = include_str!("../../assets/ui/unlink.svg");
+pub(super) const LAPTOP: &str = include_str!("../../assets/ui/laptop.svg");
+pub(super) const CLOCK: &str = include_str!("../../assets/ui/clock.svg");
+pub(super) const APP_WINDOW: &str = include_str!("../../assets/ui/app-window.svg");
+pub(super) const ARROW_DOWN_LINE: &str = include_str!("../../assets/ui/arrow-down-line.svg");
+pub(super) const ARROW_UP_LINE: &str = include_str!("../../assets/ui/arrow-up-line.svg");
+pub(super) const TAG: &str = include_str!("../../assets/ui/tag.svg");
+pub(super) const MESSAGE_CIRCLE: &str = include_str!("../../assets/ui/message-circle.svg");
+
+/// Returns the GitHub brand mark tinted via `currentColor`, reusing
+/// `assets/marks/github.svg` without duplicating the asset file.
+pub(super) fn github_svg() -> nsh_core::element::ImageSrc {
+    static SRC: std::sync::OnceLock<nsh_core::element::ImageSrc> = std::sync::OnceLock::new();
+    SRC.get_or_init(|| {
+        let raw = include_str!("../../assets/marks/github.svg");
+        let tinted = raw.replacen("<svg ", "<svg fill=\"currentColor\" ", 1);
+        nsh_core::element::ImageSrc::svg_markup(&tinted)
+    })
+    .clone()
+}
+pub(super) const LOCK: &str = include_str!("../../assets/ui/lock.svg");
+pub(super) const MAP_PIN: &str = include_str!("../../assets/ui/map-pin.svg");
+pub(super) const GRIP_VERTICAL: &str = include_str!("../../assets/ui/grip-vertical.svg");
+pub(super) const MORE_HORIZONTAL: &str = include_str!("../../assets/ui/more-horizontal.svg");
+pub(super) const MINUS: &str = include_str!("../../assets/ui/minus.svg");
 pub(super) const ROUTE: &str = include_str!("../../assets/ui/route.svg");
 pub(super) const EARTH: &str = include_str!("../../assets/ui/earth.svg");
 pub(super) const LAYERS: &str = include_str!("../../assets/ui/layers.svg");
@@ -291,6 +314,15 @@ pub(super) const STAR: &str = include_str!("../../assets/ui/star.svg");
 pub(super) const STAR_FILLED: &str = include_str!("../../assets/ui/star-filled.svg");
 pub(super) const SELECT_CURSOR: &str = include_str!("../../assets/ui/select-cursor.svg");
 pub(super) const AUTO_GAUGE: &str = include_str!("../../assets/ui/auto-gauge.svg");
+pub(super) const GIT_BRANCH: &str = include_str!("../../assets/ui/git-branch.svg");
+pub(super) const SPLIT: &str = include_str!("../../assets/ui/split.svg");
+pub(super) const CHEVRON_LEFT: &str = include_str!("../../assets/ui/chevron-left.svg");
+pub(super) const CODE: &str = include_str!("../../assets/ui/code.svg");
+pub(super) const SHIELD_CHECK: &str = include_str!("../../assets/ui/shield-check.svg");
+pub(super) const UNDO: &str = include_str!("../../assets/ui/undo.svg");
+pub(super) const PENCIL: &str = include_str!("../../assets/ui/pencil.svg");
+pub(super) const ALIGN_LEFT: &str = include_str!("../../assets/ui/align-left.svg");
+pub(super) const ARROW_LEFT_RIGHT: &str = include_str!("../../assets/ui/arrow-left-right.svg");
 pub(super) const MEDIA_PLAY: &str = include_str!("../../assets/ui/media-play.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
@@ -990,25 +1022,6 @@ pub(super) fn chip_action(
     } else {
         interactive(b).hover(move |s| s.text_color(ink()))
     }
-}
-
-pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
-    let mut bar = view()
-        .flex_row()
-        .flex_wrap()
-        .max_w_full()
-        .min_w(px(0.))
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(PILL_RADIUS))
-        .bg(control())
-        .border_1()
-        .border_color(edge());
-    for child in children {
-        bar = bar.child(child);
-    }
-    bar
 }
 
 /// Visual size preset for [`sliding_segmented_sized`].
@@ -2072,6 +2085,22 @@ mod tests {
         check_svg("sliders", SLIDERS);
         check_svg("empty-subscriptions", EMPTY_SUBSCRIPTIONS);
         check_svg("link", LINK);
+        check_svg("unlink", UNLINK);
+        check_svg("laptop", LAPTOP);
+        check_svg("clock", CLOCK);
+        check_svg("app-window", APP_WINDOW);
+        check_svg("arrow-down-line", ARROW_DOWN_LINE);
+        check_svg("arrow-up-line", ARROW_UP_LINE);
+        check_svg("tag", TAG);
+        check_svg("message-circle", MESSAGE_CIRCLE);
+        check_svg(
+            "github",
+            &include_str!("../../assets/marks/github.svg").replacen(
+                "<svg ",
+                "<svg fill=\"currentColor\" ",
+                1,
+            ),
+        );
         check_svg("route", ROUTE);
         check_svg("earth", EARTH);
         check_svg("layers", LAYERS);
@@ -2079,7 +2108,21 @@ mod tests {
         check_svg("star-filled", STAR_FILLED);
         check_svg("select-cursor", SELECT_CURSOR);
         check_svg("auto-gauge", AUTO_GAUGE);
+        check_svg("git-branch", GIT_BRANCH);
+        check_svg("split", SPLIT);
+        check_svg("chevron-left", CHEVRON_LEFT);
+        check_svg("code", CODE);
+        check_svg("shield-check", SHIELD_CHECK);
+        check_svg("undo", UNDO);
+        check_svg("pencil", PENCIL);
+        check_svg("align-left", ALIGN_LEFT);
+        check_svg("arrow-left-right", ARROW_LEFT_RIGHT);
         check_svg("media-play", MEDIA_PLAY);
+        check_svg("lock", LOCK);
+        check_svg("map-pin", MAP_PIN);
+        check_svg("grip-vertical", GRIP_VERTICAL);
+        check_svg("more-horizontal", MORE_HORIZONTAL);
+        check_svg("minus", MINUS);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);
@@ -2087,8 +2130,6 @@ mod tests {
         assert_eq!(logo.pixels[3], 0, "logo corner must be transparent");
         check_svg("upload", ARROW_UP);
         check_svg("download", ARROW_DOWN);
-        check_svg("speed-up", SPEED_UP);
-        check_svg("speed-down", SPEED_DOWN);
         #[cfg(not(target_os = "macos"))]
         for (name, icon) in [
             ("minimize", WIN_MINIMIZE),

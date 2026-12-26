@@ -28,6 +28,40 @@ pub(super) fn section(
             return view().into_element();
         };
         let close = move || selected.set(None);
+        if tab == Tab::Enhance {
+            // Enhance v4 renders its own fixed header, scrolling body, fixed footer,
+            // and layered Escape handling without a duplicate outer modal chrome.
+            return nsh_core::element::modal()
+                .animation(nsh_core::ModalAnimation::None)
+                .close_on_escape(false)
+                .on_cancel(move || {
+                    if !enhance::handle_escape(close) {
+                        close();
+                    }
+                })
+                .on_close(close)
+                .child(
+                    view()
+                        .flex_1()
+                        .p_4()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            view()
+                                .absolute()
+                                .inset_0()
+                                .bg(rgba(0x00000078))
+                                .test_id("modal-backdrop")
+                                .on_press(move || {
+                                    if !enhance::handle_escape(close) {
+                                        close();
+                                    }
+                                }),
+                        )
+                        .child(enhance::panel(close)),
+                )
+                .into_element();
+        }
         let heading = match tab {
             Tab::Nodes => t().studio.nodes,
             Tab::Enhance => t().studio.enhance_global,
@@ -36,7 +70,7 @@ pub(super) fn section(
         };
         let body = match tab {
             Tab::Nodes => nodes::panel(),
-            Tab::Enhance => enhance::panel(close),
+            Tab::Enhance => view().into_element(),
             Tab::Network => network::panel(),
             Tab::Migration => migration::panel(),
         };
