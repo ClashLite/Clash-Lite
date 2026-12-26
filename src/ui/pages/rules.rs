@@ -280,7 +280,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(
                     text(r.empty_title)
                         .mt(px(19.))
-                        .text_size(px(17.))
+                        .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink()),
                 )

@@ -92,7 +92,7 @@ fn run_dialog(fut: impl Future<Output = ()> + 'static) {
 fn heading_text(s: impl Into<String>) -> AnyElement {
     text(s.into())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(15.))
+        .text_size(px(TEXT_TITLE))
         .into_element()
 }
 

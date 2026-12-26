@@ -954,7 +954,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                             || {
                                 text("Clash Lite")
                                     .number_of_lines(1)
-                                    .text_size(px(18.))
+                                    .text_size(px(TEXT_PAGE))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(ink())
                             },
