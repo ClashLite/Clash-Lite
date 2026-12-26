@@ -36,9 +36,9 @@
   </picture></a>
 </p>
 <p>
-  <a href="https://clashlite.github.io/ClashLite-web/#memory"><picture>
+  <a href="docs/benchmarks/2026-12-26/README.md"><picture>
     <source media="(max-width: 600px)" srcset="docs/readme/windows-en-mobile.svg">
-    <img src="docs/readme/windows-en.svg" width="100%" alt="Historical Windows readings (including core) with the window open, Clash Lite 59.9 MB, Clash Verge 317.1 MB and FlClash 465.5 MB">
+    <img src="docs/readme/windows-en.svg" width="100%" alt="Windows private working set (including core): Clash Lite (2026-12-26 Win11 ARM64 VM via Argus) 26.0 MiB open and 4.3 MiB in tray; Clash Verge 317.1 MB and FlClash 465.5 MB (2026-12-22 website records)">
   </picture></a>
 </p>
 
