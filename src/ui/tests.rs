@@ -680,7 +680,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
         app.wait_for(expected).unwrap();
         if page == p.home {
             app.wait_for("id:home-world-map").unwrap();
-            app.press(tr.probes.tab_traffic).unwrap();
+            app.press("id:home-traffic-title").unwrap();
             app.wait_for(tr.dashboard.history_title).unwrap();
             app.press(tr.studio.back).unwrap();
             app.wait_for(tr.dashboard.traffic).unwrap();
@@ -867,11 +867,22 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 );
             };
             let assert_stacked = |app: &nsh_testing::Headless| {
+                let service = bounds(app, "id:home-service");
+                let traffic = bounds(app, "id:home-traffic");
+                assert!(
+                    (service.origin.x.0 - traffic.origin.x.0).abs() <= 1.,
+                    "service and traffic share the full width: {service:?} {traffic:?}"
+                );
+                assert!(
+                    (service.size.width.0 - traffic.size.width.0).abs() <= 1.,
+                    "service and traffic share the same width: {service:?} {traffic:?}"
+                );
+                assert!(
+                    traffic.origin.y.0 >= service.origin.y.0 + service.size.height.0,
+                    "traffic sits below service: {service:?} {traffic:?}"
+                );
                 for (above, below) in [
-                    ("id:home-service", "id:home-ip"),
                     ("id:home-ip", "id:home-subscription"),
-                    ("id:home-subscription", "id:home-protection"),
-                    ("id:home-traffic", "id:home-groups"),
                     ("id:home-groups", "id:home-sites"),
                 ] {
                     let a = bounds(app, above);
@@ -886,44 +897,23 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                         "{above} -> {below} leaves {gap} instead of the column gap"
                     );
                 }
-                let mut columns: Vec<(f32, f32)> = Vec::new();
-                for label in [
-                    "id:home-service",
-                    "id:home-traffic",
-                    "id:home-ip",
-                    "id:home-groups",
-                    "id:home-subscription",
-                    "id:home-sites",
-                    "id:home-protection",
-                ] {
-                    let b = bounds(app, label);
-                    let bottom = b.origin.y.0 + b.size.height.0;
-                    if let Some((_, end)) = columns
-                        .iter_mut()
-                        .find(|(x, _)| (*x - b.origin.x.0).abs() <= 1.)
-                    {
-                        *end = end.max(bottom);
-                    } else {
-                        columns.push((b.origin.x.0, bottom));
-                    }
-                }
-                assert_eq!(columns.len(), 2);
-                assert!((columns[0].1 - columns[1].1).abs() <= 200., "{columns:?}");
+                let ip = bounds(app, "id:home-ip");
+                let groups = bounds(app, "id:home-groups");
+                assert!(
+                    ip.origin.x.0 < groups.origin.x.0,
+                    "ip column sits left of groups column: {ip:?} {groups:?}"
+                );
+                assert!(
+                    app.screen().layout("id:home-protection").unwrap().is_none(),
+                    "protection card must be removed"
+                );
             };
-            let service = bounds(&app, "id:home-service");
-            let traffic = bounds(&app, "id:home-traffic");
-            assert!((service.origin.y.0 - traffic.origin.y.0).abs() <= 1.);
-            assert!(
-                service.size.height.0 < traffic.size.height.0,
-                "service card stretched to the traffic card: {service:?} {traffic:?}"
-            );
             assert_stacked(&app);
             assert_figures_clear(&app);
-            // The wider five-card layout used here still fits side by side at the small test window.
             app.set_viewport(nsh_core::Size::new(px(1195.), px(861.)))
                 .unwrap();
             app.wait_until(
-                "home top cards side by side at small window",
+                "home service and traffic stay full-width at medium window",
                 std::time::Duration::from_secs(2),
                 |screen| {
                     let service = screen.layout("id:home-service").ok().flatten();
@@ -931,17 +921,14 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                     matches!(
                         (service, traffic),
                         (Some(s), Some(t))
-                            if (s.bounds.origin.y.0 - t.bounds.origin.y.0).abs() <= 1.
-                                && s.bounds.origin.x.0 < t.bounds.origin.x.0
+                            if (s.bounds.origin.x.0 - t.bounds.origin.x.0).abs() <= 1.
+                                && t.bounds.origin.y.0 >= s.bounds.origin.y.0 + s.bounds.size.height.0
                     )
                 },
             )
             .unwrap();
             assert_figures_clear(&app);
             assert_stacked(&app);
-            let service = bounds(&app, "id:home-service");
-            let traffic = bounds(&app, "id:home-traffic");
-            assert!(service.size.height.0 < traffic.size.height.0);
             app.set_viewport(nsh_core::Size::new(px(903.), px(931.)))
                 .unwrap();
             app.wait_until(
@@ -962,11 +949,12 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 "home returns to the wide layout",
                 std::time::Duration::from_secs(2),
                 |screen| {
-                    screen
-                        .layout("id:home-traffic")
-                        .ok()
-                        .flatten()
-                        .is_some_and(|t| t.bounds.origin.y.0 <= 220.)
+                    let ip = screen.layout("id:home-ip").ok().flatten();
+                    let groups = screen.layout("id:home-groups").ok().flatten();
+                    matches!(
+                        (ip, groups),
+                        (Some(l), Some(r)) if l.bounds.origin.x.0 < r.bounds.origin.x.0
+                    )
                 },
             )
             .unwrap();
@@ -1086,9 +1074,9 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             );
             app.press(tr.shell.edit_cards).unwrap();
             app.wait_for(tr.dashboard.customize).unwrap();
-            app.press(&format!("id:card-options >> {}", tr.dashboard.protection))
+            app.press(&format!("id:card-options >> {}", tr.dashboard.sites))
                 .unwrap();
-            app.wait_for_gone("id:home-protection", std::time::Duration::from_secs(2))
+            app.wait_for_gone("id:home-sites", std::time::Duration::from_secs(2))
                 .unwrap();
             app.press(tr.dashboard.proxy_switch_standard).unwrap();
             app.wait_until(
@@ -1221,8 +1209,114 @@ fn home_dashboard_layout_live_rates_and_switch_styles() {
     assert!(
         commands
             .iter()
-            .any(|m| matches!(m, Message::Set(Change::Dashboard(layout)) if !layout.protection))
+            .any(|m| matches!(m, Message::Set(Change::Dashboard(layout)) if !layout.sites))
     );
+}
+
+#[test]
+fn home_delay_port_copy_and_title_navigation() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, saved, _initial) = start_demo_app(dir.path());
+    app.wait_for("id:library-card-menu-1").unwrap();
+    let tr = t();
+
+    // Unavailable port hides copy button.
+    let mut s = saved;
+    s.phase = Phase::Running;
+    s.mode = ProxyMode::Rule;
+    s.http_port = None;
+    let mut snap = Snapshot::default();
+    snap.groups.push(Group {
+        name: "Proxy".into(),
+        kind: "Selector".into(),
+        now: "SG-01".into(),
+        members: vec!["SG-01".into(), "JP-01".into()],
+        ..Group::default()
+    });
+    snap.nodes.insert(
+        "SG-01".into(),
+        Node {
+            kind: "Shadowsocks".into(),
+            delay: None,
+            ..Node::default()
+        },
+    );
+    snap.nodes.insert(
+        "JP-01".into(),
+        Node {
+            kind: "Shadowsocks".into(),
+            delay: Some(42),
+            ..Node::default()
+        },
+    );
+    session::note_status(s.clone());
+    session::note_groups(Ok(snap.clone()));
+    app.press(tr.pages.home).unwrap();
+    app.wait_for("id:home-service").unwrap();
+    app.wait_for("id:home-port-empty").unwrap();
+    assert!(!app.shows("id:home-port-copy"));
+    app.wait_for(tr.home.click_test_delay).unwrap();
+
+    // Shifted running port is copyable and does not trigger delay test.
+    s.http_port = Some(17890);
+    if let Some(mut card) = s.library.cards.first().cloned() {
+        card.id = 99;
+        card.name = "remote-sub".into();
+        card.remote = true;
+        card.active = true;
+        card.updated = 0;
+        card.nodes = Some(12);
+        s.library.cards.push(card);
+    }
+    for card in &mut s.library.cards {
+        if card.id != 99 {
+            card.active = false;
+        }
+    }
+    session::note_status(s.clone());
+    session::note_groups(Ok(snap.clone()));
+    app.press(tr.pages.files).unwrap();
+    app.press(tr.pages.home).unwrap();
+    app.wait_for("id:home-port-copy").unwrap();
+    app.wait_for("id:home-subscription-refresh").unwrap();
+    while rx.try_recv().is_ok() {}
+    app.press("id:home-port-copy").unwrap();
+    let cmds: Vec<_> = rx.try_iter().collect();
+    assert!(
+        !cmds.iter().any(|m| matches!(m, Message::Proxy(_))),
+        "copying port must not trigger delay test or node switch"
+    );
+
+    // Testing state disables duplicate clicks; switching node ignores stale delay_node.
+    s.delay_node = Some("SG-01".into());
+    session::note_status(s.clone());
+    session::note_groups(Ok(snap.clone()));
+    app.press(tr.pages.files).unwrap();
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.home.testing_delay).unwrap();
+    snap.groups[0].now = "JP-01".into();
+    session::note_groups(Ok(snap.clone()));
+    app.press(tr.pages.files).unwrap();
+    app.press(tr.pages.home).unwrap();
+    app.wait_for("42 ms").unwrap();
+    assert!(!app.shows(tr.home.testing_delay));
+
+    // Failed delay (0) shows retryable state.
+    s.delay_node = None;
+    snap.nodes.get_mut("JP-01").unwrap().delay = Some(0);
+    session::note_status(s);
+    session::note_groups(Ok(snap));
+    app.press(tr.pages.files).unwrap();
+    app.press(tr.pages.home).unwrap();
+    app.wait_for(tr.home.delay_failed).unwrap();
+
+    // Clicking groups heading navigates to Proxy page.
+    app.press("id:home-groups-title").unwrap();
+    app.wait_for(tr.groups.title).unwrap();
 }
 
 #[test]

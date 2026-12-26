@@ -132,12 +132,33 @@ fn header_actions(
 ) -> AnyElement {
     match current {
         Page::Proxy => pages::groups::header_controls(inputs, rev).into_element(),
-        Page::Home => compact(t().shell.edit_cards, true, move || {
-            inputs
-                .dashboard
-                .set(Some(session::status().prefs.dashboard))
-        })
-        .into_element(),
+        Page::Home => {
+            let hover = hover_fill();
+            button()
+                .test_id("home-edit-cards")
+                .accessibility_label(t().shell.edit_cards)
+                .on_press(move || {
+                    inputs
+                        .dashboard
+                        .set(Some(session::status().prefs.dashboard))
+                })
+                .px(px(10.))
+                .h(px(BTN_H))
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(CONTROL_RADIUS))
+                .text_color(muted())
+                .text_size(px(TEXT_SMALL))
+                .cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                .child(symbol(SLIDERS, 14., muted()))
+                .child(text(t().shell.edit_cards).font_weight(FontWeight::MEDIUM))
+                .into_element()
+        }
         Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
         Page::Links => pages::links::header_controls(inputs, rev).into_element(),
         _ => view().into_element(),

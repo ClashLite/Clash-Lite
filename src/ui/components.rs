@@ -238,6 +238,7 @@ pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
+pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
 pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
 pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
@@ -491,6 +492,38 @@ pub(super) fn card_tinted(
         .border_1()
         .border_color(border)
         .child(content)
+}
+
+/// Card heading with an inline trailing chevron; heading and chevron share one click target.
+pub(super) fn title_link(
+    label: impl Into<String>,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let label = label.into();
+    button()
+        .self_start()
+        .h(px(28.))
+        .px(px(4.))
+        .ml(px(-4.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .cursor_pointer()
+        .accessibility_label(label.clone())
+        .transition()
+        .duration(MOTION_FAST)
+        .hover(move |s| s.bg(hover))
+        .active(|s| s.opacity(PRESSED_OPACITY))
+        .on_press(press)
+        .child(
+            text(label)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(TEXT_TITLE))
+                .text_color(ink()),
+        )
+        .child(symbol(CHEVRON_RIGHT, 13., muted()))
 }
 
 pub(super) fn section_header(
@@ -1746,6 +1779,7 @@ mod tests {
         check_svg("plus", PLUS);
         check_svg("loader", LOADER);
         check_svg("zap", ZAP);
+        check_svg("refresh", REFRESH);
         check_svg("sort", SORT);
         check_svg("eye", EYE);
         check_svg("eye-off", EYE_OFF);

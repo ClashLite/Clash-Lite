@@ -140,6 +140,152 @@ fn empty_subscription_jump_card(
         .into_element()
 }
 
+fn copy_port(inputs: Inputs, port: u16) {
+    let text = port.to_string();
+    let owner = inputs.owner;
+    run_task(owner, async move {
+        let result = nsh_core::element::set_clipboard_text(text).await;
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            inputs.notify(t().files.copy_failed);
+        } else {
+            inputs.notify(&t().home.port_copied(port));
+        }
+    });
+}
+
+fn delay_control(
+    node_name: String,
+    delay: Option<u64>,
+    node_testing: bool,
+    can_test: bool,
+) -> AnyElement {
+    let hover = hover_fill();
+    let h = &t().home;
+    let enabled = can_test && !node_testing;
+    let (icon_el, label_text, label_color, show_retest) = if node_testing {
+        (
+            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                .w(px(14.))
+                .h(px(14.))
+                .text_color(muted())
+                .animate_spin()
+                .into_element(),
+            h.testing_delay.to_owned(),
+            muted(),
+            false,
+        )
+    } else if let Some(ms) = delay.filter(|&ms| ms > 0) {
+        let color = pages::latency(ms);
+        (
+            symbol(ZAP, 14., color).into_element(),
+            format!("{ms} ms"),
+            color,
+            true,
+        )
+    } else if delay == Some(0) {
+        (
+            symbol(ZAP, 14., warn_color()).into_element(),
+            h.delay_failed.to_owned(),
+            warn_color(),
+            true,
+        )
+    } else {
+        (
+            symbol(ZAP, 14., muted()).into_element(),
+            h.click_test_delay.to_owned(),
+            muted(),
+            false,
+        )
+    };
+    let tip = if node_testing {
+        h.testing_delay
+    } else if delay.is_some() {
+        h.retest_delay
+    } else {
+        h.click_test_delay
+    };
+    button()
+        .test_id("home-delay-test")
+        .accessibility_label(tip)
+        .tooltip(icon_tooltip(tip))
+        .disabled(!enabled)
+        .h(px(28.))
+        .px(px(6.))
+        .ml(px(-6.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .when(enabled, move |b| {
+            b.cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| s.bg(hover))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled && !node_testing, |b| b.opacity(DISABLED_OPACITY))
+        .on_press(move || {
+            session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
+                node_name.clone(),
+            )))
+        })
+        .child(icon_el)
+        .child(
+            text(label_text)
+                .number_of_lines(1)
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(label_color),
+        )
+        .when(show_retest, |b| b.child(symbol(REFRESH, 13., muted())))
+        .into_element()
+}
+
+fn port_control(inputs: Inputs, port: Option<u16>) -> AnyElement {
+    let h = &t().home;
+    match port {
+        Some(p) => {
+            let hover = hover_fill();
+            button()
+                .test_id("home-port-copy")
+                .accessibility_label(h.copy_port)
+                .tooltip(icon_tooltip(h.copy_port))
+                .h(px(28.))
+                .px(px(6.))
+                .rounded(px(CONTROL_RADIUS))
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| s.bg(hover))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || copy_port(inputs, p))
+                .child(
+                    text(format!("{} {p}", h.proxy_port))
+                        .number_of_lines(1)
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted()),
+                )
+                .child(symbol(COPY, 14., muted()))
+                .into_element()
+        }
+        None => view()
+            .test_id("home-port-empty")
+            .h(px(28.))
+            .flex_row()
+            .items_center()
+            .child(
+                text(format!("{} —", h.proxy_port))
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(muted()),
+            )
+            .into_element(),
+    }
+}
+
 pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
     let s = session::status();
     let dashboard = inputs.dashboard.get().unwrap_or(s.prefs.dashboard);
@@ -195,7 +341,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             let node = snap.nodes.get(&name);
             let kind = node.map(|n| n.kind.as_str());
             let flag = regions::node_flag(&name, kind);
-            let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
+            let delay = node.and_then(|n| n.delay);
             (name, flag, delay)
         })
     });
@@ -234,11 +380,20 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     )
                 }),
         )
-        .when(active_node.is_none(), |v| v.child(subtle(hint)))
+        .when(active_node.is_none(), |v| {
+            let hint_text = if running && (s.http_port.is_some() || s.endpoint.is_empty()) {
+                s.mode.label().to_owned()
+            } else {
+                hint
+            };
+            v.child(subtle(hint_text))
+                .when(running, |v| v.child(port_control(inputs, s.http_port)))
+        })
         .when_some(active_node, |v, (node_name, flag, delay)| {
             let display = regions::without_flag(&node_name).to_owned();
-            let ping_name = node_name.clone();
-            let testing = s.testing();
+            let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
+            let can_test = running && !s.testing();
+            let show_sep = inputs.home_two_col.get();
             v.child(
                 button()
                     .self_start()
@@ -266,28 +421,12 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap_3()
-                    .child(
-                        text(delay.map_or_else(|| "--".into(), |ms| format!("{ms} ms")))
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(delay.map_or_else(muted, pages::latency)),
-                    )
-                    .child(chip_action(
-                        if testing {
-                            t().home.testing_delay
-                        } else {
-                            t().home.test_delay
-                        },
-                        Some(ZAP),
-                        true,
-                        !testing,
-                        move || {
-                            session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
-                                ping_name.clone(),
-                            )))
-                        },
-                    )),
+                    .gap(px(8.))
+                    .child(delay_control(node_name, delay, node_testing, can_test))
+                    .when(show_sep, |v| {
+                        v.child(view().w(px(1.)).h(px(12.)).bg(edge()))
+                    })
+                    .child(port_control(inputs, s.http_port)),
             )
         });
     let hero_row = view()

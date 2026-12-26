@@ -386,7 +386,6 @@ pub struct Dashboard {
     pub traffic: bool,
     pub subscription: bool,
     pub groups: bool,
-    pub protection: bool,
     pub sites: bool,
     pub ip: bool,
     pub proxy_switch_style: ProxySwitchStyle,
@@ -397,7 +396,6 @@ impl Default for Dashboard {
             traffic: true,
             subscription: true,
             groups: true,
-            protection: true,
             sites: true,
             ip: true,
             proxy_switch_style: ProxySwitchStyle::Compact,
@@ -414,6 +412,21 @@ fn dashboard_defaults_and_roundtrip() {
     let legacy: Dashboard = serde_json::from_str(r#"{"traffic":true,"ip":false}"#).unwrap();
     assert_eq!(legacy.proxy_switch_style, ProxySwitchStyle::Compact);
     assert!(!legacy.ip);
+    // Legacy files with `protection` set to true, false, or absent all load cleanly
+    // while preserving the remaining preferences.
+    for raw in [
+        r#"{"traffic":false,"subscription":true,"groups":false,"sites":true,"ip":false,"protection":true,"proxy_switch_style":"detailed"}"#,
+        r#"{"traffic":false,"subscription":true,"groups":false,"sites":true,"ip":false,"protection":false,"proxy_switch_style":"detailed"}"#,
+        r#"{"traffic":false,"subscription":true,"groups":false,"sites":true,"ip":false,"proxy_switch_style":"detailed"}"#,
+    ] {
+        let loaded: Dashboard = serde_json::from_str(raw).unwrap();
+        assert!(!loaded.traffic);
+        assert!(loaded.subscription);
+        assert!(!loaded.groups);
+        assert!(loaded.sites);
+        assert!(!loaded.ip);
+        assert_eq!(loaded.proxy_switch_style, ProxySwitchStyle::Detailed);
+    }
     for style in [
         ProxySwitchStyle::Standard,
         ProxySwitchStyle::Compact,
