@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::icons::{ICON_ARROW_UP_RIGHT as ICON_EXTERNAL_UP, ICON_CHEVRON};
 pub(in crate::ui) const SITES: [(&str, &str); 8] = [
     ("Apple", "www.apple.com"),
     ("Microsoft", "www.microsoft.com"),
@@ -163,11 +164,9 @@ const ICON_TOOL_DOWNLOAD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke=
 const ICON_TOOL_DIAGNOSE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>"#;
 const ICON_TOOL_STREAM: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7q0-3 3-3h12q3 0 3 3v10q0 3-3 3H6q-3 0-3-3ZM10 9v6l5-3Z"/></svg>"#;
 const ICON_TOOL_PRIVACY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2 3 6v6q1 7 9 10 8-3 9-10V6Z M8 12l3 3 5-6"/></svg>"#;
-const ICON_CHEVRON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M9 6l6 6-6 6"/></svg>"#;
 const ICON_WARN_TRIANGLE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>"#;
 const ICON_OK_CIRCLE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.4 2.4 4.6-5.2"/></svg>"#;
 const ICON_BROWSER: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></svg>"#;
-const ICON_EXTERNAL_UP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 const ICON_NETFLIX: &str = r##"<svg viewBox="0 0 32 32" fill="none"><path d="M7 3h5.5l7 16.5V3H25v26h-5.2L12.5 11.8V29H7V3Z" fill="#e50914"/></svg>"##;
 const ICON_DISNEY: &str = r##"<svg viewBox="0 0 48 28" fill="none"><path d="M5 17C9 7 25 3 41 11" stroke="#113ccf" stroke-width="2" stroke-linecap="round"/><text x="24" y="23" text-anchor="middle" font-size="11" font-weight="700" font-family="sans-serif" fill="#113ccf">Disney+</text></svg>"##;
 
