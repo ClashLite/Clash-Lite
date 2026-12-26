@@ -38,7 +38,7 @@
 <p>
   <a href="docs/benchmarks/2026-12-26/README.md"><picture>
     <source media="(max-width: 600px)" srcset="docs/readme/windows-zh-mobile.svg">
-    <img src="docs/readme/windows-zh.svg" width="100%" alt="Windows 专用工作集（含内核），Clash Lite（2026-12-26 Win11 ARM64 虚拟机 Argus 实测）开窗 26.0 MiB、隐藏托盘 4.3 MiB；Clash Verge 317.1 MB、FlClash 465.5 MB（2026-12-22 官网历史数据）">
+    <img src="docs/readme/windows-zh.svg" width="100%" alt="Windows 专用工作集（含内核与 Geo 规则），Clash Lite（2026-12-26 Win11 ARM64 虚拟机 Argus 实测）开窗 40.0 MiB、隐藏托盘 18.6 MiB；Clash Verge 317.1 MB、FlClash 465.5 MB（2026-12-22 官网历史数据）">
   </picture></a>
 </p>
 

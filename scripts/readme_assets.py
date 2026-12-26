@@ -197,8 +197,8 @@ def graphics(lang, compact):
     win.extend([
         rect(1, 258, 838, 1, "rule"),
         label(20, 282, tr(
-            f"Clash Lite 为 {WIN_DATE} Win11 ARM64 虚拟机 Argus 实测专用工作集（MiB，提交 {open_commit:.1f} / {tray_commit:.1f} MiB，12 模拟节点空闲）。",
-            f"Clash Lite: {WIN_DATE} Win11 ARM64 VM via Argus, private working set (MiB; commit {open_commit:.1f} / {tray_commit:.1f} MiB, 12 idle nodes)."
+            f"Clash Lite 为 {WIN_DATE} Win11 ARM64 虚拟机 Argus 实测专用工作集（MiB，含 Geo 规则，提交 {open_commit:.1f} / {tray_commit:.1f} MiB）。",
+            f"Clash Lite: {WIN_DATE} Win11 ARM64 VM via Argus, private working set (MiB; Geo loaded, commit {open_commit:.1f} / {tray_commit:.1f} MiB)."
         ), 13, "muted"),
         label(20, 301, tr(
             "*Clash Verge / FlClash 保留 2026-12-22 官网历史记录（MB，硬件与负载不同，仅供参考）。与 macOS 口径不同。",
@@ -244,8 +244,8 @@ def compact_memory(tr):
                     f"Clash Lite：{WIN_DATE} Win11 ARM64 虚拟机 Argus",
                     f"Clash Lite: {WIN_DATE} Win11 ARM64 VM via Argus"), 11, "muted"),
                 label(14, 354, tr(
-                    f"专用工作集（MiB；提交 {open_commit:.1f} / {tray_commit:.1f} MiB）。",
-                    f"private WS (MiB; commit {open_commit:.1f} / {tray_commit:.1f} MiB)."), 11, "muted"),
+                    f"专用工作集（MiB；含 Geo，提交 {open_commit:.1f} / {tray_commit:.1f} MiB）。",
+                    f"private WS (MiB; Geo, commit {open_commit:.1f} / {tray_commit:.1f} MiB)."), 11, "muted"),
                 label(14, 371, tr("*其余两项为 2026-12-22 官网历史数据（MB），",
                                   "*Others: 2026-12-22 website records (MB);"), 11, "muted"),
                 label(14, 388, tr("硬件与负载不同。与 macOS 口径不同。",
