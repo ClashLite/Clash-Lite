@@ -866,7 +866,11 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                 .child(
                     text(format!(
                         "{}  ·  {}",
-                        a.version(env!("CARGO_PKG_VERSION")),
+                        if clashlite::IS_RELEASE {
+                            a.version(clashlite::DISPLAY_VERSION)
+                        } else {
+                            clashlite::DISPLAY_VERSION.to_owned()
+                        },
                         a.tagline
                     ))
                     .text_size(px(TEXT_SMALL))

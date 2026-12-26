@@ -352,7 +352,7 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
                 .gap_2()
                 .child(subtle(format!(
                     "{} → {}  ·  {}",
-                    env!("CARGO_PKG_VERSION"),
+                    clashlite::DISPLAY_VERSION,
                     pkg.version,
                     bytes(pkg.size)
                 )))

@@ -8,6 +8,22 @@ fn main() {
         std::path::Path::new("locales"),
         &std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("strings.rs"),
     );
+    println!("cargo:rerun-if-env-changed=CLASHLITE_OFFICIAL_RELEASE");
+    let is_release = std::env::var("CLASHLITE_OFFICIAL_RELEASE").ok().as_deref() == Some("1");
+    let build_time = local_build_time();
+    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let display_version = if is_release {
+        pkg_version
+    } else {
+        build_time.clone()
+    };
+    println!(
+        "cargo:rustc-env=CLASHLITE_IS_RELEASE={}",
+        if is_release { "1" } else { "0" }
+    );
+    println!("cargo:rustc-env=CLASHLITE_BUILD_TIME={build_time}");
+    println!("cargo:rustc-env=CLASHLITE_DISPLAY_VERSION={display_version}");
+
     println!("cargo:rerun-if-changed=scripts/concord.lock");
     let target = std::env::var("TARGET").unwrap();
     if target.ends_with("apple-darwin") {
@@ -51,4 +67,53 @@ fn main() {
         .set_icon("icons/icon.ico")
         .compile()
         .unwrap();
+}
+
+/// Formats the current build time in the build host's local timezone (`YYYY-MM-DD HH:MM`),
+/// falling back to UTC (`YYYY-MM-DD HH:MM UTC`) if the platform clock tool is unavailable.
+fn local_build_time() -> String {
+    let out = if cfg!(windows) {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-Date -Format 'yyyy-MM-dd HH:mm'",
+            ])
+            .output()
+            .ok()
+    } else {
+        std::process::Command::new("date")
+            .arg("+%Y-%m-%d %H:%M")
+            .output()
+            .ok()
+    };
+    if let Some(output) = out
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        tod / 3_600,
+        (tod % 3_600) / 60
+    )
 }

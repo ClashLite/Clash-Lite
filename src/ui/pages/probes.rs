@@ -73,7 +73,7 @@ fn live_windows_diagnostic() {
     let checks = run_diagnosis(input);
     let text = clashlite::diagnose::report(
         &checks,
-        env!("CARGO_PKG_VERSION"),
+        clashlite::DISPLAY_VERSION,
         clashlite::subscriptions::now(),
     );
     assert!(!text.contains("127.0.0.1"));
@@ -1794,7 +1794,7 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                 v.child(compact(d.copy, true, move || {
                     let text = clashlite::diagnose::report(
                         &checks,
-                        env!("CARGO_PKG_VERSION"),
+                        clashlite::DISPLAY_VERSION,
                         clashlite::subscriptions::now(),
                     );
                     run_task(i.owner, async move {
