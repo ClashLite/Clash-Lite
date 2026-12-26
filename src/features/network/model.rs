@@ -143,6 +143,15 @@ fn os_interface_names() -> Vec<String> {
         if_type: u32,
         oper_status: u32,
     }
+    // AF_UNSPEC requests addresses of every family; GAA_FLAGS are the
+    // GetAdaptersAddresses flags this probe has always passed.
+    const AF_UNSPEC: u32 = 0;
+    const GAA_FLAGS: u32 = 0x1E;
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    // IF_TYPE_SOFTWARE_LOOPBACK from RFC 2863 (MIB-II ifType 24).
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const _: () = assert!(align_of::<AdapterAddresses>() <= align_of::<u64>());
     #[link(name = "iphlpapi")]
     unsafe extern "system" {
         fn GetAdaptersAddresses(
@@ -165,30 +174,43 @@ fn os_interface_names() -> Vec<String> {
         }
         let mut names = Vec::new();
         let mut size = 16 * 1024u32;
-        let mut buf = vec![0u8; size as usize];
-        // SAFETY: buf is large enough for the current reported size; overflow
-        // grows it and only parsing happens after ERROR_SUCCESS. Struct layout
-        // matches IP_ADAPTER_ADDRESSES up through IfType on 32/64-bit Windows.
+        // Vec<u64> storage stays 8-byte aligned, satisfying AdapterAddresses
+        // alignment on 32- and 64-bit Windows (asserted above); length is the
+        // byte capacity rounded up to whole u64s, passed back as buf.len() * 8.
+        let mut buf = vec![0u64; size.div_ceil(8) as usize];
+        debug_assert_eq!(buf.len() * 8, size as usize);
+        // SAFETY: buf has 8-byte alignment (see above) and capacity of at
+        // least `size` bytes, which is passed by pointer and updated by the
+        // API to the required byte count on overflow; that grows the buffer
+        // before retrying. Only parsing happens after ERROR_SUCCESS, and the
+        // struct layout matches IP_ADAPTER_ADDRESSES up through IfType on
+        // 32/64-bit Windows. The buffer outlives every address walked below.
         unsafe {
-            let mut rc =
-                GetAdaptersAddresses(0, 0x1E, std::ptr::null_mut(), buf.as_mut_ptr(), &mut size);
-            if rc == 111 {
-                buf = vec![0u8; size as usize];
+            size = (buf.len() * 8) as u32;
+            let mut rc = GetAdaptersAddresses(
+                AF_UNSPEC,
+                GAA_FLAGS,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut u8,
+                &mut size,
+            );
+            if rc == ERROR_BUFFER_OVERFLOW {
+                buf = vec![0u64; (size as usize).div_ceil(8)];
+                debug_assert!(buf.len() * 8 >= size as usize);
+                size = (buf.len() * 8) as u32;
                 rc = GetAdaptersAddresses(
-                    0,
-                    0x1E,
+                    AF_UNSPEC,
+                    GAA_FLAGS,
                     std::ptr::null_mut(),
-                    buf.as_mut_ptr(),
+                    buf.as_mut_ptr() as *mut u8,
                     &mut size,
                 );
             }
-            if rc == 0 {
+            if rc == ERROR_SUCCESS {
                 let mut ptr = buf.as_ptr() as *const AdapterAddresses;
                 while !ptr.is_null() {
                     let a = &*ptr;
-                    if a.if_type != 24 {
-                        const LOOPBACK: u32 = 0x0100_0000; // ADAPTER_FLAG_... not used; filter by name below
-                        let _ = LOOPBACK;
+                    if a.if_type != IF_TYPE_SOFTWARE_LOOPBACK {
                         if !a.friendly_name.is_null() {
                             let mut len = 0;
                             while *a.friendly_name.add(len) != 0 {

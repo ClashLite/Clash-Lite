@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **Windows·网卡枚举缓冲区对齐**：网卡地址缓冲区改用 8 字节对齐存储并具名化系统常量，满足结构体对齐要求。仅适用于 Windows。
 - **性能·YAML 换行归一化零分配**：`clashlite-yaml` 仅在文本含 CR 时归一化换行，无 CR 时直接借用原文，避免两次全量分配。适用于三端。
 - **性能·YAML 与 JS 热路径按速度优化**：为 `clashlite-yaml` 标量扫描与 `clashlite-js` 词法/求值热路径添加 Rust 1.101 `#[optimize(speed)]`，提升解析与脚本执行速度。适用于三端。
 - **性能·节点正则复用执行缓冲区**：`clashlite-nodes` 的 `regexlite` 在单次匹配内复用状态表、去重时间戳与遍历栈，消除逐字符堆分配。适用于 Windows、macOS 和 Linux。
