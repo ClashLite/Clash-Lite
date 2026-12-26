@@ -731,6 +731,10 @@ impl State {
     }
 }
 
+pub fn groups_rev() -> u64 {
+    CH_GROUPS.load(Ordering::Acquire)
+}
+
 pub fn note_groups(reply: crate::proxy::Reply) {
     // Build the index before taking the session lock shared with UI readers.
     let notify = match reply {
@@ -1278,6 +1282,52 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     assert!(route_targets().is_empty());
 }
 
+#[test]
+fn groups_rev_increments_even_when_previous_arc_drops() {
+    let make_groups = |delay: Option<u64>| {
+        let mut nodes = std::collections::BTreeMap::new();
+        nodes.insert(
+            "Node A".to_owned(),
+            crate::proxy::Node {
+                delay,
+                ..Default::default()
+            },
+        );
+        Ok(Snapshot {
+            providers: None,
+            groups: vec![crate::proxy::Group {
+                name: "Auto".to_owned(),
+                members: vec!["Node A".to_owned()],
+                ..Default::default()
+            }],
+            nodes,
+            ..Default::default()
+        })
+    };
+
+    note_groups(make_groups(None));
+    let rev1 = groups_rev();
+    note_groups(make_groups(Some(88)));
+    let rev2 = groups_rev();
+    assert!(
+        rev2 > rev1,
+        "expected groups_rev to advance on delay update"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        apply_remote_groups(GroupsMsg {
+            groups: make_groups(Some(120)).ok(),
+            error: None,
+        });
+        let rev3 = groups_rev();
+        assert!(
+            rev3 > rev2,
+            "expected apply_remote_groups to advance groups_rev"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn remote_visibility_keeps_rules_channel_revision() {
@@ -1681,6 +1731,7 @@ pub(crate) fn apply_remote_groups(msg: GroupsMsg) {
     state.groups = msg.groups.map(Arc::new);
     state.error = msg.error;
     drop(state);
+    bump(&CH_GROUPS);
     HOME_DIRTY.store(true, Ordering::Release);
     wake_ui();
 }

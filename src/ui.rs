@@ -939,14 +939,16 @@ impl ProxySnapshot {
 /// Fine-grained fingerprint for delay-test progress and active probe flags.
 #[derive(Clone, PartialEq)]
 struct ProxyDelaySnapshot {
-    groups_ptr: usize,
+    /// Monotonic session revision; unlike a raw `Arc` address, this never
+    /// collides when consecutive snapshots reuse the same allocation.
+    groups_rev: u64,
     delay_group: Option<String>,
     delay_node: Option<String>,
 }
 impl ProxyDelaySnapshot {
     fn from_status(status: &clashlite::service::Status) -> Self {
         Self {
-            groups_ptr: session::groups().map_or(0, |g| std::sync::Arc::as_ptr(&g) as usize),
+            groups_rev: session::groups_rev(),
             delay_group: status.delay_group.clone(),
             delay_node: status.delay_node.clone(),
         }
