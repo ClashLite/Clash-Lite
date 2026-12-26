@@ -449,7 +449,7 @@ fn shell_sidebar_and_home_status_states() {
     app.press(tr.pages.home).unwrap();
     app.wait_for("id:home-import-jump").unwrap();
     app.wait_for(tr.groups.empty_title).unwrap();
-    app.wait_for("203.0.113.4").unwrap();
+    app.wait_for("203.0.•••.•••").unwrap();
     app.press("id:home-import-jump").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     let visible = session::VISIBLE.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -478,7 +478,7 @@ fn shell_sidebar_and_home_status_states() {
         ..saved.clone()
     });
     app.press(tr.pages.home).unwrap();
-    app.wait_for("198.51.100.8").unwrap();
+    app.wait_for("198.51.•••.•••").unwrap();
     app.press(tr.pages.files).unwrap();
     session::note_status(saved);
     session::note_flows((
@@ -493,7 +493,7 @@ fn shell_sidebar_and_home_status_states() {
             .collect()),
     ));
     app.press(tr.pages.home).unwrap();
-    app.wait_for("203.0.113.4").unwrap();
+    app.wait_for("203.0.•••.•••").unwrap();
     app.press(tr.pages.files).unwrap();
     app.wait_for("id:library-card-menu-1").unwrap();
     let commands: Vec<_> = rx.try_iter().collect();
