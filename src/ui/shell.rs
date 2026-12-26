@@ -77,6 +77,10 @@ impl SidebarAnim {
         }
     }
 
+    fn label_opacity(self) -> f32 {
+        ((self.rail_width.get() - 86.) / 56.).clamp(0., 1.)
+    }
+
     fn set_small(self, small: bool, animate: bool) {
         self.set_small_with_window(small, animate, None);
     }
@@ -712,6 +716,7 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
 fn service_status(
     page: Signal<Page>,
     small: bool,
+    rail_width: Signal<f32>,
     live_rate: Signal<Option<clashlite::core::Rate>>,
 ) -> impl IntoElement {
     let status = session::status();
@@ -789,6 +794,7 @@ fn service_status(
                 view()
                     .flex_1()
                     .gap(px(4.))
+                    .opacity(move || ((rail_width.get() - 86.) / 56.).clamp(0., 1.))
                     .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
@@ -877,6 +883,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     label,
                     current == id,
                     small,
+                    anim.rail_width,
                     move || navigate(page, id),
                 ));
             }
@@ -887,7 +894,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
     let footer_status = dynamic(move || {
         let _ = inputs.sidebar_status_rev.get();
         let _ = inputs.locale_rev.get();
-        service_status(page, small.get(), inputs.live_rate)
+        service_status(page, small.get(), anim.rail_width, inputs.live_rate)
     });
     let settings_item = {
         let pill = dynamic(move || {
@@ -916,6 +923,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 t().pages.settings,
                 page.get() == Page::Settings,
                 small,
+                anim.rail_width,
                 move || navigate(page, Page::Settings),
             )
         });
@@ -970,12 +978,17 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                         )
                         .child(when(
                             move || !small.get(),
-                            || {
-                                text("Clash Lite")
-                                    .number_of_lines(1)
-                                    .text_size(px(TEXT_PAGE))
-                                    .font_weight(crate::ui::components::weight_bold())
-                                    .text_color(ink())
+                            move || {
+                                view()
+                                    .overflow_hidden()
+                                    .opacity(move || anim.label_opacity())
+                                    .child(
+                                        text("Clash Lite")
+                                            .number_of_lines(1)
+                                            .text_size(px(TEXT_PAGE))
+                                            .font_weight(crate::ui::components::weight_bold())
+                                            .text_color(ink()),
+                                    )
                             },
                         )),
                 )

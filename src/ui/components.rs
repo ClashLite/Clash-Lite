@@ -1244,6 +1244,7 @@ pub(super) fn nav_button_bare(
     label: &'static str,
     selected: bool,
     small: Signal<bool>,
+    rail_width: Signal<f32>,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = rail_hover();
@@ -1274,14 +1275,20 @@ pub(super) fn nav_button_bare(
         .child(when(
             move || !small.get(),
             move || {
-                text(label)
+                view()
                     .flex_1()
-                    .number_of_lines(1)
-                    .font_weight(if selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        weight_medium()
-                    })
+                    .overflow_hidden()
+                    .opacity(move || ((rail_width.get() - 86.) / 56.).clamp(0., 1.))
+                    .child(
+                        text(label)
+                            .flex_1()
+                            .number_of_lines(1)
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                weight_medium()
+                            }),
+                    )
             },
         ))
 }

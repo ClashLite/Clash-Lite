@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **界面·侧栏收起前文字平滑淡出**：侧栏标题、导航文字与底部状态随 `rail_width` 在收起至 86px 前平滑淡出至透明，避免首个字符左侧露在内容区外并在结束时闪现消失。适用于 Windows、macOS 和 Linux。
 - **界面·侧栏收起展开逐帧同步过渡**：改用 `next_frame` 按 `SIDEBAR_EASING` 逐帧同步插值左侧占位宽度（窄窗展开时同步插值窗口宽度），彻底消除动画开始前或结束后右侧内容跳变与闪烁。适用于 Windows、macOS 和 Linux。
 - **更新·检查期间禁用更新通道**：正在检查更新时，更新通道行与下拉选项置灰并禁用交互，防止检查途中切换通道。适用于 Windows、macOS 和 Linux。
 - **Windows·恢复原有字重**：Windows 端不再为 MiSans 降档，改回与 macOS 一致的原始字重（`BOLD`/`SEMIBOLD`/`MEDIUM`），Linux 仍保持降一档。仅适用于 Windows。
