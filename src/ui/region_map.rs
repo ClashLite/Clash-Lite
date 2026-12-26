@@ -498,7 +498,7 @@ pub(super) fn region_map_view(code: &str) -> Option<AnyElement> {
                         text(label)
                             .number_of_lines(1)
                             .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::ui::components::weight_semibold())
                             .text_color(accent()),
                     ),
             )

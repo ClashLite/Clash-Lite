@@ -42,7 +42,7 @@ impl Filter {
 }
 pub(super) fn title(t: impl Into<String>) -> impl IntoElement {
     text(t.into())
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::ui::components::weight_semibold())
         .text_size(px(TEXT_TITLE))
 }
 pub(super) fn subtle(t: impl Into<String>) -> impl IntoElement {

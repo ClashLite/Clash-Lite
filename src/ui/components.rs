@@ -60,6 +60,35 @@ pub(super) const TEXT_BODY: f32 = 13.5;
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
 
+/// Font weights tuned per platform UI font: macOS uses native SF Pro / PingFang SC
+/// at the original weights; Windows and Linux step down one notch for MiSans VF.
+#[inline]
+pub(super) const fn weight_bold() -> FontWeight {
+    if cfg!(target_os = "macos") {
+        FontWeight::BOLD
+    } else {
+        FontWeight::SEMIBOLD
+    }
+}
+
+#[inline]
+pub(super) const fn weight_semibold() -> FontWeight {
+    if cfg!(target_os = "macos") {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::MEDIUM
+    }
+}
+
+#[inline]
+pub(super) const fn weight_medium() -> FontWeight {
+    if cfg!(target_os = "macos") {
+        FontWeight::MEDIUM
+    } else {
+        FontWeight::NORMAL
+    }
+}
+
 /// Adaptive palette: NSH switches light and dark values without rebuilding views.
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(day, night)
@@ -426,7 +455,7 @@ pub(super) fn status_badge(
         .child(
             text(label)
                 .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(weight_semibold())
                 .text_color(color),
         )
 }
@@ -518,7 +547,7 @@ pub(super) fn title_link(
         .on_press(press)
         .child(
             text(label)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(weight_semibold())
                 .text_size(px(TEXT_TITLE))
                 .text_color(ink()),
         )
@@ -546,7 +575,7 @@ pub(super) fn section_header(
                 .flex_wrap()
                 .child(
                     text(heading.into())
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(weight_semibold())
                         .text_size(px(TEXT_TITLE)),
                 )
                 .when_some(inline, |v, m| v.child(caption(m).number_of_lines(1)))
@@ -891,7 +920,7 @@ pub(super) fn chip_action(
         .child(text(label.into()).font_weight(if selected {
             FontWeight::MEDIUM
         } else {
-            FontWeight::NORMAL
+            weight_medium()
         }));
     if !enabled {
         return b.opacity(DISABLED_OPACITY);
@@ -989,8 +1018,8 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> V
         key,
         SegmentSize::Default,
         items,
-        FontWeight::MEDIUM,
-        FontWeight::NORMAL,
+        weight_semibold(),
+        weight_medium(),
     )
 }
 
@@ -999,7 +1028,7 @@ pub(super) fn home_segmented(
     size: SegmentSize,
     items: Vec<SegmentSpec>,
 ) -> View {
-    sliding_segmented_sized(key, size, items, FontWeight::MEDIUM, FontWeight::NORMAL)
+    sliding_segmented_sized(key, size, items, weight_semibold(), FontWeight::NORMAL)
 }
 
 fn sliding_segmented_sized(
@@ -1251,7 +1280,7 @@ pub(super) fn nav_button_bare(
                     .font_weight(if selected {
                         FontWeight::MEDIUM
                     } else {
-                        FontWeight::NORMAL
+                        weight_medium()
                     })
             },
         ))
@@ -1340,7 +1369,7 @@ pub(super) fn switch_tile(
                 .child(
                     text(label)
                         .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM),
+                        .font_weight(weight_semibold()),
                 )
                 .child(
                     text(detail)
@@ -1384,7 +1413,7 @@ pub(super) fn proxy_switch(
         text(label)
             .number_of_lines(1)
             .text_size(px(TEXT_BODY))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(weight_semibold())
     };
     let caption = |value: &'static str, color: AdaptiveColor| {
         text(value)

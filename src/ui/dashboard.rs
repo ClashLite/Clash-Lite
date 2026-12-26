@@ -51,7 +51,7 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
             .child(
                 text(d.proxy_switch_style)
                     .text_size(px(TEXT_SMALL))
-                    .font_weight(FontWeight::MEDIUM),
+                    .font_weight(crate::ui::components::weight_semibold()),
             )
             .child(home_segmented(
                 "dashboard-switch-style",
@@ -244,7 +244,7 @@ fn traffic(i: Inputs) -> View {
                             text(num)
                                 .number_of_lines(1)
                                 .text_size(px(TEXT_PAGE))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(crate::ui::components::weight_bold())
                                 .text_color(if value.is_some() { ink() } else { muted() }),
                         )
                         .when(!unit.is_empty(), |v| {
@@ -497,7 +497,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                     .min_w(px(0.))
                     .number_of_lines(1)
                     .text_size(px(TEXT_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .font_weight(crate::ui::components::weight_bold()),
             ),
     );
     let mut body = view().gap_2().child(header);
@@ -557,7 +557,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                         .child(
                             text(format!("{pct}%"))
                                 .text_size(px(TEXT_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD),
+                                .font_weight(crate::ui::components::weight_bold()),
                         )
                         .child(
                             text(t().files.used_short)
@@ -592,7 +592,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
                             text(rem_num)
                                 .number_of_lines(1)
                                 .text_size(px(TEXT_PAGE))
-                                .font_weight(FontWeight::SEMIBOLD),
+                                .font_weight(crate::ui::components::weight_bold()),
                         )
                         .child(
                             text(format!("{rem_unit} / {}", bytes(u.total)))
@@ -703,7 +703,7 @@ fn exit(running: bool, mode: clashlite::proxy::ProxyMode) -> Option<AnyElement> 
                         text(regions::without_flag(&name).to_owned())
                             .flex_1()
                             .number_of_lines(1)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(crate::ui::components::weight_bold())
                             .text_size(px(TEXT_TITLE)),
                     )
                     .when_some(delay, |v, ms| {
@@ -769,7 +769,7 @@ fn groups(page: Signal<Page>, running: bool, mode: clashlite::proxy::ProxyMode) 
                             .child(
                                 text(display)
                                     .number_of_lines(1)
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(crate::ui::components::weight_semibold())
                                     .text_color(ink())
                                     .text_size(px(TEXT_SMALL)),
                             ),
@@ -977,7 +977,7 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                         .min_w(px(0.))
                         .number_of_lines(1)
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(crate::ui::components::weight_bold()),
                 )
                 .child(
                     view()
@@ -1063,7 +1063,7 @@ fn ip_risk(score: Option<u8>) -> impl IntoElement {
         .child(
             text(val)
                 .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::ui::components::weight_semibold())
                 .text_color(color),
         )
 }
@@ -1092,7 +1092,7 @@ fn sites(page: Signal<Page>, i: Inputs, ready: bool) -> AnyElement {
                     text(name)
                         .number_of_lines(1)
                         .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::MEDIUM),
+                        .font_weight(crate::ui::components::weight_semibold()),
                 )
                 .child(
                     text(if ready && label == t().probes.untested {

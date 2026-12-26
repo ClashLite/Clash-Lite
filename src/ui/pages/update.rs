@@ -263,7 +263,7 @@ fn release_notes(notes: &str) -> impl IntoElement {
                 .when_some(heading, |v, h| {
                     v.child(
                         text(format!("{number}. {h}"))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::ui::components::weight_semibold())
                             .text_size(px(TEXT_BODY)),
                     )
                 })

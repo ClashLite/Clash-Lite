@@ -61,7 +61,7 @@ fn empty_subscription_jump_card(
                 .child(
                     text(t().groups.empty_title)
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .child(
@@ -363,7 +363,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 .child(
                     text(phase)
                         .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .when(proxy_active && s.proxy_started_at != 0, |v| {
@@ -411,7 +411,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                         text(display)
                             .number_of_lines(1)
                             .text_size(px(TEXT_PAGE))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(crate::ui::components::weight_bold())
                             .text_color(ink()),
                     )
                     .child(chevron(true)),

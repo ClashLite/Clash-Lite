@@ -1099,7 +1099,7 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
                     .child(
                         text(format!("#{} · {}", idx + 1, scalar_text(&row["pattern"])))
                             .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::ui::components::weight_semibold())
                             .text_size(px(TEXT_SMALL))
                             .text_color(if focused { accent() } else { ink() }),
                     )

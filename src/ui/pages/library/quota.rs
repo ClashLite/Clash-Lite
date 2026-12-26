@@ -167,7 +167,7 @@ pub(super) fn quota_body(q: &QuotaView) -> AnyElement {
                     .child(
                         text(rem_num)
                             .text_size(px(TEXT_PAGE))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(crate::ui::components::weight_bold())
                             .text_color(if q.near_limit { warn_color() } else { ink() }),
                     )
                     .child(

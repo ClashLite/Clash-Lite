@@ -281,7 +281,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                     text(r.empty_title)
                         .mt(px(20.))
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .child(

@@ -369,7 +369,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                     view()
                         .flex_col()
                         .gap_2()
-                        .child(text(ed.check_result).font_weight(FontWeight::MEDIUM))
+                        .child(
+                            text(ed.check_result)
+                                .font_weight(crate::ui::components::weight_semibold()),
+                        )
                         .child(e.check.body()),
                 ))
             })

@@ -308,7 +308,10 @@ impl Check {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text(f.check_confirm_title).font_weight(FontWeight::MEDIUM))
+                            .child(
+                                text(f.check_confirm_title)
+                                    .font_weight(crate::ui::components::weight_semibold()),
+                            )
                             .child(subtle(f.check_confirm_hint))
                             .children(report.needs_confirmation.iter().map(|path| {
                                 let on = acknowledged.iter().any(|p| p == path);
@@ -333,7 +336,10 @@ impl Check {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text(f.check_issues).font_weight(FontWeight::MEDIUM))
+                            .child(
+                                text(f.check_issues)
+                                    .font_weight(crate::ui::components::weight_semibold()),
+                            )
                             .children(report.diagnostics.iter().map(|d| {
                                 let (label, color) = match d.severity {
                                     clashlite::features::common::Severity::Error
@@ -353,10 +359,9 @@ impl Check {
                                     .child(
                                         view()
                                             .flex_1()
-                                            .child(
-                                                text(d.path.clone())
-                                                    .font_weight(FontWeight::MEDIUM),
-                                            )
+                                            .child(text(d.path.clone()).font_weight(
+                                                crate::ui::components::weight_semibold(),
+                                            ))
                                             .child(subtle(d.message.clone())),
                                     )
                             })),

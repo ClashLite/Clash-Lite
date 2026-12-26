@@ -89,7 +89,7 @@ pub(super) fn node_detail_dialog(
                             text(shown.to_owned())
                                 .flex_1()
                                 .min_w(px(0.))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(crate::ui::components::weight_semibold())
                                 .text_size(px(TEXT_TITLE))
                                 .number_of_lines(2),
                         )
@@ -220,7 +220,7 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
         .child(
             text(gt.switch_to_rule)
                 .text_size(px(TEXT_BODY))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::ui::components::weight_semibold())
                 .text_color(accent()),
         )
         .child(
@@ -294,7 +294,7 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                     text(gt.empty_title)
                         .mt(px(20.))
                         .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .child(
@@ -430,7 +430,7 @@ pub(super) fn node(
         .child(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(crate::ui::components::weight_bold())
                 .number_of_lines(1)
                 .flex_1(),
         );

@@ -625,7 +625,7 @@ fn group_keycap(
                         .font_weight(if chosen {
                             FontWeight::MEDIUM
                         } else {
-                            FontWeight::NORMAL
+                            crate::ui::components::weight_medium()
                         }),
                 ),
         );

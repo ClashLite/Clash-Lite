@@ -124,7 +124,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                             .font_weight(if selected {
                                 FontWeight::MEDIUM
                             } else {
-                                FontWeight::NORMAL
+                                crate::ui::components::weight_medium()
                             })
                             .text_color(if selected { ink() } else { muted() }),
                     );
@@ -860,7 +860,7 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                 .child(
                     text("Clash Lite")
                         .text_size(px(TEXT_PAGE))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(crate::ui::components::weight_bold())
                         .text_color(ink()),
                 )
                 .child(

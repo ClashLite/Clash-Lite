@@ -57,7 +57,7 @@ pub(super) fn section(
                         .child(
                             text(heading)
                                 .text_size(px(TEXT_TITLE))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(crate::ui::components::weight_semibold())
                                 .text_color(ink()),
                         )
                         .child(action(t().studio.back, true, close)),
