@@ -2,8 +2,10 @@
 //! and are injected when the configuration is generated, so a subscription update never loses them.
 use super::*;
 mod chains;
+mod groups;
 pub(in crate::ui) use chains::chains_modal;
-use clashlite::routing::{BEHAVIORS, Chain, Custom, FORMATS, GROUP_KINDS, Group, KINDS, RuleSet};
+use clashlite::routing::{BEHAVIORS, Chain, Custom, FORMATS, Group, KINDS, RuleSet};
+pub(in crate::ui) use groups::groups_modal;
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct CustomForm {
@@ -14,13 +16,7 @@ pub(in crate::ui) struct CustomForm {
     set_url: Signal<String>,
     behavior: Signal<String>,
     format: Signal<String>,
-    /// `Some(None)` creates a group, `Some(Some(i))` edits the i-th one.
-    group: Signal<Option<Option<usize>>>,
-    group_name: Signal<String>,
-    group_kind: Signal<String>,
-    members: Signal<Vec<String>>,
-    test_url: Signal<String>,
-    interval: Signal<String>,
+    group_state: groups::GroupModalState,
     chain_state: chains::ChainModalState,
     batch_open: Signal<bool>,
     batch_text: Signal<String>,
@@ -29,7 +25,7 @@ pub(in crate::ui) struct CustomForm {
 }
 impl CustomForm {
     pub(in crate::ui) fn modal_open(self) -> bool {
-        self.group.get().is_some() || self.chain_state.is_editor_open()
+        self.group_state.is_open() || self.chain_state.is_editor_open()
     }
     pub(in crate::ui) fn new() -> Self {
         Self {
@@ -40,12 +36,7 @@ impl CustomForm {
             set_url: signal(String::new()),
             behavior: signal(BEHAVIORS[0].into()),
             format: signal(FORMATS[0].into()),
-            group: signal(None),
-            group_name: signal(String::new()),
-            group_kind: signal(GROUP_KINDS[0].into()),
-            members: signal(Vec::new()),
-            test_url: signal(String::new()),
-            interval: signal("300".into()),
+            group_state: groups::GroupModalState::new(),
             chain_state: chains::ChainModalState::new(),
             batch_open: signal(false),
             batch_text: signal(String::new()),
@@ -514,26 +505,8 @@ pub(in crate::ui) fn sets_card(i: Inputs, ready: bool) -> impl IntoElement {
     .into_element()
 }
 
-fn open_group(c: CustomForm, edit: Option<(usize, &Group)>) {
-    let g = edit.map(|(_, g)| g);
-    c.group_name
-        .set(g.map(|g| g.name.clone()).unwrap_or_default());
-    c.group_kind
-        .set(g.map_or(GROUP_KINDS[0], |g| g.kind.as_str()).into());
-    c.members
-        .set(g.map(|g| g.members.clone()).unwrap_or_default());
-    c.test_url.set(g.map(|g| g.url.clone()).unwrap_or_default());
-    c.interval
-        .set(g.map_or(300, |g| g.interval.max(30)).to_string());
-    c.error.set(String::new());
-    c.group.set(Some(edit.map(|(k, _)| k)));
-}
-
 pub(in crate::ui) fn new_group(i: Inputs, initial_member: Option<String>) {
-    open_group(i.custom, None);
-    if let Some(member) = initial_member {
-        i.custom.members.set(vec![member]);
-    }
+    i.custom.group_state.open_new(initial_member, true);
 }
 
 pub(in crate::ui) fn edit_group(i: Inputs, name: &str) {
@@ -544,7 +517,7 @@ pub(in crate::ui) fn edit_group(i: Inputs, name: &str) {
             .enumerate()
             .find(|(_, g)| g.name == name)
     {
-        open_group(i.custom, Some((k, g)));
+        i.custom.group_state.open_edit(k, g, true);
     }
 }
 
@@ -570,178 +543,6 @@ pub(in crate::ui) fn group_count() -> usize {
         .iter()
         .find(|v| v.active)
         .map_or(0, |p| p.routes.groups.len())
-}
-
-pub(in crate::ui) fn groups_card(i: Inputs) -> impl IntoElement {
-    let c = i.custom;
-    let ct = &t().custom;
-    let s = session::status();
-    let ready = !s.library.busy;
-    let Some(lists) = Lists::active() else {
-        return view().into_element();
-    };
-    let mut body = view().gap_2().child(
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(title(ct.groups_title))
-            .child(view().flex_1())
-            .child(action(ct.new_group, ready, move || open_group(c, None))),
-    );
-    body = body.child(subtle(ct.groups_hint));
-    for (k, g) in lists.groups.iter().enumerate() {
-        let edit = g.clone();
-        body = body.child(divider()).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .py_1()
-                .child(
-                    view()
-                        .flex_1()
-                        .child(text(g.name.clone()).number_of_lines(1))
-                        .child(subtle(format!("{} · {}", g.kind, g.members.join(", ")))),
-                )
-                .child(compact(t().common.edit, ready, move || {
-                    open_group(c, Some((k, &edit)))
-                }))
-                .child(compact(t().common.remove, ready, move || {
-                    if let Some(mut l) = Lists::active() {
-                        if let Some(g) = l.groups.get(k).cloned() {
-                            l.groups.remove(k);
-                            l.rules.retain(|r| r.target != g.name);
-                            for other in &mut l.groups {
-                                other.members.retain(|m| *m != g.name);
-                            }
-                            l.groups.retain(|g| !g.members.is_empty());
-                            l.chains.retain(|ch| !ch.hops.contains(&g.name));
-                        }
-                        l.save();
-                    }
-                })),
-        );
-    }
-    let editor = c
-        .group
-        .get()
-        .map(|editing| popup(group_editor(c, editing, ready), move || c.group.set(None)));
-    card(body.when_some(editor, |v, e| v.child(e))).into_element()
-}
-
-fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl IntoElement {
-    let ct = &t().custom;
-    let kind = c.group_kind.get();
-    let current = c.group_name.get();
-    let chosen = c.members.get();
-    let mut names: Vec<String> = vec!["DIRECT".into(), "REJECT".into()];
-    names.extend(session::route_targets().iter().map(|(n, _)| n.clone()));
-    if let Some(l) = Lists::active() {
-        names.extend(l.groups.into_iter().map(|g| g.name));
-        names.extend(l.chains.into_iter().map(|ch| ch.name));
-    }
-    let mut seen = std::collections::HashSet::new();
-    names.retain(|n| *n != current && seen.insert(n.clone()));
-    let mut chips = view().flex_row().flex_wrap().gap_2();
-    for name in names {
-        let on = chosen.contains(&name);
-        let label = name.clone();
-        chips = chips.child(segment_button(&label, on, true, move || {
-            let mut m = c.members.get_untracked();
-            match m.iter().position(|v| *v == name) {
-                Some(k) => {
-                    m.remove(k);
-                }
-                None => m.push(name.clone()),
-            }
-            c.members.set(m);
-        }));
-    }
-    view()
-        .gap_3()
-        .child(title(if editing.is_some() {
-            ct.edit_group
-        } else {
-            ct.new_group
-        }))
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .child(field(c.group_name, ct.group_name))
-                .child(choice(c.group_kind, plain(&GROUP_KINDS), str::to_owned).w(px(150.))),
-        )
-        .when(kind != "select", |v| {
-            v.child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .items_center()
-                    .child(field(c.test_url, ct.test_url))
-                    .child(
-                        view()
-                            .w(px(110.))
-                            .flex_row()
-                            .child(field(c.interval, ct.interval)),
-                    ),
-            )
-        })
-        .child(subtle(ct.members(chosen.len())))
-        .child(chips)
-        .when(!c.error.get().is_empty(), |v| {
-            v.child(warning(c.error.get()))
-        })
-        .child(dialog_footer(vec![
-            action(t().common.cancel, true, move || c.group.set(None)).into_element(),
-            dark_primary_action(t().rules.save, ready, move || {
-                let group = Group {
-                    name: c.group_name.get_untracked().trim().to_owned(),
-                    kind: c.group_kind.get_untracked(),
-                    members: c.members.get_untracked(),
-                    url: c.test_url.get_untracked().trim().to_owned(),
-                    interval: c.interval.get_untracked().trim().parse().unwrap_or(300),
-                };
-                if group.name.is_empty() || group.members.is_empty() {
-                    c.error.set(t().rules.missing_fields.into());
-                    return;
-                }
-                let Some(mut l) = Lists::active() else {
-                    return;
-                };
-                match editing.filter(|k| *k < l.groups.len()) {
-                    Some(k) => {
-                        let old = std::mem::replace(&mut l.groups[k], group.clone());
-                        if old.name != group.name {
-                            for r in &mut l.rules {
-                                if r.target == old.name {
-                                    r.target.clone_from(&group.name);
-                                }
-                            }
-                            for g in &mut l.groups {
-                                for m in &mut g.members {
-                                    if *m == old.name {
-                                        m.clone_from(&group.name);
-                                    }
-                                }
-                            }
-                            for ch in &mut l.chains {
-                                for hop in &mut ch.hops {
-                                    if *hop == old.name {
-                                        hop.clone_from(&group.name);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    None => l.groups.push(group),
-                }
-                c.group.set(None);
-                l.save();
-            })
-            .into_element(),
-        ]))
 }
 
 pub(in crate::ui) fn new_chain(i: Inputs) {

@@ -413,19 +413,7 @@ fn proxy_management_modal(i: Inputs) -> impl IntoElement {
         if kind == 0 {
             return custom::chains_modal(i, close).into_element();
         }
-        let content = custom::groups_card(i).into_element();
-        let heading = t().custom.groups_title;
-        modal_shell(
-            620.,
-            None,
-            true,
-            close,
-            view()
-                .gap_3()
-                .child(modal_header_close(heading, close))
-                .child(content),
-        )
-        .into_element()
+        custom::groups_modal(i, close).into_element()
     })
 }
 

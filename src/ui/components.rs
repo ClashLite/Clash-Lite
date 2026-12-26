@@ -314,6 +314,8 @@ pub(super) const STAR: &str = include_str!("../../assets/ui/star.svg");
 pub(super) const STAR_FILLED: &str = include_str!("../../assets/ui/star-filled.svg");
 pub(super) const SELECT_CURSOR: &str = include_str!("../../assets/ui/select-cursor.svg");
 pub(super) const AUTO_GAUGE: &str = include_str!("../../assets/ui/auto-gauge.svg");
+pub(super) const GIT_BRANCH: &str = include_str!("../../assets/ui/git-branch.svg");
+pub(super) const SPLIT: &str = include_str!("../../assets/ui/split.svg");
 pub(super) const MEDIA_PLAY: &str = include_str!("../../assets/ui/media-play.svg");
 pub(super) const EYE: &str = include_str!("../../assets/ui/eye.svg");
 pub(super) const EYE_OFF: &str = include_str!("../../assets/ui/eye-off.svg");
@@ -2118,6 +2120,8 @@ mod tests {
         check_svg("star-filled", STAR_FILLED);
         check_svg("select-cursor", SELECT_CURSOR);
         check_svg("auto-gauge", AUTO_GAUGE);
+        check_svg("git-branch", GIT_BRANCH);
+        check_svg("split", SPLIT);
         check_svg("media-play", MEDIA_PLAY);
         check_svg("lock", LOCK);
         check_svg("map-pin", MAP_PIN);

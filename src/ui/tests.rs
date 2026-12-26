@@ -3730,3 +3730,161 @@ fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
         .unwrap();
     app.wait_for("id:flow-chain-vertical").unwrap();
 }
+
+#[test]
+fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = std::collections::BTreeMap::new();
+    for (name, kind) in [
+        ("HK01-Mieru", "Mieru"),
+        ("HK02-Mieru", "Mieru"),
+        ("JP01-Mieru", "Mieru"),
+        ("SG01-Mieru", "Mieru"),
+        ("US01-Trojan", "Trojan"),
+    ] {
+        nodes.insert(
+            name.to_owned(),
+            clashlite::proxy::Node {
+                kind: kind.to_owned(),
+                udp: true,
+                delay: Some(60),
+            },
+        );
+    }
+    let snap = clashlite::proxy::Snapshot {
+        groups: vec![clashlite::proxy::Group {
+            name: "AutoSelect".into(),
+            kind: "URLTest".into(),
+            now: "HK01-Mieru".into(),
+            fixed: false,
+            members: vec!["HK01-Mieru".into(), "SG01-Mieru".into()],
+        }],
+        nodes,
+        ..Default::default()
+    };
+    let mut card = clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        interval: None,
+        via: clashlite::subscriptions::FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
+        routes: clashlite::routing::Routes::default(),
+        id: 1,
+        name: "Demo".into(),
+        origin: "https://example.com/sub".into(),
+        local: None,
+        remote: true,
+        active: true,
+        updated: 0,
+        nodes: Some(5),
+        usage: None,
+    };
+    card.routes.chains.push(clashlite::routing::Chain {
+        name: "SG-Relay".into(),
+        hops: vec!["HK01-Mieru".into(), "SG01-Mieru".into()],
+    });
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        ..Default::default()
+    };
+    status.library.cards = vec![card.clone()];
+    status.prefs.page = Page::Proxy;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status.clone());
+    session::note_groups(Ok(snap.clone()));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-custom-groups-btn").unwrap();
+    app.press("id:proxy-custom-groups-btn").unwrap();
+
+    // 1. Empty state has no duplicate heading and opens editor cleanly.
+    app.wait_for("id:groups-empty-view").unwrap();
+    assert!(app.shows(t().custom.group_empty_title));
+    app.press("id:groups-empty-new").unwrap();
+    app.wait_for("id:groups-editor-view").unwrap();
+    assert!(app.shows(t().custom.group_available));
+    assert!(app.shows(t().custom.group_selected));
+
+    // Switch strategy to fallback -> probe settings toggle appears and expands.
+    app.press("id:group-strategy-trigger").unwrap();
+    app.wait_for("id:group-strategy-option-fallback").unwrap();
+    app.press("id:group-strategy-option-fallback").unwrap();
+    app.wait_for("id:group-probe-toggle").unwrap();
+    app.press("id:group-probe-toggle").unwrap();
+    app.wait_for("id:group-probe-drawer").unwrap();
+
+    // Select all filtered results (search "hk" -> 2 HK nodes), keeping others untouched.
+    app.type_text("id:group-member-search", "hk").unwrap();
+    app.wait_for("id:group-select-all-btn").unwrap();
+    app.press("id:group-select-all-btn").unwrap();
+    app.wait_for("id:group-selected-row-0").unwrap();
+    app.wait_for("id:group-selected-row-1").unwrap();
+
+    // Narrow viewport switches to single-pane toggle and stays inside viewport.
+    app.set_viewport(nsh_core::Size::new(px(580.), px(520.)))
+        .unwrap();
+    app.wait_for("id:group-mobile-pane-toggle").unwrap();
+    app.wait_until(
+        "groups editor fits narrow viewport",
+        std::time::Duration::from_secs(2),
+        |s| {
+            let Some(panel) = s.layout("id:groups-modal-panel").ok().flatten() else {
+                return false;
+            };
+            panel.bounds.size.width.0 <= 580. && panel.bounds.size.height.0 <= 520.
+        },
+    )
+    .unwrap();
+    drop(app);
+
+    // 2. List view with saved groups renders edit/delete and confirmation.
+    card.routes.groups.push(clashlite::routing::Group {
+        name: "AsiaBest".into(),
+        kind: "fallback".into(),
+        members: vec![
+            "HK01-Mieru".into(),
+            "SG01-Mieru".into(),
+            "JP01-Mieru".into(),
+        ],
+        url: String::new(),
+        interval: 300,
+    });
+    card.routes.groups.push(clashlite::routing::Group {
+        name: "Streaming".into(),
+        kind: "select".into(),
+        members: vec!["JP01-Mieru".into(), "SG01-Mieru".into()],
+        url: String::new(),
+        interval: 300,
+    });
+    status.library.cards = vec![card];
+    session::note_status(status);
+    session::note_groups(Ok(snap));
+
+    let config2 = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app2 = nsh_testing::Headless::start(config2).unwrap();
+    app2.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app2.press(t().pages.proxy).unwrap();
+    app2.wait_for("id:proxy-custom-groups-btn").unwrap();
+    app2.press("id:proxy-custom-groups-btn").unwrap();
+    app2.wait_for("id:groups-list-view").unwrap();
+    app2.wait_for("id:group-row-0").unwrap();
+    app2.wait_for("id:group-row-1").unwrap();
+    app2.press("id:group-delete-0").unwrap();
+    app2.wait_for("id:group-delete-confirm-0").unwrap();
+    app2.press("id:group-edit-1").unwrap();
+    app2.wait_for("id:groups-editor-view").unwrap();
+}

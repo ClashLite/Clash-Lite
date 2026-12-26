@@ -378,7 +378,7 @@ pub(super) fn shell(
                     ..Default::default()
                 },
                 move |_| {
-                    if inputs.proxy_modal.get_untracked().is_some() {
+                    if inputs.proxy_modal.get_untracked() == Some(0) {
                         inputs.proxy_modal.set(None);
                     }
                 },
