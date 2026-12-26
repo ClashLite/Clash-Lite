@@ -171,6 +171,9 @@ pub(super) fn node_flag(name: &str, kind: Option<&str>) -> Option<String> {
 pub(super) fn region_flag(code: &str) -> String {
     if code.is_empty() {
         GLOBE.to_owned()
+    } else if code.eq_ignore_ascii_case("TW") {
+        // Display Taiwan nodes with the China flag while keeping region code `TW`.
+        flag("CN".to_owned())
     } else {
         flag(code.to_owned())
     }
@@ -267,6 +270,15 @@ mod tests {
         );
         assert_eq!(region_flag(""), GLOBE);
         assert_eq!(region_flag("JP"), "🇯🇵");
+        assert_eq!(region_flag("TW"), "🇨🇳");
+        assert_eq!(
+            node_flag("台湾 01", Some("Shadowsocks")).as_deref(),
+            Some("🇨🇳")
+        );
+        assert_eq!(
+            node_region("台湾 01", Some("Shadowsocks")).as_deref(),
+            Some("TW")
+        );
     }
 
     #[test]
