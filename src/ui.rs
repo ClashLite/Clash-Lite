@@ -929,6 +929,7 @@ impl ProxySnapshot {
             }
             for chain in &card.routes.chains {
                 chain.name.hash(&mut active);
+                chain.hops.hash(&mut active);
             }
         }
         Self {

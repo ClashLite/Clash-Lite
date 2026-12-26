@@ -3358,3 +3358,169 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
     )
     .unwrap();
 }
+
+#[test]
+fn proxy_chains_modal_empty_editor_list_and_validation() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = BTreeMap::new();
+    for name in ["HK-01", "SG-01", "JP-02", "US-01"] {
+        nodes.insert(
+            name.to_owned(),
+            Node {
+                kind: "Shadowsocks".into(),
+                delay: Some(88),
+                udp: true,
+            },
+        );
+    }
+    let snap = Snapshot {
+        mode: ProxyMode::Rule,
+        groups: vec![Group {
+            name: "Auto".into(),
+            kind: "URLTest".into(),
+            now: "SG-01".into(),
+            members: vec!["HK-01".into(), "SG-01".into(), "JP-02".into()],
+            fixed: false,
+        }],
+        nodes,
+        providers: Default::default(),
+        rules: Default::default(),
+    };
+    let card = clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        interval: None,
+        via: clashlite::subscriptions::FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
+        routes: clashlite::routing::Routes::default(),
+        id: 1,
+        name: "Demo".into(),
+        origin: "https://example.com/sub".into(),
+        local: None,
+        remote: true,
+        active: true,
+        updated: 0,
+        nodes: Some(4),
+        usage: None,
+    };
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        mode: ProxyMode::Rule,
+        ..Default::default()
+    };
+    status.library.cards = vec![card];
+    status.prefs.page = Page::Proxy;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status.clone());
+    session::note_groups(Ok(snap.clone()));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-chains-btn").unwrap();
+    app.press("id:proxy-chains-btn").unwrap();
+
+    // 1. Empty state renders route illustration & primary create button.
+    app.wait_for("id:chains-empty-view").unwrap();
+    app.wait_for("id:chains-empty-new-btn").unwrap();
+
+    // 2. Switching to editor starts with 2 hop slots (entry + exit).
+    app.press("id:chains-empty-new-btn").unwrap();
+    app.wait_for("id:chains-editor-view").unwrap();
+    app.wait_for("id:chain-hop-row-0").unwrap();
+    app.wait_for("id:chain-hop-row-1").unwrap();
+    assert!(!app.screen().matches("id:chain-hop-row-2").unwrap());
+
+    // 3. Adding transit inserts rows before exit and caps at 8 hops.
+    for next_slot in 2..8 {
+        app.press("id:chain-add-transit-btn").unwrap();
+        app.wait_for(&format!("id:chain-hop-row-{next_slot}"))
+            .unwrap();
+    }
+    assert!(!app.screen().matches("id:chain-hop-row-8").unwrap());
+
+    // 4. Removing a transit hop collapses the row count.
+    app.press("id:chain-hop-remove-1").unwrap();
+    app.wait_for_gone("id:chain-hop-row-7", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // 5. Submitting empty name keeps editor open and shows validation error.
+    app.press("id:chain-save-btn").unwrap();
+    app.wait_for(t().custom.chain_name_empty).unwrap();
+    assert!(app.screen().matches("id:chains-editor-view").unwrap());
+
+    // 6. Cancelling a dirty draft triggers inline discard confirmation.
+    app.type_text("id:chain-name-input", "Tokyo").unwrap();
+    app.press("id:chain-cancel-btn").unwrap();
+    app.wait_for("id:chain-discard-confirm-btn").unwrap();
+    app.press("id:chain-discard-confirm-btn").unwrap();
+    app.wait_for("id:chains-empty-view").unwrap();
+
+    // 7. List view with 2 chains renders cleanly and fits minimum 740x520 viewport.
+    let mut with_chains = status;
+    with_chains.library.cards[0].routes.chains = vec![
+        clashlite::routing::Chain {
+            name: "东京出口".into(),
+            hops: vec!["Auto".into(), "SG-01".into(), "JP-02".into()],
+        },
+        clashlite::routing::Chain {
+            name: "美国出口".into(),
+            hops: vec!["HK-01".into(), "US-01".into()],
+        },
+    ];
+    with_chains.library.cards[0].routes.custom = vec![clashlite::routing::Custom {
+        kind: "DOMAIN".into(),
+        value: "example.com".into(),
+        target: "东京出口".into(),
+    }];
+    session::note_status(with_chains);
+    session::note_groups(Ok(snap));
+    drop(app);
+
+    let config2 = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config2).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(960.), px(720.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("id:proxy-chains-btn").unwrap();
+    app.press("id:proxy-chains-btn").unwrap();
+    app.wait_for("id:chains-list-view").unwrap();
+    app.wait_for("id:chain-row-0").unwrap();
+    app.wait_for("id:chain-row-1").unwrap();
+
+    // Clicking a chain row opens the editor with its hops preloaded.
+    app.press("id:chain-row-0").unwrap();
+    app.wait_for("id:chains-editor-view").unwrap();
+    app.wait_for("id:chain-hop-row-0").unwrap();
+    app.wait_for("id:chain-hop-row-1").unwrap();
+    app.wait_for("id:chain-hop-row-2").unwrap();
+    app.press("id:chain-cancel-btn").unwrap();
+    app.wait_for("id:chains-list-view").unwrap();
+
+    app.set_viewport(nsh_core::Size::new(px(740.), px(520.)))
+        .unwrap();
+    app.wait_until(
+        "chains modal fits narrow viewport",
+        std::time::Duration::from_secs(2),
+        |s| {
+            let Some(panel) = s.layout("id:chains-modal-panel").ok().flatten() else {
+                return false;
+            };
+            panel.bounds.size.width.0 <= 740. && panel.bounds.size.height.0 <= 520.
+        },
+    )
+    .unwrap();
+}

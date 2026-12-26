@@ -282,6 +282,11 @@ pub(super) const SLIDERS: &str = include_str!("../../assets/ui/sliders-horizonta
 pub(super) const EMPTY_SUBSCRIPTIONS: &str =
     include_str!("../../assets/ui/empty-subscriptions.svg");
 pub(super) const LINK: &str = include_str!("../../assets/ui/link.svg");
+pub(super) const LOCK: &str = include_str!("../../assets/ui/lock.svg");
+pub(super) const MAP_PIN: &str = include_str!("../../assets/ui/map-pin.svg");
+pub(super) const GRIP_VERTICAL: &str = include_str!("../../assets/ui/grip-vertical.svg");
+pub(super) const MORE_HORIZONTAL: &str = include_str!("../../assets/ui/more-horizontal.svg");
+pub(super) const MINUS: &str = include_str!("../../assets/ui/minus.svg");
 pub(super) const ROUTE: &str = include_str!("../../assets/ui/route.svg");
 pub(super) const EARTH: &str = include_str!("../../assets/ui/earth.svg");
 pub(super) const LAYERS: &str = include_str!("../../assets/ui/layers.svg");
@@ -2078,6 +2083,11 @@ mod tests {
         check_svg("select-cursor", SELECT_CURSOR);
         check_svg("auto-gauge", AUTO_GAUGE);
         check_svg("media-play", MEDIA_PLAY);
+        check_svg("lock", LOCK);
+        check_svg("map-pin", MAP_PIN);
+        check_svg("grip-vertical", GRIP_VERTICAL);
+        check_svg("more-horizontal", MORE_HORIZONTAL);
+        check_svg("minus", MINUS);
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);

@@ -410,16 +410,11 @@ fn proxy_management_modal(i: Inputs) -> impl IntoElement {
             return view().into_element();
         };
         let close = move || i.proxy_modal.set(None);
-        let content = if kind == 0 {
-            custom::chains_card(i).into_element()
-        } else {
-            custom::groups_card(i).into_element()
-        };
-        let heading = if kind == 0 {
-            t().custom.chains_title
-        } else {
-            t().custom.groups_title
-        };
+        if kind == 0 {
+            return custom::chains_modal(i, close).into_element();
+        }
+        let content = custom::groups_card(i).into_element();
+        let heading = t().custom.groups_title;
         modal_shell(
             620.,
             None,

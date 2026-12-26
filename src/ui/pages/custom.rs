@@ -1,10 +1,9 @@
 //! The user's own rules, rule sets, proxy groups and proxy chains. They live beside the profile
 //! and are injected when the configuration is generated, so a subscription update never loses them.
 use super::*;
-use crate::ui::regions::node_flag;
-use clashlite::routing::{
-    BEHAVIORS, Chain, Custom, FORMATS, GROUP_KINDS, Group, KINDS, MAX_CHAIN_HOPS, RuleSet,
-};
+mod chains;
+pub(in crate::ui) use chains::chains_modal;
+use clashlite::routing::{BEHAVIORS, Chain, Custom, FORMATS, GROUP_KINDS, Group, KINDS, RuleSet};
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct CustomForm {
@@ -22,11 +21,7 @@ pub(in crate::ui) struct CustomForm {
     members: Signal<Vec<String>>,
     test_url: Signal<String>,
     interval: Signal<String>,
-    /// `Some(None)` creates a chain, `Some(Some(i))` edits the i-th one.
-    chain: Signal<Option<Option<usize>>>,
-    chain_name: Signal<String>,
-    chain_hops: Signal<Vec<String>>,
-    chain_pick: Signal<String>,
+    chain_state: chains::ChainModalState,
     batch_open: Signal<bool>,
     batch_text: Signal<String>,
     match_query: Signal<String>,
@@ -34,7 +29,7 @@ pub(in crate::ui) struct CustomForm {
 }
 impl CustomForm {
     pub(in crate::ui) fn modal_open(self) -> bool {
-        self.group.get().is_some() || self.chain.get().is_some()
+        self.group.get().is_some() || self.chain_state.is_editor_open()
     }
     pub(in crate::ui) fn new() -> Self {
         Self {
@@ -51,10 +46,7 @@ impl CustomForm {
             members: signal(Vec::new()),
             test_url: signal(String::new()),
             interval: signal("300".into()),
-            chain: signal(None),
-            chain_name: signal(String::new()),
-            chain_hops: signal(Vec::new()),
-            chain_pick: signal(String::new()),
+            chain_state: chains::ChainModalState::new(),
             batch_open: signal(false),
             batch_text: signal(String::new()),
             match_query: signal(String::new()),
@@ -63,15 +55,15 @@ impl CustomForm {
     }
 }
 
-struct Lists {
-    id: u64,
-    rules: Vec<Custom>,
-    rule_sets: Vec<RuleSet>,
-    groups: Vec<Group>,
-    chains: Vec<Chain>,
+pub(super) struct Lists {
+    pub(super) id: u64,
+    pub(super) rules: Vec<Custom>,
+    pub(super) rule_sets: Vec<RuleSet>,
+    pub(super) groups: Vec<Group>,
+    pub(super) chains: Vec<Chain>,
 }
 impl Lists {
-    fn active() -> Option<Self> {
+    pub(super) fn active() -> Option<Self> {
         let s = session::status();
         let p = s.library.cards.iter().find(|v| v.active)?;
         Some(Self {
@@ -82,7 +74,7 @@ impl Lists {
             chains: p.routes.chains.clone(),
         })
     }
-    fn save(self) {
+    pub(super) fn save(self) {
         session::send(Message::Subscription(Operation::Custom {
             id: self.id,
             rules: self.rules,
@@ -752,19 +744,8 @@ fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
         ]))
 }
 
-fn open_chain(c: CustomForm, edit: Option<(usize, &Chain)>) {
-    let ch = edit.map(|(_, ch)| ch);
-    c.chain_name
-        .set(ch.map(|ch| ch.name.clone()).unwrap_or_default());
-    c.chain_hops
-        .set(ch.map(|ch| ch.hops.clone()).unwrap_or_default());
-    c.chain_pick.set(String::new());
-    c.error.set(String::new());
-    c.chain.set(Some(edit.map(|(k, _)| k)));
-}
-
 pub(in crate::ui) fn new_chain(i: Inputs) {
-    open_chain(i.custom, None)
+    i.custom.chain_state.open_new();
 }
 
 /// Names of the proxy chains this device adds to the active profile.
@@ -791,7 +772,7 @@ pub(in crate::ui) fn chain_count() -> usize {
 
 /// Returns `(concrete_nodes, group_names)` from the active snapshot and local definitions,
 /// excluding built-in policies and generated chain nodes so later hops only pick dialable nodes.
-fn chain_candidates(
+pub(super) fn chain_candidates(
     snapshot: &clashlite::proxy::Snapshot,
     lists: &Lists,
     editing_name: &str,
@@ -839,353 +820,4 @@ fn chain_candidates(
         }
     }
     (concrete, groups)
-}
-
-pub(in crate::ui) fn chains_card(i: Inputs) -> impl IntoElement {
-    let c = i.custom;
-    let ct = &t().custom;
-    let s = session::status();
-    let ready = !s.library.busy;
-    let running = s.phase == Phase::Running;
-    let Some(lists) = Lists::active() else {
-        return view().into_element();
-    };
-    let snapshot = session::groups().unwrap_or_default();
-    let group_set: std::collections::HashSet<&str> = snapshot
-        .groups
-        .iter()
-        .map(|g| g.name.as_str())
-        .chain(lists.groups.iter().map(|g| g.name.as_str()))
-        .collect();
-    let mut body = view().gap_2().child(
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(title(ct.chains_title))
-            .child(view().flex_1())
-            .child(action(ct.new_chain, ready, move || open_chain(c, None))),
-    );
-    body = body.child(subtle(ct.chains_hint));
-    if lists.chains.is_empty() {
-        body = body.child(subtle(ct.chain_empty));
-    }
-    for (k, ch) in lists.chains.iter().enumerate() {
-        let edit = ch.clone();
-        let chain_meta = snapshot.nodes.get(&ch.name);
-        let chain_ms = chain_meta.and_then(|v| v.delay);
-        let mut missing_hops = Vec::new();
-        let mut failed_hops = Vec::new();
-        let mut no_udp = chain_meta.is_some_and(|v| !v.udp);
-        for (idx, hop) in ch.hops.iter().enumerate() {
-            let known_in_profile = snapshot.nodes.contains_key(hop)
-                || group_set.contains(hop.as_str())
-                || lists.chains[..k].iter().any(|prev| prev.name == *hop);
-            if !snapshot.nodes.is_empty() && !known_in_profile {
-                missing_hops.push(hop.clone());
-            }
-            if let Some(meta) = snapshot.nodes.get(hop) {
-                if !group_set.contains(hop.as_str()) && !meta.udp && meta.kind != "—" {
-                    no_udp = true;
-                }
-                if running && meta.delay == Some(0) {
-                    failed_hops.push((idx + 1, hop.clone()));
-                }
-            }
-        }
-        let mut path_row = view().flex_row().flex_wrap().items_center().gap_1();
-        for (idx, hop) in ch.hops.iter().enumerate() {
-            if idx > 0 {
-                path_row = path_row.child(subtle("→"));
-            }
-            let flag = node_flag(hop, snapshot.nodes.get(hop).map(|v| v.kind.as_str()));
-            let mut item = view().flex_row().items_center().gap(px(4.));
-            if let Some(flag) = flag {
-                item = item.child(emoji(flag, TEXT_CAPTION));
-            }
-            path_row = path_row.child(item.child(subtle(hop.clone())));
-        }
-        let mut info = view()
-            .flex_1()
-            .gap(px(4.))
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(text(ch.name.clone()).number_of_lines(1))
-                    .child(
-                        text(ct.chain_tag)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(muted()),
-                    )
-                    .when(no_udp, |v| {
-                        v.child(
-                            text(ct.chain_no_udp)
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        )
-                    }),
-            )
-            .child(path_row);
-        for hop in missing_hops {
-            info = info.child(warning(ct.chain_missing_hop(hop)));
-        }
-        for (index, hop) in failed_hops {
-            info = info.child(warning(ct.chain_failed_hop(index, hop)));
-        }
-        let probe_name = ch.name.clone();
-        let testing_this = s.delay_node.as_deref() == Some(ch.name.as_str());
-        let can_test = running && !s.testing() && chain_meta.is_some();
-        body = body.child(divider()).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .py_1()
-                .child(info)
-                .when(running && chain_meta.is_some(), |v| {
-                    v.child(task_action(
-                        match chain_ms {
-                            None => t().groups.test_delay,
-                            Some(0) => t().probes.timeout,
-                            Some(_) => t().groups.test_delay,
-                        },
-                        can_test,
-                        testing_this,
-                        false,
-                        move || {
-                            session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
-                                probe_name.clone(),
-                            )))
-                        },
-                    ))
-                    .when_some(chain_ms.filter(|&ms| ms > 0), |v, ms| {
-                        v.child(
-                            text(format!("{ms} ms"))
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(latency(ms)),
-                        )
-                    })
-                })
-                .child(compact(t().common.edit, ready, move || {
-                    open_chain(c, Some((k, &edit)))
-                }))
-                .child(compact(t().common.remove, ready, move || {
-                    if let Some(mut l) = Lists::active() {
-                        if let Some(removed) = l.chains.get(k).cloned() {
-                            l.chains.remove(k);
-                            l.rules.retain(|r| r.target != removed.name);
-                            for g in &mut l.groups {
-                                g.members.retain(|m| *m != removed.name);
-                            }
-                            l.groups.retain(|g| !g.members.is_empty());
-                            l.chains.retain(|other| !other.hops.contains(&removed.name));
-                        }
-                        l.save();
-                    }
-                })),
-        );
-    }
-    let editor = c
-        .chain
-        .get()
-        .map(|editing| popup(chain_editor(c, editing, ready), move || c.chain.set(None)));
-    card(body.when_some(editor, |v, e| v.child(e))).into_element()
-}
-
-fn chain_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl IntoElement {
-    let ct = &t().custom;
-    let current_name = c.chain_name.get();
-    let hops = c.chain_hops.get();
-    let snapshot = session::groups().unwrap_or_default();
-    let lists = Lists::active();
-    let editing_old_name = editing
-        .and_then(|k| lists.as_ref().and_then(|l| l.chains.get(k)))
-        .map(|ch| ch.name.as_str())
-        .unwrap_or("");
-    let (concrete_nodes, entry_groups) = match &lists {
-        Some(l) => chain_candidates(&snapshot, l, editing_old_name),
-        None => (Vec::new(), Vec::new()),
-    };
-    let concrete_set: std::collections::HashSet<String> = concrete_nodes.iter().cloned().collect();
-    let entry_group_set: std::collections::HashSet<String> = entry_groups.iter().cloned().collect();
-    let is_entry_pick = hops.is_empty();
-    let mut pick_items = Vec::new();
-    if is_entry_pick {
-        for g in &entry_groups {
-            if !hops.contains(g) && *g != current_name {
-                pick_items
-                    .push(nsh_base::SelectItem::new(g.clone(), g.clone()).group(t().targets.group));
-            }
-        }
-    }
-    for n in &concrete_nodes {
-        if !hops.contains(n) && *n != current_name {
-            pick_items
-                .push(nsh_base::SelectItem::new(n.clone(), n.clone()).group(t().targets.node));
-        }
-    }
-    let placeholder = if is_entry_pick {
-        ct.chain_add_entry
-    } else {
-        ct.chain_add_hop
-    };
-    let picker = dropdown(move || {
-        let selected = c.chain_pick.get();
-        if selected.is_empty() {
-            placeholder.into()
-        } else {
-            selected
-        }
-    })
-    .items(pick_items)
-    .searchable(true)
-    .search_placeholder(t().rules.search_targets)
-    .accessibility_label(placeholder)
-    .value(move || {
-        let selected = c.chain_pick.get();
-        (!selected.is_empty()).then(|| SharedString::from(selected))
-    })
-    .on_change(move |v: &Option<SharedString>| {
-        c.chain_pick
-            .set(v.as_deref().unwrap_or_default().to_owned())
-    })
-    .flex_1()
-    .h(px(BTN_H))
-    .rounded(px(CONTROL_RADIUS));
-
-    let mut hop_list = view().gap_1();
-    for (idx, hop) in hops.iter().enumerate() {
-        let is_concrete = concrete_set.contains(hop);
-        // Only allow moving a hop into index 0 if the displaced index 0 is concrete
-        // (so a proxy group never ends up at hop >= 2).
-        let can_up = idx > 0 && (idx > 1 || concrete_set.contains(&hops[0]));
-        let can_down = idx + 1 < hops.len() && (idx > 0 || is_concrete);
-        let can_remove = idx > 0 || hops.len() <= 1 || !entry_group_set.contains(&hops[1]);
-        hop_list = hop_list.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .py_1()
-                .px_2()
-                .rounded(px(CONTROL_RADIUS))
-                .bg(surface_alt())
-                .child(
-                    text(format!("{:02}", idx + 1))
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(muted()),
-                )
-                .child(text(hop.clone()).flex_1().number_of_lines(1))
-                .child(compact(ct.chain_move_up, can_up, move || {
-                    let mut next = c.chain_hops.get_untracked();
-                    if idx > 0 && idx < next.len() {
-                        next.swap(idx - 1, idx);
-                        c.chain_hops.set(next);
-                    }
-                }))
-                .child(compact(ct.chain_move_down, can_down, move || {
-                    let mut next = c.chain_hops.get_untracked();
-                    if idx + 1 < next.len() {
-                        next.swap(idx, idx + 1);
-                        c.chain_hops.set(next);
-                    }
-                }))
-                .child(compact(t().common.remove, can_remove, move || {
-                    let mut next = c.chain_hops.get_untracked();
-                    if idx < next.len() {
-                        next.remove(idx);
-                        c.chain_hops.set(next);
-                    }
-                })),
-        );
-    }
-
-    let can_add = hops.len() < MAX_CHAIN_HOPS;
-    view()
-        .gap_3()
-        .child(title(if editing.is_some() {
-            ct.edit_chain
-        } else {
-            ct.new_chain
-        }))
-        .child(view().flex_row().child(field(c.chain_name, ct.chain_name)))
-        .child(subtle(ct.chain_entry_hint))
-        .child(subtle(ct.chain_hops(hops.len())))
-        .child(hop_list)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(picker)
-                .child(action(ct.add, can_add, move || {
-                    let picked = c.chain_pick.get_untracked();
-                    if picked.is_empty() {
-                        return;
-                    }
-                    let mut next = c.chain_hops.get_untracked();
-                    if next.len() < MAX_CHAIN_HOPS && !next.contains(&picked) {
-                        next.push(picked);
-                        c.chain_hops.set(next);
-                        c.chain_pick.set(String::new());
-                        c.error.set(String::new());
-                    }
-                })),
-        )
-        .when(!c.error.get().is_empty(), |v| {
-            v.child(warning(c.error.get()))
-        })
-        .child(dialog_footer(vec![
-            action(t().common.cancel, true, move || c.chain.set(None)).into_element(),
-            dark_primary_action(t().rules.save, ready, move || {
-                let chain = Chain {
-                    name: c.chain_name.get_untracked().trim().to_owned(),
-                    hops: c.chain_hops.get_untracked(),
-                };
-                if chain.name.is_empty() {
-                    c.error.set(t().rules.missing_fields.into());
-                    return;
-                }
-                if chain.hops.len() < 2 {
-                    c.error.set(ct.chain_need_two.into());
-                    return;
-                }
-                let Some(mut l) = Lists::active() else {
-                    return;
-                };
-                match editing.filter(|k| *k < l.chains.len()) {
-                    Some(k) => {
-                        let old = std::mem::replace(&mut l.chains[k], chain.clone());
-                        if old.name != chain.name {
-                            for r in &mut l.rules {
-                                if r.target == old.name {
-                                    r.target.clone_from(&chain.name);
-                                }
-                            }
-                            for g in &mut l.groups {
-                                for m in &mut g.members {
-                                    if *m == old.name {
-                                        m.clone_from(&chain.name);
-                                    }
-                                }
-                            }
-                            for other in &mut l.chains {
-                                for hop in &mut other.hops {
-                                    if *hop == old.name {
-                                        hop.clone_from(&chain.name);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    None => l.chains.push(chain),
-                }
-                c.chain.set(None);
-                l.save();
-            })
-            .into_element(),
-        ]))
 }
