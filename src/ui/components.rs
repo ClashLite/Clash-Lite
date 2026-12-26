@@ -282,6 +282,12 @@ pub(super) const SLIDERS: &str = include_str!("../../assets/ui/sliders-horizonta
 pub(super) const EMPTY_SUBSCRIPTIONS: &str =
     include_str!("../../assets/ui/empty-subscriptions.svg");
 pub(super) const LINK: &str = include_str!("../../assets/ui/link.svg");
+pub(super) const UNLINK: &str = include_str!("../../assets/ui/unlink.svg");
+pub(super) const LAPTOP: &str = include_str!("../../assets/ui/laptop.svg");
+pub(super) const CLOCK: &str = include_str!("../../assets/ui/clock.svg");
+pub(super) const APP_WINDOW: &str = include_str!("../../assets/ui/app-window.svg");
+pub(super) const ARROW_DOWN_LINE: &str = include_str!("../../assets/ui/arrow-down-line.svg");
+pub(super) const ARROW_UP_LINE: &str = include_str!("../../assets/ui/arrow-up-line.svg");
 pub(super) const LOCK: &str = include_str!("../../assets/ui/lock.svg");
 pub(super) const MAP_PIN: &str = include_str!("../../assets/ui/map-pin.svg");
 pub(super) const GRIP_VERTICAL: &str = include_str!("../../assets/ui/grip-vertical.svg");
@@ -2075,6 +2081,12 @@ mod tests {
         check_svg("sliders", SLIDERS);
         check_svg("empty-subscriptions", EMPTY_SUBSCRIPTIONS);
         check_svg("link", LINK);
+        check_svg("unlink", UNLINK);
+        check_svg("laptop", LAPTOP);
+        check_svg("clock", CLOCK);
+        check_svg("app-window", APP_WINDOW);
+        check_svg("arrow-down-line", ARROW_DOWN_LINE);
+        check_svg("arrow-up-line", ARROW_UP_LINE);
         check_svg("route", ROUTE);
         check_svg("earth", EARTH);
         check_svg("layers", LAYERS);

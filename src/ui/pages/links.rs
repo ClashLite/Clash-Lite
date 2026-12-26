@@ -1,6 +1,8 @@
 use super::*;
 use clashlite::connections::Flow;
 
+mod detail;
+
 /// Recent samples kept in each traffic sparkline.
 const SAMPLE_WINDOW: usize = 45;
 
@@ -343,9 +345,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 ],
             )
         }));
-    let details = i.flow_detail.get().map(|flow| {
-        let close = move || i.flow_detail.set(None);
-        popup(flow_detail(i, page, &flow, close), close)
+    let details = dynamic(move || {
+        i.flow_detail.get().map_or_else(
+            || view().into_element(),
+            |flow| detail::connection_detail_modal(i, page, flow).into_element(),
+        )
     });
     let close_all_popup = dynamic(move || {
         if !i.links_close_confirm.get() {
@@ -372,7 +376,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     view()
         .flex_1()
         .gap_4()
-        .when_some(details, |v, popup| v.child(popup))
+        .child(details)
         .child(close_all_popup)
         .child(traffic)
         .child(tools)
@@ -711,79 +715,6 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             }
             table.child(body.child(message))
         }))
-}
-/// Every field the core reports for one connection, as it was when opened.
-fn flow_detail<F: Fn() + Copy + 'static>(
-    i: Inputs,
-    page: Signal<Page>,
-    flow: &Flow,
-    close: F,
-) -> impl IntoElement + use<F> {
-    let l = &t().links;
-    let or_dash = |s: &str| {
-        if s.is_empty() {
-            "—".to_owned()
-        } else {
-            s.to_owned()
-        }
-    };
-    let inbound = [flow.inbound.as_str(), flow.network.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let id = flow.id.clone();
-    let host_domain = clashlite::routing::domain(
-        flow.host
-            .split_once(':')
-            .map_or(flow.host.as_str(), |(h, _)| h),
-    );
-    let proc_name = (!flow.process.is_empty()).then(|| flow.process.clone());
-    let mut actions: Vec<AnyElement> = Vec::new();
-    if let Some(host) = host_domain {
-        actions.push(
-            action(l.rule_by_host, true, move || {
-                i.rules_view.set(0);
-                i.edit_site(&host);
-                close();
-                navigate(page, Page::Rules);
-            })
-            .into_element(),
-        );
-    }
-    if let Some(proc_name) = proc_name {
-        actions.push(
-            action(l.rule_by_process, true, move || {
-                i.rules_view.set(0);
-                i.edit_app(&proc_name);
-                close();
-                navigate(page, Page::Rules);
-            })
-            .into_element(),
-        );
-    }
-    actions.push(
-        danger_action(l.close, !id.is_empty(), move || {
-            session::send(Message::CloseConnections(Some(id.clone())));
-            close();
-        })
-        .into_element(),
-    );
-    view()
-        .gap_2()
-        .child(modal_header_close(l.detail_title, close))
-        .child(info_row(l.process, or_dash(&flow.process), false))
-        .child(info_row(l.path, or_dash(&flow.path), true))
-        .child(info_row(l.host, or_dash(&flow.host), true))
-        .child(info_row(l.ip, or_dash(&flow.ip), true))
-        .child(info_row(l.source, or_dash(&flow.source), true))
-        .child(info_row(l.inbound, or_dash(&inbound), true))
-        .child(info_row(l.chain, or_dash(&flow.chain), true))
-        .child(info_row(l.rule, or_dash(&flow.rule), true))
-        .child(info_row(l.download, bytes(flow.down), true))
-        .child(info_row(l.upload, bytes(flow.up), true))
-        .child(info_row(l.started, or_dash(&flow.start), true))
-        .child(dialog_footer(actions))
 }
 /// A header cycles through descending, ascending and the core's own order.
 fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {

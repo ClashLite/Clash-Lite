@@ -3593,3 +3593,127 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
     app.wait_for("direct.example.cn").unwrap();
     assert!(!app.shows("proxy.example.com"));
 }
+
+#[test]
+fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
+    use clashlite::connections::Flow;
+    let dir = tempfile::tempdir().unwrap();
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        ..Default::default()
+    };
+    status.prefs.page = Page::Links;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status);
+    let long_path =
+        "/Applications/Antigravity.app/Contents/Resources/app/extensions/bin/language_server";
+    session::note_flows((
+        1,
+        Ok(vec![
+            Flow {
+                id: "flow-1".into(),
+                host: "jetski-webchannel.googleapis.com:443".into(),
+                ip: "anybc5643d8a639he.bigbigbiggroup.com".into(),
+                source: "198.18.0.1:60599".into(),
+                inbound: "TUN".into(),
+                network: "TCP".into(),
+                process: "language_server".into(),
+                path: long_path.into(),
+                chain: "HENET → RelayA → RelayB → SG02-Mieru".into(),
+                rule: "DomainSuffix(googleapis.com)".into(),
+                start: "2026-12-26 14:00:54".into(),
+                down: 347_136,
+                up: 42_598,
+                ..Default::default()
+            },
+            Flow {
+                id: "flow-2".into(),
+                host: "local.example.cn:80".into(),
+                ip: "192.0.2.10".into(),
+                source: "127.0.0.1:50000".into(),
+                inbound: "HTTP".into(),
+                network: "TCP".into(),
+                process: "curl".into(),
+                chain: "DIRECT".into(),
+                rule: "GeoIP(CN)".into(),
+                start: "2026-12-26 14:01:00".into(),
+                down: 1024,
+                up: 512,
+                ..Default::default()
+            },
+        ]),
+    ));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1080.), px(760.)))
+        .unwrap();
+    app.press(t().pages.links).unwrap();
+    app.wait_for("jetski-webchannel.googleapis.com").unwrap();
+
+    // Open multi-hop connection detail modal.
+    app.press("jetski-webchannel.googleapis.com").unwrap();
+    app.wait_for("id:flow-detail-modal").unwrap();
+    assert!(app.shows("jetski-webchannel.googleapis.com:443"));
+    assert!(app.shows("339.0"));
+    assert!(app.shows("41.6"));
+    assert!(app.shows("2026-12-26 14:00:54"));
+    assert!(app.shows("DomainSuffix(googleapis.com)"));
+    assert!(app.shows("198.18.0.1:60599"));
+    assert!(app.shows("HENET"));
+    assert!(app.shows("SG02-Mieru"));
+    assert!(app.shows("+2"));
+    assert!(app.screen().matches("id:flow-chain-horizontal").is_ok());
+
+    // Expand collapsed hops -> vertical timeline, then collapse back.
+    app.press("id:flow-chain-expand").unwrap();
+    app.wait_for("id:flow-chain-vertical").unwrap();
+    assert!(app.shows("RelayA"));
+    assert!(app.shows("RelayB"));
+    app.press("id:flow-chain-collapse").unwrap();
+    app.wait_for("id:flow-chain-horizontal").unwrap();
+
+    // Copying path must copy the complete untruncated value.
+    app.press("id:flow-copy-path").unwrap();
+    app.wait_for(t().links.copied).unwrap();
+
+    // Open New rule menu and confirm both rule items render.
+    app.press("id:flow-detail-new-rule").unwrap();
+    app.wait_for(t().links.new_rule_domain_title).unwrap();
+    assert!(app.shows(t().links.new_rule_process_title));
+    assert!(app.shows("jetski-webchannel.googleapis.com"));
+    assert!(app.shows("language_server"));
+
+    // Escape closes menu first while keeping detail modal open.
+    app.back().unwrap();
+    app.wait_for_gone(
+        t().links.new_rule_domain_title,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(app.screen().matches("id:flow-detail-modal").is_ok());
+
+    // Close modal cleanly via close button.
+    app.press("id:flow-detail-close").unwrap();
+    app.wait_for_gone("id:flow-detail-modal", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // Reopen direct connection and verify simplified direct chain.
+    app.press("local.example.cn").unwrap();
+    app.wait_for("id:flow-detail-modal").unwrap();
+    assert!(app.shows("local.example.cn:80"));
+    assert!(app.shows(t().links.local_device));
+    assert!(app.shows(t().links.direct));
+    assert!(!app.shows("+2"));
+    assert!(app.screen().matches("id:flow-chain-horizontal").is_ok());
+
+    // Narrow viewport switches chain to vertical timeline.
+    app.set_viewport(nsh_core::Size::new(px(500.), px(520.)))
+        .unwrap();
+    app.wait_for("id:flow-chain-vertical").unwrap();
+}

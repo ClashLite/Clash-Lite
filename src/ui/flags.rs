@@ -87,36 +87,43 @@ fn raster(svg: &[u8]) -> Option<ImageSrc> {
     ))
 }
 
-/// Renders a `16×12pt` rounded 4:3 flag with a subtle inner edge so white
-/// flags (JP, KR, PL, etc.) remain distinct on light surfaces. Falls back to
-/// the linear `EARTH` icon for unknown/empty codes or missing assets.
-pub(super) fn flag_badge(code: &str) -> impl IntoElement {
+/// Renders a rounded 4:3 flag with a subtle inner edge so white flags
+/// (JP, KR, PL, etc.) remain distinct on light surfaces. Falls back to the
+/// linear `EARTH` icon for unknown/empty codes or missing assets.
+pub(super) fn flag_badge_sized(code: &str, w: f32, h: f32, radius: f32) -> impl IntoElement {
     match lookup(code) {
         Some(src) => view()
-            .w(px(FLAG_W))
-            .h(px(FLAG_H))
+            .w(px(w))
+            .h(px(h))
             .flex_shrink(0.)
-            .rounded(px(2.))
+            .rounded(px(radius))
             .overflow_hidden()
-            .child(image(src).w(px(FLAG_W)).h(px(FLAG_H)))
+            .child(image(src).w(px(w)).h(px(h)))
             .child(
                 view()
                     .absolute()
                     .inset_0()
-                    .rounded(px(2.))
+                    .rounded(px(radius))
                     .border_1()
                     .border_color(with_alpha(ink(), 20)),
             )
             .into_element(),
         None => view()
-            .w(px(FLAG_W))
-            .h(px(FLAG_H))
+            .w(px(w))
+            .h(px(h))
             .flex_shrink(0.)
             .items_center()
             .justify_center()
-            .child(symbol(EARTH, 13., muted()))
+            .child(symbol(EARTH, (h * 1.08).round(), muted()))
             .into_element(),
     }
+}
+
+/// Renders a `16×12pt` rounded 4:3 flag with a subtle inner edge so white
+/// flags (JP, KR, PL, etc.) remain distinct on light surfaces. Falls back to
+/// the linear `EARTH` icon for unknown/empty codes or missing assets.
+pub(super) fn flag_badge(code: &str) -> impl IntoElement {
+    flag_badge_sized(code, FLAG_W, FLAG_H, 2.)
 }
 
 #[cfg(test)]
