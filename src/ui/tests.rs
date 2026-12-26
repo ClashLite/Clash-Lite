@@ -1498,6 +1498,47 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
 }
 
 #[test]
+fn proxy_expanded_nodes_virtualize_by_row() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, _initial) = start_demo_app(dir.path());
+    let mut snap = clashlite::proxy::Snapshot::default();
+    snap.groups.push(clashlite::proxy::Group {
+        name: "G1".into(),
+        kind: "Selector".into(),
+        now: "Node-000".into(),
+        fixed: false,
+        members: (0..200).map(|n| format!("Node-{n:03}")).collect(),
+    });
+    for n in 0..200 {
+        snap.nodes.insert(
+            format!("Node-{n:03}"),
+            clashlite::proxy::Node {
+                kind: "ss".into(),
+                udp: true,
+                delay: Some(42),
+            },
+        );
+    }
+    session::note_groups(Ok(snap));
+    app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("G1").unwrap();
+    app.wait_for("Node-000").unwrap();
+    app.wait_for(t().groups.expand).unwrap();
+    app.press(t().groups.expand).unwrap();
+    app.wait_for(t().groups.collapse).unwrap();
+    app.wait_for("Node-000").unwrap();
+    // Only rows near the viewport are mounted; far rows appear on scroll.
+    assert!(!app.shows("Node-199"));
+    app.press(t().groups.collapse).unwrap();
+    app.wait_for(t().groups.expand).unwrap();
+}
+
+#[test]
 fn proxy_links_rules_logs_and_probes_navigation() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();

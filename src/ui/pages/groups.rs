@@ -1022,6 +1022,54 @@ fn group_board(
                         }))
                     }),
             );
+        } else if expanded {
+            // Expanded lists can hold thousands of cards: virtualize by row
+            // so only rows near the viewport exist, reusing the page's outer
+            // scroll view (`ListViewport::Parent`, as the rules page does).
+            // Each list row is one visual row of `cols` cards at the fixed
+            // 60px card height plus the 8px row gap.
+            let names: std::rc::Rc<Vec<String>> =
+                std::rc::Rc::new(members.iter().map(|n| (*n).clone()).collect());
+            let row_source = source.clone();
+            let row_status = Arc::clone(&status);
+            let row_chains: std::rc::Rc<std::collections::HashSet<String>> =
+                std::rc::Rc::new(chains);
+            let row_count = names.len().div_ceil(cols);
+            let key_names = std::rc::Rc::clone(&names);
+            let list = nsh_core::element::list(row_count, move |at| {
+                let names = std::rc::Rc::clone(&names);
+                let row_source = row_source.clone();
+                let row_status = Arc::clone(&row_status);
+                let row_chains = std::rc::Rc::clone(&row_chains);
+                dynamic(move || {
+                    let start = at.index() * cols;
+                    let Some(chunk) = names.get(start..(start + cols).min(names.len())) else {
+                        return view().into_element();
+                    };
+                    let g = row_source.group();
+                    let mut row = view().flex_row().gap(px(8.)).pb(px(8.));
+                    for n in chunk {
+                        row = row.child(node(
+                            i,
+                            g,
+                            n,
+                            row_source.snapshot(),
+                            running,
+                            &row_status,
+                            row_chains.contains(n.as_str()),
+                        ));
+                    }
+                    for _ in chunk.len()..cols {
+                        row = row.child(view().flex_1());
+                    }
+                    row.into_element()
+                })
+            })
+            .key_at(move |idx| key_names.get(idx * cols).cloned().unwrap_or_default())
+            .viewport(nsh_core::ListViewport::Parent)
+            .estimated_item_size(px(68.))
+            .w_full();
+            body = body.child(list);
         } else {
             let mut grid = view().gap(px(8.));
             for chunk in members.chunks(cols) {
