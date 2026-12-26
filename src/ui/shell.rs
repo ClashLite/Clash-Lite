@@ -481,12 +481,13 @@ pub(super) fn shell(
                     }
                     let _ = inputs.locale_rev.get();
                     let save_failed = inputs.save_failed.get();
+                    let main_settings = current == Page::Settings;
                     let content = if current == Page::Home {
                         home(page, inputs).into_element()
                     } else {
                         page_body(page, inputs, sections, rev)
                     };
-                    page_content(current, content, save_failed)
+                    page_content(current, content, save_failed, main_settings)
                 })),
         )
     };
@@ -676,7 +677,12 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
     }))
 }
 
-fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyElement {
+fn page_content(
+    current: Page,
+    content: AnyElement,
+    save_failed: bool,
+    main_settings: bool,
+) -> AnyElement {
     let banner = |v: View| {
         v.when(save_failed, |v| {
             v.child(
@@ -700,14 +706,14 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
             .into_element();
     }
-    // Logs owns its full pane height so its top gradient reaches the pane edge
-    // and its footer pins cleanly to the bottom while the scroll track stays flush.
-    if current == Page::Logs {
+    // Logs and main Settings own their full pane height so their top chrome/fade
+    // reaches the pane edge while the scroll track stays flush on the right.
+    if current == Page::Logs || main_settings {
         return view()
             .flex_1()
             .rounded_tl(px(14.))
             .overflow_hidden()
-            .when(save_failed, |v| {
+            .when(save_failed && !main_settings, |v| {
                 v.child(
                     view()
                         .px_5()

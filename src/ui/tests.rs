@@ -3023,3 +3023,74 @@ fn settings_global_shortcuts_default_off_and_customizable() {
     )));
     assert!(commands.iter().any(|c| matches!(c, Change::ResetShortcuts)));
 }
+
+#[test]
+fn settings_header_fades_title_while_keeping_tabs_pinned() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(560.)))
+        .unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
+
+    let bounds =
+        |app: &nsh_testing::Headless, sel: &str| app.screen().layout(sel).unwrap().unwrap().bounds;
+    let opacity = |app: &nsh_testing::Headless, sel: &str| {
+        app.screen().view_style(sel).unwrap().unwrap().opacity
+    };
+
+    let tabs_start = bounds(&app, t().settings.tab_general);
+    let search_start = bounds(&app, "id:settings-search-open");
+    assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
+    assert!(opacity(&app, "id:settings-header-veil") < 0.02);
+
+    // Mid-fade at 16px: title fades roughly halfway, veil ramps in, controls stay pinned.
+    app.scroll("id:settings-scroll", px(16.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let mid_title = opacity(&app, "id:settings-title");
+    let mid_veil = opacity(&app, "id:settings-header-veil");
+    assert!(
+        mid_title > 0.1 && mid_title < 0.9,
+        "mid title opacity {mid_title}"
+    );
+    assert!(
+        mid_veil > 0.1 && mid_veil < 0.9,
+        "mid veil opacity {mid_veil}"
+    );
+    let tabs_mid = bounds(&app, t().settings.tab_general);
+    let search_mid = bounds(&app, "id:settings-search-open");
+    assert!((tabs_mid.origin.y.0 - tabs_start.origin.y.0).abs() <= 0.5);
+    assert!((tabs_mid.origin.x.0 - tabs_start.origin.x.0).abs() <= 0.5);
+    assert!((search_mid.origin.y.0 - search_start.origin.y.0).abs() <= 0.5);
+    assert!((search_mid.origin.x.0 - search_start.origin.x.0).abs() <= 0.5);
+
+    // Past 32px: title is fully hidden while controls remain fixed at the exact same spot.
+    app.scroll("id:settings-scroll", px(48.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(opacity(&app, "id:settings-title") < 0.02);
+    assert!((opacity(&app, "id:settings-header-veil") - 1.0).abs() < 0.02);
+    let tabs_end = bounds(&app, t().settings.tab_general);
+    let search_end = bounds(&app, "id:settings-search-open");
+    assert!((tabs_end.origin.y.0 - tabs_start.origin.y.0).abs() <= 0.5);
+    assert!((tabs_end.origin.x.0 - tabs_start.origin.x.0).abs() <= 0.5);
+    assert!((search_end.origin.y.0 - search_start.origin.y.0).abs() <= 0.5);
+    assert!((search_end.origin.x.0 - search_start.origin.x.0).abs() <= 0.5);
+
+    // Scrolling back to top restores the title and clears the veil tail.
+    app.scroll("id:settings-scroll", px(-64.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
+    assert!(opacity(&app, "id:settings-header-veil") < 0.02);
+
+    // Switching tabs from a scrolled position also resets the header back to visible.
+    app.scroll("id:settings-scroll", px(64.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(opacity(&app, "id:settings-title") < 0.02);
+    app.press(t().settings.tab_network).unwrap();
+    app.wait_for("id:settings-page-network").unwrap();
+    assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
+    assert!(opacity(&app, "id:settings-header-veil") < 0.02);
+}
