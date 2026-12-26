@@ -47,6 +47,7 @@ struct CharSet {
 }
 
 impl CharSet {
+    #[optimize(speed)]
     fn matches(&self, c: char) -> bool {
         let inside = self.items.iter().any(|item| match &item.kind {
             Some(kind) => {
@@ -589,6 +590,7 @@ impl Regex {
     }
 
     /// True when the pattern matches anywhere in `text`.
+    #[optimize(speed)]
     pub fn is_match(&self, text: &str) -> bool {
         let chars: Vec<char> = text.chars().collect();
         for start in 0..=chars.len() {
@@ -599,6 +601,7 @@ impl Regex {
         false
     }
 
+    #[optimize(speed)]
     fn run_from(&self, chars: &[char], start: usize) -> bool {
         let len = chars.len();
         let mut states = Vec::new();
@@ -639,6 +642,7 @@ impl Regex {
         }
     }
 
+    #[optimize(speed)]
     fn add_state(
         &self,
         pc: usize,

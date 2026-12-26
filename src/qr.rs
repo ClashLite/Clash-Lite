@@ -41,6 +41,7 @@ pub fn encode_svg(data: &str) -> Result<String, &'static str> {
 }
 
 /// Decodes a QR code from raw PNG/JPEG/BMP/ICO bytes and classifies it into a subscription import payload.
+#[optimize(speed)]
 pub fn decode_bytes(bytes: &[u8]) -> Result<Payload, &'static str> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(t().files.qr_invalid_image);
@@ -66,6 +67,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Payload, &'static str> {
 }
 
 /// Decodes a QR code from raw RGBA8 pixels (e.g. clipboard image) and classifies it.
+#[optimize(speed)]
 pub fn decode_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<Payload, &'static str> {
     if width == 0 || height == 0 {
         return Err(t().files.qr_clipboard_empty);
