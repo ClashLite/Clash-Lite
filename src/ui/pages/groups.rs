@@ -551,7 +551,32 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     };
 
     let sources = running.then(providers_card).flatten();
-    let detail = node_detail_dialog(i, Arc::clone(&snapshot), running, s.clone());
+    // Keep one shared reactive pair for delay progress so 200ms ticks update
+    // only each card's latency/spinner badge and the toolbar test button
+    // without tearing down the scroll view, search box, or context menus.
+    let delay_snap = signal_with(
+        Arc::clone(&snapshot),
+        nsh_core::element::reactive::SignalEquals::Never,
+    );
+    let delay_flags = signal((s.delay_group.clone(), s.delay_node.clone()));
+    let delay_settle_rev = signal(0u64);
+    let was_testing = stored(s.testing());
+    effect(move || {
+        let _ = i.proxy_delay_rev.get();
+        if let Some(next) = session::groups() {
+            delay_snap.set(next);
+        }
+        let st = session::status();
+        let now_testing = st.testing();
+        let flags = (st.delay_group.clone(), st.delay_node.clone());
+        if delay_flags.get_untracked() != flags {
+            delay_flags.set(flags);
+        }
+        if was_testing.replace(now_testing) && !now_testing {
+            delay_settle_rev.set(delay_settle_rev.get_untracked().wrapping_add(1));
+        }
+    });
+    let detail = node_detail_dialog(i, delay_snap, delay_flags, running);
 
     if mode == ProxyMode::Global {
         let global_source = snapshot
@@ -568,10 +593,21 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         // Column count comes from the shell breakpoint signal (same effective
         // content width); no page-local on_layout needed here.
         return out
-            .child(view().child(match global_source {
-                Some(source) => group_board(i, source, running, s.clone()).into_element(),
-                None => card(subtle(gt.none)).into_element(),
-            }))
+            .child(
+                view().child(match global_source {
+                    Some(source) => group_board(
+                        i,
+                        source,
+                        running,
+                        s.clone(),
+                        delay_snap,
+                        delay_flags,
+                        delay_settle_rev,
+                    )
+                    .into_element(),
+                    None => card(subtle(gt.none)).into_element(),
+                }),
+            )
             .when_some(sources, |v, c| v.child(c))
             .child(proxy_management_modal(i))
             .child(detail);
@@ -640,7 +676,15 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         view()
             .gap(px(6.))
             .child(keycaps)
-            .child(group_board(i, active_source, running, s.clone()))
+            .child(group_board(
+                i,
+                active_source,
+                running,
+                s.clone(),
+                delay_snap,
+                delay_flags,
+                delay_settle_rev,
+            ))
             .into_element()
     })))
     .when_some(sources, |v, c| v.child(c))
@@ -842,6 +886,9 @@ fn group_board(
     source: GroupSource,
     running: bool,
     status: Arc<clashlite::service::Status>,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
+    delay_settle_rev: Signal<u64>,
 ) -> impl IntoElement {
     let gt = &t().groups;
     let snapshot = Arc::clone(source.snapshot());
@@ -849,7 +896,6 @@ fn group_board(
     let g_name = g.name.clone();
     let has_members = !g.members.is_empty();
     let can_test = running && has_members && g.kind != gt.all_kind;
-    let testing_this = status.delay_group.as_ref() == Some(&g.name);
     let tile_edge = tone(0x3c424b, 0xdfe3e9);
 
     let search_box = {
@@ -981,24 +1027,30 @@ fn group_board(
     };
 
     let test_btn = {
-        let id = g_name.clone();
-        if testing_this {
-            toolset_icon_button(LOADER, gt.cancel_delay, true, true, true, true, || {
-                session::send(Message::Proxy(Request::CancelDelay))
-            })
-            .test_id("proxy-test-delay")
-        } else {
-            toolset_icon_button(
-                ZAP,
-                gt.test_delay,
-                false,
-                true,
-                can_test && !status.testing(),
-                false,
-                move || session::send(Message::Proxy(Request::Delay(id.clone()))),
-            )
-            .test_id("proxy-test-delay")
-        }
+        let name = g_name.clone();
+        dynamic(move || {
+            let (ref dg, ref dn) = delay_flags.get();
+            let testing_this = dg.as_deref() == Some(name.as_str());
+            let any_testing = dg.is_some() || dn.is_some();
+            let id = name.clone();
+            if testing_this {
+                toolset_icon_button(LOADER, gt.cancel_delay, true, true, true, true, || {
+                    session::send(Message::Proxy(Request::CancelDelay))
+                })
+                .test_id("proxy-test-delay")
+            } else {
+                toolset_icon_button(
+                    ZAP,
+                    gt.test_delay,
+                    false,
+                    true,
+                    can_test && !any_testing,
+                    false,
+                    move || session::send(Message::Proxy(Request::Delay(id.clone()))),
+                )
+                .test_id("proxy-test-delay")
+            }
+        })
     };
 
     let unpin_btn = (g.fixed && running).then(|| {
@@ -1038,6 +1090,14 @@ fn group_board(
         let by_delay = i.group_sort.get().contains(&g.name);
         let hide = i.group_hide_timeouts.get().contains(&g.name);
         let only_fav = i.group_only_favorites.get().contains(&g.name);
+        if by_delay || hide {
+            let _ = delay_settle_rev.get();
+        }
+        let current_snap = if by_delay || hide {
+            delay_snap.get_untracked()
+        } else {
+            Arc::clone(&snapshot)
+        };
         let group_q = i
             .group_queries
             .get()
@@ -1050,7 +1110,7 @@ fn group_board(
             // Kinds participate because region detection reads them too.
             for member in &g.members {
                 member.hash(&mut fingerprint);
-                snapshot
+                current_snap
                     .nodes
                     .get(member)
                     .map_or("", |v| v.kind.as_str())
@@ -1061,7 +1121,7 @@ fn group_board(
             match cache.as_ref() {
                 Some((cached, regions)) if *cached == fingerprint => regions.clone(),
                 _ => {
-                    let (_, regions) = group_regions(g, &snapshot.nodes);
+                    let (_, regions) = group_regions(g, &current_snap.nodes);
                     *cache = Some((fingerprint, regions.clone()));
                     regions
                 }
@@ -1076,7 +1136,7 @@ fn group_board(
 
         let mut members = filtered_members(
             g,
-            &snapshot.nodes,
+            &current_snap.nodes,
             "",
             &group_q,
             hide,
@@ -1185,6 +1245,8 @@ fn group_board(
                             running,
                             &row_status,
                             row_chains.contains(n.as_str()),
+                            delay_snap,
+                            delay_flags,
                         ));
                     }
                     for _ in chunk.len()..cols {
@@ -1211,6 +1273,8 @@ fn group_board(
                         running,
                         &status,
                         chains.contains(n.as_str()),
+                        delay_snap,
+                        delay_flags,
                     ));
                 }
                 for _ in chunk.len()..cols {

@@ -171,10 +171,14 @@ struct Inputs {
     sidebar_status_rev: Signal<u64>,
     /// Incremented only when the update modal visibility or visible state changes.
     update_overlay_rev: Signal<u64>,
-    /// Incremented only when proxy-page state (groups, providers, error,
-    /// phase, mode, delay progress, favorites, active custom lists) changes,
-    /// so unrelated service updates never rebuild the Proxy page tree.
+    /// Incremented only when structural proxy-page state (groups, providers,
+    /// error, phase, mode, favorites, active custom lists) changes, so
+    /// unrelated service updates and delay-progress ticks never rebuild the
+    /// Proxy page tree or its node cards and context menus.
     proxy_rev: Signal<u64>,
+    /// Incremented on delay-test start/progress/finish ticks so only latency
+    /// badges and the test button update instead of the full node grid.
+    proxy_delay_rev: Signal<u64>,
     /// Mirrors `Status::save_failed` so the settings page can stay mounted
     /// across service updates instead of waiting for `rev`.
     save_failed: Signal<bool>,
@@ -449,6 +453,7 @@ pub fn App() -> impl IntoElement {
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
         let mut last_proxy = ProxySnapshot::from_status(&session::status());
+        let mut last_proxy_delay = ProxyDelaySnapshot::from_status(&session::status());
         let mut last_tray = TraySnapshot::from_status(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
@@ -682,6 +687,13 @@ pub fn App() -> impl IntoElement {
                     .proxy_rev
                     .set(inputs.proxy_rev.get_untracked().wrapping_add(1));
             }
+            let proxy_delay = ProxyDelaySnapshot::from_status(&status);
+            if proxy_delay != last_proxy_delay {
+                last_proxy_delay = proxy_delay;
+                inputs
+                    .proxy_delay_rev
+                    .set(inputs.proxy_delay_rev.get_untracked().wrapping_add(1));
+            }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
             let tray = TraySnapshot::from_status(&status);
             if tray != last_tray {
@@ -810,21 +822,17 @@ impl UpdateOverlaySnapshot {
     }
 }
 
-/// Everything the Proxy page renders, fingerprinted so the wake loop bumps
-/// `proxy_rev` only when the page's own inputs change. Snapshot identity
-/// (Arc pointer) covers delay progress without comparing node maps; the
-/// favorites and active-custom-list hashes cover status-only changes the
-/// pointer cannot see (favorite toggles, custom group edits).
+/// Structural proxy-page fingerprint that intentionally excludes per-node
+/// delays and `groups_ptr`, so 200ms delay-progress ticks never tear down the
+/// scroll container, search input, node cards, or context menus.
 #[derive(Clone, PartialEq)]
 struct ProxySnapshot {
     phase: Phase,
     mode: clashlite::proxy::ProxyMode,
-    groups_ptr: usize,
+    groups_struct_hash: u64,
     providers_ptr: usize,
     provider_busy: Option<String>,
     error: Option<String>,
-    delay_group: Option<String>,
-    delay_node: Option<String>,
     favorites_hash: u64,
     active_hash: u64,
     library_busy: bool,
@@ -833,6 +841,21 @@ struct ProxySnapshot {
 impl ProxySnapshot {
     fn from_status(status: &clashlite::service::Status) -> Self {
         use std::hash::{Hash, Hasher};
+        let mut groups_struct = std::collections::hash_map::DefaultHasher::new();
+        if let Some(snap) = session::groups() {
+            std::mem::discriminant(&snap.mode).hash(&mut groups_struct);
+            snap.groups.len().hash(&mut groups_struct);
+            for g in &snap.groups {
+                g.name.hash(&mut groups_struct);
+                g.kind.hash(&mut groups_struct);
+                g.now.hash(&mut groups_struct);
+                g.fixed.hash(&mut groups_struct);
+                g.members.len().hash(&mut groups_struct);
+                g.members.first().hash(&mut groups_struct);
+                g.members.last().hash(&mut groups_struct);
+            }
+            snap.nodes.len().hash(&mut groups_struct);
+        }
         let mut favorites = std::collections::hash_map::DefaultHasher::new();
         status.favorites.hash(&mut favorites);
         let mut active = std::collections::hash_map::DefaultHasher::new();
@@ -848,16 +871,31 @@ impl ProxySnapshot {
         Self {
             phase: status.phase,
             mode: status.mode,
-            groups_ptr: session::groups().map_or(0, |g| std::sync::Arc::as_ptr(&g) as usize),
+            groups_struct_hash: groups_struct.finish(),
             providers_ptr: session::providers_ptr(),
             provider_busy: session::provider_busy(),
             error: session::error(),
-            delay_group: status.delay_group.clone(),
-            delay_node: status.delay_node.clone(),
             favorites_hash: favorites.finish(),
             active_hash: active.finish(),
             library_busy: status.library.busy,
             yaml_empty: status.yaml.is_empty(),
+        }
+    }
+}
+
+/// Fine-grained fingerprint for delay-test progress and active probe flags.
+#[derive(Clone, PartialEq)]
+struct ProxyDelaySnapshot {
+    groups_ptr: usize,
+    delay_group: Option<String>,
+    delay_node: Option<String>,
+}
+impl ProxyDelaySnapshot {
+    fn from_status(status: &clashlite::service::Status) -> Self {
+        Self {
+            groups_ptr: session::groups().map_or(0, |g| std::sync::Arc::as_ptr(&g) as usize),
+            delay_group: status.delay_group.clone(),
+            delay_node: status.delay_node.clone(),
         }
     }
 }
@@ -1160,6 +1198,7 @@ impl Inputs {
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),
             proxy_rev: signal(0),
+            proxy_delay_rev: signal(0),
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_tab: signal(0),
