@@ -1024,7 +1024,7 @@ fn window_buttons() -> impl IntoElement {
                 .hover(move |s| {
                     let s = s.bg(hover);
                     if close {
-                        s.text_color(rgb(0xffffff))
+                        s.text_color(on_primary())
                     } else {
                         s.text_color(ink())
                     }

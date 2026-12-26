@@ -562,20 +562,15 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     } else {
         ICON_PLAY
     };
-    let run_all_fg = tone(0x181a20, 0xffffff);
+    let run_all_fg = inverse_fg();
     let run_all_btn = button()
         .test_id("probes-run-all")
         .h(px(33.))
         .px(px(13.))
         .rounded(px(9.))
         .border_1()
-        .border_color(tone(0xdfe3e9, 0x242932))
-        .when(!is_dark, |b| {
-            b.bg_linear_to_b()
-                .gradient_from(rgb(0x343a44))
-                .gradient_to(rgb(0x262b33))
-        })
-        .when(is_dark, |b| b.bg(rgb(0xf1f3f6)))
+        .border_color(inverse_edge())
+        .bg(inverse_fill())
         .text_color(run_all_fg)
         .shadow_sm()
         .flex_row()
@@ -586,7 +581,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .duration(120.)
         .when(run_all_enabled, move |b| {
             b.cursor_pointer()
-                .hover(move |st| st.bg(tone(0xe2e6ec, 0x414855)))
+                .hover(move |st| st.bg(inverse_fill_hover()))
                 .active(|st| st.translate_y(px(1.)))
         })
         .when(!run_all_enabled, |b| b.opacity(DISABLED_OPACITY))
@@ -640,9 +635,9 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let seg_color = match &outcomes[index] {
             SiteOutcome::Untested => edge(),
             SiteOutcome::Working => accent(),
-            SiteOutcome::Pass { .. } => tone(0x69b69e, 0x69b69e),
-            SiteOutcome::Fail { .. } => tone(0xe56c67, 0xe56c67),
-            SiteOutcome::Refused { .. } => tone(0xe7a448, 0xe7a448),
+            SiteOutcome::Pass { .. } => mint(),
+            SiteOutcome::Fail { .. } => danger_color(),
+            SiteOutcome::Refused { .. } => warn_color(),
         };
         strip = strip.child(
             button()
@@ -777,19 +772,19 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 format!("{ms} ms"),
                 latency(*ms),
                 cap_edge_normal,
-                Some((rgb(0x18aa74), ICON_BADGE_OK)),
+                Some((mint(), ICON_BADGE_OK)),
             ),
             SiteOutcome::Refused { code } => (
                 format!("HTTP {code}"),
-                tone(0xffa77e, 0xc05524),
+                warn_color(),
                 cap_edge_refused,
-                Some((rgb(0xdc841e), ICON_BADGE_WARN)),
+                Some((warn_color(), ICON_BADGE_WARN)),
             ),
             SiteOutcome::Fail { reason } => (
                 reason.clone(),
-                tone(0xf27975, 0xd44847),
+                danger_color(),
                 cap_edge_fail,
-                Some((rgb(0xd84d48), ICON_BADGE_FAIL)),
+                Some((danger_color(), ICON_BADGE_FAIL)),
             ),
         };
         let tip = match outcome {
@@ -828,7 +823,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         .border_color(badge_ring)
                         .items_center()
                         .justify_center()
-                        .child(symbol(badge_icon, 9., tone(0xffffff, 0xffffff))),
+                        .child(symbol(badge_icon, 9., on_primary())),
                 )
             });
 
@@ -840,16 +835,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .rounded(px(13.))
             .border_1()
             .border_color(border_color)
-            .when(!is_dark, |b| {
-                b.bg_linear_to_b()
-                    .gradient_from(rgb(0xffffff))
-                    .gradient_to(rgb(0xfcfdfe))
-            })
-            .when(is_dark, |b| {
-                b.bg_linear_to_b()
-                    .gradient_from(rgb(0x2b3037))
-                    .gradient_to(rgb(0x262a30))
-            })
+            .bg(if is_dark { surface_alt() } else { surface() })
             .items_center()
             .justify_center()
             .gap(px(5.))

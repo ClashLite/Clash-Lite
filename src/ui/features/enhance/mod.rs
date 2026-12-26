@@ -1,7 +1,8 @@
 //! Enhance workbench panel: snapshot-driven editing, ordered preview, cancellation, confirm and undo.
 use crate::ui::components::{
-    accent, action, card, compact, danger_action, danger_soft, edge, field, mint, muted,
-    primary_action, section_header, segment_button, segmented_bar, surface_alt, tag, warn_color,
+    CONTROL_RADIUS, TEXT_BODY, TEXT_CAPTION, TEXT_PAGE, TEXT_SMALL, accent, action, card, compact,
+    danger_action, danger_soft, edge, field, mint, muted, primary_action, section_header,
+    segment_button, segmented_bar, surface_alt, tag, warn_color,
 };
 use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::features::enhance::i18n::tr;
@@ -672,7 +673,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                     .gap_2()
                     .items_center()
                     .flex_wrap()
-                    .child(text(tr("enhance.ui.name")).text_size(px(13.)))
+                    .child(text(tr("enhance.ui.name")).text_size(px(TEXT_BODY)))
                     .child(field(name, tr("enhance.ui.name_placeholder"))),
             )
             .child(
@@ -946,7 +947,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
         let belongs = preview_belongs(&p, target.as_deref(), available);
         let revision = snap["revision"].as_u64().unwrap_or(0);
         let pending_current = belongs && preview_current(&p, revision);
-        col = col.child(text(tr("enhance.ui.preview_source")).text_size(px(13.)));
+        col = col.child(text(tr("enhance.ui.preview_source")).text_size(px(TEXT_BODY)));
         let mut source_segments = vec![
             segment_button(
                 tr("enhance.ui.preview_global"),
@@ -1122,7 +1123,7 @@ pub(crate) fn panel(open: impl Fn() + Copy + 'static) -> AnyElement {
                 );
                 if let Some(diff) = p.get("diff").filter(|v| !v.is_null()) {
                     col = col.child(text(tr("enhance.ui.diff")).font_weight(FontWeight::SEMIBOLD));
-                    col = col.child(text(clipped(&pretty(diff), 6000)).text_size(px(12.)));
+                    col = col.child(text(clipped(&pretty(diff), 6000)).text_size(px(TEXT_SMALL)));
                 }
             }
             if pending_current && status == "ready" {

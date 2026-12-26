@@ -59,6 +59,10 @@ pub(super) const TEXT_BODY: f32 = 13.5;
 /// Section and card headings.
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
+/// Large metric numerals (quota totals, hero amounts); above the page scale
+/// so figures stay scannable without inventing per-page sizes.
+pub(super) const TEXT_METRIC: f32 = 28.;
+
 /// Adaptive palette: NSH switches light and dark values without rebuilding views.
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(day, night)
@@ -183,6 +187,20 @@ pub(super) fn on_primary() -> AdaptiveColor {
 /// Faint red behind destructive icon buttons such as closing a connection.
 pub(super) fn danger_soft() -> AdaptiveColor {
     tone(0x3a2a30, 0xfde8ea)
+}
+/// Inverted prominent-action palette (dark button on light theme, light on
+/// dark): the probes "run all" action and similar high-contrast inversions.
+pub(super) fn inverse_fill() -> AdaptiveColor {
+    tone(0xf1f3f6, 0x2b3037)
+}
+pub(super) fn inverse_fill_hover() -> AdaptiveColor {
+    tone(0xe2e6ec, 0x414855)
+}
+pub(super) fn inverse_edge() -> AdaptiveColor {
+    tone(0xdfe3e9, 0x242932)
+}
+pub(super) fn inverse_fg() -> AdaptiveColor {
+    tone(0x181a20, 0xffffff)
 }
 pub(super) fn warn_soft() -> AdaptiveColor {
     tone(0x342f25, 0xfff7e5)
@@ -444,7 +462,7 @@ pub(super) fn toggle_track(active: bool) -> impl IntoElement {
                 .h(px(16.))
                 .w(px(16.))
                 .rounded(px(PILL_RADIUS))
-                .bg(rgb(0xffffff))
+                .bg(on_primary())
                 .transition_transform()
                 .ease_spring(pill_spring())
                 .translate_x(px(if active { 16. } else { 0. })),
@@ -915,7 +933,7 @@ pub(super) fn sliding_segmented_sized(
                 .text_color(if active { accent() } else { muted() })
         } else if active {
             b.cursor_pointer()
-                .text_color(rgb(0xffffff))
+                .text_color(on_primary())
                 .active(|s| s.scale(PRESSED_SCALE))
         } else {
             let hover = hover_fill();
@@ -1008,7 +1026,7 @@ pub(super) fn segment_button_with_icon(
     if active {
         b.cursor_pointer()
             .bg(primary_fill())
-            .text_color(rgb(0xffffff))
+            .text_color(on_primary())
             .active(|s| s.scale(PRESSED_SCALE))
     } else {
         let hover = hover_fill();

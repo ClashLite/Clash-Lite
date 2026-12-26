@@ -653,7 +653,7 @@ pub(super) fn b4_toggle_track(active: bool) -> impl IntoElement {
                     .w(px(1.6))
                     .h(px(7.))
                     .rounded(px(1.))
-                    .bg(rgb(0xffffff)),
+                    .bg(on_primary()),
             )
         })
         // Right hollow circle when OFF.
@@ -737,7 +737,7 @@ pub(super) fn b4_toggle(
                         .number_of_lines(1),
                 )
                 .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
-                    v.child(text(sub).text_size(px(12.)).text_color(muted()))
+                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
                 }),
         )
         .child(b4_toggle_track(active))
@@ -772,7 +772,7 @@ pub(super) fn b4_row(
                         .number_of_lines(1),
                 )
                 .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
-                    v.child(text(sub).text_size(px(12.)).text_color(muted()))
+                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
                 }),
         )
         .child(control)
@@ -809,7 +809,6 @@ pub(super) fn b4_info_row(label: impl Into<String>, value: impl Into<String>) ->
         .items_center()
         .justify_between()
         .gap_3()
-        .child(text(label.into()).text_size(px(13.5)).text_color(ink()))
         .child(
             text(value.into())
                 .text_size(px(12.5))

@@ -30,7 +30,7 @@ fn level_dot(level: &str) -> View {
         match level {
             "ERROR" => danger_color(),
             "WARN" => warn_color(),
-            _ => AdaptiveColor::rgb(0x90a7c1, 0x90a7c1),
+            _ => muted(),
         },
         5.,
     )
@@ -435,7 +435,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .child(level_menu);
 
     // Log list rows
-    let row_border = tone(0x2e3135, 0xeceef1);
+    let row_border = edge();
     let mut visible_entries: Vec<(usize, usize, bool, LogRow, &LogRow)> = Vec::new();
     let mut hidden = 0;
     let runs = repeat_runs(&matching);

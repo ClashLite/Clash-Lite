@@ -167,7 +167,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                 view()
                     .w(px(19.))
                     .h(px(19.))
-                    .rounded(px(9.5))
+                    .rounded(px(PILL_RADIUS))
                     .bg(color)
                     .items_center()
                     .justify_center()

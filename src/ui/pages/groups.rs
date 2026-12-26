@@ -89,7 +89,7 @@ pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoEleme
             .map(|m| {
                 let active = m == mode;
                 let color = if active && running {
-                    rgb(0xffffff).into()
+                    on_primary()
                 } else if active {
                     accent()
                 } else {
@@ -126,7 +126,7 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
                         ARROW_RIGHT,
                         15.,
                         if active && running {
-                            rgb(0xffffff).into()
+                            on_primary()
                         } else if active {
                             accent()
                         } else {

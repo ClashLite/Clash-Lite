@@ -245,7 +245,7 @@ pub(in crate::ui) fn files(
         .border_1()
         .border_color(fill)
         .bg(fill)
-        .text_color(rgb(0xffffff))
+        .text_color(on_primary())
         .when(!ready && refreshing.is_none(), |b| {
             b.opacity(DISABLED_OPACITY)
         })
