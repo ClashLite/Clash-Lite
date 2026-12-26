@@ -288,6 +288,20 @@ pub(super) const CLOCK: &str = include_str!("../../assets/ui/clock.svg");
 pub(super) const APP_WINDOW: &str = include_str!("../../assets/ui/app-window.svg");
 pub(super) const ARROW_DOWN_LINE: &str = include_str!("../../assets/ui/arrow-down-line.svg");
 pub(super) const ARROW_UP_LINE: &str = include_str!("../../assets/ui/arrow-up-line.svg");
+pub(super) const TAG: &str = include_str!("../../assets/ui/tag.svg");
+pub(super) const MESSAGE_CIRCLE: &str = include_str!("../../assets/ui/message-circle.svg");
+
+/// Returns the GitHub brand mark tinted via `currentColor`, reusing
+/// `assets/marks/github.svg` without duplicating the asset file.
+pub(super) fn github_svg() -> nsh_core::element::ImageSrc {
+    static SRC: std::sync::OnceLock<nsh_core::element::ImageSrc> = std::sync::OnceLock::new();
+    SRC.get_or_init(|| {
+        let raw = include_str!("../../assets/marks/github.svg");
+        let tinted = raw.replacen("<svg ", "<svg fill=\"currentColor\" ", 1);
+        nsh_core::element::ImageSrc::svg_markup(&tinted)
+    })
+    .clone()
+}
 pub(super) const LOCK: &str = include_str!("../../assets/ui/lock.svg");
 pub(super) const MAP_PIN: &str = include_str!("../../assets/ui/map-pin.svg");
 pub(super) const GRIP_VERTICAL: &str = include_str!("../../assets/ui/grip-vertical.svg");
@@ -2087,6 +2101,16 @@ mod tests {
         check_svg("app-window", APP_WINDOW);
         check_svg("arrow-down-line", ARROW_DOWN_LINE);
         check_svg("arrow-up-line", ARROW_UP_LINE);
+        check_svg("tag", TAG);
+        check_svg("message-circle", MESSAGE_CIRCLE);
+        check_svg(
+            "github",
+            &include_str!("../../assets/marks/github.svg").replacen(
+                "<svg ",
+                "<svg fill=\"currentColor\" ",
+                1,
+            ),
+        );
         check_svg("route", ROUTE);
         check_svg("earth", EARTH);
         check_svg("layers", LAYERS);

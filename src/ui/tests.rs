@@ -1473,6 +1473,7 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     // Every group after the first carries one faint hairline across both
     // columns, with the same air above and below it.
     let check = |app: &nsh_testing::Headless, page: &str, expected: usize| {
+        let is_about = page == "id:settings-page-about";
         let page = app.screen().layout(page).unwrap().unwrap().bounds;
         let groups = groups(app);
         assert_eq!(groups.len(), expected);
@@ -1484,7 +1485,12 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
                 "group {index} is {width} wide"
             );
             if index == 0 {
-                assert_eq!(border, 0., "the first group needs no hairline");
+                if is_about {
+                    assert_eq!(border, 1., "about hero is separated by a hairline");
+                    assert_eq!(alpha, 36, "group 0: 14% of the muted colour");
+                } else {
+                    assert_eq!(border, 0., "the first group needs no hairline");
+                }
                 continue;
             }
             let (_, _, _, above, _, height) = groups[index - 1];
@@ -1526,7 +1532,7 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     assert!((links.size.height.0 - 44.).abs() <= 1.);
     assert!(links.origin.y.0 >= data[0].3 && links.origin.y.0 < data[0].3 + data[0].5);
 
-    // About: the update group follows the hero without a hairline of its own.
+    // About: the update group follows the centered hero with a hairline above it.
     app.press(tr.settings.tab_about).unwrap();
     app.wait_for("id:settings-page-about").unwrap();
     let about = check(&app, "id:settings-page-about", 3);
@@ -1548,9 +1554,7 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
             .unwrap()
             .unwrap()
             .bounds;
-        let repo = button_row(&app, tr.update.repository);
         assert!(latest.origin.y.0 >= about[0].3);
-        assert!(repo.origin.y.0 + repo.size.height.0 <= about[0].3 + about[0].5 + 1.);
         assert!(!app.shows(tr.update.auto_check));
         assert!(!app.shows(tr.update.mirror));
     }
@@ -1720,7 +1724,7 @@ fn local_editor_save_and_update_dialogs() {
     let anchor = if clashlite::IS_RELEASE {
         tr.update.notes
     } else {
-        tr.update.repository
+        tr.settings.about.website
     };
     app.wait_for(anchor).unwrap();
     let first = app
@@ -1733,25 +1737,34 @@ fn local_editor_save_and_update_dialogs() {
         .y
         .0;
     let labels: &[&str] = if clashlite::IS_RELEASE {
-        &[
-            tr.update.notes,
-            tr.update.check,
-            tr.update.releases,
-            tr.update.repository,
-        ]
+        &[tr.update.notes, tr.update.check]
     } else {
         assert!(!app.shows(tr.update.notes));
         assert!(!app.shows(tr.update.check));
-        &[tr.update.releases, tr.update.repository]
+        &[
+            tr.settings.about.website,
+            tr.settings.about.source,
+            tr.update.releases,
+            tr.settings.about.community,
+        ]
     };
     let nodes = app.screen().layout_nodes();
+    let first_text_y = nodes
+        .iter()
+        .find(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.visible_text().trim() == anchor)
+        })
+        .map(|n| n.bounds.origin.y.0)
+        .unwrap_or(first);
     for &label in labels {
         assert!(
             nodes.iter().any(|n| {
                 n.text
                     .as_ref()
                     .is_some_and(|t| t.text.visible_text().trim() == label)
-                    && (n.bounds.origin.y.0 - first).abs() <= 2.
+                    && (n.bounds.origin.y.0 - first_text_y).abs() <= 2.
             }),
             "{label} is not on the same row"
         );

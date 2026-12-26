@@ -6,18 +6,11 @@ pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
     if !clashlite::IS_RELEASE {
-        let actions = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .child(action(u.releases, true, || {
-                clashlite::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
-            }))
-            .child(action(u.repository, true, || {
-                clashlite::commands::open_url("https://github.com/ClashLite/ClashLite-web");
-            }));
-        return view().gap_3().child(subtle(u.latest)).child(actions);
+        return view()
+            .min_h(px(32.))
+            .pt(px(14.))
+            .justify_center()
+            .child(subtle(u.latest));
     }
     let checking = matches!(s.update.as_ref(), State::Checking);
     let rows = view()
@@ -93,8 +86,8 @@ pub(super) fn update_controls() -> impl IntoElement {
         s.update.as_ref(),
         State::Downloading { .. } | State::Verifying(_)
     );
-    let mut actions = view().flex_row().items_center().gap_2().flex_wrap();
     if package(&s.update).is_some() || processing {
+        let mut actions = view().flex_row().items_center().gap_2().flex_wrap();
         actions = actions.child(action(
             if processing { u.progress } else { u.notes },
             true,
@@ -105,15 +98,9 @@ pub(super) fn update_controls() -> impl IntoElement {
                 session::send(Message::Update(Update::Check))
             }));
         }
+        update = update.child(actions);
     }
-    actions = actions
-        .child(action(u.releases, true, || {
-            clashlite::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
-        }))
-        .child(action(u.repository, true, || {
-            clashlite::commands::open_url("https://github.com/ClashLite/ClashLite-web");
-        }));
-    update.child(actions)
+    update
 }
 fn package(state: &State) -> Option<&Package> {
     match state {
