@@ -1,7 +1,9 @@
 # 更新日志
 
 ## Unreleased
+- **性能·节点正则复用执行缓冲区**：`clashlite-nodes` 的 `regexlite` 在单次匹配内复用状态表、去重时间戳与遍历栈，消除逐字符堆分配。适用于 Windows、macOS 和 Linux。
 - **性能·热点函数按速度优化**：在全局 `opt-level = "z"` 发布配置下，为节点地区识别、筛选正则与二维码解码热路径添加 Rust 1.101 `#[optimize(speed)]`，不增体积而提升运行速度。适用于三端。
+- **界面·分段滑块保持节点身份**：为 `sliding_segmented_sized` 外层容器补充 `.key(key)` 并使内部滑块使用与侧栏一致的 `.transition().ease_spring(pill_spring())`，修复状态更新重建页面时切换模式滑块丢失滑动动画的问题。适用于 Windows、macOS 和 Linux。
 - **macOS·使用系统默认字体**：macOS 端界面字体栈改为 `system-ui, PingFang SC` 并跳过注册内置 MiSans 字体；Windows 和 Linux 继续使用 MiSans VF。仅适用于 macOS。
 - **界面·全局字重下调一档**：配合内置 MiSans 字体将界面中原有 `BOLD` 统一降至 `SEMIBOLD`、原有 `SEMIBOLD` 降至 `MEDIUM`，分段控件选中/未选中降至 `MEDIUM`/`NORMAL`，保留原有字号。适用于 Windows、macOS 和 Linux。
 - **macOS·应用图标增加白色圆角底板**：macOS 打包使用的应用图标在蓝圆外增加铺满画布的白色圆角底板，蓝圆直径为底板的 0.80，不再因图标四角透明而被系统垫在灰色底板上。仅适用于 macOS。
