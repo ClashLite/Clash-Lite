@@ -897,6 +897,11 @@ fn group_board(
                 .child(test_btn),
         );
 
+    // Region counts depend only on member names/kinds, not on delays or
+    // filters, so memoize them by a member fingerprint: typing in the search
+    // box or toggling filters must not rescan every member on each keystroke.
+    let regions_cache: std::rc::Rc<std::cell::RefCell<Option<(u64, Vec<(String, usize)>)>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
     let body = dynamic(move || {
         let g = source.group();
         let chains = custom::chain_names();
@@ -911,7 +916,29 @@ fn group_board(
             .get(&g.name)
             .map(|s| s.trim().to_lowercase())
             .unwrap_or_default();
-        let (_servers, regions) = group_regions(g, &snapshot.nodes);
+        let regions = {
+            use std::hash::{Hash, Hasher};
+            let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
+            // Kinds participate because region detection reads them too.
+            for member in &g.members {
+                member.hash(&mut fingerprint);
+                snapshot
+                    .nodes
+                    .get(member)
+                    .map_or("", |v| v.kind.as_str())
+                    .hash(&mut fingerprint);
+            }
+            let fingerprint = fingerprint.finish();
+            let mut cache = regions_cache.borrow_mut();
+            match cache.as_ref() {
+                Some((cached, regions)) if *cached == fingerprint => regions.clone(),
+                _ => {
+                    let (_, regions) = group_regions(g, &snapshot.nodes);
+                    *cache = Some((fingerprint, regions.clone()));
+                    regions
+                }
+            }
+        };
         let region = i
             .group_regions
             .get()

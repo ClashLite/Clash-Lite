@@ -468,6 +468,9 @@ pub(super) fn node(
         });
     let fav_name = Arc::clone(&id);
     let is_fav = status.favorites.contains(n);
+    // No hover tooltip on repeated cards: each one mounts an overlay subtree
+    // per card. The star is labeled accessibly by `icon_button` and the
+    // context menu carries the same actions in words.
     let fav = icon_button(
         if is_fav { STAR_FILLED } else { STAR },
         22.,
@@ -481,8 +484,7 @@ pub(super) fn node(
                 (*fav_name).to_owned(),
             )))
         },
-    )
-    .tooltip(icon_tooltip(gt.favorite_toggle));
+    );
     let probe = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
     let test = button()
@@ -492,7 +494,7 @@ pub(super) fn node(
         .h(px(22.))
         .px(px(6.))
         .rounded(px(CHIP_RADIUS))
-        .tooltip(icon_tooltip(gt.test_delay))
+        .accessibility_label(gt.test_delay)
         .disabled(!can_test)
         .when(can_test, move |b| {
             pressable(b).hover(move |s| s.bg(badge_hover))
@@ -615,44 +617,48 @@ pub(super) fn node(
     let ctx_detail_id = Arc::clone(&id);
     let ctx_custom_id = id;
     let can_custom = !status.library.busy;
-    view().flex_1().min_w(px(0.)).child(
-        nsh_base::context_menu()
-            .margin(px(8.))
-            .trigger(tile)
-            .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
-            .popup_starting_style(|s| menu_starting_style(s, false))
-            .popup_ending_style(|s| menu_ending_style(s, false))
-            .child(ctx_menu_item(
-                gt.select_node,
-                enabled && !selected,
-                move || {
-                    session::send(Message::Proxy(Request::Select(
-                        (*ctx_select_group).to_owned(),
-                        (*ctx_select_id).to_owned(),
+    view()
+        .key((*ctx_custom_id).to_owned())
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            nsh_base::context_menu()
+                .margin(px(8.))
+                .trigger(tile)
+                .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
+                .popup_starting_style(|s| menu_starting_style(s, false))
+                .popup_ending_style(|s| menu_ending_style(s, false))
+                .child(ctx_menu_item(
+                    gt.select_node,
+                    enabled && !selected,
+                    move || {
+                        session::send(Message::Proxy(Request::Select(
+                            (*ctx_select_group).to_owned(),
+                            (*ctx_select_id).to_owned(),
+                        )))
+                    },
+                ))
+                .child(ctx_menu_item(gt.test_delay, can_test, move || {
+                    session::send(Message::Proxy(Request::NodeDelay(
+                        (*ctx_probe_id).to_owned(),
                     )))
-                },
-            ))
-            .child(ctx_menu_item(gt.test_delay, can_test, move || {
-                session::send(Message::Proxy(Request::NodeDelay(
-                    (*ctx_probe_id).to_owned(),
-                )))
-            }))
-            .child(ctx_separator())
-            .child(ctx_menu_item(gt.copy_node_name, true, move || {
-                copy_node_name(i, (*ctx_copy_id).to_owned())
-            }))
-            .child(ctx_menu_item(gt.node_details, true, move || {
-                i.node_detail.set(Some((
-                    (*ctx_detail_group).to_owned(),
-                    (*ctx_detail_id).to_owned(),
-                )))
-            }))
-            .child(ctx_separator())
-            .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-                i.proxy_modal.set(Some(1));
-                custom::new_group(i, Some((*ctx_custom_id).to_owned()))
-            })),
-    )
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(gt.copy_node_name, true, move || {
+                    copy_node_name(i, (*ctx_copy_id).to_owned())
+                }))
+                .child(ctx_menu_item(gt.node_details, true, move || {
+                    i.node_detail.set(Some((
+                        (*ctx_detail_group).to_owned(),
+                        (*ctx_detail_id).to_owned(),
+                    )))
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                    i.proxy_modal.set(Some(1));
+                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
+                })),
+        )
 }
 
 #[cfg(test)]
