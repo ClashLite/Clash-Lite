@@ -151,6 +151,7 @@ pub(in crate::ui) fn files(
     let e = i.files;
     let refreshing = s.library.refreshing;
     let url = i.url;
+    let url_ref = element_ref();
     let f = &t().files;
     let do_import = move || {
         if !ready {
@@ -158,9 +159,11 @@ pub(in crate::ui) fn files(
         }
         let value = url.get_untracked().trim().to_owned();
         if value.is_empty() {
-            e.notice.set(f.link_required.into());
+            url_ref.focus();
+            i.notify_field_warn("library-url", f.link_required, true);
             return;
         }
+        i.clear_field_warn("library-url");
         e.notice.set(String::new());
         e.importing
             .set(Some((value.clone(), session::library_results())));
@@ -169,6 +172,11 @@ pub(in crate::ui) fn files(
                 .get(..s.len())
                 .is_some_and(|p| p.eq_ignore_ascii_case(s))
         });
+        if http && Source::Remote(value.clone()).validate().is_err() {
+            url_ref.focus();
+            i.notify_field_warn("library-url", t().subscription.invalid_link, true);
+            return;
+        }
         submit(if http {
             Operation::Import(Source::Remote(value))
         } else {
@@ -258,78 +266,109 @@ pub(in crate::ui) fn files(
             crate::ui::features::nodes::open(None);
             selected.set(Some(crate::ui::features::Tab::Nodes))
         }));
+    let url_shake = feedback::field_shake_motion(i.feedback, "library-url");
     let link_input = view()
+        .relative()
         .flex_1()
         .min_w(px(200.))
-        .h(px(BTN_H))
-        .pl(px(12.))
-        .pr(px(4.))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(symbol(LINK, 15., muted()))
-        .child(
-            nsh_base::input()
-                .test_id("library-url-input")
-                .masked(true)
-                .value(move || url.get())
-                .on_change(move |v: &str| {
-                    url.set(v.to_owned());
-                    if !e.notice.get_untracked().is_empty() {
-                        e.notice.set(String::new());
-                    }
-                })
-                .on_key_press(move |k: &str| {
-                    if k == "Enter" {
-                        do_import();
-                    }
-                })
-                .placeholder(f.paste_link)
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(BTN_H - 2.))
-                .bg(rgba(0)),
-        )
+        .bind_motion(&url_shake)
         .child(dynamic(move || {
-            view().when(!url.get().is_empty(), |v| {
-                v.child(
-                    icon_button(
-                        WIN_CLOSE,
-                        24.,
-                        12.,
-                        true,
-                        false,
-                        false,
-                        t().common.clear,
-                        move || url.set(String::new()),
-                    )
-                    .test_id("library-clear")
-                    .tooltip(icon_tooltip(t().common.clear)),
-                )
+            let warned = i.feedback.is_field_warn("library-url");
+            view().when(warned, |v| {
+                v.absolute()
+                    .top(px(-2.))
+                    .bottom(px(-2.))
+                    .left(px(-2.))
+                    .right(px(-2.))
+                    .rounded(px(CONTROL_RADIUS + 2.))
+                    .bg(feedback::warn_ring_halo())
+                    .pointer_events(PointerEvents::None)
             })
         }))
-        .child(paste_button);
+        .child(
+            view()
+                .w_full()
+                .h(px(BTN_H))
+                .pl(px(12.))
+                .pr(px(4.))
+                .rounded(px(CONTROL_RADIUS))
+                .border(move || {
+                    px(if i.feedback.is_field_warn("library-url") {
+                        1.3
+                    } else {
+                        1.
+                    })
+                })
+                .border_color(move || {
+                    if i.feedback.is_field_warn("library-url") {
+                        feedback::warn_ring_border()
+                    } else {
+                        edge()
+                    }
+                })
+                .bg(control())
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(symbol(LINK, 15., muted()))
+                .child(
+                    nsh_base::input()
+                        .test_id("library-url-input")
+                        .element_ref(&url_ref)
+                        .masked(true)
+                        .value(move || url.get())
+                        .on_change(move |v: &str| {
+                            url.set(v.to_owned());
+                            if !v.trim().is_empty() {
+                                i.clear_field_warn("library-url");
+                            }
+                            if !e.notice.get_untracked().is_empty() {
+                                e.notice.set(String::new());
+                            }
+                        })
+                        .on_key_press(move |k: &str| {
+                            if k == "Enter" {
+                                do_import();
+                            }
+                        })
+                        .placeholder(f.paste_link)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(BTN_H - 2.))
+                        .bg(rgba(0)),
+                )
+                .child(dynamic(move || {
+                    view().when(!url.get().is_empty(), |v| {
+                        v.child(
+                            icon_button(
+                                WIN_CLOSE,
+                                24.,
+                                12.,
+                                true,
+                                false,
+                                false,
+                                t().common.clear,
+                                move || url.set(String::new()),
+                            )
+                            .test_id("library-clear")
+                            .tooltip(icon_tooltip(t().common.clear)),
+                        )
+                    })
+                }))
+                .child(paste_button),
+        );
     let out = view()
         .gap_4()
         .child(toolbar(
-            view()
-                .gap_3()
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .items_center()
-                        .child(link_input)
-                        .child(import_button)
-                        .child(new_menu),
-                )
-                .when(!e.notice.get().is_empty(), |v| {
-                    v.child(warning(e.notice.get()))
-                }),
+            view().gap_3().child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .child(link_input)
+                    .child(import_button)
+                    .child(new_menu),
+            ),
         ))
         // The card removed last can be put back until the next change replaces content.
         .when_some(s.library.removed.clone(), |v, name| {
@@ -383,9 +422,37 @@ pub(in crate::ui) fn files(
                                     .children(failed.into_iter().map(|(_, name, reason)| {
                                         view().flex_col().child(text(name)).child(warning(reason))
                                     }))
-                                    .child(compact(f.batch_retry_failed, true, move || {
-                                        submit(Operation::UpdateMany(retry.clone()))
-                                    }))
+                                    .child(
+                                        view()
+                                            .relative()
+                                            .flex_row()
+                                            .child(dynamic(move || {
+                                                let ring = feedback::control_ring_color(
+                                                    false,
+                                                    i.feedback.is_emphasized("library-batch-retry"),
+                                                );
+                                                view().when(
+                                                    i.feedback.is_emphasized("library-batch-retry"),
+                                                    |r| {
+                                                        r.absolute()
+                                                            .top(px(-2.))
+                                                            .bottom(px(-2.))
+                                                            .left(px(-2.))
+                                                            .right(px(-2.))
+                                                            .rounded(px(CONTROL_RADIUS + 2.))
+                                                            .bg(ring)
+                                                            .pointer_events(PointerEvents::None)
+                                                    },
+                                                )
+                                            }))
+                                            .child(compact(
+                                                f.batch_retry_failed,
+                                                true,
+                                                move || {
+                                                    submit(Operation::UpdateMany(retry.clone()))
+                                                },
+                                            )),
+                                    )
                             }),
                     ))
                 })
@@ -564,7 +631,7 @@ pub(in crate::ui) fn files(
                 items.push(menu_separator().into_element());
                 if let Some(path) = ctx_local.clone() {
                     items.push(
-                        menu_item(f.edit_file, ready, move || e.load(id, path.clone()))
+                        menu_item(f.edit_file, ready, move || e.load(i, id, path.clone()))
                             .into_element(),
                     );
                 }
@@ -756,6 +823,7 @@ pub(in crate::ui) fn files(
             .child(header_row)
             .child(body_trigger);
 
+        let row_key = format!("lib:{id}");
         let card_el = nsh_base::context_menu()
             .margin(px(8.))
             .trigger(
@@ -766,7 +834,20 @@ pub(in crate::ui) fn files(
                     .rounded(px(CARD_RADIUS))
                     .border_1()
                     .border_color(edge())
-                    .bg(surface())
+                    .bg({
+                        let row_key = row_key.clone();
+                        move || {
+                            if i.feedback.is_added_row(&row_key) {
+                                feedback::added_row_tint()
+                            } else if i.feedback.is_highlighted_row(&row_key) {
+                                feedback::highlight_row_tint()
+                            } else {
+                                surface()
+                            }
+                        }
+                    })
+                    .transition_colors()
+                    .duration(220.)
                     .child(card_inner),
             )
             .popup_style(|s| menu_popup_style(s, 176., CONTROL_RADIUS, 4., false))
@@ -875,7 +956,29 @@ pub(in crate::ui) fn files(
                                 if visible.is_some() { EYE_OFF } else { EYE },
                                 false,
                             ))
-                            .child(icon_btn(COPY, true))
+                            .child(
+                                nsh_base::button()
+                                    .accessibility_label(t().common.copy)
+                                    .w(px(32.))
+                                    .h(px(32.))
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover({
+                                        let hover = hover_fill();
+                                        move |s| s.bg(hover)
+                                    })
+                                    .on_press(move || e.reveal(id, i, true))
+                                    .child(dynamic(move || {
+                                        feedback::copy_glyph(
+                                            COPY,
+                                            18.,
+                                            muted(),
+                                            i.feedback.is_copied("library-link"),
+                                        )
+                                    })),
+                            )
                             .child(compact(f.qr_share, ready, move || {
                                 e.qr_svg.set(None);
                                 e.qr_confirm.set(Some(id));
@@ -1051,11 +1154,13 @@ pub(in crate::ui) fn files(
                         .ok()
                         .filter(|v| !(remote && e.auto.get_untracked() && v.is_none()))
                     else {
+                        i.notify_warn(t().subscription.interval_range);
                         e.notice.set(t().subscription.interval_range.into());
                         return;
                     };
                     let link = e.link.get_untracked().trim().to_string();
                     if !link.is_empty() && Source::Remote(link.clone()).validate().is_err() {
+                        i.notify_warn(t().subscription.invalid_link);
                         e.notice.set(t().subscription.invalid_link.into());
                         return;
                     }
@@ -1075,6 +1180,7 @@ pub(in crate::ui) fn files(
                         match clashlite::subscriptions::sanitize_user_agent(Some(raw)) {
                             Ok(ua) => ua,
                             Err(err) => {
+                                i.notify_warn(err);
                                 e.notice.set(err.into());
                                 return;
                             }
@@ -1098,6 +1204,7 @@ pub(in crate::ui) fn files(
                             {
                                 Some(n) => Some(n),
                                 None => {
+                                    i.notify_warn(t().subscription.invalid_timeout);
                                     e.notice.set(t().subscription.invalid_timeout.into());
                                     return;
                                 }

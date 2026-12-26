@@ -71,6 +71,7 @@ pub(super) fn section(
         .flex_col()
         .items_stretch()
         .w_full()
+        .when(parent == Page::Settings, |v| v.flex_1())
         .child(native())
         .child(modal)
         .into_element()

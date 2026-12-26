@@ -39,14 +39,67 @@ fn level_dot(level: &str) -> View {
 fn copy_log_line(i: Inputs, line: String) {
     run_task(i.owner, async move {
         let result = nsh_core::element::set_clipboard_text(line).await;
-        i.notify(
-            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                t().files.copy_failed
-            } else {
-                t().groups.copied
-            },
-        );
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            i.notify_error(t().files.copy_failed);
+        } else {
+            i.notify_info(t().groups.copied);
+        }
     });
+}
+
+pub(in crate::ui) const CORE_LEVELS: [&str; 4] = ["DEBUG", "INFO", "WARN", "ERROR"];
+pub(in crate::ui) const DEFAULT_CORE_LEVELS: u8 = 0b1110;
+const ALL_CORE_LEVELS: u8 = 0b1111;
+
+fn core_level_bit(level: &str) -> u8 {
+    match level {
+        "DEBUG" => 1 << 0,
+        "INFO" => 1 << 1,
+        "WARN" => 1 << 2,
+        "ERROR" => 1 << 3,
+        _ => 0,
+    }
+}
+
+fn core_level_label(mask: u8, all_label: &'static str) -> String {
+    if mask & ALL_CORE_LEVELS == ALL_CORE_LEVELS {
+        return all_label.to_owned();
+    }
+    let picked: Vec<&str> = CORE_LEVELS
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| mask & (1 << idx) != 0)
+        .map(|(_, &name)| name)
+        .collect();
+    if picked.is_empty() {
+        "—".to_owned()
+    } else {
+        picked.join(" · ")
+    }
+}
+
+fn visible_rows_mask<'a>(
+    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
+    mask: u8,
+    query: &str,
+    limit: usize,
+) -> (usize, Vec<LogRow>) {
+    let capacity = limit.min(LOG_PAGE);
+    let mut rows = Vec::with_capacity(capacity);
+    let mut total = 0;
+    for (time, entry_level, msg) in entries {
+        if mask & core_level_bit(entry_level) == 0 {
+            continue;
+        }
+        if !query.is_empty() && !msg.to_lowercase().contains(query) {
+            continue;
+        }
+        total += 1;
+        if rows.len() < limit {
+            rows.push((time, entry_level.to_owned(), msg.to_owned()));
+        }
+    }
+    (total, rows)
 }
 
 fn repeat_runs(rows: &[LogRow]) -> Vec<std::ops::Range<usize>> {
@@ -94,6 +147,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     let is_paused = paused.is_some();
     let ascending = i.log_ascending.get();
     let expanded = i.log_expanded.get();
+    let core_mask = i.log_core_levels.get() & ALL_CORE_LEVELS;
     let levels: &[&str] = if core {
         &[l.all_levels, "DEBUG", "INFO", "WARN", "ERROR"]
     } else {
@@ -117,9 +171,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             .map(|s| s.core.clone())
             .unwrap_or_else(session::core_logs);
         let counts = count_levels(entries.iter().map(|e| e.level.badge()), levels);
-        let (total, rows) = visible_rows(
+        let (total, rows) = visible_rows_mask(
             ordered(&entries, ascending).map(|e| (e.time, e.level.badge(), e.text.as_str())),
-            level,
+            core_mask,
             &q,
             limit,
         );
@@ -286,7 +340,11 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .translate_x(px(source_indicator_x));
     let source_tabs = view().child(source_row).child(source_indicator);
 
-    let level_label = levels[tab];
+    let level_label = if core {
+        core_level_label(core_mask, l.all_levels)
+    } else {
+        levels[tab].to_owned()
+    };
     let mut level_menu = nsh_base::menu()
         .align(nsh_core::overlay::Align::End)
         .offset(px(4.))
@@ -315,48 +373,160 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 )
                 .child(symbol(ARROW_DOWN, 12., muted())),
         )
-        .popup_style(|s| menu_popup_style(s, 155., SUBCARD_RADIUS, 5., true))
+        .popup_style(|s| menu_popup_style(s, 172., SUBCARD_RADIUS, 5., true))
         .popup_starting_style(|s| menu_starting_style(s, true))
         .popup_ending_style(|s| menu_ending_style(s, true));
-    for (idx, &lvl) in levels.iter().enumerate() {
-        let active = tab == idx;
-        let count = level_counts.get(idx).copied().unwrap_or(0);
-        let hover = hover_fill();
-        level_menu = level_menu.child(
-            nsh_base::menu_item()
-                .on_select(move || {
-                    f.tab.set(idx);
-                    f.page.set(0);
-                })
-                .h(px(30.))
-                .px(px(8.))
-                .rounded(px(CHIP_RADIUS))
-                .flex_row()
+    if core {
+        let all_on = core_mask == ALL_CORE_LEVELS;
+        let all_count = level_counts.first().copied().unwrap_or(0);
+        let check_box = |checked: bool| {
+            view()
+                .w(px(14.))
+                .h(px(14.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if checked { primary_fill() } else { edge() })
+                .bg(if checked { primary_fill() } else { surface() })
                 .items_center()
-                .justify_between()
-                .gap_3()
-                .when(active, |m| m.bg(selected_fill()))
-                .cursor_pointer()
-                .when(!active, move |m| m.hover(move |s| s.bg(hover)))
-                .child(
-                    text(lvl)
-                        .number_of_lines(1)
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
+                .justify_center()
+                .when(checked, |b| b.child(symbol(CHECK, 10., on_primary())))
+        };
+        let hover_all = hover_fill();
+        level_menu = level_menu
+            .child(
+                nsh_base::menu_item()
+                    .close_on_select(false)
+                    .on_select(move || {
+                        let cur = i.log_core_levels.get_untracked() & ALL_CORE_LEVELS;
+                        i.log_core_levels.set(if cur == ALL_CORE_LEVELS {
+                            0
                         } else {
-                            crate::ui::components::weight_medium()
-                        })
-                        .text_color(if active { accent() } else { ink() }),
-                )
-                .child(
-                    text(count.to_string())
-                        .number_of_lines(1)
-                        .font_family(MONO_FONT)
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(muted()),
-                ),
-        );
+                            ALL_CORE_LEVELS
+                        });
+                        f.page.set(0);
+                    })
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(CHIP_RADIUS))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_all))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(check_box(all_on))
+                            .child(
+                                text(l.all_levels)
+                                    .number_of_lines(1)
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ink()),
+                            ),
+                    )
+                    .child(
+                        text(all_count.to_string())
+                            .number_of_lines(1)
+                            .font_family(MONO_FONT)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted()),
+                    ),
+            )
+            .child(nsh_base::menu_separator().h(px(1.)).my_1().bg(edge()));
+        for (bit_idx, &lvl) in CORE_LEVELS.iter().enumerate() {
+            let bit = 1u8 << bit_idx;
+            let checked = core_mask & bit != 0;
+            let count = level_counts.get(bit_idx + 1).copied().unwrap_or(0);
+            let hover = hover_fill();
+            level_menu = level_menu.child(
+                nsh_base::menu_item()
+                    .close_on_select(false)
+                    .on_select(move || {
+                        let cur = i.log_core_levels.get_untracked() & ALL_CORE_LEVELS;
+                        i.log_core_levels.set(cur ^ bit);
+                        f.page.set(0);
+                    })
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(CHIP_RADIUS))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(check_box(checked))
+                            .child(
+                                text(lvl)
+                                    .number_of_lines(1)
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(if checked {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        crate::ui::components::weight_medium()
+                                    })
+                                    .text_color(if checked { ink() } else { muted() }),
+                            ),
+                    )
+                    .child(
+                        text(count.to_string())
+                            .number_of_lines(1)
+                            .font_family(MONO_FONT)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted()),
+                    ),
+            );
+        }
+    } else {
+        for (idx, &lvl) in levels.iter().enumerate() {
+            let active = tab == idx;
+            let count = level_counts.get(idx).copied().unwrap_or(0);
+            let hover = hover_fill();
+            level_menu = level_menu.child(
+                nsh_base::menu_item()
+                    .on_select(move || {
+                        f.tab.set(idx);
+                        f.page.set(0);
+                    })
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(CHIP_RADIUS))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .when(active, |m| m.bg(selected_fill()))
+                    .cursor_pointer()
+                    .when(!active, move |m| m.hover(move |s| s.bg(hover)))
+                    .child(
+                        text(lvl)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                crate::ui::components::weight_medium()
+                            })
+                            .text_color(if active { accent() } else { ink() }),
+                    )
+                    .child(
+                        text(count.to_string())
+                            .number_of_lines(1)
+                            .font_family(MONO_FONT)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted()),
+                    ),
+            );
+        }
     }
 
     let tab_bar = view()
@@ -652,8 +822,8 @@ fn export(i: Inputs, core: bool) {
             path.set_extension("txt");
         }
         match std::fs::write(&path, text) {
-            Ok(()) => i.notify(&l.exported(count)),
-            Err(_) => i.notify(l.export_failed),
+            Ok(()) => i.notify_success(&l.exported(count)),
+            Err(_) => i.notify_error(l.export_failed),
         }
     });
 }
@@ -710,6 +880,39 @@ mod tests {
             vec![50, 30, 20]
         );
         assert_eq!(source[0].2, "alpha newest");
+    }
+
+    #[test]
+    fn core_level_mask_excludes_debug_by_default_and_formats_labels() {
+        assert_eq!(DEFAULT_CORE_LEVELS & core_level_bit("DEBUG"), 0);
+        assert_ne!(DEFAULT_CORE_LEVELS & core_level_bit("INFO"), 0);
+        assert_ne!(DEFAULT_CORE_LEVELS & core_level_bit("WARN"), 0);
+        assert_ne!(DEFAULT_CORE_LEVELS & core_level_bit("ERROR"), 0);
+
+        assert_eq!(core_level_label(ALL_CORE_LEVELS, "All"), "All");
+        assert_eq!(core_level_label(0, "All"), "—");
+        assert_eq!(
+            core_level_label(DEFAULT_CORE_LEVELS, "All"),
+            "INFO · WARN · ERROR"
+        );
+        assert_eq!(core_level_label(core_level_bit("DEBUG"), "All"), "DEBUG");
+
+        let source = [
+            (40u64, "ERROR", "err"),
+            (30, "WARN", "warn"),
+            (20, "INFO", "info"),
+            (10, "DEBUG", "dbg"),
+        ];
+        let entries = || source.iter().map(|&(t, l, m)| (t, l, m));
+        let (total, rows) = visible_rows_mask(entries(), DEFAULT_CORE_LEVELS, "", 10);
+        assert_eq!(total, 3);
+        assert_eq!(
+            rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+            vec!["ERROR", "WARN", "INFO"]
+        );
+        let (total, rows) = visible_rows_mask(entries(), core_level_bit("DEBUG"), "", 10);
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].1, "DEBUG");
     }
 
     #[test]

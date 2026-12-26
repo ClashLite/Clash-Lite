@@ -63,13 +63,11 @@ fn set_map_value(map: Signal<HashMap<String, String>>, key: &str, value: String)
 fn copy_node_name(i: Inputs, name: String) {
     run_task(i.owner, async move {
         let result = nsh_core::element::set_clipboard_text(name).await;
-        i.notify(
-            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                t().files.copy_failed
-            } else {
-                t().groups.copied
-            },
-        );
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            i.notify_error(t().files.copy_failed);
+        } else {
+            i.notify_info(t().groups.copied);
+        }
     });
 }
 fn mode_icon(mode: ProxyMode) -> &'static str {
@@ -80,34 +78,135 @@ fn mode_icon(mode: ProxyMode) -> &'static str {
     }
 }
 
-/// Segmented mode switcher for the proxy groups header with icons and raised active pill.
-pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    sliding_segmented(
-        "proxy-mode-pill",
-        ProxyMode::ALL
-            .into_iter()
-            .map(|m| {
-                let active = m == mode;
-                let color = if active && running {
+/// Persistent reactive mode switcher for the proxy groups header. Keeping the
+/// pill and segment buttons mounted across mode changes lets NSH's GPU spring
+/// animate smoothly between Rule, Global, and Direct without remounting.
+fn mode_tabs_reactive(
+    mode_sig: Signal<ProxyMode>,
+    running_sig: Signal<bool>,
+) -> impl IntoElement + use<> {
+    let seg_h = BTN_H - 6.;
+    let widths: [f32; 3] =
+        ProxyMode::ALL.map(|m| segment_width(m.label(), true, SegmentSize::Default));
+    let row_w: f32 = widths.iter().sum::<f32>() + (widths.len().saturating_sub(1) as f32) * 2.;
+    let bar_w = row_w + 6.;
+    let pill_metrics = move |mode: ProxyMode| -> (f32, f32) {
+        let idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
+        let left: f32 = 2. + widths[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
+        (left, widths[idx])
+    };
+
+    let mut row = view().flex_row().items_center().gap(px(2.));
+    for (idx, m) in ProxyMode::ALL.into_iter().enumerate() {
+        let w = widths[idx];
+        let id = match m {
+            ProxyMode::Rule => "proxy-mode-rule",
+            ProxyMode::Global => "proxy-mode-global",
+            ProxyMode::Direct => "proxy-mode-direct",
+        };
+        let icon = view().child(dynamic(move || {
+            let active = mode_sig.get() == m;
+            let running = running_sig.get();
+            let color = if active && running {
+                on_primary()
+            } else if active {
+                accent()
+            } else {
+                muted()
+            };
+            symbol(mode_icon(m), 15., color)
+        }));
+        let hover = hover_fill();
+        let b = button()
+            .test_id(id)
+            .disabled(move || !running_sig.get())
+            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
+            .w(px(w))
+            .h(px(seg_h))
+            .items_center()
+            .justify_center()
+            .rounded(px(PILL_RADIUS))
+            .text_size(px(TEXT_SMALL))
+            .transition_colors()
+            .duration(MOTION_CONTROL)
+            .flex_row()
+            .gap(px(6.))
+            .cursor_pointer()
+            .opacity(move || {
+                if running_sig.get() {
+                    1.
+                } else {
+                    DISABLED_OPACITY
+                }
+            })
+            .text_color(move || {
+                let active = mode_sig.get() == m;
+                let running = running_sig.get();
+                if active && running {
                     on_primary()
                 } else if active {
                     accent()
                 } else {
                     muted()
-                };
-                SegmentSpec::new(m.label(), active, running, move || {
-                    session::send(Message::Proxy(Request::Mode(m)))
-                })
-                .icon(Some(symbol(mode_icon(m), 15., color).into_element()))
-                .test_id(match m {
-                    ProxyMode::Rule => "proxy-mode-rule",
-                    ProxyMode::Global => "proxy-mode-global",
-                    ProxyMode::Direct => "proxy-mode-direct",
-                })
+                }
             })
-            .collect(),
-    )
-    .test_id("proxy-mode-tabs")
+            .hover(move |s| {
+                if running_sig.get_untracked() && mode_sig.get_untracked() != m {
+                    s.bg(hover).text_color(ink())
+                } else {
+                    s
+                }
+            })
+            .active(|s| s.scale(PRESSED_SCALE))
+            .child(icon)
+            .child(dynamic(move || {
+                text(m.label())
+                    .number_of_lines(1)
+                    .font_weight(if mode_sig.get() == m {
+                        crate::ui::components::weight_semibold()
+                    } else {
+                        crate::ui::components::weight_medium()
+                    })
+            }));
+        row = row.child(b);
+    }
+
+    let pill = view()
+        .key("pill")
+        .absolute()
+        .top(px(2.))
+        .left(px(0.))
+        .h(px(seg_h))
+        .w(move || px(pill_metrics(mode_sig.get()).1))
+        .rounded(px(PILL_RADIUS))
+        .bg(move || {
+            if running_sig.get() {
+                primary_fill()
+            } else {
+                selected_fill()
+            }
+        })
+        .pointer_events(PointerEvents::None)
+        .transition()
+        .ease_spring(pill_spring())
+        .translate_x(move || px(pill_metrics(mode_sig.get()).0));
+
+    view()
+        .key("proxy-mode-pill")
+        .test_id("proxy-mode-tabs")
+        .flex_row()
+        .flex_shrink(0.)
+        .w(px(bar_w))
+        .max_w_full()
+        .min_w(px(0.))
+        .items_center()
+        .p(px(2.))
+        .rounded(px(PILL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .child(pill)
+        .child(row)
 }
 
 /// Prominent home outbound mode switcher using the shared `SegmentSize::Large` pill bar.
@@ -259,17 +358,42 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
                 .test_id("proxy-custom-groups-btn"),
             )
     });
-    let tabs = dynamic(move || {
-        let _ = rev.get();
-        let _ = i.locale_rev.get();
+    let read_header_state = || {
         let status = session::status();
-        if status.yaml.is_empty() {
+        let has_yaml = !status.yaml.is_empty();
+        let running = status.phase == Phase::Running;
+        let mode = if !has_yaml {
+            ProxyMode::Rule
+        } else if running {
+            status.mode
+        } else {
+            session::groups().map_or(status.mode, |g| g.mode)
+        };
+        (has_yaml, running, mode)
+    };
+    let (init_yaml, init_running, init_mode) = read_header_state();
+    let has_yaml_sig = signal(init_yaml);
+    let running_sig = signal(init_running);
+    let mode_sig = signal(init_mode);
+    effect(move || {
+        let _ = rev.get();
+        let (has_yaml, running, mode) = read_header_state();
+        if has_yaml_sig.get_untracked() != has_yaml {
+            has_yaml_sig.set(has_yaml);
+        }
+        if running_sig.get_untracked() != running {
+            running_sig.set(running);
+        }
+        if mode_sig.get_untracked() != mode {
+            mode_sig.set(mode);
+        }
+    });
+    let tabs = dynamic(move || {
+        let _ = i.locale_rev.get();
+        if !has_yaml_sig.get() {
             return view().into_element();
         }
-        let running = status.phase == Phase::Running;
-        let snapshot = session::groups().unwrap_or_default();
-        let mode = if running { status.mode } else { snapshot.mode };
-        mode_tabs(mode, running).into_element()
+        mode_tabs_reactive(mode_sig, running_sig).into_element()
     });
     view()
         .flex_row()
@@ -425,7 +549,32 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     };
 
     let sources = running.then(providers_card).flatten();
-    let detail = node_detail_dialog(i, Arc::clone(&snapshot), running, s.clone());
+    // Keep one shared reactive pair for delay progress so 200ms ticks update
+    // only each card's latency/spinner badge and the toolbar test button
+    // without tearing down the scroll view, search box, or context menus.
+    let delay_snap = signal_with(
+        Arc::clone(&snapshot),
+        nsh_core::element::reactive::SignalEquals::Never,
+    );
+    let delay_flags = signal((s.delay_group.clone(), s.delay_node.clone()));
+    let delay_settle_rev = signal(0u64);
+    let was_testing = stored(s.testing());
+    effect(move || {
+        let _ = i.proxy_delay_rev.get();
+        if let Some(next) = session::groups() {
+            delay_snap.set(next);
+        }
+        let st = session::status();
+        let now_testing = st.testing();
+        let flags = (st.delay_group.clone(), st.delay_node.clone());
+        if delay_flags.get_untracked() != flags {
+            delay_flags.set(flags);
+        }
+        if was_testing.replace(now_testing) && !now_testing {
+            delay_settle_rev.set(delay_settle_rev.get_untracked().wrapping_add(1));
+        }
+    });
+    let detail = node_detail_dialog(i, delay_snap, delay_flags, running);
 
     if mode == ProxyMode::Global {
         let global_source = snapshot
@@ -442,10 +591,21 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         // Column count comes from the shell breakpoint signal (same effective
         // content width); no page-local on_layout needed here.
         return out
-            .child(view().child(match global_source {
-                Some(source) => group_board(i, source, running, s.clone()).into_element(),
-                None => card(subtle(gt.none)).into_element(),
-            }))
+            .child(
+                view().child(match global_source {
+                    Some(source) => group_board(
+                        i,
+                        source,
+                        running,
+                        s.clone(),
+                        delay_snap,
+                        delay_flags,
+                        delay_settle_rev,
+                    )
+                    .into_element(),
+                    None => card(subtle(gt.none)).into_element(),
+                }),
+            )
             .when_some(sources, |v, c| v.child(c))
             .child(proxy_management_modal(i))
             .child(detail);
@@ -514,7 +674,15 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         view()
             .gap(px(6.))
             .child(keycaps)
-            .child(group_board(i, active_source, running, s.clone()))
+            .child(group_board(
+                i,
+                active_source,
+                running,
+                s.clone(),
+                delay_snap,
+                delay_flags,
+                delay_settle_rev,
+            ))
             .into_element()
     })))
     .when_some(sources, |v, c| v.child(c))
@@ -716,6 +884,9 @@ fn group_board(
     source: GroupSource,
     running: bool,
     status: Arc<clashlite::service::Status>,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
+    delay_settle_rev: Signal<u64>,
 ) -> impl IntoElement {
     let gt = &t().groups;
     let snapshot = Arc::clone(source.snapshot());
@@ -723,7 +894,6 @@ fn group_board(
     let g_name = g.name.clone();
     let has_members = !g.members.is_empty();
     let can_test = running && has_members && g.kind != gt.all_kind;
-    let testing_this = status.delay_group.as_ref() == Some(&g.name);
     let tile_edge = tone(0x3c424b, 0xdfe3e9);
 
     let search_box = {
@@ -855,24 +1025,30 @@ fn group_board(
     };
 
     let test_btn = {
-        let id = g_name.clone();
-        if testing_this {
-            toolset_icon_button(LOADER, gt.cancel_delay, true, true, true, true, || {
-                session::send(Message::Proxy(Request::CancelDelay))
-            })
-            .test_id("proxy-test-delay")
-        } else {
-            toolset_icon_button(
-                ZAP,
-                gt.test_delay,
-                false,
-                true,
-                can_test && !status.testing(),
-                false,
-                move || session::send(Message::Proxy(Request::Delay(id.clone()))),
-            )
-            .test_id("proxy-test-delay")
-        }
+        let name = g_name.clone();
+        dynamic(move || {
+            let (ref dg, ref dn) = delay_flags.get();
+            let testing_this = dg.as_deref() == Some(name.as_str());
+            let any_testing = dg.is_some() || dn.is_some();
+            let id = name.clone();
+            if testing_this {
+                toolset_icon_button(LOADER, gt.cancel_delay, true, true, true, true, || {
+                    session::send(Message::Proxy(Request::CancelDelay))
+                })
+                .test_id("proxy-test-delay")
+            } else {
+                toolset_icon_button(
+                    ZAP,
+                    gt.test_delay,
+                    false,
+                    true,
+                    can_test && !any_testing,
+                    false,
+                    move || session::send(Message::Proxy(Request::Delay(id.clone()))),
+                )
+                .test_id("proxy-test-delay")
+            }
+        })
     };
 
     let unpin_btn = (g.fixed && running).then(|| {
@@ -912,6 +1088,14 @@ fn group_board(
         let by_delay = i.group_sort.get().contains(&g.name);
         let hide = i.group_hide_timeouts.get().contains(&g.name);
         let only_fav = i.group_only_favorites.get().contains(&g.name);
+        if by_delay || hide {
+            let _ = delay_settle_rev.get();
+        }
+        let current_snap = if by_delay || hide {
+            delay_snap.get_untracked()
+        } else {
+            Arc::clone(&snapshot)
+        };
         let group_q = i
             .group_queries
             .get()
@@ -924,7 +1108,7 @@ fn group_board(
             // Kinds participate because region detection reads them too.
             for member in &g.members {
                 member.hash(&mut fingerprint);
-                snapshot
+                current_snap
                     .nodes
                     .get(member)
                     .map_or("", |v| v.kind.as_str())
@@ -935,7 +1119,7 @@ fn group_board(
             match cache.as_ref() {
                 Some((cached, regions)) if *cached == fingerprint => regions.clone(),
                 _ => {
-                    let (_, regions) = group_regions(g, &snapshot.nodes);
+                    let (_, regions) = group_regions(g, &current_snap.nodes);
                     *cache = Some((fingerprint, regions.clone()));
                     regions
                 }
@@ -950,7 +1134,7 @@ fn group_board(
 
         let mut members = filtered_members(
             g,
-            &snapshot.nodes,
+            &current_snap.nodes,
             "",
             &group_q,
             hide,
@@ -1059,6 +1243,8 @@ fn group_board(
                             running,
                             &row_status,
                             row_chains.contains(n.as_str()),
+                            delay_snap,
+                            delay_flags,
                         ));
                     }
                     for _ in chunk.len()..cols {
@@ -1085,6 +1271,8 @@ fn group_board(
                         running,
                         &status,
                         chains.contains(n.as_str()),
+                        delay_snap,
+                        delay_flags,
                     ));
                 }
                 for _ in chunk.len()..cols {

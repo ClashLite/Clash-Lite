@@ -30,14 +30,17 @@ pub(super) fn ctx_separator() -> impl IntoElement {
 
 pub(super) fn node_detail_dialog(
     i: Inputs,
-    snapshot: Arc<Snapshot>,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
     running: bool,
-    status: Arc<clashlite::service::Status>,
 ) -> impl IntoElement {
     dynamic(move || {
         let Some((group_name, node_name)) = i.node_detail.get() else {
             return view().into_element();
         };
+        let snapshot = delay_snap.get();
+        let (ref dg, ref dn) = delay_flags.get();
+        let any_testing = dg.is_some() || dn.is_some();
         let gt = &t().groups;
         let meta = snapshot.nodes.get(&node_name);
         let group = snapshot.groups.iter().find(|g| g.name == group_name);
@@ -69,7 +72,7 @@ pub(super) fn node_detail_dialog(
         let close = move || i.node_detail.set(None);
         let copy_name = node_name.clone();
         let probe_name = node_name.clone();
-        let can_test = running && !status.testing();
+        let can_test = running && !any_testing;
         let close_label = t().common.close;
         let hover = hover_fill();
         modal_shell(
@@ -402,16 +405,13 @@ pub(super) fn node(
     running: bool,
     status: &clashlite::service::Status,
     is_chain: bool,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
     let gt = &t().groups;
     let can_test = running && !status.testing();
-    let group_testing = status.delay_group.as_deref() == Some(g.name.as_str());
-    let busy = status.delay_node.as_deref() == Some(n);
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
-    let ms = meta.and_then(|v| v.delay);
-    let pending_probe = is_probe_pending(busy, group_testing, ms);
-    let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     // Shared name handles: callbacks clone the Arc when pressed and only then
     // materialize the String the request/message carries, so rendering a node
@@ -485,39 +485,54 @@ pub(super) fn node(
             )))
         },
     );
-    let probe = Arc::clone(&id);
+    let probe_group = Arc::clone(&group);
+    let probe_id = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
-    let test = button()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .h(px(22.))
-        .px(px(6.))
-        .rounded(px(CHIP_RADIUS))
-        .accessibility_label(gt.test_delay)
-        .disabled(!can_test)
-        .when(can_test, move |b| {
-            pressable(b).hover(move |s| s.bg(badge_hover))
-        })
-        .on_press(move || session::send(Message::Proxy(Request::NodeDelay((*probe).to_owned()))))
-        .when(pending_probe, |b| {
-            b.child(
-                svg(cached_svg(LOADER))
-                    .w(px(12.))
-                    .h(px(12.))
-                    .text_color(accent())
-                    .animate_spin(),
-            )
-        })
-        .when(!pending_probe, |b| {
-            b.child(
-                text(format_delay(ms))
-                    .text_size(px(TEXT_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color)
-                    .number_of_lines(1),
-            )
-        });
+    let test = dynamic(move || {
+        let snap = delay_snap.get();
+        let (ref dg, ref dn) = delay_flags.get();
+        let group_testing = dg.as_deref() == Some(&*probe_group);
+        let busy = dn.as_deref() == Some(&*probe_id);
+        let any_testing = dg.is_some() || dn.is_some();
+        let ms = snap.nodes.get(&*probe_id).and_then(|v| v.delay);
+        let pending_probe = is_probe_pending(busy, group_testing, ms);
+        let color = ms.map(latency).unwrap_or_else(muted);
+        let can_probe = running && !any_testing;
+        let send_id = Arc::clone(&probe_id);
+        button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(22.))
+            .px(px(6.))
+            .rounded(px(CHIP_RADIUS))
+            .accessibility_label(gt.test_delay)
+            .disabled(!can_probe)
+            .when(can_probe, move |b| {
+                pressable(b).hover(move |s| s.bg(badge_hover))
+            })
+            .on_press(move || {
+                session::send(Message::Proxy(Request::NodeDelay((*send_id).to_owned())))
+            })
+            .when(pending_probe, |b| {
+                b.child(
+                    svg(cached_svg(LOADER))
+                        .w(px(12.))
+                        .h(px(12.))
+                        .text_color(accent())
+                        .animate_spin(),
+                )
+            })
+            .when(!pending_probe, |b| {
+                b.child(
+                    text(format_delay(ms))
+                        .text_size(px(TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .number_of_lines(1),
+                )
+            })
+    });
 
     let select_top_group = Arc::clone(&group);
     let select_top_id = Arc::clone(&id);

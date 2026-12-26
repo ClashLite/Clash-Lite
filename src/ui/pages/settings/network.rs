@@ -28,50 +28,70 @@ pub(super) fn network_tab(
     let settled = s.phase != Phase::Starting;
     let listening = (s.phase == Phase::Running)
         .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
+    let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
     let port_row = view()
         .child(b4_row(
             st.network.port,
             listening,
             view()
                 .w(px(140.))
+                .relative()
+                .bind_motion(&port_shake)
                 .flex_row()
                 .child(field(port, st.network.follow_profile)),
         ))
         .child(dynamic(move || {
-            view().gap_2().when(port.get() != saved, |v| {
-                v.pb_2()
-                    .child(subtle(t().settings.network.port_hint))
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .justify_end()
-                            .child(action(t().common.cancel, true, {
-                                let original = saved.clone();
-                                move || {
-                                    port.set(original.clone());
-                                    i.port_error.set(false);
-                                }
-                            }))
-                            .child(primary_action(
-                                t().settings.network.save_port,
-                                settled,
-                                move || {
-                                    let raw = port.get_untracked();
-                                    let raw = raw.trim();
-                                    let parsed = (raw.len() <= 5
-                                        && raw.bytes().all(|c| c.is_ascii_digit()))
-                                    .then(|| raw.parse().ok())
-                                    .flatten();
-                                    let err = !raw.is_empty() && parsed.is_none();
-                                    i.port_error.set(err);
-                                    if !err {
-                                        session::send(Message::Set(Change::MixedPort(parsed)));
+            view().gap_2().when(
+                port.get() != saved || i.feedback.is_saved("settings-port"),
+                |v| {
+                    v.pb_2()
+                        .child(subtle(t().settings.network.port_hint))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_2()
+                                .justify_end()
+                                .child(action(t().common.cancel, true, {
+                                    let original = saved.clone();
+                                    move || {
+                                        port.set(original.clone());
+                                        i.port_error.set(false);
+                                        i.clear_field_warn("settings-port");
+                                        i.feedback.clear_saved("settings-port");
                                     }
-                                },
-                            )),
-                    )
-            })
+                                }))
+                                .child(feedback::save_feedback_button(
+                                    t().settings.network.save_port,
+                                    t().common.saved,
+                                    settled,
+                                    false,
+                                    i.feedback.is_saved("settings-port"),
+                                    88.,
+                                    move || {
+                                        let raw = port.get_untracked();
+                                        let raw = raw.trim();
+                                        let parsed = (raw.len() <= 5
+                                            && raw.bytes().all(|c| c.is_ascii_digit()))
+                                        .then(|| raw.parse().ok())
+                                        .flatten();
+                                        let err = !raw.is_empty() && parsed.is_none();
+                                        i.port_error.set(err);
+                                        if err {
+                                            i.notify_field_warn(
+                                                "settings-port",
+                                                st.network.port_invalid,
+                                                true,
+                                            );
+                                        } else {
+                                            i.clear_field_warn("settings-port");
+                                            session::send(Message::Set(Change::MixedPort(parsed)));
+                                            i.feedback.mark_saved("settings-port");
+                                        }
+                                    },
+                                )),
+                        )
+                },
+            )
         }))
         .when(i.port_error.get(), |v| {
             v.child(warning(st.network.port_invalid))
@@ -153,41 +173,66 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let active = s.network.system();
     let ready =
         s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
+    let bypass_shake = feedback::field_shake_motion(i.feedback, "settings-bypass");
     view()
         .child(b4_row(
             n.bypass,
             None,
             view()
                 .w(px(230.))
+                .relative()
+                .bind_motion(&bypass_shake)
                 .flex_row()
                 .child(field(value, n.bypass_placeholder)),
         ))
         .child(dynamic(move || {
-            view().when(value.get() != saved, |v| {
-                let v = v.when(active, |v| v.child(subtle(n.bypass_apply)));
-                v.pb_2().child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .justify_end()
-                        .child(action(t().common.cancel, true, {
-                            let original = saved.clone();
-                            move || {
-                                value.set(original.clone());
-                                i.bypass_error.set(false);
-                            }
-                        }))
-                        .child(primary_action(t().common.save, ready, move || {
-                            match clashlite::network::parse_bypass(&value.get_untracked()) {
-                                Ok(list) => {
+            view().when(
+                value.get() != saved || i.feedback.is_saved("settings-bypass"),
+                |v| {
+                    let v = v.when(active, |v| v.child(subtle(n.bypass_apply)));
+                    v.pb_2().child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .justify_end()
+                            .child(action(t().common.cancel, true, {
+                                let original = saved.clone();
+                                move || {
+                                    value.set(original.clone());
                                     i.bypass_error.set(false);
-                                    session::send(Message::Bypass(list));
+                                    i.clear_field_warn("settings-bypass");
+                                    i.feedback.clear_saved("settings-bypass");
                                 }
-                                Err(_) => i.bypass_error.set(true),
-                            }
-                        })),
-                )
-            })
+                            }))
+                            .child(feedback::save_feedback_button(
+                                t().common.save,
+                                t().common.saved,
+                                ready,
+                                false,
+                                i.feedback.is_saved("settings-bypass"),
+                                80.,
+                                move || match clashlite::network::parse_bypass(
+                                    &value.get_untracked(),
+                                ) {
+                                    Ok(list) => {
+                                        i.bypass_error.set(false);
+                                        i.clear_field_warn("settings-bypass");
+                                        session::send(Message::Bypass(list));
+                                        i.feedback.mark_saved("settings-bypass");
+                                    }
+                                    Err(_) => {
+                                        i.bypass_error.set(true);
+                                        i.notify_field_warn(
+                                            "settings-bypass",
+                                            n.bypass_invalid,
+                                            true,
+                                        );
+                                    }
+                                },
+                            )),
+                    )
+                },
+            )
         }))
         .when(i.bypass_error.get(), |v| v.child(warning(n.bypass_invalid)))
         .into_element()

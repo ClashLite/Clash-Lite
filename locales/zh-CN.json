@@ -154,6 +154,8 @@
   },
   "common": {
     "busy": "{label}中",
+    "saved": "已保存",
+    "copy": "复制",
     "stop": "停止",
     "on": "已开启",
     "off": "已关闭",
@@ -1384,6 +1386,7 @@
     "interval": "间隔秒数",
     "members": "成员（已选 {count} 个）",
     "rules_empty": "还没有自定义规则",
+    "rule_exists": "该规则已存在",
     "sets_empty": "还没有远程规则集",
     "chains_title": "链式代理",
     "chains_hint": "按「入口 → 落地」串联多个节点，保存在本机并在生成配置时写入，不修改订阅文件。链可作为代理组成员、规则和测速目标。",

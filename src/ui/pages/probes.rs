@@ -693,6 +693,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .h(px(12.))
         .w_full();
     for (index, (name, _)) in SITES.iter().enumerate() {
+        let working = matches!(outcomes[index], SiteOutcome::Working);
         let seg_color = match &outcomes[index] {
             SiteOutcome::Untested => edge(),
             SiteOutcome::Working => accent(),
@@ -700,6 +701,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             SiteOutcome::Fail { .. } => danger_color(),
             SiteOutcome::Refused { .. } => warn_color(),
         };
+        let bar_motion = working.then(|| {
+            let m = nsh_core::element::motion();
+            m.play(crate::ui::motion::probe_strip_wave_spec(index));
+            m
+        });
         strip = strip.child(
             button()
                 .group()
@@ -714,10 +720,12 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })
                 .child(
                     view()
+                        .test_id(&format!("probes-strip-bar-{index}"))
                         .w_full()
                         .h(px(4.))
                         .rounded(px(2.))
                         .bg(seg_color)
+                        .when_some(bar_motion, |v, m| v.bind_motion(&m))
                         .transition()
                         .duration(140.)
                         .group_hover(|s| s.h(px(7.))),
@@ -1247,7 +1255,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 true,
                 move || {
                     if !open_diagnostics() {
-                        i.notify(t().probes.webrtc_failed);
+                        i.notify_error(t().probes.webrtc_failed);
                     }
                 },
             )),
@@ -1474,16 +1482,14 @@ fn capability_line(i: Inputs, status: &clashlite::service::Status) -> impl IntoE
                                                 let written =
                                                     nsh_core::element::set_clipboard_text(payload)
                                                         .await;
-                                                i.notify(
-                                                    if matches!(
-                                                        written,
-                                                        nsh_core::element::ClipboardWrite::Failed
-                                                    ) {
-                                                        t().files.check_copy_failed
-                                                    } else {
-                                                        t().files.check_copied
-                                                    },
-                                                );
+                                                if matches!(
+                                                    written,
+                                                    nsh_core::element::ClipboardWrite::Failed
+                                                ) {
+                                                    i.notify_error(t().files.check_copy_failed);
+                                                } else {
+                                                    i.notify_info(t().files.check_copied);
+                                                }
                                             });
                                         }))
                                     })
@@ -1734,13 +1740,11 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                     );
                     run_task(i.owner, async move {
                         let result = nsh_core::element::set_clipboard_text(text).await;
-                        i.notify(
-                            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                                t().files.copy_failed
-                            } else {
-                                t().diagnose.copied
-                            },
-                        );
+                        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                            i.notify_error(t().files.copy_failed);
+                        } else {
+                            i.notify_info(t().diagnose.copied);
+                        }
                     });
                 }))
             })

@@ -43,7 +43,7 @@ pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
     MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_TAP, PRESSED_SCALE,
-    expand_enter_spec, pill_spring, toast_enter_spec, toast_text_enter_spec,
+    expand_enter_spec, pill_spring,
 };
 #[cfg(not(target_os = "android"))]
 pub(super) use super::motion::{MOTION_PANEL, SIDEBAR_EASING};
@@ -265,6 +265,8 @@ pub(super) fn animate_next(moves: bool) {
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
+pub(super) const SPEED_UP: &str = include_str!("../../assets/ui/arrow-up-line.svg");
+pub(super) const SPEED_DOWN: &str = include_str!("../../assets/ui/arrow-down-line.svg");
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
 pub(super) const CALENDAR: &str = include_str!("../../assets/ui/calendar.svg");
@@ -272,6 +274,10 @@ pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
 pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
 pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
+pub(super) const TOAST_WARN: &str = include_str!("../../assets/ui/alert-triangle-filled.svg");
+pub(super) const TOAST_SUCCESS: &str = include_str!("../../assets/ui/check-circle-filled.svg");
+pub(super) const TOAST_ERROR: &str = include_str!("../../assets/ui/octagon-x-filled.svg");
+pub(super) const TOAST_INFO: &str = include_str!("../../assets/ui/info-circle-filled.svg");
 pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
 pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
 pub(super) const CLIPBOARD: &str = include_str!("../../assets/ui/clipboard.svg");
@@ -1056,7 +1062,7 @@ impl SegmentSpec {
     }
 }
 
-fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
+pub(super) fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
     if size == SegmentSize::Large {
         return 88.;
     }
@@ -2057,6 +2063,10 @@ mod tests {
         check_svg("search", SEARCH);
         check_svg("pin", PIN);
         check_svg("check", CHECK);
+        check_svg("toast-warn", TOAST_WARN);
+        check_svg("toast-success", TOAST_SUCCESS);
+        check_svg("toast-error", TOAST_ERROR);
+        check_svg("toast-info", TOAST_INFO);
         check_svg("arrow-right", ARROW_RIGHT);
         check_svg("copy", COPY);
         check_svg("clipboard", CLIPBOARD);
@@ -2079,6 +2089,8 @@ mod tests {
         assert_eq!(logo.pixels[3], 0, "logo corner must be transparent");
         check_svg("upload", ARROW_UP);
         check_svg("download", ARROW_DOWN);
+        check_svg("speed-up", SPEED_UP);
+        check_svg("speed-down", SPEED_DOWN);
         #[cfg(not(target_os = "macos"))]
         for (name, icon) in [
             ("minimize", WIN_MINIMIZE),

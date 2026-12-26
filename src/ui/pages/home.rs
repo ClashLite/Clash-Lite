@@ -146,9 +146,10 @@ fn copy_port(inputs: Inputs, port: u16) {
     run_task(owner, async move {
         let result = nsh_core::element::set_clipboard_text(text).await;
         if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-            inputs.notify(t().files.copy_failed);
+            inputs.notify_error(t().files.copy_failed);
         } else {
-            inputs.notify(&t().home.port_copied(port));
+            inputs.feedback.mark_copied("home-port");
+            inputs.notify_info(&t().home.port_copied(port));
         }
     });
 }
@@ -268,7 +269,9 @@ fn port_control(inputs: Inputs, port: Option<u16>) -> AnyElement {
                         .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 )
-                .child(symbol(COPY, 14., muted()))
+                .child(dynamic(move || {
+                    feedback::copy_glyph(COPY, 14., muted(), inputs.feedback.is_copied("home-port"))
+                }))
                 .into_element()
         }
         None => view()
@@ -500,36 +503,53 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         });
         let tip = (cfg!(target_os = "macos") && !s.network.system() && !s.network.tun())
             .then_some(t().home.note.mac_hint);
-        switches = switches.child(proxy_switch(
-            dashboard.proxy_switch_style,
-            id,
-            icon,
-            label,
-            detail,
-            note,
-            active,
-            enabled,
-            tip,
-            move || {
-                #[cfg(target_os = "android")]
-                if key == "tun" && !session::status().network.tun() {
-                    let owner = inputs.owner;
-                    run_task(owner, async move {
-                        if let Err(err) = ensure_android_vpn_consent().await {
-                            inputs.notify(&err);
+        switches = switches.child(
+            view()
+                .relative()
+                .child(dynamic(move || {
+                    let err = inputs.feedback.is_switch_error(key);
+                    view().when(err, |v| {
+                        v.absolute()
+                            .top(px(-2.))
+                            .bottom(px(-2.))
+                            .left(px(-2.))
+                            .right(px(-2.))
+                            .rounded(px(CONTROL_RADIUS + 2.))
+                            .bg(feedback::error_ring_halo())
+                            .pointer_events(PointerEvents::None)
+                    })
+                }))
+                .child(proxy_switch(
+                    dashboard.proxy_switch_style,
+                    id,
+                    icon,
+                    label,
+                    detail,
+                    note,
+                    active,
+                    enabled,
+                    tip,
+                    move || {
+                        #[cfg(target_os = "android")]
+                        if key == "tun" && !session::status().network.tun() {
+                            let owner = inputs.owner;
+                            run_task(owner, async move {
+                                if let Err(err) = ensure_android_vpn_consent().await {
+                                    inputs.notify_error(&err);
+                                    return;
+                                }
+                                if let Some(msg) = commands::command("tun", &session::status()) {
+                                    session::send(msg);
+                                }
+                            });
                             return;
                         }
-                        if let Some(msg) = commands::command("tun", &session::status()) {
+                        if let Some(msg) = commands::command(key, &session::status()) {
                             session::send(msg);
                         }
-                    });
-                    return;
-                }
-                if let Some(msg) = commands::command(key, &session::status()) {
-                    session::send(msg);
-                }
-            },
-        ));
+                    },
+                )),
+        );
     }
     let controls = view()
         .flex_row()
@@ -550,7 +570,24 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         .when(s.restart_exhausted, |v| {
             v.child(
                 view()
+                    .relative()
                     .flex_row()
+                    .child(dynamic(move || {
+                        let ring = feedback::control_ring_color(
+                            false,
+                            inputs.feedback.is_emphasized("home-retry"),
+                        );
+                        view().when(inputs.feedback.is_emphasized("home-retry"), |r| {
+                            r.absolute()
+                                .top(px(-2.))
+                                .bottom(px(-2.))
+                                .left(px(-2.))
+                                .right(px(-2.))
+                                .rounded(px(CONTROL_RADIUS + 2.))
+                                .bg(ring)
+                                .pointer_events(PointerEvents::None)
+                        })
+                    }))
                     .child(action(t().home.retry_now, can_start(&s), || {
                         session::send(Message::Run(Action::Start))
                     })),

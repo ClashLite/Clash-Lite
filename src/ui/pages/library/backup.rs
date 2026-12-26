@@ -113,8 +113,8 @@ pub(super) fn legacy(i: Inputs) -> Option<AnyElement> {
                                     ));
                                 });
                                 match rx.recv().await {
-                                    Ok(Ok(count)) => i.notify(&l.exported(count)),
-                                    _ => i.notify(l.export_failed),
+                                    Ok(Ok(count)) => i.notify_success(&l.exported(count)),
+                                    _ => i.notify_error(l.export_failed),
                                 }
                             }
                         });

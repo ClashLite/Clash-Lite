@@ -37,6 +37,7 @@ pub(super) fn shell_mobile(
     inputs: Inputs,
 ) -> impl IntoElement {
     let more_open = signal(false);
+    let shell_width = signal(390.0_f32);
     let sections = [signal(None), signal(None)];
 
     effect(move || {
@@ -124,6 +125,11 @@ pub(super) fn shell_mobile(
         .flex_1()
         .w_full()
         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+            if frame.size.width.0 > 0.
+                && (frame.size.width.0 - shell_width.get_untracked()).abs() >= 0.5
+            {
+                shell_width.set(frame.size.width.0);
+            }
             let width = (frame.size.width.0 - 24.).clamp(0., CONTENT_MAX_WIDTH) as usize;
             if width == 0 {
                 return;
@@ -141,12 +147,13 @@ pub(super) fn shell_mobile(
             }
             let _ = inputs.locale_rev.get();
             let save_failed = inputs.save_failed.get();
+            let main_settings = current == Page::Settings && sections[1].get().is_none();
             let content = if current == Page::Home {
                 home(page, inputs).into_element()
             } else {
                 shell::page_body(page, inputs, sections, rev)
             };
-            shell::page_content(current, content, save_failed)
+            shell::page_content(current, content, save_failed, main_settings)
         }));
 
     let more_sheet = dynamic(move || {
@@ -267,5 +274,5 @@ pub(super) fn shell_mobile(
         .child(body)
         .child(more_sheet)
         .child(bottom_bar);
-    shell::with_overlays(root, page, inputs)
+    shell::with_overlays(root, page, inputs, shell_width)
 }
