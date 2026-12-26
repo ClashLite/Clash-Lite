@@ -60,11 +60,11 @@ pub(super) const TEXT_BODY: f32 = 13.5;
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
 
-/// Font weights tuned per platform UI font: macOS uses native SF Pro / PingFang SC
-/// at the original weights; Windows and Linux step down one notch for MiSans VF.
+/// Font weights tuned per platform UI font: macOS and Windows use the original
+/// weights; Linux steps down one notch for MiSans VF.
 #[inline]
 pub(super) const fn weight_bold() -> FontWeight {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         FontWeight::BOLD
     } else {
         FontWeight::SEMIBOLD
@@ -73,7 +73,7 @@ pub(super) const fn weight_bold() -> FontWeight {
 
 #[inline]
 pub(super) const fn weight_semibold() -> FontWeight {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         FontWeight::SEMIBOLD
     } else {
         FontWeight::MEDIUM
@@ -82,7 +82,7 @@ pub(super) const fn weight_semibold() -> FontWeight {
 
 #[inline]
 pub(super) const fn weight_medium() -> FontWeight {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         FontWeight::MEDIUM
     } else {
         FontWeight::NORMAL
