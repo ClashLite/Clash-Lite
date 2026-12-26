@@ -204,6 +204,8 @@ struct Inputs {
     port_error: Signal<bool>,
     accent_hex: Signal<String>,
     accent_error: Signal<bool>,
+    shortcut_recording: Signal<Option<clashlite::preferences::ShortcutAction>>,
+    shortcut_failed: Signal<[bool; 4]>,
     bypass: Signal<String>,
     bypass_error: Signal<bool>,
     process: Signal<String>,
@@ -306,20 +308,40 @@ pub fn App() -> impl IntoElement {
         }
     });
     let shortcuts = signal(session::status().prefs.global_shortcuts);
+    let shortcut_bindings = signal(session::status().prefs.shortcuts);
+    let shortcut_gen = signal(0u64);
     effect(move || {
         let on = shortcuts.get();
-        for (keys, id) in commands::SHORTCUTS {
-            if !on {
-                desktop::unregister_global_shortcut(keys);
+        let bindings = shortcut_bindings.get();
+        let recording = inputs.shortcut_recording.get().is_some();
+        let generation = shortcut_gen.get_untracked().wrapping_add(1);
+        shortcut_gen.set(generation);
+        desktop::unregister_all_global_shortcuts();
+        inputs.shortcut_failed.set([false; 4]);
+        if !on || recording {
+            return;
+        }
+        for action in clashlite::preferences::ShortcutAction::ALL {
+            let key = bindings.get(action);
+            if key.is_empty() {
                 continue;
             }
-            drop(desktop::register_global_shortcut(keys, move || {
-                if id == "show" {
+            let answer = desktop::register_global_shortcut(key.as_str(), move || {
+                if action == clashlite::preferences::ShortcutAction::Show {
                     show_panel();
-                } else if let Some(msg) = commands::shortcut(id, &session::status()) {
+                } else if let Some(msg) = commands::shortcut(action.id(), &session::status()) {
                     session::send(msg);
                 }
-            }));
+            });
+            let failed_sig = inputs.shortcut_failed;
+            spawn(async move {
+                let ok = answer.await;
+                if !ok && shortcut_gen.get_untracked() == generation {
+                    let mut flags = failed_sig.get_untracked();
+                    flags[action.index()] = true;
+                    failed_sig.set(flags);
+                }
+            });
         }
     });
     spawn(async move {
@@ -540,6 +562,13 @@ pub fn App() -> impl IntoElement {
             }
             if started && status.prefs.global_shortcuts != shortcuts.get_untracked() {
                 shortcuts.set(status.prefs.global_shortcuts);
+                if !status.prefs.global_shortcuts {
+                    inputs.shortcut_recording.set(None);
+                }
+            }
+            if started && status.prefs.shortcuts != shortcut_bindings.get_untracked() {
+                shortcut_bindings.set(status.prefs.shortcuts);
+                inputs.shortcut_recording.set(None);
             }
 
             if started && status.prefs.language != language.get_untracked() {
@@ -797,6 +826,7 @@ impl SettingsSnapshot {
             || old.dark != new.dark
             || old.accent != new.accent
             || old.global_shortcuts != new.global_shortcuts
+            || old.shortcuts != new.shortcuts
             || old.keep_in_dock != new.keep_in_dock
         {
             mask |= 1 << 0;
@@ -1016,6 +1046,8 @@ impl Inputs {
                     .unwrap_or_default(),
             ),
             accent_error: signal(false),
+            shortcut_recording: signal(None),
+            shortcut_failed: signal([false; 4]),
             bypass: signal(String::new()),
             bypass_error: signal(false),
             process: signal(String::new()),

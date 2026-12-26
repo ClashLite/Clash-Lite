@@ -685,8 +685,21 @@
       "accent_reset": "Default",
       "accent_keywords": "color",
       "shortcuts": "Global shortcuts",
-      "shortcuts_hint": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+T toggles TUN, Ctrl+Alt+M switches the proxy mode.",
-      "shortcuts_hint_linux": "Ctrl+Alt+C opens the window, Ctrl+Alt+P toggles the system proxy, Ctrl+Alt+T toggles TUN, Ctrl+Alt+M switches the proxy mode. Linux desktops may ask you to confirm or pick other keys."
+      "shortcuts_hint": "Off by default. Turn on to assign custom system-wide shortcuts for each action.",
+      "shortcuts_hint_linux": "Off by default. Turn on to assign custom system-wide shortcuts for each action. Linux desktops may ask you to confirm or pick other keys."
+    },
+    "shortcuts": {
+      "show": "Open window",
+      "system": "Toggle system proxy",
+      "tun": "Toggle TUN",
+      "next_mode": "Switch proxy mode",
+      "placeholder": "Click to set",
+      "record_hint": "Click a box and press keys (with Ctrl / Alt / Cmd, or F1–F24). Esc cancels, Backspace clears.",
+      "need_modifier": "Global shortcuts require Ctrl, Alt, or Cmd, or F1–F24",
+      "invalid": "Unsupported shortcut",
+      "conflict": "Conflicts with \"{action}\"",
+      "register_failed": "Could not register; may be in use by another app",
+      "reset": "Reset defaults"
     },
     "startup": {
       "title": "Startup",

@@ -2791,3 +2791,194 @@ fn home_ip_masks_by_default_and_toggles_visibility() {
     app.press("id:home-ip-mask-toggle").unwrap();
     app.wait_for("198.51.•••.•••").unwrap();
 }
+
+#[test]
+fn settings_global_shortcuts_default_off_and_customizable() {
+    use clashlite::preferences::{Change, ShortcutAction, ShortcutBindings, ShortcutKey};
+    let _session = preview_session();
+    let initial = session::status();
+    let mut base = initial.as_ref().clone();
+    base.prefs.global_shortcuts = false;
+    base.prefs.shortcuts = ShortcutBindings::default();
+    session::note_status(base);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Change>::new()));
+    let seen_bg = seen.clone();
+    session::bind_commands(tx);
+
+    static RX: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Message>>> =
+        std::sync::Mutex::new(None);
+    static SEEN: std::sync::Mutex<Option<std::sync::Arc<std::sync::Mutex<Vec<Change>>>>> =
+        std::sync::Mutex::new(None);
+    static LAST_TOAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    *RX.lock().unwrap() = Some(rx);
+    *SEEN.lock().unwrap() = Some(seen_bg);
+    *LAST_TOAST.lock().unwrap() = None;
+
+    #[component]
+    fn ShortcutsSettingsPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let owner = Owner::current();
+        effect(move || {
+            let (_, msg) = i.toast.get();
+            if !msg.is_empty() {
+                *LAST_TOAST.lock().unwrap() = Some(msg);
+            }
+        });
+        fn poll(owner: Owner, i: Inputs) {
+            let mut changed = false;
+            if let Some(rx) = RX.lock().unwrap().as_ref() {
+                while let Ok(msg) = rx.try_recv() {
+                    if let Message::Set(change) = msg {
+                        if let Some(log) = SEEN.lock().unwrap().as_ref() {
+                            log.lock().unwrap().push(change);
+                        }
+                        let mut next = session::status().as_ref().clone();
+                        next.prefs.apply(change);
+                        session::note_status(next);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let r = i.settings_section_rev[0];
+                r.set(r.get_untracked().wrapping_add(1));
+            }
+            owner.run(|| {
+                set_timeout(std::time::Duration::from_millis(20), move || {
+                    poll(owner, i);
+                });
+            });
+        }
+        owner.run(|| {
+            set_timeout(std::time::Duration::from_millis(20), move || {
+                poll(owner, i);
+            });
+        });
+        preview_shell(i)
+    }
+
+    let mut config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(1100.), px(1120.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ShortcutsSettingsPreview>())
+    };
+    config.environment.os = nsh_core::platform::Os::Linux;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+
+    let has_id = |app: &nsh_testing::Headless, id: &str| app.screen().layout(id).unwrap().is_some();
+    let tr = t();
+    app.wait_for(tr.pages.settings).unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
+    app.wait_for(tr.settings.basic.shortcuts).unwrap();
+    assert!(
+        !has_id(&app, "id:shortcut-input-show"),
+        "shortcut assignment rows must stay hidden while global shortcuts are off"
+    );
+
+    // Toggle global shortcuts ON -> sends Change::GlobalShortcuts(true) and reveals 4 inputs.
+    app.press(tr.settings.basic.shortcuts).unwrap();
+    app.wait_for("id:shortcut-input-show").unwrap();
+    assert!(has_id(&app, "id:shortcut-input-system"));
+    assert!(has_id(&app, "id:shortcut-input-tun"));
+    assert!(has_id(&app, "id:shortcut-input-next_mode"));
+    assert!(!has_id(&app, "id:shortcuts-reset"));
+
+    let focus_and_key = |app: &mut nsh_testing::Headless,
+                         sel: &str,
+                         key: &str,
+                         ctrl: bool,
+                         alt: bool,
+                         shift: bool| {
+        let target = app.screen().id(sel).unwrap();
+        app.press(sel).unwrap();
+        app.engine().control().dispatch_event(
+            target,
+            nsh_core::EventKind::Focus,
+            nsh_core::EventPayload::None,
+        );
+        let mut ev = nsh_core::KeyEvent::default();
+        ev.key = key.to_owned().into();
+        ev.modifiers = nsh_core::keymap::Modifiers {
+            ctrl,
+            alt,
+            shift,
+            cmd: false,
+            alt_graph: false,
+        };
+        app.engine().control().dispatch_event(
+            target,
+            nsh_core::EventKind::KeyDown,
+            nsh_core::EventPayload::Key(ev),
+        );
+        app.settle();
+    };
+
+    // Bare key must be rejected with a modifier toast.
+    focus_and_key(&mut app, "id:shortcut-input-show", "c", false, false, false);
+    assert_eq!(
+        LAST_TOAST.lock().unwrap().as_deref(),
+        Some(tr.settings.shortcuts.need_modifier)
+    );
+    // Equivalent modifier order conflicting with System must be rejected.
+    focus_and_key(&mut app, "id:shortcut-input-show", "p", true, true, false);
+    assert_eq!(
+        LAST_TOAST.lock().unwrap().as_deref(),
+        Some(
+            tr.settings
+                .shortcuts
+                .conflict(tr.settings.shortcuts.system)
+                .as_str()
+        )
+    );
+    // Valid custom shortcut is accepted and shows reset button.
+    focus_and_key(&mut app, "id:shortcut-input-show", "o", true, false, true);
+    app.wait_for("id:shortcuts-reset").unwrap();
+    // Backspace clears the slot.
+    focus_and_key(
+        &mut app,
+        "id:shortcut-input-show",
+        "Backspace",
+        false,
+        false,
+        false,
+    );
+    app.wait_for(tr.settings.shortcuts.placeholder).unwrap();
+    // Clicking reset restores defaults.
+    app.press("id:shortcuts-reset").unwrap();
+    app.wait_for_gone("id:shortcuts-reset", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // Verify dirty() marks section 0 dirty when shortcut bindings change.
+    let s1 = SettingsSnapshot::from(&initial);
+    let mut modified = initial.as_ref().clone();
+    modified.prefs.shortcuts.set(
+        ShortcutAction::Tun,
+        ShortcutKey::parse("ctrl+alt+y").unwrap(),
+    );
+    let s2 = SettingsSnapshot::from(&modified);
+    assert_ne!(s1.dirty(&s2) & (1 << 0), 0);
+
+    *RX.lock().unwrap() = None;
+    *SEEN.lock().unwrap() = None;
+    *LAST_TOAST.lock().unwrap() = None;
+    session::note_status(initial.as_ref().clone());
+    let commands = seen.lock().unwrap().clone();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Change::GlobalShortcuts(true)))
+    );
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Change::Shortcut(ShortcutAction::Show, k) if k.as_str() == "ctrl+shift+o"
+    )));
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Change::Shortcut(ShortcutAction::Show, k) if k.is_empty()
+    )));
+    assert!(commands.iter().any(|c| matches!(c, Change::ResetShortcuts)));
+}

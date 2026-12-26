@@ -685,8 +685,21 @@
       "accent_reset": "默认",
       "accent_keywords": "color 颜色 配色",
       "shortcuts": "全局快捷键",
-      "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+T 开关 TUN，Ctrl+Alt+M 切换代理模式。",
-      "shortcuts_hint_linux": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+T 开关 TUN，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
+      "shortcuts_hint": "默认关闭。开启后可为每项操作自定义系统级快捷键。",
+      "shortcuts_hint_linux": "默认关闭。开启后可为每项操作自定义系统级快捷键。Linux 桌面可能会弹窗确认或让你改键。"
+    },
+    "shortcuts": {
+      "show": "打开主窗口",
+      "system": "开关系统代理",
+      "tun": "开关 TUN",
+      "next_mode": "切换代理模式",
+      "placeholder": "点击设置",
+      "record_hint": "点击输入框后按下组合键（需含 Ctrl / Alt / Cmd 或使用 F1–F24）。Esc 取消，Backspace 清除。",
+      "need_modifier": "全局快捷键需包含 Ctrl、Alt 或 Cmd，或使用 F1–F24",
+      "invalid": "不支持该快捷键",
+      "conflict": "与「{action}」快捷键冲突",
+      "register_failed": "无法注册，可能已被其他应用占用",
+      "reset": "恢复默认"
     },
     "startup": {
       "title": "启动与运行",

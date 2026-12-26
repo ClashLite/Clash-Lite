@@ -27,6 +27,7 @@ const PREF_KEYS: &[&str] = &[
     "probe_target",
     "language",
     "global_shortcuts",
+    "shortcuts",
     "auto_restart",
     "silent_start",
     "keep_in_dock",

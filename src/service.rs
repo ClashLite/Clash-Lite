@@ -1532,7 +1532,7 @@ pub(crate) fn serve(
                             ) {
                                 Ok(bundle) => {
                                     native_apply_pending = true;
-                                    let _ = self_tx.send(Message::RestoreBundle(bundle));
+                                    let _ = self_tx.send(Message::RestoreBundle(Box::new(bundle)));
                                 }
                                 Err(code) => {
                                     let msg = crate::features::migration::locale::tr(&format!(
@@ -1574,7 +1574,8 @@ pub(crate) fn serve(
                                     &name,
                                 ) {
                                     Ok(bundle) => {
-                                        let _ = tx_back.send(Message::RestoreBundle(bundle));
+                                        let _ =
+                                            tx_back.send(Message::RestoreBundle(Box::new(bundle)));
                                     }
                                     Err(msg) => {
                                         crate::features::migration::native::set_feedback(

@@ -159,6 +159,176 @@ pub fn format_accent_hex(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0x00ff_ffff)
 }
 
+pub const SHORTCUT_MAX_LEN: usize = 36;
+
+/// System-wide shortcut actions whose keystrokes users can customize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutAction {
+    Show,
+    System,
+    Tun,
+    NextMode,
+}
+
+impl ShortcutAction {
+    pub const ALL: [Self; 4] = [Self::Show, Self::System, Self::Tun, Self::NextMode];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::System => "system",
+            Self::Tun => "tun",
+            Self::NextMode => "next_mode",
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Show => 0,
+            Self::System => 1,
+            Self::Tun => 2,
+            Self::NextMode => 3,
+        }
+    }
+
+    pub const fn default_key(self) -> &'static str {
+        match self {
+            Self::Show => "ctrl+alt+c",
+            Self::System => "ctrl+alt+p",
+            Self::Tun => "ctrl+alt+t",
+            Self::NextMode => "ctrl+alt+m",
+        }
+    }
+}
+
+/// Fixed-capacity ASCII keystroke text (e.g. `"ctrl+alt+c"`, or `""` when unbound).
+/// Keeps `Preferences` and `Change` `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ShortcutKey {
+    buf: [u8; SHORTCUT_MAX_LEN],
+    len: u8,
+}
+
+impl ShortcutKey {
+    pub const EMPTY: Self = Self {
+        buf: [0; SHORTCUT_MAX_LEN],
+        len: 0,
+    };
+
+    pub const fn from_static(s: &'static str) -> Self {
+        let bytes = s.as_bytes();
+        assert!(bytes.len() <= SHORTCUT_MAX_LEN);
+        let mut buf = [0u8; SHORTCUT_MAX_LEN];
+        let mut i = 0;
+        while i < bytes.len() {
+            buf[i] = bytes[i];
+            i += 1;
+        }
+        Self {
+            buf,
+            len: bytes.len() as u8,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Some(Self::EMPTY);
+        }
+        if !trimmed.is_ascii() || trimmed.len() > SHORTCUT_MAX_LEN {
+            return None;
+        }
+        let mut buf = [0u8; SHORTCUT_MAX_LEN];
+        for (i, b) in trimmed.bytes().enumerate() {
+            buf[i] = b.to_ascii_lowercase();
+        }
+        Some(Self {
+            buf,
+            len: trimmed.len() as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Default for ShortcutKey {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl std::fmt::Debug for ShortcutKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ShortcutKey").field(&self.as_str()).finish()
+    }
+}
+
+impl Serialize for ShortcutKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ShortcutKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        // Treat invalid or oversized strings in old/edited files as unbound rather than failing load.
+        Ok(Self::parse(&raw).unwrap_or(Self::EMPTY))
+    }
+}
+
+/// Custom global keystroke assigned to each app-level action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutBindings {
+    pub show: ShortcutKey,
+    pub system: ShortcutKey,
+    pub tun: ShortcutKey,
+    pub next_mode: ShortcutKey,
+}
+
+impl Default for ShortcutBindings {
+    fn default() -> Self {
+        Self {
+            show: ShortcutKey::from_static(ShortcutAction::Show.default_key()),
+            system: ShortcutKey::from_static(ShortcutAction::System.default_key()),
+            tun: ShortcutKey::from_static(ShortcutAction::Tun.default_key()),
+            next_mode: ShortcutKey::from_static(ShortcutAction::NextMode.default_key()),
+        }
+    }
+}
+
+impl ShortcutBindings {
+    pub fn get(self, action: ShortcutAction) -> ShortcutKey {
+        match action {
+            ShortcutAction::Show => self.show,
+            ShortcutAction::System => self.system,
+            ShortcutAction::Tun => self.tun,
+            ShortcutAction::NextMode => self.next_mode,
+        }
+    }
+
+    pub fn set(&mut self, action: ShortcutAction, key: ShortcutKey) {
+        match action {
+            ShortcutAction::Show => self.show = key,
+            ShortcutAction::System => self.system = key,
+            ShortcutAction::Tun => self.tun = key,
+            ShortcutAction::NextMode => self.next_mode = key,
+        }
+    }
+
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -190,6 +360,7 @@ pub struct Preferences {
     pub allow_lan: bool,
     pub language: crate::i18n::Language,
     pub global_shortcuts: bool,
+    pub shortcuts: ShortcutBindings,
     /// Restart a core that exits on its own.
     pub auto_restart: bool,
     pub geo_days: u8,
@@ -272,6 +443,7 @@ impl Default for Preferences {
             allow_lan: false,
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
+            shortcuts: ShortcutBindings::default(),
             auto_restart: true,
             geo_days: 7,
             silent_start: false,
@@ -309,6 +481,8 @@ pub enum Change {
     AllowLan(bool),
     Language(crate::i18n::Language),
     GlobalShortcuts(bool),
+    Shortcut(ShortcutAction, ShortcutKey),
+    ResetShortcuts,
     AutoRestart(bool),
     GeoDays(u8),
     SilentStart(bool),
@@ -344,6 +518,8 @@ impl Preferences {
             Change::AllowLan(v) => self.allow_lan = v,
             Change::Language(v) => self.language = v,
             Change::GlobalShortcuts(v) => self.global_shortcuts = v,
+            Change::Shortcut(action, key) => self.shortcuts.set(action, key),
+            Change::ResetShortcuts => self.shortcuts = ShortcutBindings::default(),
             Change::AutoRestart(v) => self.auto_restart = v,
             Change::GeoDays(days) => self.geo_days = days,
             Change::SilentStart(v) => self.silent_start = v,
@@ -448,6 +624,49 @@ fn dashboard_defaults_and_roundtrip() {
     prefs.apply(Change::Dashboard(layout));
     let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
     assert_eq!(loaded.dashboard, layout);
+}
+
+#[cfg(test)]
+#[test]
+fn shortcuts_default_off_roundtrip_and_reset() {
+    let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+    assert!(!prefs.global_shortcuts);
+    assert_eq!(prefs.shortcuts, ShortcutBindings::default());
+    assert_eq!(
+        prefs.shortcuts.get(ShortcutAction::Show).as_str(),
+        "ctrl+alt+c"
+    );
+    assert!(prefs.shortcuts.is_default());
+
+    let custom = ShortcutKey::parse("Ctrl+Shift+O").unwrap();
+    assert_eq!(custom.as_str(), "ctrl+shift+o");
+    prefs.apply(Change::GlobalShortcuts(true));
+    prefs.apply(Change::Shortcut(ShortcutAction::Show, custom));
+    prefs.apply(Change::Shortcut(ShortcutAction::Tun, ShortcutKey::EMPTY));
+    assert!(!prefs.shortcuts.is_default());
+
+    let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert!(loaded.global_shortcuts);
+    assert_eq!(
+        loaded.shortcuts.get(ShortcutAction::Show).as_str(),
+        "ctrl+shift+o"
+    );
+    assert!(loaded.shortcuts.get(ShortcutAction::Tun).is_empty());
+
+    // Corrupted / oversized shortcut values fall back to empty without breaking load.
+    let bad: Preferences = serde_json::from_str(
+        r#"{"shortcuts":{"show":"ctrl+alt+shift+cmd+super+definitely_too_long_to_fit_here"}}"#,
+    )
+    .unwrap();
+    assert!(bad.shortcuts.show.is_empty());
+    assert_eq!(bad.shortcuts.system.as_str(), "ctrl+alt+p");
+
+    prefs.apply(Change::ResetShortcuts);
+    assert_eq!(prefs.shortcuts, ShortcutBindings::default());
+    prefs.apply(Change::Shortcut(ShortcutAction::Show, custom));
+    prefs.apply(Change::Reset);
+    assert!(!prefs.global_shortcuts);
+    assert_eq!(prefs.shortcuts, ShortcutBindings::default());
 }
 
 #[cfg(test)]

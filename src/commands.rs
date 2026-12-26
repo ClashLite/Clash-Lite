@@ -65,6 +65,58 @@ pub const SHORTCUTS: [(&str, &str); 4] = [
     ("ctrl+alt+m", "next_mode"),
 ];
 
+#[cfg(feature = "ui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutValidationError {
+    Invalid,
+    NeedModifier,
+    Conflict(crate::preferences::ShortcutAction),
+}
+
+/// Validates a user-recorded global shortcut for `action` against existing
+/// bindings. Empty text clears the slot. Global shortcuts require Ctrl, Alt,
+/// or Cmd/Win/Super — or a function key (`F1..=F24`) — so normal typing is
+/// never hijacked system-wide.
+#[cfg(feature = "ui")]
+pub fn validate_shortcut_for(
+    action: crate::preferences::ShortcutAction,
+    raw: &str,
+    bindings: crate::preferences::ShortcutBindings,
+    mod_is_meta: bool,
+) -> Result<crate::preferences::ShortcutKey, ShortcutValidationError> {
+    use crate::preferences::{ShortcutAction, ShortcutKey};
+    use nsh_core::desktop::{Key, Shortcut};
+
+    let Some(key) = ShortcutKey::parse(raw) else {
+        return Err(ShortcutValidationError::Invalid);
+    };
+    if key.is_empty() {
+        return Ok(ShortcutKey::EMPTY);
+    }
+    let parsed =
+        Shortcut::parse(key.as_str(), mod_is_meta).map_err(|_| ShortcutValidationError::Invalid)?;
+    let has_safe_modifier = parsed.ctrl || parsed.alt || parsed.meta;
+    let is_fn_key = matches!(parsed.key, Key::F(_));
+    if !has_safe_modifier && !is_fn_key {
+        return Err(ShortcutValidationError::NeedModifier);
+    }
+    for other in ShortcutAction::ALL {
+        if other == action {
+            continue;
+        }
+        let existing = bindings.get(other);
+        if existing.is_empty() {
+            continue;
+        }
+        if let Ok(other_parsed) = Shortcut::parse(existing.as_str(), mod_is_meta)
+            && other_parsed == parsed
+        {
+            return Err(ShortcutValidationError::Conflict(other));
+        }
+    }
+    Ok(key)
+}
+
 /// The message a global shortcut sends, if the service can act on it now.
 /// Opening the window stays in the UI, so "show" has none.
 pub fn shortcut(id: &str, s: &Status) -> Option<Message> {
@@ -187,6 +239,53 @@ mod tests {
             Some(super::Message::Proxy(Request::Mode(ProxyMode::Rule)))
         ));
         assert!(super::shortcut("show", &s).is_none());
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn custom_shortcut_validation_checks_modifiers_and_conflicts() {
+        use crate::preferences::{ShortcutAction, ShortcutBindings};
+        let bindings = ShortcutBindings::default();
+        // Bare keys and Shift-only keys are rejected so typing is not hijacked.
+        assert_eq!(
+            super::validate_shortcut_for(ShortcutAction::Show, "c", bindings, false),
+            Err(super::ShortcutValidationError::NeedModifier)
+        );
+        assert_eq!(
+            super::validate_shortcut_for(ShortcutAction::Show, "shift+k", bindings, false),
+            Err(super::ShortcutValidationError::NeedModifier)
+        );
+        // Function keys and modifier combos are accepted.
+        assert_eq!(
+            super::validate_shortcut_for(ShortcutAction::Show, "f8", bindings, false)
+                .unwrap()
+                .as_str(),
+            "f8"
+        );
+        assert_eq!(
+            super::validate_shortcut_for(ShortcutAction::Show, "ctrl+shift+o", bindings, false)
+                .unwrap()
+                .as_str(),
+            "ctrl+shift+o"
+        );
+        // Empty clears the action.
+        assert!(
+            super::validate_shortcut_for(ShortcutAction::Show, "", bindings, false)
+                .unwrap()
+                .is_empty()
+        );
+        // Equivalent modifier order is detected as a conflict with the other action.
+        assert_eq!(
+            super::validate_shortcut_for(ShortcutAction::Show, "alt+ctrl+p", bindings, false),
+            Err(super::ShortcutValidationError::Conflict(
+                ShortcutAction::System
+            ))
+        );
+        // Re-assigning the action's own current shortcut is allowed.
+        assert!(
+            super::validate_shortcut_for(ShortcutAction::Show, "ctrl+alt+c", bindings, false)
+                .is_ok()
+        );
     }
     use super::*;
 

@@ -261,8 +261,8 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
             .child(section_region(i, 1, move |i| {
                 system::startup_section(i, &session::status(), narrow)
             }))
-            .child(section_region(i, 0, move |_| {
-                system::shortcuts_section(&session::status(), narrow)
+            .child(section_region(i, 0, move |i| {
+                system::shortcuts_section(i, &session::status(), narrow)
             }))
             .into_element(),
         1 => view()
@@ -388,6 +388,30 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             section: st.section_shortcuts,
             label: st.basic.shortcuts,
             keywords: st.basic.shortcuts_hint,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.show,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.system,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.tun,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.next_mode,
+            keywords: st.basic.shortcuts,
         },
         SearchEntry {
             tab: 1,
