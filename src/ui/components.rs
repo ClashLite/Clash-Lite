@@ -804,6 +804,7 @@ pub(super) fn chip_action(
     let b = button()
         .disabled(!enabled)
         .on_press(press)
+        .flex_row()
         .h(px(28.))
         .px_3()
         .items_center()
