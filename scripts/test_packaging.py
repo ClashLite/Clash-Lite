@@ -25,8 +25,8 @@ import release_matrix
 import verify_release
 
 
-def _png_info(data: bytes):
-    """Return ``((width, height), top_left_alpha)`` from a PNG byte stream using stdlib only."""
+def _png_stream(data: bytes):
+    """Return ``((width, height, bit_depth, color_type), decompressed_scanlines)`` for a PNG."""
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise AssertionError("not a PNG image")
     pos = 8
@@ -44,9 +44,14 @@ def _png_info(data: bytes):
             break
     if width is None or height is None:
         raise AssertionError("PNG missing IHDR")
+    return (width, height, bit_depth, color_type), zlib.decompress(bytes(idat))
+
+
+def _png_info(data: bytes):
+    """Return ``((width, height), top_left_alpha)`` from a PNG byte stream using stdlib only."""
+    (width, height, bit_depth, color_type), raw = _png_stream(data)
     # Top-left pixel (0, 0) has no left or above neighbor, so its raw bytes
     # after decompression are identical under all five PNG filter methods.
-    raw = zlib.decompress(bytes(idat))
     if color_type == 6 and bit_depth == 8:  # RGBA8
         alpha = raw[4]
     elif color_type == 6 and bit_depth == 16:  # RGBA16
@@ -56,6 +61,25 @@ def _png_info(data: bytes):
     else:
         alpha = None
     return (width, height), alpha
+
+
+def _png_first_row_alphas(data: bytes):
+    """Return the alpha values of the first scanline of an 8-bit RGBA PNG."""
+    (width, _, bit_depth, color_type), raw = _png_stream(data)
+    if color_type != 6 or bit_depth != 8:
+        raise AssertionError("expected an 8-bit RGBA PNG")
+    stride = width * 4
+    method = raw[0]
+    row = bytearray(raw[1 : 1 + stride])
+    if method in (1, 4):  # Sub; Paeth reduces to the left neighbour without a row above
+        for i in range(4, stride):
+            row[i] = (row[i] + row[i - 4]) & 255
+    elif method == 3:  # Average of the left neighbour and zero
+        for i in range(4, stride):
+            row[i] = (row[i] + (row[i - 4] >> 1)) & 255
+    elif method not in (0, 2):  # None; Up reduces to no change without a row above
+        raise AssertionError("unknown PNG filter method")
+    return row[3::4]
 
 
 def _ico_frames(data: bytes):
@@ -369,12 +393,15 @@ class PackageVerificationTests(unittest.TestCase):
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
                 self.fixture_font(folder),
-                mock.patch.object(package, "build_mac_icns"),
+                mock.patch.object(package, "build_mac_icns") as icns,
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
                 app, core_signed_sha = package.mac_bundle(folder, core, out)
 
             self.assertEqual((app / "Contents/Resources/MiSansVF.ttf").read_bytes(), b"fixture-font")
+            icns.assert_called_once_with(
+                package.ROOT / "icons/icon-macos.png", app / "Contents/Resources/AppIcon.icns"
+            )
             self.assertEqual(core_signed_sha, signed_sha)
             self.assertTrue(calls[0][:3] == ["codesign", "--verify", "--strict"])
             self.assertTrue(calls[1][:4] == ["codesign", "--force", "--sign", "-"] and calls[1][4].endswith("concord"))
@@ -633,6 +660,17 @@ class InstallerBuilderTests(unittest.TestCase):
         for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
             self.assertIn((size, size), frames)
             self.assertEqual(frames[(size, size)], 0)
+
+    def test_macos_icon_carries_edge_to_edge_plate(self):
+        # macOS 27 puts artwork with transparent corners on a default gray plate, so the macOS
+        # source needs an opaque plate that reaches the canvas edge while icon.png stays bare.
+        data = (package.ROOT / "icons/icon-macos.png").read_bytes()
+        dim, alpha = _png_info(data)
+        self.assertEqual(dim, (1024, 1024))
+        self.assertEqual(alpha, 0)
+        # The bare round mark only touches the top edge at a handful of pixels; the plate spans ~40 %.
+        opaque = sum(1 for value in _png_first_row_alphas(data) if value == 255)
+        self.assertGreater(opaque, dim[0] * 0.3)
 
     def test_linux_tree_and_control_and_rpm_spec(self):
         with tempfile.TemporaryDirectory() as tmp:

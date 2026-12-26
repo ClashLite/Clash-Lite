@@ -280,7 +280,9 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     for name, _ in GEO:
         shutil.copy2(folder / name, resources / name)
         (binaries / name).symlink_to("../Resources/" + name)
-    build_mac_icns(ROOT / "icons/icon.png", resources / "AppIcon.icns")
+    # macOS 27 plates icons with transparent corners on a default gray tile, so the bundle ships
+    # the mark on its own white squircle; icon.png stays the bare round mark shown in the README.
+    build_mac_icns(ROOT / "icons/icon-macos.png", resources / "AppIcon.icns")
     licenses_dir = resources / "Licenses"
     licenses_dir.mkdir()
     for rel, dest_name in LICENSE_FILES:
