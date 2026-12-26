@@ -1057,7 +1057,7 @@ impl SegmentSpec {
     }
 }
 
-fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
+pub(super) fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
     if size == SegmentSize::Large {
         return 88.;
     }

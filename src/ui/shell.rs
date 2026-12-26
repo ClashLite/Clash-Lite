@@ -273,11 +273,12 @@ fn full_page_header(
         {
             return view().into_element();
         }
-        let title = match current {
-            Page::Proxy => {
+        let title_node: AnyElement = match current {
+            Page::Proxy => dynamic(move || {
                 let _ = inputs.proxy_rev.get();
+                let _ = inputs.locale_rev.get();
                 let status = session::status();
-                if status.yaml.is_empty() {
+                let label = if status.yaml.is_empty() {
                     t().groups.title
                 } else {
                     let mode = if status.phase == Phase::Running {
@@ -290,21 +291,28 @@ fn full_page_header(
                         clashlite::proxy::ProxyMode::Global => t().groups.global_title,
                         clashlite::proxy::ProxyMode::Direct => t().groups.direct_title,
                     }
-                }
+                };
+                text(label)
+                    .number_of_lines(1)
+                    .font_weight(crate::ui::components::weight_semibold())
+                    .text_size(px(TEXT_PAGE))
+            })
+            .into_element(),
+            _ => {
+                let label = pages().iter().find(|p| p.0 == current).map_or("", |p| p.1);
+                text(label)
+                    .number_of_lines(1)
+                    .font_weight(crate::ui::components::weight_semibold())
+                    .text_size(px(TEXT_PAGE))
+                    .into_element()
             }
-            _ => pages().iter().find(|p| p.0 == current).map_or("", |p| p.1),
         };
         let row = view()
             .flex_row()
             .items_center()
             .gap_3()
             .min_h(px(BTN_H))
-            .child(
-                text(title)
-                    .number_of_lines(1)
-                    .font_weight(crate::ui::components::weight_semibold())
-                    .text_size(px(TEXT_PAGE)),
-            )
+            .child(title_node)
             .when(current == Page::Links, |v| {
                 v.child(pages::links::live_status(inputs))
             })

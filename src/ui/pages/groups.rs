@@ -80,34 +80,135 @@ fn mode_icon(mode: ProxyMode) -> &'static str {
     }
 }
 
-/// Segmented mode switcher for the proxy groups header with icons and raised active pill.
-pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    sliding_segmented(
-        "proxy-mode-pill",
-        ProxyMode::ALL
-            .into_iter()
-            .map(|m| {
-                let active = m == mode;
-                let color = if active && running {
+/// Persistent reactive mode switcher for the proxy groups header. Keeping the
+/// pill and segment buttons mounted across mode changes lets NSH's GPU spring
+/// animate smoothly between Rule, Global, and Direct without remounting.
+fn mode_tabs_reactive(
+    mode_sig: Signal<ProxyMode>,
+    running_sig: Signal<bool>,
+) -> impl IntoElement + use<> {
+    let seg_h = BTN_H - 6.;
+    let widths: [f32; 3] =
+        ProxyMode::ALL.map(|m| segment_width(m.label(), true, SegmentSize::Default));
+    let row_w: f32 = widths.iter().sum::<f32>() + (widths.len().saturating_sub(1) as f32) * 2.;
+    let bar_w = row_w + 6.;
+    let pill_metrics = move |mode: ProxyMode| -> (f32, f32) {
+        let idx = ProxyMode::ALL.iter().position(|&m| m == mode).unwrap_or(0);
+        let left: f32 = 2. + widths[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
+        (left, widths[idx])
+    };
+
+    let mut row = view().flex_row().items_center().gap(px(2.));
+    for (idx, m) in ProxyMode::ALL.into_iter().enumerate() {
+        let w = widths[idx];
+        let id = match m {
+            ProxyMode::Rule => "proxy-mode-rule",
+            ProxyMode::Global => "proxy-mode-global",
+            ProxyMode::Direct => "proxy-mode-direct",
+        };
+        let icon = view().child(dynamic(move || {
+            let active = mode_sig.get() == m;
+            let running = running_sig.get();
+            let color = if active && running {
+                on_primary()
+            } else if active {
+                accent()
+            } else {
+                muted()
+            };
+            symbol(mode_icon(m), 15., color)
+        }));
+        let hover = hover_fill();
+        let b = button()
+            .test_id(id)
+            .disabled(move || !running_sig.get())
+            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
+            .w(px(w))
+            .h(px(seg_h))
+            .items_center()
+            .justify_center()
+            .rounded(px(PILL_RADIUS))
+            .text_size(px(TEXT_SMALL))
+            .transition_colors()
+            .duration(MOTION_CONTROL)
+            .flex_row()
+            .gap(px(6.))
+            .cursor_pointer()
+            .opacity(move || {
+                if running_sig.get() {
+                    1.
+                } else {
+                    DISABLED_OPACITY
+                }
+            })
+            .text_color(move || {
+                let active = mode_sig.get() == m;
+                let running = running_sig.get();
+                if active && running {
                     on_primary()
                 } else if active {
                     accent()
                 } else {
                     muted()
-                };
-                SegmentSpec::new(m.label(), active, running, move || {
-                    session::send(Message::Proxy(Request::Mode(m)))
-                })
-                .icon(Some(symbol(mode_icon(m), 15., color).into_element()))
-                .test_id(match m {
-                    ProxyMode::Rule => "proxy-mode-rule",
-                    ProxyMode::Global => "proxy-mode-global",
-                    ProxyMode::Direct => "proxy-mode-direct",
-                })
+                }
             })
-            .collect(),
-    )
-    .test_id("proxy-mode-tabs")
+            .hover(move |s| {
+                if running_sig.get_untracked() && mode_sig.get_untracked() != m {
+                    s.bg(hover).text_color(ink())
+                } else {
+                    s
+                }
+            })
+            .active(|s| s.scale(PRESSED_SCALE))
+            .child(icon)
+            .child(dynamic(move || {
+                text(m.label())
+                    .number_of_lines(1)
+                    .font_weight(if mode_sig.get() == m {
+                        crate::ui::components::weight_semibold()
+                    } else {
+                        crate::ui::components::weight_medium()
+                    })
+            }));
+        row = row.child(b);
+    }
+
+    let pill = view()
+        .key("pill")
+        .absolute()
+        .top(px(2.))
+        .left(px(0.))
+        .h(px(seg_h))
+        .w(move || px(pill_metrics(mode_sig.get()).1))
+        .rounded(px(PILL_RADIUS))
+        .bg(move || {
+            if running_sig.get() {
+                primary_fill()
+            } else {
+                selected_fill()
+            }
+        })
+        .pointer_events(PointerEvents::None)
+        .transition()
+        .ease_spring(pill_spring())
+        .translate_x(move || px(pill_metrics(mode_sig.get()).0));
+
+    view()
+        .key("proxy-mode-pill")
+        .test_id("proxy-mode-tabs")
+        .flex_row()
+        .flex_shrink(0.)
+        .w(px(bar_w))
+        .max_w_full()
+        .min_w(px(0.))
+        .items_center()
+        .p(px(2.))
+        .rounded(px(PILL_RADIUS))
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .child(pill)
+        .child(row)
 }
 
 /// Prominent home outbound mode switcher using the shared `SegmentSize::Large` pill bar.
@@ -259,17 +360,42 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
                 .test_id("proxy-custom-groups-btn"),
             )
     });
-    let tabs = dynamic(move || {
-        let _ = rev.get();
-        let _ = i.locale_rev.get();
+    let read_header_state = || {
         let status = session::status();
-        if status.yaml.is_empty() {
+        let has_yaml = !status.yaml.is_empty();
+        let running = status.phase == Phase::Running;
+        let mode = if !has_yaml {
+            ProxyMode::Rule
+        } else if running {
+            status.mode
+        } else {
+            session::groups().map_or(status.mode, |g| g.mode)
+        };
+        (has_yaml, running, mode)
+    };
+    let (init_yaml, init_running, init_mode) = read_header_state();
+    let has_yaml_sig = signal(init_yaml);
+    let running_sig = signal(init_running);
+    let mode_sig = signal(init_mode);
+    effect(move || {
+        let _ = rev.get();
+        let (has_yaml, running, mode) = read_header_state();
+        if has_yaml_sig.get_untracked() != has_yaml {
+            has_yaml_sig.set(has_yaml);
+        }
+        if running_sig.get_untracked() != running {
+            running_sig.set(running);
+        }
+        if mode_sig.get_untracked() != mode {
+            mode_sig.set(mode);
+        }
+    });
+    let tabs = dynamic(move || {
+        let _ = i.locale_rev.get();
+        if !has_yaml_sig.get() {
             return view().into_element();
         }
-        let running = status.phase == Phase::Running;
-        let snapshot = session::groups().unwrap_or_default();
-        let mode = if running { status.mode } else { snapshot.mode };
-        mode_tabs(mode, running).into_element()
+        mode_tabs_reactive(mode_sig, running_sig).into_element()
     });
     view()
         .flex_row()
