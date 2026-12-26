@@ -7,7 +7,7 @@
   "rust": "crates/clashlite-android",
   "root": "AndroidApp",
   "android": {
-    "minSdk": 26,
+    "minSdk": 29,
     "targetSdk": 35,
     "extractNativeLibs": true,
     "allowBackup": false,
