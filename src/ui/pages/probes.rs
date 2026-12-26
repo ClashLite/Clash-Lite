@@ -1142,7 +1142,19 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             )
             .into_element()
     };
-    let speed_rows = panel_card(is_dark, speed_content.child(divider()).child(speed_footer));
+    let has_speed_content = !rates.is_empty()
+        || current.is_none()
+        || s.delay_group.is_some()
+        || (s.bandwidth.running && !s.bandwidth.message.is_empty());
+    let speed_body = if has_speed_content {
+        speed_content
+            .child(divider())
+            .child(speed_footer)
+            .into_element()
+    } else {
+        view().w_full().child(speed_footer).into_element()
+    };
+    let speed_rows = panel_card(is_dark, speed_body);
 
     // Tool 2: Network diagnosis (compact summary card + expandable detailed report).
     let diagnose_summary = if checks.diagnosis.get().is_some() {

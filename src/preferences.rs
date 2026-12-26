@@ -273,7 +273,7 @@ impl Default for Preferences {
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
             auto_restart: true,
-            geo_days: 0,
+            geo_days: 7,
             silent_start: false,
             keep_in_dock: false,
             ipv6: false,
@@ -478,7 +478,7 @@ fn reset_keeps_recorded_state_and_vault() {
         }
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
-    assert_eq!(old.geo_days, 0);
+    assert_eq!(old.geo_days, 7);
     assert!(!old.ipv6 && !old.silent_start && !old.keep_in_dock);
     assert!(!old.settings_cards && old.settings_open == DEFAULT_SETTINGS_OPEN);
 }

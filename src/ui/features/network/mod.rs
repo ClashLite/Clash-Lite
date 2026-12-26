@@ -208,7 +208,7 @@ fn text_field(
         .bg(control())
         .px_3();
     let field = if multiline {
-        field.multiline(true).min_h(px(64.))
+        field.multiline(true).min_h(px(64.)).py_2()
     } else {
         field.h(px(34.))
     };
@@ -771,12 +771,25 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
         ("dns_fake_ip_filter", "fake_ip_filter"),
     ] {
         let path = format!("dns.{key}");
-        let initial = join_lines(get(draft, &path));
+        let is_nameserver = key == "nameserver";
+        let raw_initial = join_lines(get(draft, &path));
+        // Keep the internal "system" fallback out of the user-facing resolver list;
+        // clearing the box restores ["system"] so validation and bootstrap stay valid.
+        let initial = if is_nameserver && raw_initial.trim() == "system" {
+            String::new()
+        } else {
+            raw_initial
+        };
         let c2 = ctx.clone();
         let d2 = draft.clone();
         let field = text_field(initial, loc("list_hint"), true, move |text| {
             let mut d = d2.clone();
-            d["dns"][key] = json!(parse_lines(&text));
+            let lines = parse_lines(&text);
+            d["dns"][key] = if is_nameserver && lines.is_empty() {
+                json!(["system"])
+            } else {
+                json!(lines)
+            };
             c2.edit(d);
         });
         rows.push(field_block(label, Some("list_hint"), field));
