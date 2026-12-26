@@ -531,7 +531,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             button()
                 .w_full()
                 .min_h(px(44.))
-                .px(px(10.))
+                .px(px(12.))
                 .mx(px(-10.))
                 .rounded(px(CONTROL_RADIUS))
                 .flex_row()
@@ -612,7 +612,7 @@ pub(super) fn split_section(
         outer
             .flex_row()
             .items_start()
-            .gap(px(18.))
+            .gap(px(16.))
             .child(left)
             .child(view().flex_1().min_w(px(0.)).child(body))
     }
@@ -759,7 +759,7 @@ pub(super) fn b4_row(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(14.))
+        .gap(px(12.))
         .child(
             view()
                 .flex_1()

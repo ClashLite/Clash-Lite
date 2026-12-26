@@ -280,7 +280,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             view()
                                 .flex_row()
                                 .items_end()
-                                .gap(px(5.))
+                                .gap(px(4.))
                                 .child(
                                     text(num)
                                         .number_of_lines(1)

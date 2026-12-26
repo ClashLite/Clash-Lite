@@ -49,7 +49,9 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
     let width_bucket = signal(520u16);
     view()
         .w_full()
-        .pb(px(10.))
+        .pb(px(12.))
+        // 16px width buckets only: card arithmetic needs the real available
+        // width, and the guarded set keeps drags from rebuilding per pixel.
         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
             let w = frame.size.width.0;
             if w <= 0. {
@@ -81,7 +83,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     .cursor_pointer()
                     .flex_col()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .w(px(card_w + 8.))
                     .rounded(px(CARD_RADIUS))
                     .active(|b| b.opacity(PRESSED_OPACITY))
@@ -142,7 +144,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(9.));
+        .gap(px(8.));
     for (idx, preset) in clashlite::preferences::ACCENT_PRESETS
         .into_iter()
         .enumerate()
@@ -597,7 +599,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
                 .h(px(34.))
                 .flex_row()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(8.))
                 .cursor_pointer()
                 .text_color(ink())
                 .hover(|s| s.text_color(accent()))
@@ -843,8 +845,8 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(16.))
-        .pt(px(10.))
-        .pb(px(18.))
+        .pt(px(12.))
+        .pb(px(16.))
         .child(
             svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
                 .w(px(56.))
@@ -854,7 +856,7 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(3.))
+                .gap(px(4.))
                 .child(
                     text("Clash Lite")
                         .text_size(px(TEXT_PAGE))
@@ -919,7 +921,7 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(18.))
+        .gap(px(16.))
         .py(px(8.));
     for (label, url) in [
         (a.website, WEBSITE_URL),
@@ -932,7 +934,7 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
                 .h(px(30.))
                 .flex_row()
                 .items_center()
-                .gap(px(3.))
+                .gap(px(4.))
                 .cursor_pointer()
                 .text_color(accent())
                 .hover(|s| s.opacity(PRESSED_OPACITY))

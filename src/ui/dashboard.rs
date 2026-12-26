@@ -266,7 +266,7 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
         view()
             .flex_row()
             .items_center()
-            .gap(px(3.))
+            .gap(px(4.))
             .child(symbol(arrow, 12., color))
             .child(
                 text(value.map_or_else(|| "—".into(), bytes))
@@ -281,7 +281,7 @@ fn traffic(i: Inputs, toggle_history: AnyElement) -> View {
         view()
             .flex_row()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
                 text(label)
                     .number_of_lines(1)
@@ -562,7 +562,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
             let stats = view()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(3.))
+                .gap(px(4.))
                 .child(
                     text(t().files.remaining_traffic)
                         .text_size(px(TEXT_CAPTION))

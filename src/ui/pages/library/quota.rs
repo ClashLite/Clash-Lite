@@ -216,7 +216,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
                         .border_l_1()
                         .border_color(edge())
                         .pl(px(20.))
-                        .pr(px(10.))
+                        .pr(px(12.))
                         .gap(px(4.))
                         .child(
                             text(f.expiry_date)
@@ -235,7 +235,7 @@ pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
     }
     if q.has_details() {
         return view()
-            .py(px(14.))
+            .py(px(12.))
             .flex_row()
             .flex_wrap()
             .items_center()
@@ -283,11 +283,11 @@ pub(super) fn compact_quota_strip(q: &QuotaView) -> impl IntoElement {
     let f = &t().files;
     let fill_ratio = (f32::from(q.percent) / 100.).clamp(0.02, 1.0);
     view()
-        .pt(px(11.))
+        .pt(px(12.))
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(14.))
+        .gap(px(12.))
         .when(q.total > 0, |v| {
             v.child(
                 view()

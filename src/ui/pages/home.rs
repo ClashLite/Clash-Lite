@@ -57,7 +57,7 @@ fn empty_subscription_jump_card(
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(10.))
+                .gap(px(12.))
                 .child(
                     text(t().groups.empty_title)
                         .text_size(px(TEXT_TITLE))
@@ -273,43 +273,21 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(delay.map_or_else(muted, pages::latency)),
                     )
-                    .child(
-                        button()
-                            .disabled(testing)
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(selected_fill())
-                            .text_color(accent())
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.))
-                            .when(!testing, |b| pressable(b).hover(|s| s.opacity(0.88)))
-                            .when(testing, |b| b.opacity(DISABLED_OPACITY))
-                            .on_press(move || {
-                                session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
-                                    ping_name.clone(),
-                                )))
-                            })
-                            .child(
-                                svg(nsh_core::element::ImageSrc::svg_markup(if testing {
-                                    LOADER
-                                } else {
-                                    ZAP
-                                }))
-                                .w(px(13.))
-                                .h(px(13.))
-                                .text_color(accent())
-                                .when(testing, |s| s.animate_spin()),
-                            )
-                            .child(text(if testing {
-                                t().home.testing_delay
-                            } else {
-                                t().home.test_delay
-                            })),
-                    ),
+                    .child(chip_action(
+                        if testing {
+                            t().home.testing_delay
+                        } else {
+                            t().home.test_delay
+                        },
+                        Some(ZAP),
+                        true,
+                        !testing,
+                        move || {
+                            session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
+                                ping_name.clone(),
+                            )))
+                        },
+                    )),
             )
         });
     let hero_row = view()

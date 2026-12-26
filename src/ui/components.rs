@@ -785,6 +785,9 @@ pub(super) fn chip_action(
         .text_color(if selected { accent() } else { muted() })
         .transition()
         .duration(MOTION_FAST)
+        .when_some(icon, |b, shape| {
+            b.child(symbol(shape, 14., tint)).gap(px(4.))
+        })
         .child(text(label.into()).font_weight(if selected {
             FontWeight::MEDIUM
         } else {

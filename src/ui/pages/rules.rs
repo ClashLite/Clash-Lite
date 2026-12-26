@@ -279,14 +279,14 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(illustration)
                 .child(
                     text(r.empty_title)
-                        .mt(px(19.))
+                        .mt(px(20.))
                         .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink()),
                 )
                 .child(
                     text(r.empty)
-                        .mt(px(7.))
+                        .mt(px(8.))
                         .px_3()
                         .text_center()
                         .text_size(px(TEXT_SMALL))
@@ -295,7 +295,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(
                     button()
                         .test_id("rules-empty-import")
-                        .mt(px(14.))
+                        .mt(px(12.))
                         .px_3()
                         .py_2()
                         .rounded(px(CONTROL_RADIUS))

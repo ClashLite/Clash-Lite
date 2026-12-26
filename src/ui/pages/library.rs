@@ -57,7 +57,7 @@ fn card_action_button(
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(5.))
+        .gap(px(4.))
         .accessibility_label(label)
         .disabled(!enabled)
         .when(!enabled && refreshing.is_none(), |b| {
@@ -123,27 +123,9 @@ pub(in crate::ui) fn header_controls(
             true,
             move || {
                 crate::ui::features::enhance::open(None);
-                selected.set(Some(crate::ui::features::Tab::Enhance))
-            })
-            .px(px(10.))
-            .h(px(BTN_H))
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(CONTROL_RADIUS))
-            .text_color(muted())
-            .text_size(px(TEXT_SMALL))
-            .cursor_pointer()
-            .transition()
-            .duration(MOTION_FAST)
-            .hover(move |s| s.bg(hover).text_color(ink()))
-            .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-            .child(
-                svg(nsh_core::element::ImageSrc::svg_markup(SLIDERS))
-                    .w(px(14.))
-                    .h(px(14.)),
-            )
-            .child(text(t().studio.enhance_global).font_weight(FontWeight::MEDIUM));
+                selected.set(Some(crate::ui::features::Tab::Enhance));
+            },
+        );
         view()
             .flex_row()
             .flex_wrap()
@@ -261,7 +243,7 @@ pub(in crate::ui) fn files(
                 .justify_center()
                 .gap(px(4.))
                 .h(px(BTN_H))
-                .px(px(10.))
+                .px(px(12.))
                 .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(edge())
@@ -299,7 +281,7 @@ pub(in crate::ui) fn files(
         .flex_1()
         .min_w(px(200.))
         .h(px(BTN_H))
-        .pl(px(10.))
+        .pl(px(12.))
         .pr(px(4.))
         .rounded(px(CONTROL_RADIUS))
         .border_1()
@@ -801,7 +783,7 @@ pub(in crate::ui) fn files(
             .children(build_card_menu_items());
 
         let footer_row = view()
-            .px(px(18.))
+            .px(px(16.))
             .min_h(px(46.))
             .py(px(8.))
             .flex_row()
@@ -820,7 +802,7 @@ pub(in crate::ui) fn files(
                     .test_id(&format!("library-manage-{id}"))
                     .disabled(!ready)
                     .h(px(28.))
-                    .px(px(10.))
+                    .px(px(12.))
                     .rounded(px(CONTROL_RADIUS))
                     .border_1()
                     .border_color(btn_border)
@@ -932,20 +914,16 @@ pub(in crate::ui) fn files(
             if remote {
                 let visible = e.revealed.get();
                 let icon_btn = |shape: &'static str, copy: bool| {
-                    button()
-                        .w(px(32.))
-                        .h(px(32.))
-                        .rounded(px(CHIP_RADIUS))
-                        .items_center()
-                        .justify_center()
-                        .when(true, interactive)
-                        .on_press(move || e.reveal(id, i, copy))
-                        .child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(shape))
-                                .w(px(18.))
-                                .h(px(18.))
-                                .text_color(accent()),
-                        )
+                    icon_button(
+                        shape,
+                        32.,
+                        18.,
+                        true,
+                        false,
+                        false,
+                        String::new(),
+                        move || e.reveal(id, i, copy),
+                    )
                 };
                 form = form
                     .child(

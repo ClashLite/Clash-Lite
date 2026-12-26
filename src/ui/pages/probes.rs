@@ -487,7 +487,7 @@ fn tool_row(
                 .h(px(49.))
                 .flex_row()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(12.))
                 .cursor_pointer()
                 .text_color(if open { accent() } else { ink() })
                 .hover(|s| s.text_color(accent()))
@@ -566,7 +566,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let run_all_btn = button()
         .test_id("probes-run-all")
         .h(px(33.))
-        .px(px(13.))
+        .px(px(12.))
         .rounded(px(SUBCARD_RADIUS))
         .border_1()
         .border_color(inverse_edge())
@@ -602,7 +602,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let header = view()
         .flex_row()
         .items_center()
-        .gap(px(13.))
+        .gap(px(12.))
         .pt_3()
         .pb_2()
         .min_h(px(52.))
@@ -628,7 +628,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .test_id("probes-strip")
         .flex_row()
         .items_center()
-        .gap(px(5.))
+        .gap(px(4.))
         .h(px(12.))
         .w_full();
     for (index, (name, _)) in SITES.iter().enumerate() {
@@ -674,7 +674,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let mut filters_bar = view()
         .flex_row()
         .items_center()
-        .gap(px(19.))
+        .gap(px(20.))
         .h(px(44.))
         .px(px(1.));
     for (kind, tid, label) in filter_specs {
@@ -838,7 +838,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .bg(if is_dark { surface_alt() } else { surface() })
             .items_center()
             .justify_center()
-            .gap(px(5.))
+            .gap(px(4.))
             .px_2()
             .tooltip(icon_tooltip(tip))
             .disabled(!tile_enabled)
@@ -904,7 +904,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let mut grid = view().gap(px(12.)).pt(px(4.)).pb(px(6.));
         let mut tiles = tiles.into_iter();
         while tiles.len() > 0 {
-            let mut row = view().flex_row().gap(px(11.));
+            let mut row = view().flex_row().gap(px(12.));
             let mut placed = 0;
             for tile in tiles.by_ref().take(columns) {
                 row = row.child(tile);

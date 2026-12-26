@@ -210,24 +210,7 @@ fn toolset_icon_button(
 }
 
 fn close_icon_button(label: &'static str, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    button()
-        .w(px(24.))
-        .h(px(24.))
-        .rounded(px(CHIP_RADIUS))
-        .items_center()
-        .justify_center()
-        .accessibility_label(label)
-        .tooltip(icon_tooltip(label))
-        .text_color(muted())
-        .when(true, pressable)
-        .hover(move |s| s.bg(hover).text_color(ink()))
-        .on_press(press)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                .w(px(12.))
-                .h(px(12.)),
-        )
+    icon_button(WIN_CLOSE, 24., 12., true, false, false, label, press).tooltip(icon_tooltip(label))
 }
 
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
@@ -258,7 +241,7 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .when(show_tools, |v| {
                 v.child(
                     view()
@@ -440,19 +423,10 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         // Column count comes from the shell breakpoint signal (same effective
         // content width); no page-local on_layout needed here.
         return out
-            .child(
-                view()
-                    .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                        let count = node_columns(frame.size.width.0);
-                        if i.columns.get_untracked() != count {
-                            i.columns.set(count);
-                        }
-                    })
-                    .child(match global_source {
-                        Some(source) => group_board(i, source, running, s.clone()).into_element(),
-                        None => card(subtle(gt.none)).into_element(),
-                    }),
-            )
+            .child(view().child(match global_source {
+                Some(source) => group_board(i, source, running, s.clone()).into_element(),
+                None => card(subtle(gt.none)).into_element(),
+            }))
             .when_some(sources, |v, c| v.child(c))
             .child(proxy_management_modal(i))
             .child(detail);
@@ -474,57 +448,49 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         HashMap::new()
     });
 
-    out.child(
-        view()
-            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                let count = node_columns(frame.size.width.0);
-                if i.columns.get_untracked() != count {
-                    i.columns.set(count);
-                }
-            })
-            .child(dynamic(move || {
-                if group_sources.is_empty() {
-                    return card(subtle(gt.none)).into_element();
-                }
-                let mine = custom::group_names();
-                let picked_name = i.selected_group.get();
-                let active_idx = group_sources
-                    .iter()
-                    .position(|src| src.group().name == picked_name)
-                    .unwrap_or(0);
-                let active_source = group_sources[active_idx].clone();
+    out.child(view().child(dynamic(move || {
+        if group_sources.is_empty() {
+            return card(subtle(gt.none)).into_element();
+        }
+        let mine = custom::group_names();
+        let picked_name = i.selected_group.get();
+        let active_idx = group_sources
+            .iter()
+            .position(|src| src.group().name == picked_name)
+            .unwrap_or(0);
+        let active_source = group_sources[active_idx].clone();
 
-                let mut keycap_row = view()
-                    .test_id("proxy-keycaps")
-                    .flex_row()
-                    .items_center()
-                    .gap(px(9.))
-                    .pt(px(2.))
-                    .pb(px(6.));
-                let scrollable = group_sources.len() > 5;
-                for (idx, src) in group_sources.iter().enumerate() {
-                    let g = src.group();
-                    keycap_row = keycap_row.child(group_keycap(
-                        i,
-                        idx,
-                        src.clone(),
-                        idx == active_idx,
-                        scrollable,
-                        Arc::clone(&delay_index),
-                        running,
-                        s.clone(),
-                        mine.contains(&g.name),
-                    ));
-                }
-                let keycaps: AnyElement = if scrollable {
-                    scroll()
-                        .horizontal()
-                        .w_full()
-                        .child(keycap_row)
-                        .into_element()
-                } else {
-                    keycap_row.w_full().into_element()
-                };
+        let mut keycap_row = view()
+            .test_id("proxy-keycaps")
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(2.))
+            .pb(px(6.));
+        let scrollable = group_sources.len() > 5;
+        for (idx, src) in group_sources.iter().enumerate() {
+            let g = src.group();
+            keycap_row = keycap_row.child(group_keycap(
+                i,
+                idx,
+                src.clone(),
+                idx == active_idx,
+                scrollable,
+                Arc::clone(&delay_index),
+                running,
+                s.clone(),
+                mine.contains(&g.name),
+            ));
+        }
+        let keycaps: AnyElement = if scrollable {
+            scroll()
+                .horizontal()
+                .w_full()
+                .child(keycap_row)
+                .into_element()
+        } else {
+            keycap_row.w_full().into_element()
+        };
 
                 view()
                     .gap(px(6.))
@@ -639,7 +605,7 @@ fn group_keycap(
                 .items_center()
                 .justify_center()
                 .h_full()
-                .gap(px(7.))
+                .gap(px(8.))
                 .px(px(12.))
                 .min_w(px(0.))
                 .child(symbol(
@@ -760,7 +726,7 @@ fn group_board(
                 .flex_row()
                 .items_center()
                 .gap(px(8.))
-                .px(px(11.))
+                .px(px(12.))
                 .h(px(32.))
                 .rounded(px(CONTROL_RADIUS))
                 .border_1()
@@ -903,7 +869,7 @@ fn group_board(
     let toolbar = view()
         .flex_row()
         .items_center()
-        .gap(px(10.))
+        .gap(px(12.))
         .child(search_box)
         .when_some(unpin_btn, |v, b| v.child(b))
         .child(
@@ -1004,7 +970,7 @@ fn group_board(
                     .items_center()
                     .justify_center()
                     .py(px(36.))
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .child(subtle(if any_filter { gt.no_match } else { gt.no_nodes }))
                     .when(any_filter, |v| {
                         v.child(compact(gt.clear_filters, true, move || {
@@ -1070,7 +1036,7 @@ fn group_board(
                         button()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.))
+                            .gap(px(4.))
                             .h(px(26.))
                             .px(px(8.))
                             .rounded(px(CHIP_RADIUS))

@@ -258,7 +258,7 @@ fn release_notes(notes: &str) -> impl IntoElement {
         }
         list = list.child(
             view()
-                .py(px(10.))
+                .py(px(12.))
                 .gap_1()
                 .when_some(heading, |v, h| {
                     v.child(
