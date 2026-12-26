@@ -664,7 +664,15 @@ pub fn App() -> impl IntoElement {
                         inputs.feedback.pulse_switch_error("tun");
                     }
                 }
-                inputs.notify_typed(level, &msg);
+                if level == toast::ToastLevel::Error
+                    && msg == t().subscription.invalid_link
+                    && inputs.page.get_untracked() == Page::Files
+                    && !inputs.files.editing_card()
+                {
+                    inputs.notify_field_warn("library-url", &msg, true);
+                } else {
+                    inputs.notify_typed(level, &msg);
+                }
             } else if started
                 && status.library.busy
                 && status.library.refreshing.is_none()

@@ -479,7 +479,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .flex_wrap()
                 .gap_2()
                 .when(editing.is_none(), |v| {
-                    v.child(field(
+                    let process_shake = feedback::field_shake_motion(i.feedback, "rules-process");
+                    v.child(view().bind_motion(&process_shake).child(field(
                         i.process,
                         if i.manual_route.get() {
                             r.process_or_site
@@ -488,7 +489,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         } else {
                             r.process
                         },
-                    ))
+                    )))
                 })
                 .child(targets)
                 .child(primary_action(r.save, ready, move || {

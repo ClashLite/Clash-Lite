@@ -132,6 +132,10 @@ impl Editor {
             }
         }
     }
+    /// Whether a card edit modal is currently open.
+    pub(in crate::ui) fn editing_card(self) -> bool {
+        self.id.get_untracked().is_some()
+    }
     /// Whether the open document differs from what it was read from.
     pub(super) fn dirty(self) -> bool {
         let Some(original) = self.hash.get_untracked() else {

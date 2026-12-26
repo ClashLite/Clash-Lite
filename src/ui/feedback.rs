@@ -12,9 +12,12 @@ use super::components::{
     TEXT_SMALL, control, edge, hover_fill, ink, mint, muted, on_primary, primary_fill, symbol,
     tone,
 };
-use super::toast::{shake_duration, shake_offset_x};
+use super::toast::shake_duration;
 use clashlite::preferences::Page;
+use nsh_core::animation::MotionChannel;
 use nsh_core::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub(super) const COPY_HOLD_MS: u64 = 1000;
@@ -31,6 +34,8 @@ pub(super) struct FieldAlert {
     pub page: Page,
     pub seq: u64,
     pub shake_seq: u64,
+    /// When the shake sequence was triggered, used to ignore stale shakes on re-mount.
+    pub shake_started_at: Option<Instant>,
     /// `true` while the outer yellow ring should remain visible (tracks toast lifetime).
     pub ring_active: bool,
 }
@@ -41,7 +46,6 @@ pub(super) struct ControlFeedback {
     owner: Owner,
     /// Currently highlighted / shaking field target.
     pub field: Signal<Option<FieldAlert>>,
-    pub field_shake_x: Signal<f32>,
     /// Key of the copy button currently showing a confirmed checkmark.
     pub copied: Signal<Option<(String, u64)>>,
     /// Key of an explicit save button currently showing `Saved` (value = seq).
@@ -62,7 +66,6 @@ impl ControlFeedback {
         Self {
             owner,
             field: signal(None),
-            field_shake_x: signal(0.),
             copied: signal(None),
             saved: signal(None),
             added_row: signal(None),
@@ -91,50 +94,15 @@ impl ControlFeedback {
         }
         let seq = self.next_seq();
         let shake_seq = if shake { seq } else { 0 };
+        let shake_started_at = shake.then(Instant::now);
         self.field.set(Some(FieldAlert {
             target: target.to_owned(),
             page,
             seq,
             shake_seq,
+            shake_started_at,
             ring_active: true,
         }));
-        if shake && !reduce_motion() {
-            let start = Instant::now();
-            let total = shake_duration().as_secs_f32();
-            let field = self.field;
-            let shake_x = self.field_shake_x;
-            fn step(
-                owner: Owner,
-                field: Signal<Option<FieldAlert>>,
-                shake_x: Signal<f32>,
-                shake_seq: u64,
-                start: Instant,
-                total: f32,
-            ) {
-                owner.run(|| {
-                    request_animation_frame(move |_| {
-                        let still_active = field
-                            .get_untracked()
-                            .is_some_and(|a| a.shake_seq == shake_seq && a.ring_active);
-                        if !still_active {
-                            shake_x.set(0.);
-                            return;
-                        }
-                        let t = start.elapsed().as_secs_f32() / total;
-                        if t >= 1. {
-                            shake_x.set(0.);
-                        } else {
-                            shake_x.set(shake_offset_x(t, false));
-                            step(owner, field, shake_x, shake_seq, start, total);
-                        }
-                    });
-                });
-            }
-            self.field_shake_x.set(shake_offset_x(0.01, false));
-            step(self.owner, field, shake_x, shake_seq, start, total);
-        } else {
-            self.field_shake_x.set(0.);
-        }
     }
 
     /// Ends the field warning highlight and stops any running shake.
@@ -145,7 +113,6 @@ impl ControlFeedback {
             .is_some_and(|a| a.target == target)
         {
             self.field.set(None);
-            self.field_shake_x.set(0.);
         }
     }
 
@@ -153,7 +120,6 @@ impl ControlFeedback {
     pub fn on_page_change(self, page: Page) {
         if self.field.get_untracked().is_some_and(|a| a.page != page) {
             self.field.set(None);
-            self.field_shake_x.set(0.);
         }
     }
 
@@ -161,18 +127,6 @@ impl ControlFeedback {
         self.field
             .get()
             .is_some_and(|a| a.target == target && a.ring_active)
-    }
-
-    pub fn field_offset_x(self, target: &str) -> f32 {
-        if self
-            .field
-            .get()
-            .is_some_and(|a| a.target == target && a.ring_active)
-        {
-            self.field_shake_x.get()
-        } else {
-            0.
-        }
     }
 
     fn set_timed(self, slot: Signal<Option<(String, u64)>>, key: &str, duration_ms: u64) {
@@ -247,6 +201,40 @@ impl ControlFeedback {
     pub fn is_emphasized(self, key: &str) -> bool {
         self.emphasized.get().is_some_and(|(k, _)| k == key)
     }
+}
+
+/// Binds a native compositor-driven horizontal shake motion to a form field.
+/// Plays once per new `shake_seq` while the shake window is fresh, and snaps
+/// back to `0` when the warning clears or `reduce_motion()` is enabled.
+pub(super) fn field_shake_motion(
+    fb: ControlFeedback,
+    target: &'static str,
+) -> nsh_core::element::Motion {
+    let m = nsh_core::element::motion();
+    let last_seq = Rc::new(Cell::new(0u64));
+    effect(move || {
+        let active = fb
+            .field
+            .get()
+            .filter(|a| a.target == target && a.ring_active && a.shake_seq != 0);
+        if let Some(alert) = active {
+            if alert.shake_seq != last_seq.get() {
+                last_seq.set(alert.shake_seq);
+                let fresh = alert
+                    .shake_started_at
+                    .is_some_and(|started| started.elapsed() < shake_duration());
+                if fresh && !reduce_motion() {
+                    m.play(super::motion::field_shake_spec());
+                } else {
+                    m.value(MotionChannel::TranslateX).set(0.);
+                }
+            }
+        } else {
+            last_seq.set(0);
+            m.value(MotionChannel::TranslateX).set(0.);
+        }
+    });
+    m
 }
 
 /// Reusable warning border & outer ring color matching `design.md`.
@@ -413,6 +401,7 @@ mod tests {
             fb.trigger_field_warn("library-url", Page::Files, true);
             let first = fb.field.get_untracked().unwrap();
             assert!(first.ring_active);
+            assert!(first.shake_started_at.is_some());
             // Repeating the same active field must NOT assign a new shake sequence.
             fb.trigger_field_warn("library-url", Page::Files, true);
             let second = fb.field.get_untracked().unwrap();
@@ -420,10 +409,11 @@ mod tests {
             // Navigating to another page clears stale field warning.
             fb.on_page_change(Page::Settings);
             assert!(fb.field.get_untracked().is_none());
-            assert_eq!(fb.field_shake_x.get_untracked(), 0.);
-            // Re-trigger and clear directly on valid input.
+            // Re-trigger without shake records no shake start timestamp.
             fb.trigger_field_warn("library-url", Page::Files, false);
-            assert!(fb.field.get_untracked().is_some());
+            let quiet = fb.field.get_untracked().unwrap();
+            assert_eq!(quiet.shake_seq, 0);
+            assert!(quiet.shake_started_at.is_none());
             fb.clear_field("library-url");
             assert!(fb.field.get_untracked().is_none());
             text("field-ok")

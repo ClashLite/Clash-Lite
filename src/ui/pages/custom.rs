@@ -212,6 +212,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                 })),
         );
     }
+    let rule_value_shake = feedback::field_shake_motion(i.feedback, "custom-rule-value");
     let rule_form = view()
         .flex_row()
         .items_center()
@@ -223,7 +224,7 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                 .min_w(px(180.))
                 .flex_1()
                 .relative()
-                .translate_x(move || px(i.feedback.field_offset_x("custom-rule-value")))
+                .bind_motion(&rule_value_shake)
                 .flex_row()
                 .child(field(c.value, ct.value)),
         )

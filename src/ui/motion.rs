@@ -93,6 +93,20 @@ pub(super) fn expand_enter_spec() -> MotionSpec {
         .values(MotionChannel::TranslateY, [-6., 0.])
 }
 
+/// Crisp damped horizontal shake for invalid form submissions.
+/// Sampled directly from `toast::shake_offset_x` over 260ms so it runs on
+/// the compositor thread via `MotionChannel::TranslateX`.
+pub(super) fn field_shake_spec() -> MotionSpec {
+    const SAMPLES: usize = 16;
+    let ms = super::toast::shake_duration().as_secs_f32() * 1000.;
+    let values = (0..=SAMPLES).map(|idx| {
+        let t = idx as f32 / SAMPLES as f32;
+        super::toast::shake_offset_x(t, false)
+    });
+    MotionSpec::new(KeyframeTiming::new(ms).easing(Easing::Linear))
+        .values(MotionChannel::TranslateX, values)
+}
+
 /// Staggered wave pulse for the 8 connectivity-probe strip bars while testing.
 pub(super) fn probe_strip_wave_spec(index: usize) -> MotionSpec {
     MotionSpec::new(
@@ -150,5 +164,21 @@ mod tests {
         assert_eq!(bar0.timing.delay_ms, 0.);
         assert_eq!(bar3.timing.delay_ms, 180.);
         assert_eq!(bar0.timing.iterations, None);
+
+        let shake = field_shake_spec();
+        assert_eq!(shake.timing.duration_ms, 260.);
+        let starts: Vec<_> = shake.start_values().collect();
+        assert!(starts.contains(&(MotionChannel::TranslateX, 0.)));
+        assert_eq!(shake.timing.iterations, Some(1));
+        assert!(
+            shake
+                .tracks
+                .iter()
+                .find(|(c, _)| *c == MotionChannel::TranslateX)
+                .is_some_and(|(_, frames)| {
+                    frames.last().is_some_and(|f| f.value == 0.)
+                        && frames.iter().map(|f| f.value.abs()).fold(0.0f32, f32::max) > 2.5
+                })
+        );
     }
 }

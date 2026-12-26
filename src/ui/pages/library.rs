@@ -172,6 +172,11 @@ pub(in crate::ui) fn files(
                 .get(..s.len())
                 .is_some_and(|p| p.eq_ignore_ascii_case(s))
         });
+        if http && Source::Remote(value.clone()).validate().is_err() {
+            url_ref.focus();
+            i.notify_field_warn("library-url", t().subscription.invalid_link, true);
+            return;
+        }
         submit(if http {
             Operation::Import(Source::Remote(value))
         } else {
@@ -261,11 +266,12 @@ pub(in crate::ui) fn files(
             crate::ui::features::nodes::open(None);
             selected.set(Some(crate::ui::features::Tab::Nodes))
         }));
+    let url_shake = feedback::field_shake_motion(i.feedback, "library-url");
     let link_input = view()
         .relative()
         .flex_1()
         .min_w(px(200.))
-        .translate_x(move || px(i.feedback.field_offset_x("library-url")))
+        .bind_motion(&url_shake)
         .child(dynamic(move || {
             let warned = i.feedback.is_field_warn("library-url");
             view().when(warned, |v| {

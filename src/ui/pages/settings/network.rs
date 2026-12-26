@@ -28,6 +28,7 @@ pub(super) fn network_tab(
     let settled = s.phase != Phase::Starting;
     let listening = (s.phase == Phase::Running)
         .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
+    let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
     let port_row = view()
         .child(b4_row(
             st.network.port,
@@ -35,7 +36,7 @@ pub(super) fn network_tab(
             view()
                 .w(px(140.))
                 .relative()
-                .translate_x(move || px(i.feedback.field_offset_x("settings-port")))
+                .bind_motion(&port_shake)
                 .flex_row()
                 .child(field(port, st.network.follow_profile)),
         ))
@@ -172,6 +173,7 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let active = s.network.system();
     let ready =
         s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
+    let bypass_shake = feedback::field_shake_motion(i.feedback, "settings-bypass");
     view()
         .child(b4_row(
             n.bypass,
@@ -179,7 +181,7 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
             view()
                 .w(px(230.))
                 .relative()
-                .translate_x(move || px(i.feedback.field_offset_x("settings-bypass")))
+                .bind_motion(&bypass_shake)
                 .flex_row()
                 .child(field(value, n.bypass_placeholder)),
         ))

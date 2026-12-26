@@ -236,6 +236,10 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                         view()
                             .w(px(100.))
                             .rounded(px(CONTROL_RADIUS))
+                            .bind_motion(&feedback::field_shake_motion(
+                                i.feedback,
+                                "settings-accent",
+                            ))
                             .when(invalid, |v| v.border_1().border_color(danger_color()))
                             .child(field_submit(i.accent_hex, st.accent_hex, apply_hex)),
                     )
