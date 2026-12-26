@@ -164,6 +164,73 @@ const ICON_TOOL_DIAGNOSE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke=
 const ICON_TOOL_STREAM: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7q0-3 3-3h12q3 0 3 3v10q0 3-3 3H6q-3 0-3-3ZM10 9v6l5-3Z"/></svg>"#;
 const ICON_TOOL_PRIVACY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2 3 6v6q1 7 9 10 8-3 9-10V6Z M8 12l3 3 5-6"/></svg>"#;
 const ICON_CHEVRON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M9 6l6 6-6 6"/></svg>"#;
+const ICON_WARN_TRIANGLE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>"#;
+const ICON_OK_CIRCLE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.4 2.4 4.6-5.2"/></svg>"#;
+const ICON_BROWSER: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></svg>"#;
+const ICON_EXTERNAL_UP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
+const ICON_NETFLIX: &str = r##"<svg viewBox="0 0 32 32" fill="none"><path d="M7 3h5.5l7 16.5V3H25v26h-5.2L12.5 11.8V29H7V3Z" fill="#e50914"/></svg>"##;
+const ICON_DISNEY: &str = r##"<svg viewBox="0 0 48 28" fill="none"><path d="M5 17C9 7 25 3 41 11" stroke="#113ccf" stroke-width="2" stroke-linecap="round"/><text x="24" y="23" text-anchor="middle" font-size="11" font-weight="700" font-family="sans-serif" fill="#113ccf">Disney+</text></svg>"##;
+
+fn rate_ratio(rate: u64, max_rate: u64) -> f32 {
+    if max_rate == 0 {
+        0.0
+    } else {
+        (rate as f32 / max_rate as f32).clamp(0.0, 1.0)
+    }
+}
+
+fn panel_card(is_dark: bool, child: impl IntoElement) -> View {
+    let border = tone(0x383e47, 0xdee2e8);
+    view()
+        .w_full()
+        .p_4()
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(border)
+        .bg(if is_dark { surface_alt() } else { surface() })
+        .shadow_sm()
+        .child(child)
+}
+
+fn dark_action_btn(
+    test_id: &'static str,
+    label: impl Into<String>,
+    trailing_icon: Option<&'static str>,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let fg = inverse_fg();
+    button()
+        .test_id(test_id)
+        .h(px(33.))
+        .px(px(14.))
+        .rounded(px(SUBCARD_RADIUS))
+        .border_1()
+        .border_color(inverse_edge())
+        .bg(inverse_fill())
+        .text_color(fg)
+        .shadow_sm()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .disabled(!enabled)
+        .transition()
+        .duration(120.)
+        .when(enabled, move |b| {
+            b.cursor_pointer()
+                .hover(move |st| st.bg(inverse_fill_hover()))
+                .active(|st| st.translate_y(px(1.)))
+        })
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .on_press(press)
+        .child(
+            text(label.into())
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(1),
+        )
+        .when_some(trailing_icon, |b, icon| b.child(symbol(icon, 14., fg)))
+}
 
 #[derive(Clone)]
 enum SiteOutcome {
@@ -214,6 +281,7 @@ pub(in crate::ui) struct Checks {
     generation: Signal<u64>,
     diagnosis: Signal<Option<Vec<clashlite::diagnose::Check>>>,
     diagnosing: Signal<bool>,
+    diag_details_open: Signal<bool>,
     compat_open: Signal<bool>,
     compat_busy: Signal<bool>,
     compat_request: Signal<String>,
@@ -233,6 +301,7 @@ impl Checks {
             generation: signal(0),
             diagnosis: signal(None),
             diagnosing: signal(false),
+            diag_details_open: signal(false),
             compat_open: signal(false),
             compat_busy: signal(false),
             compat_request: signal(String::new()),
@@ -930,178 +999,313 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .iter()
         .find(|g| g.name == choice)
         .or_else(|| eligible.first());
-    let mut speed_rows = view().gap_3().child(subtle(p.speed_hint));
-    if let Some(group) = current {
-        let mut buttons = view().flex_row().flex_wrap().items_center().gap_2().child(
-            dropdown({
-                let name = group.name.clone();
-                move || name.clone()
-            })
-            .items(
-                eligible
-                    .iter()
-                    .map(|g| nsh_base::SelectItem::new(g.name.clone(), g.name.clone()))
-                    .collect::<Vec<_>>(),
-            )
-            .value(Some(SharedString::from(group.name.clone())))
-            .on_change(move |v: &Option<SharedString>| {
-                if let Some(name) = v {
-                    i.speed_group.set(name.to_string())
-                }
-            })
-            .disabled(s.bandwidth.running)
-            .min_w(px(180.))
-            .max_w(px(300.))
-            .flex_1(),
-        );
-        for (label, auto) in [(p.speed_only, false), (p.speed_select, true)] {
-            if auto && !group.selectable() {
-                continue;
-            }
-            let name = group.name.clone();
-            let enabled = s.phase == Phase::Running && !s.testing();
-            let press = move || session::send(Message::Bandwidth(Some((name.clone(), auto))));
-            buttons = buttons.child(task_action(
-                label,
-                enabled,
-                s.bandwidth.running && s.bandwidth_auto == auto,
-                auto,
-                press,
-            ));
-        }
-        speed_rows = speed_rows.child(buttons);
-        if s.delay_group.is_some() {
-            speed_rows = speed_rows.child(subtle(p.delay_running));
-        }
-    } else {
-        speed_rows = speed_rows.child(subtle(p.no_groups));
-    }
-    speed_rows = speed_rows.when(
-        s.bandwidth.running && !s.bandwidth.message.is_empty(),
-        |v| v.child(subtle(s.bandwidth.message.clone())),
-    );
-    if s.bandwidth.running {
-        speed_rows = speed_rows.child(danger_action(t().common.stop, true, || {
-            session::send(Message::Bandwidth(None))
-        }));
-    }
     let mut rates: Vec<_> = s.bandwidth.rates.iter().collect();
     rates.sort_by_key(|(_, rate)| std::cmp::Reverse(**rate));
-    let speed_summary = rates
-        .first()
-        .map(|(name, rate)| format!("{name} · {}", clashlite::bandwidth::speed(**rate)))
-        .unwrap_or_else(|| "Cloudflare".to_string());
-    for (name, rate) in rates {
-        speed_rows = speed_rows.child(info_row(
-            name.clone(),
-            clashlite::bandwidth::speed(*rate),
-            true,
-        ));
+    let max_rate = rates.first().map(|(_, r)| **r).unwrap_or(0);
+    let speed_summary = if open_tools[0] {
+        "Cloudflare".to_string()
+    } else {
+        rates
+            .first()
+            .map(|(name, rate)| format!("{name} · {}", clashlite::bandwidth::speed(**rate)))
+            .unwrap_or_else(|| "Cloudflare".to_string())
+    };
+    let mut speed_content = view().w_full().gap_3();
+    if !rates.is_empty() {
+        let mut bars = view().w_full().gap(px(10.));
+        for (name, rate) in &rates {
+            let ratio = rate_ratio(**rate, max_rate);
+            bars = bars.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        text((*name).clone())
+                            .w(px(140.))
+                            .flex_shrink(0.)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ink())
+                            .tooltip(icon_tooltip((*name).clone())),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(60.))
+                            .h(px(6.))
+                            .rounded(px(PILL_RADIUS))
+                            .bg(tone(0x353b45, 0xe8ebf0))
+                            .overflow_hidden()
+                            .when(ratio > 0.0, |track| {
+                                track.child(
+                                    view()
+                                        .h_full()
+                                        .w(relative(ratio))
+                                        .rounded(px(PILL_RADIUS))
+                                        .bg(accent()),
+                                )
+                            }),
+                    )
+                    .child(
+                        view().min_w(px(84.)).flex_row().justify_end().child(
+                            text(clashlite::bandwidth::speed(**rate))
+                                .text_size(px(TEXT_SMALL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ink())
+                                .number_of_lines(1),
+                        ),
+                    ),
+            );
+        }
+        speed_content = speed_content.child(bars);
+    } else if current.is_none() {
+        speed_content = speed_content.child(subtle(p.no_groups));
+    } else if s.delay_group.is_some() {
+        speed_content = speed_content.child(subtle(p.delay_running));
     }
-
-    // Tool 2: Network diagnosis (local startup checks + diagnostic checks + quick repair).
-    let local_summary = view()
-        .gap_2()
-        .p_3()
-        .rounded(px(CONTROL_RADIUS))
-        .bg(surface_alt())
-        .border_1()
-        .border_color(edge())
-        .child(
-            text(p.local_title)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(TEXT_SMALL))
-                .text_color(ink()),
+    if s.bandwidth.running && !s.bandwidth.message.is_empty() {
+        speed_content = speed_content.child(subtle(s.bandwidth.message.clone()));
+    }
+    let speed_footer = if let Some(group) = current {
+        let group_name = group.name.clone();
+        let auto_name = group.name.clone();
+        let can_select = group.selectable();
+        let can_test = s.phase == Phase::Running && !s.testing();
+        let primary_btn = if s.bandwidth.running {
+            danger_action(t().common.stop, true, || {
+                session::send(Message::Bandwidth(None))
+            })
+            .into_element()
+        } else {
+            dark_action_btn(
+                "probes-speed-run",
+                if rates.is_empty() {
+                    p.speed_start
+                } else {
+                    p.speed_retest
+                },
+                None,
+                can_test,
+                move || session::send(Message::Bandwidth(Some((group_name.clone(), false)))),
+            )
+            .into_element()
+        };
+        let group_select = dropdown({
+            let name = group.name.clone();
+            move || name.clone()
+        })
+        .items(
+            eligible
+                .iter()
+                .map(|g| nsh_base::SelectItem::new(g.name.clone(), g.name.clone()))
+                .collect::<Vec<_>>(),
         )
-        .child(info_row(
-            p.yaml,
-            if s.yaml.is_empty() {
-                p.unselected
-            } else {
-                p.selected
-            },
-            true,
-        ))
-        .child(info_row(p.service_status, commands::phase_label(&s), true))
-        .child(info_row(
-            p.traffic,
-            if s.rate.is_some() {
-                p.received
-            } else {
-                p.waiting
-            },
-            true,
-        ));
+        .value(Some(SharedString::from(group.name.clone())))
+        .on_change(move |v: &Option<SharedString>| {
+            if let Some(name) = v {
+                i.speed_group.set(name.to_string())
+            }
+        })
+        .disabled(s.bandwidth.running)
+        .min_w(px(120.))
+        .max_w(px(200.));
+        view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                text(p.speed_quota_hint)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+            .child(view().flex_1().min_w(px(8.)))
+            .child(group_select)
+            .when(can_select && !s.bandwidth.running, |v| {
+                v.child(compact(p.speed_select, can_test, move || {
+                    session::send(Message::Bandwidth(Some((auto_name.clone(), true))))
+                }))
+            })
+            .child(primary_btn)
+            .into_element()
+    } else {
+        view()
+            .w_full()
+            .child(
+                text(p.speed_quota_hint)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+            .into_element()
+    };
+    let speed_rows = panel_card(is_dark, speed_content.child(divider()).child(speed_footer));
+
+    // Tool 2: Network diagnosis (compact summary card + expandable detailed report).
     let diagnose_summary = if checks.diagnosis.get().is_some() {
         p.diagnose_done.to_string()
     } else {
         p.diagnose_summary.to_string()
     };
-    let diagnose_body = view()
-        .gap_3()
-        .child(local_summary)
-        .child(diagnosis_body(i))
-        .into_element();
+    let diagnose_body = panel_card(is_dark, diagnosis_body(i)).into_element();
 
-    // Tool 3: Streaming (Netflix & Disney+).
-    let mut stream_body = view().gap_3().w_full().min_w(px(0.)).child(
-        text(p.media_hint)
-            .w_full()
-            .text_size(px(TEXT_SMALL))
-            .text_color(muted()),
-    );
-    for (index, (name, host)) in [
-        ("Netflix", "www.netflix.com"),
-        ("Disney+", "www.disneyplus.com"),
+    // Tool 3: Streaming (Netflix & Disney+ equal-width horizontal cards).
+    let stream_cols = if columns >= 2 { 2 } else { 1 };
+    let stream_cards: Vec<AnyElement> = [
+        ("Netflix", "www.netflix.com", ICON_NETFLIX),
+        ("Disney+", "www.disneyplus.com", ICON_DISNEY),
     ]
     .into_iter()
     .enumerate()
-    {
+    .map(|(index, (name, host, brand_svg))| {
         let result = &checks.streams.get()[index];
-        stream_body = stream_body.child(
+        let busy = result == p.detecting;
+        let status_text = if result.is_empty() {
+            p.unverified.to_owned()
+        } else {
+            result.clone()
+        };
+        let status_color = if result.contains(p.reachable) {
+            mint()
+        } else if result.contains(p.forbidden) || result.contains(p.restricted) {
+            danger_color()
+        } else {
+            muted()
+        };
+        panel_card(
+            is_dark,
             view()
+                .w_full()
                 .flex_row()
                 .items_center()
-                .flex_wrap()
-                .gap_2()
-                .child(text(name).font_weight(FontWeight::MEDIUM))
-                .child(view().flex_1())
-                .child(subtle(if result.is_empty() {
-                    p.unverified
-                } else {
-                    result.as_str()
-                }))
-                .child(action(
-                    p.detect,
-                    ready && result != p.detecting,
-                    move || {
-                        if let Some(port) = session::status().http_port {
-                            checks.media(index, host, port)
-                        }
-                    },
-                ))
-                .child(action(p.open_site, true, move || {
-                    commands::open_url(&format!("https://{host}/"))
-                })),
-        );
-    }
+                .gap(px(12.))
+                .child(
+                    button()
+                        .test_id(&format!("probes-stream-open-{index}"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.))
+                        .cursor_pointer()
+                        .tooltip(icon_tooltip(format!("{} · {}", p.open_site, p.media_hint)))
+                        .hover(|s| s.opacity(PRESSED_OPACITY))
+                        .on_press(move || commands::open_url(&format!("https://{host}/")))
+                        .child(
+                            view()
+                                .w(px(50.))
+                                .h(px(32.))
+                                .flex_shrink(0.)
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg(nsh_core::element::ImageSrc::svg_markup(brand_svg))
+                                        .w(px(44.))
+                                        .h(px(28.)),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(2.))
+                                .child(
+                                    text(name)
+                                        .text_size(px(TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ink())
+                                        .number_of_lines(1),
+                                )
+                                .child(
+                                    text(status_text)
+                                        .text_size(px(TEXT_SMALL))
+                                        .text_color(status_color)
+                                        .number_of_lines(1),
+                                ),
+                        ),
+                )
+                .child(
+                    icon_button(
+                        REFRESH,
+                        32.,
+                        16.,
+                        ready && !busy,
+                        false,
+                        busy,
+                        p.detect,
+                        move || {
+                            if let Some(port) = session::status().http_port {
+                                checks.media(index, host, port)
+                            }
+                        },
+                    )
+                    .test_id(&format!("probes-stream-refresh-{index}"))
+                    .tooltip(icon_tooltip(p.detect)),
+                ),
+        )
+        .flex_1()
+        .min_w(px(0.))
+        .into_element()
+    })
+    .collect();
+    let stream_body: AnyElement = if stream_cols == 2 {
+        let mut iter = stream_cards.into_iter();
+        view()
+            .w_full()
+            .flex_row()
+            .items_stretch()
+            .gap(px(12.))
+            .child(iter.next().unwrap())
+            .child(iter.next().unwrap())
+            .into_element()
+    } else {
+        let mut col = view().w_full().gap(px(12.));
+        for card in stream_cards {
+            col = col.child(card);
+        }
+        col.into_element()
+    };
 
     // Tool 4: Browser privacy (WebRTC & public IP).
-    let privacy_body = view()
-        .gap_3()
-        .w_full()
-        .min_w(px(0.))
-        .child(
-            text(p.scope)
-                .w_full()
-                .text_size(px(TEXT_SMALL))
-                .text_color(muted()),
-        )
-        .child(view().flex_row().child(action(p.webrtc, true, move || {
-            if !open_diagnostics() {
-                i.notify(t().probes.webrtc_failed);
-            }
-        })));
+    let privacy_body = panel_card(
+        is_dark,
+        view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .tooltip(icon_tooltip(p.scope))
+                    .child(symbol(ICON_BROWSER, 19., muted()))
+                    .child(
+                        text(p.privacy_check_label)
+                            .text_size(px(TEXT_BODY))
+                            .text_color(ink())
+                            .number_of_lines(1),
+                    ),
+            )
+            .child(dark_action_btn(
+                "probes-privacy-start",
+                p.privacy_start,
+                Some(ICON_EXTERNAL_UP),
+                true,
+                move || {
+                    if !open_diagnostics() {
+                        i.notify(t().probes.webrtc_failed);
+                    }
+                },
+            )),
+    );
 
     let tools = view()
         .mt(px(20.))
@@ -1131,7 +1335,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             "Netflix · Disney+".to_string(),
             open_tools[2],
             move || checks.toggle_tool(2),
-            stream_body.into_element(),
+            stream_body,
         ))
         .child(tool_row(
             "probes-tool-privacy",
@@ -1381,9 +1585,24 @@ fn probes_icons_parse_cleanly() {
         ICON_TOOL_STREAM,
         ICON_TOOL_PRIVACY,
         ICON_CHEVRON,
+        ICON_WARN_TRIANGLE,
+        ICON_OK_CIRCLE,
+        ICON_BROWSER,
+        ICON_EXTERNAL_UP,
+        ICON_NETFLIX,
+        ICON_DISNEY,
     ] {
         assert!(nsh_core::svg::drawing(icon).is_ok());
     }
+}
+
+#[test]
+fn rate_ratio_normalizes_and_handles_zero_max() {
+    assert_eq!(rate_ratio(0, 0), 0.0);
+    assert_eq!(rate_ratio(50, 0), 0.0);
+    assert_eq!(rate_ratio(0, 100), 0.0);
+    assert!((rate_ratio(32, 64) - 0.5).abs() < 0.001);
+    assert_eq!(rate_ratio(120, 100), 1.0);
 }
 
 fn diagnosis_body(i: Inputs) -> impl IntoElement {
@@ -1391,161 +1610,302 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
     use clashlite::service::RepairBlock;
     let c = i.checks;
     let d = &t().diagnose;
+    let p = &t().probes;
     let busy = c.diagnosing.get();
     let result = c.diagnosis.get();
+    let details_open = c.diag_details_open.get();
     let status = session::status();
     let plan = commands::repair_plan(&status);
-    let mut body = view()
-        .gap_3()
-        .child(section_header(
-            d.title,
-            Some(d.hint.into()),
-            Some(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .when_some(result.clone(), |v, checks| {
-                        v.child(compact(d.copy, true, move || {
-                            let text = clashlite::diagnose::report(
-                                &checks,
-                                env!("CARGO_PKG_VERSION"),
-                                clashlite::subscriptions::now(),
-                            );
-                            run_task(i.owner, async move {
-                                let result = nsh_core::element::set_clipboard_text(text).await;
-                                i.notify(
-                                    if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                                        t().files.copy_failed
-                                    } else {
-                                        t().diagnose.copied
-                                    },
-                                );
-                            });
-                        }))
-                    })
-                    .child(action(
-                        d.repair,
-                        !busy && plan.blocked.is_none(),
-                        move || i.confirm_repair.set(true),
-                    ))
-                    .child(primary_action(
-                        if busy { d.running } else { d.run },
-                        !busy,
-                        move || c.diagnose(),
-                    ))
-                    .into_element(),
-            ),
-        ))
-        // Nothing to repair is stated beside the button instead of failing after the fact.
-        .when_some(plan.blocked, |v, block| {
-            let reason = match block {
-                RepairBlock::NoConfig => d.repair_blocked_config,
-                RepairBlock::NoKernel => d.repair_blocked_kernel,
-            };
-            v.child(subtle(reason))
-        })
-        // What this client can run, as one line. The table describes support, not a test.
-        .child(capability_line(i, &status))
-        .when(i.confirm_repair.get(), |v| {
-            v.child(
-                view()
-                    .gap_2()
-                    .p_3()
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(surface_alt())
-                    .border_1()
-                    .border_color(edge())
-                    .child(text(d.repair_confirm).text_color(ink()))
-                    .child(
-                        view()
-                            .flex_col()
-                            .gap_1()
-                            .child(subtle(if plan.dns {
-                                d.repair_line_dns
-                            } else {
-                                d.repair_line_dns_default
-                            }))
-                            .child(subtle(if plan.proxy {
-                                d.repair_line_proxy
-                            } else {
-                                d.repair_line_proxy_off
-                            }))
-                            .child(subtle(if plan.restart {
-                                d.repair_line_restart
-                            } else {
-                                d.repair_line_start
-                            })),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .justify_end()
-                            .child(action(t().common.cancel, true, move || {
-                                i.confirm_repair.set(false)
-                            }))
-                            .child(danger_action(d.repair_action, true, move || {
-                                i.confirm_repair.set(false);
-                                session::send(Message::QuickRepair);
-                            })),
-                    ),
-            )
-        })
-        // Only a run that stopped halfway keeps a visible record.
-        .when_some(
-            status.repair.as_ref().filter(|report| report.failed()),
-            |v, report| {
-                v.child(
-                    view()
-                        .gap_2()
-                        .child(
-                            text(d.repair_result_failed)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(warn_color()),
-                        )
-                        .children(report.steps.iter().map(|step| {
-                            let failed = step.result.is_err();
-                            let (label, color) = if failed {
-                                (d.fail, danger_color())
-                            } else {
-                                (d.pass, mint())
-                            };
-                            view()
-                                .flex_row()
-                                .items_start()
-                                .gap_3()
-                                .child(status_badge(label.into(), color, true))
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .child(text(step.step.label()))
-                                        .when_some(step.result.as_ref().err(), |v, e| {
-                                            v.child(subtle(e.clone()))
-                                        }),
-                                )
-                        })),
+
+    let (status_icon, headline, headline_color) = if busy {
+        (
+            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                .w(px(20.))
+                .h(px(20.))
+                .text_color(accent())
+                .animate_spin()
+                .into_element(),
+            d.running.to_owned(),
+            ink(),
+        )
+    } else if let Some(ref checks) = result {
+        let issues: Vec<_> = checks
+            .iter()
+            .filter(|ck| matches!(ck.level, Level::Fail | Level::Warn))
+            .collect();
+        if let Some(first) = issues
+            .iter()
+            .find(|ck| ck.level == Level::Fail)
+            .or(issues.first())
+        {
+            let text_out = if issues.len() > 1 {
+                format!(
+                    "{} · {}",
+                    first.name,
+                    p.diagnose_more_issues(issues.len() - 1)
                 )
-            },
-        );
-    for check in result.unwrap_or_default() {
-        let (label, color) = match check.level {
-            Level::Pass => (d.pass, mint()),
-            Level::Warn => (d.warn, warn_color()),
-            Level::Fail => (d.fail, danger_color()),
+            } else {
+                first.name.to_owned()
+            };
+            let color = if first.level == Level::Fail {
+                danger_color()
+            } else {
+                warn_color()
+            };
+            (
+                symbol(ICON_WARN_TRIANGLE, 20., color).into_element(),
+                text_out,
+                ink(),
+            )
+        } else {
+            (
+                symbol(ICON_OK_CIRCLE, 20., mint()).into_element(),
+                p.diagnose_all_ok.to_owned(),
+                ink(),
+            )
+        }
+    } else if let Some(block) = plan.blocked {
+        let reason = match block {
+            RepairBlock::NoConfig => d.repair_blocked_config,
+            RepairBlock::NoKernel => d.repair_blocked_kernel,
         };
-        body = body.child(divider()).child(
+        (
+            symbol(ICON_WARN_TRIANGLE, 20., warn_color()).into_element(),
+            reason.to_owned(),
+            ink(),
+        )
+    } else {
+        (
+            symbol(ICON_TOOL_DIAGNOSE, 20., muted()).into_element(),
+            p.diagnose_idle_hint.to_owned(),
+            ink(),
+        )
+    };
+
+    let summary_row = view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.))
+        .child(
             view()
+                .flex_1()
+                .min_w(px(180.))
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .child(status_badge(label.into(), color, true))
+                .gap(px(12.))
+                .child(status_icon)
                 .child(
                     view()
                         .flex_1()
-                        .child(text(check.name).font_weight(FontWeight::SEMIBOLD))
-                        .child(subtle(check.detail)),
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(
+                            text(headline)
+                                .text_size(px(TEXT_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(headline_color)
+                                .number_of_lines(2),
+                        )
+                        .child(
+                            button()
+                                .test_id("probes-diagnose-toggle-details")
+                                .self_start()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(2.))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(PRESSED_OPACITY))
+                                .on_press(move || c.diag_details_open.set(!details_open))
+                                .child(
+                                    text(if details_open {
+                                        p.diagnose_hide_report
+                                    } else {
+                                        p.diagnose_view_report
+                                    })
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(accent()),
+                                )
+                                .child(symbol(CHEVRON_RIGHT, 12., accent())),
+                        ),
                 ),
-        );
+        )
+        .child(dark_action_btn(
+            "probes-diagnose-run",
+            if busy {
+                d.running
+            } else if result.is_some() {
+                p.diagnose_rerun
+            } else {
+                d.run
+            },
+            None,
+            !busy,
+            move || c.diagnose(),
+        ));
+
+    let mut body = view().w_full().gap_3().child(summary_row);
+
+    if details_open {
+        let local_checks = view()
+            .gap_2()
+            .child(info_row(
+                p.yaml,
+                if status.yaml.is_empty() {
+                    p.unselected
+                } else {
+                    p.selected
+                },
+                true,
+            ))
+            .child(info_row(
+                p.service_status,
+                commands::phase_label(&status),
+                true,
+            ))
+            .child(info_row(
+                p.traffic,
+                if status.rate.is_some() {
+                    p.received
+                } else {
+                    p.waiting
+                },
+                true,
+            ));
+        let actions_row = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .when_some(result.clone(), |v, checks| {
+                v.child(compact(d.copy, true, move || {
+                    let text = clashlite::diagnose::report(
+                        &checks,
+                        env!("CARGO_PKG_VERSION"),
+                        clashlite::subscriptions::now(),
+                    );
+                    run_task(i.owner, async move {
+                        let result = nsh_core::element::set_clipboard_text(text).await;
+                        i.notify(
+                            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                                t().files.copy_failed
+                            } else {
+                                t().diagnose.copied
+                            },
+                        );
+                    });
+                }))
+            })
+            .when(plan.blocked.is_none(), |v| {
+                v.child(action(d.repair, !busy, move || i.confirm_repair.set(true)))
+            });
+        body = body
+            .child(divider())
+            .child(local_checks)
+            .child(capability_line(i, &status))
+            .child(actions_row)
+            .when(i.confirm_repair.get(), |v| {
+                v.child(
+                    view()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(surface_alt())
+                        .border_1()
+                        .border_color(edge())
+                        .child(text(d.repair_confirm).text_color(ink()))
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .child(subtle(if plan.dns {
+                                    d.repair_line_dns
+                                } else {
+                                    d.repair_line_dns_default
+                                }))
+                                .child(subtle(if plan.proxy {
+                                    d.repair_line_proxy
+                                } else {
+                                    d.repair_line_proxy_off
+                                }))
+                                .child(subtle(if plan.restart {
+                                    d.repair_line_restart
+                                } else {
+                                    d.repair_line_start
+                                })),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_2()
+                                .justify_end()
+                                .child(action(t().common.cancel, true, move || {
+                                    i.confirm_repair.set(false)
+                                }))
+                                .child(danger_action(d.repair_action, true, move || {
+                                    i.confirm_repair.set(false);
+                                    session::send(Message::QuickRepair);
+                                })),
+                        ),
+                )
+            })
+            .when_some(
+                status.repair.as_ref().filter(|report| report.failed()),
+                |v, report| {
+                    v.child(
+                        view()
+                            .gap_2()
+                            .child(
+                                text(d.repair_result_failed)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(warn_color()),
+                            )
+                            .children(report.steps.iter().map(|step| {
+                                let failed = step.result.is_err();
+                                let (label, color) = if failed {
+                                    (d.fail, danger_color())
+                                } else {
+                                    (d.pass, mint())
+                                };
+                                view()
+                                    .flex_row()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(status_badge(label.into(), color, true))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .child(text(step.step.label()))
+                                            .when_some(step.result.as_ref().err(), |v, e| {
+                                                v.child(subtle(e.clone()))
+                                            }),
+                                    )
+                            })),
+                    )
+                },
+            );
+        for check in result.unwrap_or_default() {
+            let (label, color) = match check.level {
+                Level::Pass => (d.pass, mint()),
+                Level::Warn => (d.warn, warn_color()),
+                Level::Fail => (d.fail, danger_color()),
+            };
+            body = body.child(divider()).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(status_badge(label.into(), color, true))
+                    .child(
+                        view()
+                            .flex_1()
+                            .child(text(check.name).font_weight(FontWeight::SEMIBOLD))
+                            .child(subtle(check.detail)),
+                    ),
+            );
+        }
     }
     body
 }
