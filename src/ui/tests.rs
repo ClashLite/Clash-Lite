@@ -652,14 +652,24 @@ fn history_reply_survives_popup_and_check_update_takes_one_click() {
     app.press(tr.pages.settings).unwrap();
     app.wait_for(tr.settings.tab_about).unwrap();
     app.press(tr.settings.tab_about).unwrap();
-    app.wait_for("id:about-check-update").unwrap();
-    app.press("id:about-check-update").unwrap();
-    assert_eq!(
-        rx.try_iter()
-            .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
-            .count(),
-        1
-    );
+    if clashlite::IS_RELEASE {
+        app.wait_for("id:about-check-update").unwrap();
+        app.press("id:about-check-update").unwrap();
+        assert_eq!(
+            rx.try_iter()
+                .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
+                .count(),
+            1
+        );
+    } else {
+        app.wait_for(tr.update.latest).unwrap();
+        assert!(
+            app.screen()
+                .layout("id:about-check-update")
+                .unwrap()
+                .is_none()
+        );
+    }
     session::note_status(initial.as_ref().clone());
 }
 

@@ -1130,6 +1130,7 @@ pub struct Manager {
     pub port: Option<u16>,
     pub beta: bool,
     pub mirror: crate::preferences::UpdateMirror,
+    release: bool,
     pending_check: bool,
     dir: PathBuf,
     next: Option<Instant>,
@@ -1137,21 +1138,30 @@ pub struct Manager {
 }
 impl Manager {
     pub fn new(dir: &Path, enabled: bool) -> Self {
+        Self::with_release(dir, enabled, crate::IS_RELEASE)
+    }
+
+    fn with_release(dir: &Path, enabled: bool, release: bool) -> Self {
+        let active = release && enabled;
         Self {
-            state: State::Idle,
+            state: if release { State::Idle } else { State::Current },
             prompt: false,
             confirm: false,
             port: None,
             beta: false,
             mirror: crate::preferences::UpdateMirror::default(),
+            release,
             pending_check: false,
             dir: dir.join("updates"),
-            next: enabled.then(|| Instant::now() + Duration::from_secs(15)),
+            next: active.then(|| Instant::now() + Duration::from_secs(15)),
             job: None,
         }
     }
 
     pub fn wait(&self) -> Option<Duration> {
+        if !self.release {
+            return None;
+        }
         if self.job.is_some() {
             Some(Duration::from_millis(150))
         } else {
@@ -1161,6 +1171,11 @@ impl Manager {
     }
 
     pub fn tick(&mut self, enabled: bool) -> bool {
+        if !self.release {
+            self.next = None;
+            self.pending_check = false;
+            return false;
+        }
         if !enabled {
             self.next = None;
         } else if self.next.is_none() {
@@ -1228,7 +1243,7 @@ impl Manager {
 
     /// Switching channels drops the in-flight check or download and looks up the new channel.
     pub fn set_beta(&mut self, beta: bool) -> bool {
-        if self.beta == beta {
+        if !self.release || self.beta == beta {
             return false;
         }
         self.beta = beta;
@@ -1244,6 +1259,9 @@ impl Manager {
     // Only a package selected by the backend can be installed. Never accept an IPC path.
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn install(&mut self) -> bool {
+        if !self.release {
+            return false;
+        }
         let State::Ready(pkg) = &self.state else {
             return false;
         };
@@ -1262,6 +1280,13 @@ impl Manager {
     }
 
     pub fn command(&mut self, action: Action) {
+        if !self.release {
+            self.prompt = false;
+            self.confirm = false;
+            self.pending_check = false;
+            self.next = None;
+            return;
+        }
         if matches!(action, Action::Dismiss | Action::Details) {
             self.confirm = false;
             self.prompt = matches!(action, Action::Details)

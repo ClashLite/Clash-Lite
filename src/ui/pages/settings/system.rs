@@ -1044,12 +1044,13 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                 ),
         )
         .when(
-            !matches!(
-                s.update.as_ref(),
-                clashlite::updater::State::Available(_)
-                    | clashlite::updater::State::Downloading { .. }
-                    | clashlite::updater::State::Ready(_)
-            ),
+            clashlite::IS_RELEASE
+                && !matches!(
+                    s.update.as_ref(),
+                    clashlite::updater::State::Available(_)
+                        | clashlite::updater::State::Downloading { .. }
+                        | clashlite::updater::State::Ready(_)
+                ),
             |v| {
                 v.child(
                     action(if busy { u.checking } else { u.check }, !busy, || {
