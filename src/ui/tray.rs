@@ -22,7 +22,6 @@ pub(super) fn menu(
     inputs: Inputs,
 ) -> nsh_core::element::desktop::Tray {
     let status = session::status();
-    let label = commands::tray_label(&status);
     let running = status.phase == Phase::Running;
     let show = move |id: Page| {
         page.set(id);
@@ -43,15 +42,6 @@ pub(super) fn menu(
         }
     };
     let item = tray().icon(icons::TrayIcon::for_status(&status).image());
-    let service = if running {
-        MenuItem::new(t().common.stop).on_select(|| session::send(Message::Run(Action::Stop)))
-    } else if needs_profile {
-        MenuItem::new(t().common.import_subscription).on_select(move || show(Page::Files))
-    } else {
-        MenuItem::new(t().common.start)
-            .disabled(!can_start(&status))
-            .on_select(|| session::send(Message::Run(Action::Start)))
-    };
     let routing = MenuItem::submenu(
         if running && cfg!(target_os = "macos") {
             t().tray.routing(status.mode.label())
@@ -108,19 +98,11 @@ pub(super) fn menu(
             MenuItem::new(t().tray.app_folder).on_select(|| reveal("bin")),
         ],
     );
-    let extra = [
-        MenuItem::new(t().pages.links).on_select(move || show(Page::Links)),
-        MenuItem::new(t().pages.logs).on_select(move || show(Page::Logs)),
-        MenuItem::new(t().pages.settings).on_select(move || show(Page::Settings)),
-    ];
     let profiles = profile_menu(&status, move || show(Page::Files));
     let nodes = node_menu(&status, move || show(Page::Proxy));
     if !cfg!(target_os = "macos") {
         return item.on_click(move |_| show_panel()).menu([
             MenuItem::new(t().tray.dashboard).on_select(move || show(Page::Home)),
-            MenuItem::separator(),
-            MenuItem::new(label).disabled(true),
-            service,
             MenuItem::separator(),
             routing,
             profiles,
@@ -131,7 +113,6 @@ pub(super) fn menu(
             MenuItem::separator(),
             lite,
             folders,
-            MenuItem::submenu(t().tray.more, extra),
             MenuItem::separator(),
             MenuItem::new(t().tray.quit).on_select(|| session::send(Message::Quit)),
         ]);
@@ -141,8 +122,6 @@ pub(super) fn menu(
     let speed = session::TRAY_SPEED.load(std::sync::atomic::Ordering::Relaxed);
     let mut items = vec![
         MenuItem::new(tr.open_app).on_select(show_panel),
-        MenuItem::new(label).disabled(true),
-        service,
         MenuItem::separator(),
         system,
         tun,
@@ -163,9 +142,19 @@ pub(super) fn menu(
         }),
     ];
     #[cfg(target_os = "macos")]
-    sync_speed(&status, true);
+    {
+        if !speed {
+            let (down, up) = if running {
+                status.rate.map_or((0, 0), |r| (r.down, r.up))
+            } else {
+                (0, 0)
+            };
+            items.push(MenuItem::new(compact_speed(up, '↑')).disabled(true));
+            items.push(MenuItem::new(compact_speed(down, '↓')).disabled(true));
+        }
+        sync_speed(&status, true);
+    }
     items.extend([
-        MenuItem::submenu(tr.more, [profiles, lite, folders].into_iter().chain(extra)),
         MenuItem::separator(),
         MenuItem::new(tr.quit_app).on_select(|| session::send(Message::Quit)),
     ]);
