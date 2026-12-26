@@ -5,6 +5,20 @@ use clashlite::updater::{Action as Update, Package, State};
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
+    if !clashlite::IS_RELEASE {
+        let actions = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(action(u.releases, true, || {
+                clashlite::commands::open_url("https://github.com/ClashLite/Clash-Lite/releases");
+            }))
+            .child(action(u.repository, true, || {
+                clashlite::commands::open_url("https://github.com/ClashLite/ClashLite-web");
+            }));
+        return view().gap_3().child(subtle(u.latest)).child(actions);
+    }
     let checking = matches!(s.update.as_ref(), State::Checking);
     let rows = view()
         .gap(px(2.))

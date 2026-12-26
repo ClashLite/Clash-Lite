@@ -7,6 +7,22 @@ mod system;
 
 const SETTINGS_MAX_W: f32 = 750.;
 const LEFT_COL_W: f32 = 156.;
+const SETTINGS_HEADER_H: f32 = 64.;
+const SETTINGS_TITLE_FADE_PX: f32 = 32.;
+const SETTINGS_FADE_SOLID_H: f32 = 56.;
+const SETTINGS_FADE_TAIL_H: f32 = 40.;
+
+/// Opacity for the main Settings title: fades linearly from 1 to 0 over 0–32px
+/// of scroll so the category pills and search button remain anchored in place.
+fn header_title_opacity(scroll_y: f32) -> f32 {
+    1. - (scroll_y / SETTINGS_TITLE_FADE_PX).clamp(0., 1.)
+}
+
+/// Opacity for the soft gradient tail below the floating header: stays hidden
+/// at rest so the first section heading is untouched, and fades in over 0–32px.
+fn header_veil_opacity(scroll_y: f32) -> f32 {
+    (scroll_y / SETTINGS_TITLE_FADE_PX).clamp(0., 1.)
+}
 
 const ICON_SEARCH: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
 const ICON_CLOSE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>"#;
@@ -30,9 +46,106 @@ pub(in crate::ui) fn settings(
     selected: Signal<Option<Tab>>,
 ) -> impl IntoElement {
     let stacked = signal(false);
-    view()
-        .w_full()
+    let scroll_y = signal(0f32);
+    let scroll_ref = element_ref();
+    let prev_searching = stored(false);
+    effect(move || {
+        let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
+        let was = prev_searching.replace(searching);
+        if searching && !was {
+            scroll_y.set(0.);
+            scroll_ref.scroll_to_offset(px(0.), false);
+        }
+    });
+    let save_banner = dynamic(move || {
+        if !i.save_failed.get() {
+            return view().into_element();
+        }
+        view()
+            .mb_3()
+            .px_4()
+            .py_3()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(with_alpha(danger_color(), 24))
+            .border_1()
+            .border_color(danger_color())
+            .child(text(t().shell.save_failed).text_color(danger_color()))
+            .into_element()
+    });
+    let scroll_body = scroll()
+        .element_ref(&scroll_ref)
+        .test_id("settings-scroll")
+        .flex_1()
+        .scrollbar(true)
+        .event_throttle(16.)
+        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
+            let y = e.offset.y.0.max(0.);
+            if (y - scroll_y.get_untracked()).abs() > 0.25 {
+                scroll_y.set(y);
+            }
+        })
+        .child(
+            view()
+                .px_5()
+                .pt(px(SETTINGS_HEADER_H))
+                .pb_5()
+                .items_center()
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(SETTINGS_MAX_W))
+                        .child(save_banner)
+                        .child(update_banners(rev))
+                        .child(dynamic(move || {
+                            let _ = i.locale_rev.get();
+                            let query = i.settings_query.get();
+                            let trimmed = query.trim().to_lowercase();
+                            if !trimmed.is_empty() {
+                                return search_results_view(i, &trimmed).into_element();
+                            }
+                            let tab = i.settings_tab.get();
+                            let narrow = stacked.get();
+                            tab_page(i, tab, narrow, selected)
+                        })),
+                ),
+        );
+    // Solid backing hides scrolled content behind the anchored pills/search
+    // button; the soft tail fades in only after scrolling starts so the first
+    // heading stays crisp at rest.
+    let top_fade = view()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .right(px(0.))
+        .pointer_events(PointerEvents::None)
+        .child(view().h(px(SETTINGS_FADE_SOLID_H)).w_full().bg(backdrop()))
+        .child(
+            view()
+                .test_id("settings-header-veil")
+                .h(px(SETTINGS_FADE_TAIL_H))
+                .w_full()
+                .opacity(move || header_veil_opacity(scroll_y.get()))
+                .bg_linear_to_b()
+                .gradient_from(backdrop())
+                .gradient_to(with_alpha(backdrop(), 0)),
+        );
+    let floating_header = view()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .right(px(0.))
+        .pointer_events(PointerEvents::BoxNone)
+        .px_5()
         .items_center()
+        .child(
+            view()
+                .w_full()
+                .max_w(px(SETTINGS_MAX_W))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(settings_header(i, scroll_y, scroll_ref)),
+        );
+    view()
+        .flex_1()
         // Discrete <520px breakpoint only; guarded set keeps drags from
         // rebuilding the settings tree per pixel (no shell signal covers it).
         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
@@ -41,24 +154,9 @@ pub(in crate::ui) fn settings(
                 stacked.set(next);
             }
         })
-        .child(
-            view()
-                .w_full()
-                .max_w(px(SETTINGS_MAX_W))
-                .child(settings_header(i))
-                .child(update_banners(rev))
-                .child(dynamic(move || {
-                    let _ = i.locale_rev.get();
-                    let query = i.settings_query.get();
-                    let trimmed = query.trim().to_lowercase();
-                    if !trimmed.is_empty() {
-                        return search_results_view(i, &trimmed).into_element();
-                    }
-                    let tab = i.settings_tab.get();
-                    let narrow = stacked.get();
-                    tab_page(i, tab, narrow, selected)
-                })),
-        )
+        .child(scroll_body)
+        .child(top_fade)
+        .child(floating_header)
 }
 
 fn tab_labels() -> [&'static str; 6] {
@@ -73,7 +171,7 @@ fn tab_labels() -> [&'static str; 6] {
     ]
 }
 
-fn settings_header(i: Inputs) -> impl IntoElement {
+fn settings_header(i: Inputs, scroll_y: Signal<f32>, scroll_ref: ElementRef) -> impl IntoElement {
     dynamic(move || {
         let _ = i.locale_rev.get();
         let active_tab = i.settings_tab.get();
@@ -86,15 +184,19 @@ fn settings_header(i: Inputs) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap_3()
-            .pt_3()
-            .pb_4()
-            .min_h(px(64.))
+            .pt_4()
+            .pb_3()
+            .min_h(px(SETTINGS_HEADER_H))
+            .pointer_events(PointerEvents::BoxNone)
             .child(
                 text(t().pages.settings)
+                    .test_id("settings-title")
                     .font_weight(crate::ui::components::weight_semibold())
                     .text_size(px(TEXT_PAGE))
                     .text_color(ink())
-                    .number_of_lines(1),
+                    .number_of_lines(1)
+                    .pointer_events(PointerEvents::None)
+                    .opacity(move || header_title_opacity(scroll_y.get())),
             )
             .when(!searching, |row| {
                 row.child(
@@ -102,6 +204,7 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                         .flex_1()
                         .min_w(px(0.))
                         .items_center()
+                        .pointer_events(PointerEvents::BoxNone)
                         .child(sliding_segmented(
                             "settings-tabs",
                             labels
@@ -110,6 +213,8 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                                 .map(|(idx, label)| {
                                     SegmentSpec::new(label, idx == active_tab, true, move || {
                                         i.settings_tab.set(idx);
+                                        scroll_y.set(0.);
+                                        scroll_ref.scroll_to_offset(px(0.), false);
                                     })
                                 })
                                 .collect(),
@@ -131,7 +236,11 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                         .transition()
                         .duration(MOTION_FAST)
                         .hover(move |s| s.bg(search_hover_bg).text_color(accent()))
-                        .on_press(move || i.settings_search_open.set(true))
+                        .on_press(move || {
+                            i.settings_search_open.set(true);
+                            scroll_y.set(0.);
+                            scroll_ref.scroll_to_offset(px(0.), false);
+                        })
                         .child(symbol(ICON_SEARCH, 16., muted())),
                 )
             })
@@ -261,8 +370,8 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
             .child(section_region(i, 1, move |i| {
                 system::startup_section(i, &session::status(), narrow)
             }))
-            .child(section_region(i, 0, move |_| {
-                system::shortcuts_section(&session::status(), narrow)
+            .child(section_region(i, 0, move |i| {
+                system::shortcuts_section(i, &session::status(), narrow)
             }))
             .into_element(),
         1 => view()
@@ -388,6 +497,30 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             section: st.section_shortcuts,
             label: st.basic.shortcuts,
             keywords: st.basic.shortcuts_hint,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.show,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.system,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.tun,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.next_mode,
+            keywords: st.basic.shortcuts,
         },
         SearchEntry {
             tab: 1,
@@ -579,12 +712,23 @@ pub(super) fn split_section(
         .items_center()
         .gap(px(8.))
         .when(!narrow, |v| {
+            // Keep left-aligned so icons across groups of varying title widths
+            // share a single vertical axis aligned with the page title and logo.
             v.w(px(LEFT_COL_W))
                 .flex_shrink(0.)
-                .pt(px(if align_top { 0. } else { 11. }))
+                .pt(px(if align_top { 10. } else { 16. }))
         })
         .when(narrow, |v| v.pb_2())
-        .child(symbol(icon, 17., muted()))
+        .child(
+            view()
+                .test_id(&format!("settings-group-icon-{heading}"))
+                .w(px(17.))
+                .h(px(17.))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(symbol(icon, 17., muted())),
+        )
         .child(
             text(heading)
                 .text_size(px(TEXT_BODY))
@@ -749,8 +893,14 @@ pub(super) fn b4_collapsible(
     open: Signal<bool>,
     body: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
+    let body_motion = motion();
+    let was_open = signal(open.get_untracked());
     dynamic(move || {
         let expanded = open.get();
+        if expanded && !was_open.get_untracked() {
+            body_motion.entering(expand_enter_spec());
+        }
+        was_open.set(expanded);
         view()
             .w_full()
             .child(
@@ -781,9 +931,31 @@ pub(super) fn b4_collapsible(
                     ),
             )
             .when(expanded, |v| {
-                v.child(view().pl(px(12.)).pt_1().pb_2().child(body()))
+                v.child(
+                    view()
+                        .pl(px(12.))
+                        .pt_1()
+                        .pb_2()
+                        .bind_motion(&body_motion)
+                        .child(body()),
+                )
             })
     })
+}
+
+#[test]
+fn settings_header_fade_maps_scroll_range() {
+    assert_eq!(header_title_opacity(-10.), 1.);
+    assert_eq!(header_title_opacity(0.), 1.);
+    assert!((header_title_opacity(16.) - 0.5).abs() < 1e-6);
+    assert_eq!(header_title_opacity(32.), 0.);
+    assert_eq!(header_title_opacity(200.), 0.);
+
+    assert_eq!(header_veil_opacity(-10.), 0.);
+    assert_eq!(header_veil_opacity(0.), 0.);
+    assert!((header_veil_opacity(16.) - 0.5).abs() < 1e-6);
+    assert_eq!(header_veil_opacity(32.), 1.);
+    assert_eq!(header_veil_opacity(200.), 1.);
 }
 
 #[test]
@@ -809,4 +981,64 @@ fn settings_b4_icons_parse_cleanly() {
     ] {
         assert!(nsh_core::svg::drawing(icon).is_ok());
     }
+}
+
+#[test]
+fn settings_left_column_icons_share_vertical_axis() {
+    #[component]
+    fn Probe() -> impl IntoElement {
+        view()
+            .w(px(SETTINGS_MAX_W))
+            .child(split_section(
+                ICON_REFRESH,
+                "版本与更新",
+                true,
+                false,
+                false,
+                view().h(px(24.)).into_element(),
+            ))
+            .child(split_section(
+                ICON_INFO,
+                "软件信息",
+                false,
+                false,
+                false,
+                view().h(px(24.)).into_element(),
+            ))
+            .child(split_section(
+                ICON_LINK,
+                "项目链接",
+                false,
+                false,
+                false,
+                view().h(px(24.)).into_element(),
+            ))
+            .child(text("icons-aligned"))
+    }
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![crate::ui::widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Probe>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(900.), px(600.)))
+        .unwrap();
+    app.wait_for("icons-aligned").unwrap();
+    let xs: Vec<f32> = ["版本与更新", "软件信息", "项目链接"]
+        .iter()
+        .map(|h| {
+            let sel = format!("id:settings-group-icon-{h}");
+            app.screen()
+                .layout(&sel)
+                .unwrap()
+                .unwrap()
+                .bounds
+                .origin
+                .x
+                .0
+        })
+        .collect();
+    assert!(
+        (xs[0] - xs[1]).abs() < 0.01 && (xs[1] - xs[2]).abs() < 0.01,
+        "expected left-column icons on one vertical line, got x={xs:?}"
+    );
 }

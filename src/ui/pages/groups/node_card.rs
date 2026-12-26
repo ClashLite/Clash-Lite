@@ -30,14 +30,17 @@ pub(super) fn ctx_separator() -> impl IntoElement {
 
 pub(super) fn node_detail_dialog(
     i: Inputs,
-    snapshot: Arc<Snapshot>,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
     running: bool,
-    status: Arc<clashlite::service::Status>,
 ) -> impl IntoElement {
     dynamic(move || {
         let Some((group_name, node_name)) = i.node_detail.get() else {
             return view().into_element();
         };
+        let snapshot = delay_snap.get();
+        let (ref dg, ref dn) = delay_flags.get();
+        let any_testing = dg.is_some() || dn.is_some();
         let gt = &t().groups;
         let meta = snapshot.nodes.get(&node_name);
         let group = snapshot.groups.iter().find(|g| g.name == group_name);
@@ -69,7 +72,7 @@ pub(super) fn node_detail_dialog(
         let close = move || i.node_detail.set(None);
         let copy_name = node_name.clone();
         let probe_name = node_name.clone();
-        let can_test = running && !status.testing();
+        let can_test = running && !any_testing;
         let close_label = t().common.close;
         let hover = hover_fill();
         modal_shell(
@@ -109,11 +112,7 @@ pub(super) fn node_detail_dialog(
                                 .hover(move |s| s.bg(hover).text_color(ink()))
                                 .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                                 .on_press(close)
-                                .child(
-                                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                                        .w(px(16.))
-                                        .h(px(16.)),
-                                ),
+                                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
                         ),
                 )
                 .child(divider())
@@ -391,6 +390,12 @@ pub(super) fn providers_card() -> Option<AnyElement> {
     Some(card(body).into_element())
 }
 
+/// Show the spinner while a single-node probe is active, or while a group
+/// probe has not yet reported a result for this node (`delay == None`).
+fn is_probe_pending(busy: bool, group_testing: bool, delay: Option<u64>) -> bool {
+    busy || (group_testing && delay.is_none())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn node(
     i: Inputs,
@@ -400,16 +405,13 @@ pub(super) fn node(
     running: bool,
     status: &clashlite::service::Status,
     is_chain: bool,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
     let gt = &t().groups;
     let can_test = running && !status.testing();
-    let group_testing = status.delay_group.as_deref() == Some(g.name.as_str());
-    let busy = status.delay_node.as_deref() == Some(n);
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
-    let ms = meta.and_then(|v| v.delay);
-    let pending_probe = busy || group_testing;
-    let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     // Shared name handles: callbacks clone the Arc when pressed and only then
     // materialize the String the request/message carries, so rendering a node
@@ -466,6 +468,9 @@ pub(super) fn node(
         });
     let fav_name = Arc::clone(&id);
     let is_fav = status.favorites.contains(n);
+    // No hover tooltip on repeated cards: each one mounts an overlay subtree
+    // per card. The star is labeled accessibly by `icon_button` and the
+    // context menu carries the same actions in words.
     let fav = icon_button(
         if is_fav { STAR_FILLED } else { STAR },
         22.,
@@ -479,41 +484,55 @@ pub(super) fn node(
                 (*fav_name).to_owned(),
             )))
         },
-    )
-    .tooltip(icon_tooltip(gt.favorite_toggle));
-    let probe = Arc::clone(&id);
+    );
+    let probe_group = Arc::clone(&group);
+    let probe_id = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
-    let test = button()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .h(px(22.))
-        .px(px(6.))
-        .rounded(px(CHIP_RADIUS))
-        .tooltip(icon_tooltip(gt.test_delay))
-        .disabled(!can_test)
-        .when(can_test, move |b| {
-            pressable(b).hover(move |s| s.bg(badge_hover))
-        })
-        .on_press(move || session::send(Message::Proxy(Request::NodeDelay((*probe).to_owned()))))
-        .when(pending_probe, |b| {
-            b.child(
-                svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
-                    .w(px(12.))
-                    .h(px(12.))
-                    .text_color(accent())
-                    .animate_spin(),
-            )
-        })
-        .when(!pending_probe, |b| {
-            b.child(
-                text(format_delay(ms))
-                    .text_size(px(TEXT_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color)
-                    .number_of_lines(1),
-            )
-        });
+    let test = dynamic(move || {
+        let snap = delay_snap.get();
+        let (ref dg, ref dn) = delay_flags.get();
+        let group_testing = dg.as_deref() == Some(&*probe_group);
+        let busy = dn.as_deref() == Some(&*probe_id);
+        let any_testing = dg.is_some() || dn.is_some();
+        let ms = snap.nodes.get(&*probe_id).and_then(|v| v.delay);
+        let pending_probe = is_probe_pending(busy, group_testing, ms);
+        let color = ms.map(latency).unwrap_or_else(muted);
+        let can_probe = running && !any_testing;
+        let send_id = Arc::clone(&probe_id);
+        button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(22.))
+            .px(px(6.))
+            .rounded(px(CHIP_RADIUS))
+            .accessibility_label(gt.test_delay)
+            .disabled(!can_probe)
+            .when(can_probe, move |b| {
+                pressable(b).hover(move |s| s.bg(badge_hover))
+            })
+            .on_press(move || {
+                session::send(Message::Proxy(Request::NodeDelay((*send_id).to_owned())))
+            })
+            .when(pending_probe, |b| {
+                b.child(
+                    svg(cached_svg(LOADER))
+                        .w(px(12.))
+                        .h(px(12.))
+                        .text_color(accent())
+                        .animate_spin(),
+                )
+            })
+            .when(!pending_probe, |b| {
+                b.child(
+                    text(format_delay(ms))
+                        .text_size(px(TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .number_of_lines(1),
+                )
+            })
+    });
 
     let select_top_group = Arc::clone(&group);
     let select_top_id = Arc::clone(&id);
@@ -613,54 +632,68 @@ pub(super) fn node(
     let ctx_detail_id = Arc::clone(&id);
     let ctx_custom_id = id;
     let can_custom = !status.library.busy;
-    view().flex_1().min_w(px(0.)).child(
-        nsh_base::context_menu()
-            .trigger(tile)
-            .popup_style(|s| {
-                s.bg(surface())
-                    .border_1()
-                    .border_color(edge())
-                    .rounded(px(CONTROL_RADIUS))
-                    .p_1()
-                    .min_w(px(164.))
-                    .shadow_lg()
-            })
-            .child(ctx_menu_item(
-                gt.select_node,
-                enabled && !selected,
-                move || {
-                    session::send(Message::Proxy(Request::Select(
-                        (*ctx_select_group).to_owned(),
-                        (*ctx_select_id).to_owned(),
+    view()
+        .key((*ctx_custom_id).to_owned())
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            nsh_base::context_menu()
+                .margin(px(8.))
+                .trigger(tile)
+                .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
+                .popup_starting_style(|s| menu_starting_style(s, false))
+                .popup_ending_style(|s| menu_ending_style(s, false))
+                .child(ctx_menu_item(
+                    gt.select_node,
+                    enabled && !selected,
+                    move || {
+                        session::send(Message::Proxy(Request::Select(
+                            (*ctx_select_group).to_owned(),
+                            (*ctx_select_id).to_owned(),
+                        )))
+                    },
+                ))
+                .child(ctx_menu_item(gt.test_delay, can_test, move || {
+                    session::send(Message::Proxy(Request::NodeDelay(
+                        (*ctx_probe_id).to_owned(),
                     )))
-                },
-            ))
-            .child(ctx_menu_item(gt.test_delay, can_test, move || {
-                session::send(Message::Proxy(Request::NodeDelay(
-                    (*ctx_probe_id).to_owned(),
-                )))
-            }))
-            .child(ctx_separator())
-            .child(ctx_menu_item(gt.copy_node_name, true, move || {
-                copy_node_name(i, (*ctx_copy_id).to_owned())
-            }))
-            .child(ctx_menu_item(gt.node_details, true, move || {
-                i.node_detail.set(Some((
-                    (*ctx_detail_group).to_owned(),
-                    (*ctx_detail_id).to_owned(),
-                )))
-            }))
-            .child(ctx_separator())
-            .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-                i.proxy_modal.set(Some(1));
-                custom::new_group(i, Some((*ctx_custom_id).to_owned()))
-            })),
-    )
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(gt.copy_node_name, true, move || {
+                    copy_node_name(i, (*ctx_copy_id).to_owned())
+                }))
+                .child(ctx_menu_item(gt.node_details, true, move || {
+                    i.node_detail.set(Some((
+                        (*ctx_detail_group).to_owned(),
+                        (*ctx_detail_id).to_owned(),
+                    )))
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                    i.proxy_modal.set(Some(1));
+                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
+                })),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_probe_spinner_clears_as_each_delay_arrives() {
+        // Group probe clears delays to None first -> spinner shows.
+        assert!(is_probe_pending(false, true, None));
+        // As soon as a node reports latency or timeout -> spinner clears immediately.
+        assert!(!is_probe_pending(false, true, Some(42)));
+        assert!(!is_probe_pending(false, true, Some(0)));
+        // Single-node probe always spins regardless of cached delay.
+        assert!(is_probe_pending(true, false, None));
+        assert!(is_probe_pending(true, false, Some(42)));
+        // Idle cards never spin.
+        assert!(!is_probe_pending(false, false, None));
+        assert!(!is_probe_pending(false, false, Some(42)));
+    }
 
     #[test]
     fn direct_route_illustration_renders_in_light_and_dark() {

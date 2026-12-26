@@ -179,20 +179,21 @@ impl Check {
         self.run();
     }
 
-    pub(in crate::ui) fn copy(self, notify: impl Fn(&'static str) + Copy + 'static) {
+    pub(in crate::ui) fn copy(
+        self,
+        notify: impl Fn(toast::ToastLevel, &'static str) + Copy + 'static,
+    ) {
         let Some(outcome) = self.result.get_untracked() else {
             return;
         };
         let text = clashlite::features::compat::check::redacted_report(&outcome);
         run_task(self.owner, async move {
             let written = nsh_core::element::set_clipboard_text(text).await;
-            notify(
-                if matches!(written, nsh_core::element::ClipboardWrite::Failed) {
-                    t().files.check_copy_failed
-                } else {
-                    t().files.check_copied
-                },
-            );
+            if matches!(written, nsh_core::element::ClipboardWrite::Failed) {
+                notify(toast::ToastLevel::Error, t().files.check_copy_failed);
+            } else {
+                notify(toast::ToastLevel::Info, t().files.check_copied);
+            }
         });
     }
 
@@ -212,7 +213,7 @@ impl Check {
             let usable = clashlite::features::compat::check::usable(&outcome);
             footer.push(
                 action(f.check_copy, true, move || {
-                    self.copy(move |message| inputs.notify(message))
+                    self.copy(move |level, message| inputs.notify_typed(level, message))
                 })
                 .into_element(),
             );

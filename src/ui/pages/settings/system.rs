@@ -200,10 +200,11 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         }
         if let Some(val) = clashlite::preferences::parse_accent_hex(&raw) {
             i.accent_error.set(false);
+            i.clear_field_warn("settings-accent");
             session::send(Message::Set(Change::Accent(Some(val))));
         } else {
             i.accent_error.set(true);
-            i.notify(t().settings.basic.accent_invalid);
+            i.notify_field_warn("settings-accent", t().settings.basic.accent_invalid, true);
         }
     };
 
@@ -235,6 +236,10 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                         view()
                             .w(px(100.))
                             .rounded(px(CONTROL_RADIUS))
+                            .bind_motion(&feedback::field_shake_motion(
+                                i.feedback,
+                                "settings-accent",
+                            ))
                             .when(invalid, |v| v.border_1().border_color(danger_color()))
                             .child(field_submit(i.accent_hex, st.accent_hex, apply_hex)),
                     )
@@ -410,9 +415,29 @@ pub(super) fn startup_section(
     .into_element()
 }
 
-pub(super) fn shortcuts_section(s: &clashlite::service::Status, narrow: bool) -> AnyElement {
+fn shortcut_action_label(action: clashlite::preferences::ShortcutAction) -> &'static str {
+    let sc = &t().settings.shortcuts;
+    match action {
+        clashlite::preferences::ShortcutAction::Show => sc.show,
+        clashlite::preferences::ShortcutAction::System => sc.system,
+        clashlite::preferences::ShortcutAction::Tun => sc.tun,
+        clashlite::preferences::ShortcutAction::NextMode => sc.next_mode,
+    }
+}
+
+pub(super) fn shortcuts_section(
+    i: Inputs,
+    s: &clashlite::service::Status,
+    narrow: bool,
+) -> AnyElement {
+    use clashlite::preferences::ShortcutAction;
     let st = &t().settings;
-    let body = b4_toggle(
+    let sc = &st.shortcuts;
+    let enabled = s.prefs.global_shortcuts;
+    let bindings = s.prefs.shortcuts;
+    let is_mac = cfg!(target_os = "macos");
+
+    let mut body = view().w_full().gap(px(2.)).child(b4_toggle(
         st.basic.shortcuts,
         Some(
             if cfg!(target_os = "linux") {
@@ -422,14 +447,160 @@ pub(super) fn shortcuts_section(s: &clashlite::service::Status, narrow: bool) ->
             }
             .to_owned(),
         ),
-        s.prefs.global_shortcuts,
+        enabled,
         true,
-        || {
-            session::send(Message::Set(Change::GlobalShortcuts(
-                !session::status().prefs.global_shortcuts,
-            )))
+        move || {
+            let next = !session::status().prefs.global_shortcuts;
+            if !next {
+                i.shortcut_recording.set(None);
+            }
+            session::send(Message::Set(Change::GlobalShortcuts(next)));
         },
-    );
+    ));
+
+    if enabled {
+        let mut rows = view().w_full().pt(px(4.)).gap(px(2.));
+        for action in ShortcutAction::ALL {
+            let label = shortcut_action_label(action);
+            let value_str = bindings.get(action).as_str().to_owned();
+            let tid = match action {
+                ShortcutAction::Show => "shortcut-input-show",
+                ShortcutAction::System => "shortcut-input-system",
+                ShortcutAction::Tun => "shortcut-input-tun",
+                ShortcutAction::NextMode => "shortcut-input-next_mode",
+            };
+            let input_ctrl = nsh_base::shortcut_input()
+                .test_id(tid)
+                .value(Some(SharedString::from(value_str)))
+                .placeholder(sc.placeholder)
+                .accessibility_label(label)
+                .h(px(32.))
+                .min_w(px(140.))
+                .px(px(10.))
+                .rounded(px(CONTROL_RADIUS))
+                .border_1()
+                .border_color(move || {
+                    if i.shortcut_recording.get() == Some(action) {
+                        accent()
+                    } else {
+                        edge()
+                    }
+                })
+                .bg(move || {
+                    if i.shortcut_recording.get() == Some(action) {
+                        surface()
+                    } else {
+                        surface_alt()
+                    }
+                })
+                .items_center()
+                .justify_center()
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if i.shortcut_recording.get() == Some(action) {
+                        accent()
+                    } else {
+                        ink()
+                    }
+                })
+                .cursor_pointer()
+                .on_focus(move || i.shortcut_recording.set(Some(action)))
+                .on_blur(move || {
+                    if i.shortcut_recording.get_untracked() == Some(action) {
+                        i.shortcut_recording.set(None);
+                    }
+                })
+                .on_change(move |raw: &SharedString| {
+                    let sc = &t().settings.shortcuts;
+                    let current_bindings = session::status().prefs.shortcuts;
+                    match commands::validate_shortcut_for(
+                        action,
+                        raw.as_str(),
+                        current_bindings,
+                        is_mac,
+                    ) {
+                        Ok(key) => {
+                            i.shortcut_recording.set(None);
+                            if key != current_bindings.get(action) {
+                                session::send(Message::Set(Change::Shortcut(action, key)));
+                            }
+                        }
+                        Err(commands::ShortcutValidationError::NeedModifier) => {
+                            i.notify_warn(sc.need_modifier);
+                        }
+                        Err(commands::ShortcutValidationError::Invalid) => {
+                            i.notify_warn(sc.invalid);
+                        }
+                        Err(commands::ShortcutValidationError::Conflict(other)) => {
+                            i.notify_warn(&sc.conflict(shortcut_action_label(other)));
+                        }
+                    }
+                });
+
+            let row = view()
+                .w_full()
+                .min_h(px(44.))
+                .py(px(5.))
+                .rounded(px(CONTROL_RADIUS))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(120.))
+                        .gap(px(2.))
+                        .child(
+                            text(label)
+                                .text_size(px(TEXT_BODY))
+                                .text_color(ink())
+                                .number_of_lines(1),
+                        )
+                        .child(dynamic(move || {
+                            let failed = i.shortcut_failed.get()[action.index()];
+                            view().when(failed, |v| {
+                                v.child(
+                                    text(t().settings.shortcuts.register_failed)
+                                        .text_size(px(TEXT_CAPTION))
+                                        .text_color(warn_color()),
+                                )
+                            })
+                        })),
+                )
+                .child(input_ctrl);
+            rows = rows.child(row);
+        }
+        let footer = view()
+            .w_full()
+            .pt(px(6.))
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                text(sc.record_hint)
+                    .flex_1()
+                    .min_w(px(180.))
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+            .when(!bindings.is_default(), |v| {
+                v.child(
+                    compact(sc.reset, true, move || {
+                        i.shortcut_recording.set(None);
+                        session::send(Message::Set(Change::ResetShortcuts));
+                    })
+                    .test_id("shortcuts-reset"),
+                )
+            });
+        rows = rows.child(footer);
+        body = body.child(rows);
+    }
+
     split_section(
         ICON_KEYBOARD,
         st.section_shortcuts,
@@ -542,7 +713,7 @@ pub(super) fn security_section(
                             i.vault_busy.set(false);
                             match created {
                                 Ok(Ok(id)) => session::send(Message::Set(Change::Vault(Some(id)))),
-                                _ => i.notify(t().settings.system.vault_unavailable),
+                                _ => i.notify_error(t().settings.system.vault_unavailable),
                             }
                         });
                     },
@@ -698,8 +869,8 @@ pub(super) fn advanced_sections(
             run_task(i.owner, async move {
                 match rx.recv().await {
                     Ok(Ok(yaml)) => i.generated_config.set(Some(yaml)),
-                    Ok(Err(e)) => i.notify(&e),
-                    Err(_) => i.notify(t().settings.advanced.view_config_empty),
+                    Ok(Err(e)) => i.notify_error(&e),
+                    Err(_) => i.notify_warn(t().settings.advanced.view_config_empty),
                 }
             });
         }),
@@ -751,7 +922,7 @@ pub(super) fn advanced_sections(
                     i.port.set(String::new());
                     session::send(Message::Set(Change::Reset));
                     session::send(Message::Bypass(Vec::new()));
-                    i.notify(t().settings.advanced.reset_done);
+                    i.notify_success(t().settings.advanced.reset_done);
                 },
             ))
         });
@@ -776,8 +947,12 @@ pub(super) fn advanced_sections(
                     action(at.view_config_copy, true, move || {
                         let text = copy_text.clone();
                         run_task(i.owner, async move {
-                            let _ = nsh_core::element::set_clipboard_text(text).await;
-                            i.notify(t().settings.advanced.view_config_copied);
+                            let res = nsh_core::element::set_clipboard_text(text).await;
+                            if matches!(res, nsh_core::element::ClipboardWrite::Failed) {
+                                i.notify_error(t().files.copy_failed);
+                            } else {
+                                i.notify_info(t().settings.advanced.view_config_copied);
+                            }
                         });
                     })
                     .into_element(),
@@ -878,12 +1053,13 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                 ),
         )
         .when(
-            !matches!(
-                s.update.as_ref(),
-                clashlite::updater::State::Available(_)
-                    | clashlite::updater::State::Downloading { .. }
-                    | clashlite::updater::State::Ready(_)
-            ),
+            clashlite::IS_RELEASE
+                && !matches!(
+                    s.update.as_ref(),
+                    clashlite::updater::State::Available(_)
+                        | clashlite::updater::State::Downloading { .. }
+                        | clashlite::updater::State::Ready(_)
+                ),
             |v| {
                 v.child(
                     action(if busy { u.checking } else { u.check }, !busy, || {

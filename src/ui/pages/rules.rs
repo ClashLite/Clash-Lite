@@ -479,7 +479,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .flex_wrap()
                 .gap_2()
                 .when(editing.is_none(), |v| {
-                    v.child(field(
+                    let process_shake = feedback::field_shake_motion(i.feedback, "rules-process");
+                    v.child(view().bind_motion(&process_shake).child(field(
                         i.process,
                         if i.manual_route.get() {
                             r.process_or_site
@@ -488,7 +489,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         } else {
                             r.process
                         },
-                    ))
+                    )))
                 })
                 .child(targets)
                 .child(primary_action(r.save, ready, move || {
@@ -496,6 +497,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     let target = i.target.get_untracked().trim().to_string();
                     if let Some(rule) = i.retarget.get_untracked() {
                         if rule.retarget(&target).is_none() || target.is_empty() {
+                            i.notify_warn(r.invalid_target);
                             i.notice.set(r.invalid_target.into());
                             return;
                         }
@@ -509,6 +511,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         return;
                     }
                     if name.is_empty() || target.is_empty() {
+                        i.notify_field_warn("rules-process", r.missing_fields, true);
                         i.notice.set(r.missing_fields.into());
                         return;
                     }
@@ -518,16 +521,19 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         site
                     };
                     if !site && clashlite::routing::validate_process(&name).is_err() {
+                        i.notify_field_warn("rules-process", r.invalid_process, true);
                         i.notice.set(r.invalid_process.into());
                         return;
                     }
                     if site && name != clashlite::routing::GITHUB {
                         let Some(host) = clashlite::routing::domain(&name) else {
+                            i.notify_field_warn("rules-process", r.invalid_domain, true);
                             i.notice.set(r.invalid_domain.into());
                             return;
                         };
                         name = host;
                     }
+                    i.clear_field_warn("rules-process");
                     i.notice.set(String::new());
                     i.route_open.set(false);
                     save(if site {

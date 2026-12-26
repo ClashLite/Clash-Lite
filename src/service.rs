@@ -858,6 +858,7 @@ pub(crate) fn serve(
                 Some(DelayPoll::Done(result)) => {
                     view.delay_group = None;
                     view.delay_node = None;
+                    publish(&view, pending.is_some(), &updater);
                     // Only the service thread may publish a proxy snapshot. A selector
                     // or mode may have changed while the worker was measuring.
                     if let Some(c) = core.as_mut() {
@@ -866,7 +867,6 @@ pub(crate) fn serve(
                                 .apply(crate::proxy::Request::Refresh, &mut c.mode)
                         }));
                     }
-                    publish(&view, pending.is_some(), &updater);
                 }
                 None => {}
             }
@@ -1532,7 +1532,7 @@ pub(crate) fn serve(
                             ) {
                                 Ok(bundle) => {
                                     native_apply_pending = true;
-                                    let _ = self_tx.send(Message::RestoreBundle(bundle));
+                                    let _ = self_tx.send(Message::RestoreBundle(Box::new(bundle)));
                                 }
                                 Err(code) => {
                                     let msg = crate::features::migration::locale::tr(&format!(
@@ -1574,7 +1574,8 @@ pub(crate) fn serve(
                                     &name,
                                 ) {
                                     Ok(bundle) => {
-                                        let _ = tx_back.send(Message::RestoreBundle(bundle));
+                                        let _ =
+                                            tx_back.send(Message::RestoreBundle(Box::new(bundle)));
                                     }
                                     Err(msg) => {
                                         crate::features::migration::native::set_feedback(
@@ -1788,6 +1789,14 @@ pub(crate) fn serve(
                                         .ok()
                                 });
                             let mut members = Vec::new();
+                            if single {
+                                view.delay_node = Some(group.clone());
+                            } else {
+                                view.delay_group = Some(group.clone());
+                            }
+                            // Publish probe flags before sending the cleared snapshot
+                            // so `note_groups` skips cache hydration on this tick.
+                            publish(&view, pending.is_some(), &updater);
                             if let Some(s) = snap.as_mut() {
                                 if single {
                                     if let Some(node) = s.nodes.get_mut(&group) {
@@ -1810,12 +1819,6 @@ pub(crate) fn serve(
                                 cancel: cancel.clone(),
                                 snapshot: snap,
                             });
-                            if single {
-                                view.delay_node = Some(group.clone());
-                            } else {
-                                view.delay_group = Some(group.clone());
-                            }
-                            publish(&view, pending.is_some(), &updater);
                             std::thread::spawn(move || {
                                 if single {
                                     let _ = tx.send(DelayUpdate::Done(

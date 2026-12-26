@@ -8,10 +8,10 @@
 //! status icon is rendered natively from raw SVG bytes via AppKit so the
 //! standalone agent binary needs no Rust image/SVG crates.
 
-use crate::commands::{self, can_start};
+use crate::commands;
 use crate::i18n::t;
 use crate::preferences::Page;
-use crate::service::{Action, Message, Phase, Status};
+use crate::service::{Message, Phase, Status};
 use crate::session;
 use std::cell::RefCell;
 use std::ffi::{CString, c_char};
@@ -151,14 +151,11 @@ enum AgentAction {
     OpenApp,
     Show(Page),
     ShowChecks(Page),
-    Start,
-    Stop,
     SetMode(crate::proxy::ProxyMode),
     /// Resolved against a fresh status at click time, like the old closures.
     Command(String),
     Toggle(&'static str),
     ToggleSpeed,
-    Reveal(&'static str),
     Quit,
 }
 
@@ -228,8 +225,6 @@ fn execute(action: &AgentAction) {
         AgentAction::OpenApp => crate::mac_lite::show_helper(None, false),
         AgentAction::Show(page) => crate::mac_lite::show_helper(Some(*page), false),
         AgentAction::ShowChecks(page) => crate::mac_lite::show_helper(Some(*page), true),
-        AgentAction::Start => session::send(Message::Run(Action::Start)),
-        AgentAction::Stop => session::send(Message::Run(Action::Stop)),
         AgentAction::SetMode(mode) => {
             session::send(Message::Proxy(crate::proxy::Request::Mode(*mode)))
         }
@@ -255,30 +250,11 @@ fn execute(action: &AgentAction) {
             session::TRAY_SPEED.fetch_xor(true, Ordering::Relaxed);
             session::poke();
         }
-        AgentAction::Reveal(id) => crate::mac_lite::reveal(id),
         AgentAction::Quit => {
             crate::mac_lite::close_helpers();
             session::send(Message::Quit);
         }
     }
-}
-
-fn profile_spec(status: &Status) -> MenuSpec {
-    let mut items = vec![MenuSpec::item(
-        t().tray.manage_subscriptions.to_owned(),
-        AgentAction::Show(Page::Files),
-    )];
-    for card in status.library.cards.iter().take(40) {
-        items.push(
-            MenuSpec::item(
-                card.name.clone(),
-                AgentAction::Command(format!("sub:{}", card.id)),
-            )
-            .checked(card.active)
-            .disabled(status.library.busy || card.active),
-        );
-    }
-    MenuSpec::submenu(t().pages.files.to_owned(), items)
 }
 
 fn node_spec(status: &Status) -> MenuSpec {
@@ -323,19 +299,8 @@ fn node_spec(status: &Status) -> MenuSpec {
 
 /// The menu shown by the tray status item, built from one status snapshot.
 fn build_spec(status: &Status) -> Vec<MenuSpec> {
-    let label = commands::tray_label(status);
     let running = status.phase == Phase::Running;
     let needs_profile = status.phase == Phase::Idle && status.yaml.is_empty();
-    let service = if running {
-        MenuSpec::item(t().common.stop.to_owned(), AgentAction::Stop)
-    } else if needs_profile {
-        MenuSpec::item(
-            t().common.import_subscription.to_owned(),
-            AgentAction::Show(Page::Files),
-        )
-    } else {
-        MenuSpec::item(t().common.start.to_owned(), AgentAction::Start).disabled(!can_start(status))
-    };
     let routing = MenuSpec::submenu(
         if running {
             t().tray.routing(status.mode.label())
@@ -374,37 +339,11 @@ fn build_spec(status: &Status) -> Vec<MenuSpec> {
         "tun",
         status.network.tun(),
     );
-    let folders = MenuSpec::submenu(
-        t().tray.open_folder.to_owned(),
-        [
-            MenuSpec::item(t().tray.data_folder.to_owned(), AgentAction::Reveal("data")),
-            MenuSpec::item(
-                t().tray.profiles_folder.to_owned(),
-                AgentAction::Reveal("profiles"),
-            ),
-            MenuSpec::item(t().tray.app_folder.to_owned(), AgentAction::Reveal("bin")),
-        ]
-        .into_iter()
-        .collect(),
-    );
-    let extra = [
-        MenuSpec::item(t().pages.links.to_owned(), AgentAction::Show(Page::Links)),
-        MenuSpec::item(t().pages.logs.to_owned(), AgentAction::Show(Page::Logs)),
-        MenuSpec::item(
-            t().pages.settings.to_owned(),
-            AgentAction::Show(Page::Settings),
-        ),
-    ];
-    let profiles = profile_spec(status);
     let nodes = node_spec(status);
     let tr = &t().tray;
     let speed = session::TRAY_SPEED.load(Ordering::Relaxed);
-    let mut more = vec![profiles, folders];
-    more.extend(extra);
-    vec![
+    let mut items = vec![
         MenuSpec::item(tr.open_app.to_owned(), AgentAction::OpenApp),
-        MenuSpec::label(label),
-        service,
         MenuSpec::separator(),
         system,
         tun,
@@ -418,10 +357,19 @@ fn build_spec(status: &Status) -> Vec<MenuSpec> {
         .disabled(!running || status.http_port.is_none()),
         MenuSpec::separator(),
         MenuSpec::item(tr.show_speed.to_owned(), AgentAction::ToggleSpeed).checked(speed),
-        MenuSpec::submenu(tr.more.to_owned(), more),
-        MenuSpec::separator(),
-        MenuSpec::item(tr.quit_app.to_owned(), AgentAction::Quit),
-    ]
+    ];
+    if !speed {
+        let (down, up) = if running {
+            status.rate.map_or((0, 0), |r| (r.down, r.up))
+        } else {
+            (0, 0)
+        };
+        items.push(MenuSpec::label(compact_speed(up, '↑')));
+        items.push(MenuSpec::label(compact_speed(down, '↓')));
+    }
+    items.push(MenuSpec::separator());
+    items.push(MenuSpec::item(tr.quit_app.to_owned(), AgentAction::Quit));
+    items
 }
 
 #[cfg(test)]
@@ -430,18 +378,39 @@ mod tests {
 
     #[test]
     fn spec_mirrors_agent_menu_order_and_gating() {
-        let mut status = Status {
-            phase: Phase::Idle,
+        session::TRAY_SPEED.store(false, Ordering::Relaxed);
+        let status = Status {
+            phase: Phase::Running,
+            rate: Some(crate::core::Rate {
+                down: 5 * 1024,
+                up: 2 * 1024,
+            }),
             ..Default::default()
         };
         let spec = build_spec(&status);
-        assert_eq!(spec[2].action, Some(AgentAction::Show(Page::Files)));
-        assert!(spec[3].separator);
-        assert_eq!(spec[14].action, Some(AgentAction::Quit));
-        status.yaml = "x".into();
-        let spec = build_spec(&status);
-        assert_eq!(spec[2].action, Some(AgentAction::Start));
-        assert!(spec[2].disabled);
+        // No status label, start/stop item, or More submenu.
+        assert_eq!(spec[0].action, Some(AgentAction::OpenApp));
+        assert!(spec[1].separator);
+        assert_eq!(spec[2].action, Some(AgentAction::Toggle("system")));
+        assert!(spec.iter().all(|s| s.title != t().tray.more));
+        assert!(spec.iter().all(|s| s.title != t().common.stop));
+        // When speed view in the menu bar is off, speed lines appear inside the menu.
+        let show_idx = spec
+            .iter()
+            .position(|s| s.action == Some(AgentAction::ToggleSpeed))
+            .unwrap();
+        assert_eq!(spec[show_idx + 1].title, "2.0K/s↑");
+        assert!(spec[show_idx + 1].disabled);
+        assert_eq!(spec[show_idx + 2].title, "5.0K/s↓");
+        assert!(spec[show_idx + 2].disabled);
+        assert_eq!(spec.last().unwrap().action, Some(AgentAction::Quit));
+
+        // When menu bar speed view is enabled, duplicate lines are omitted.
+        session::TRAY_SPEED.store(true, Ordering::Relaxed);
+        let with_bar_speed = build_spec(&status);
+        assert!(!with_bar_speed.iter().any(|s| s.title == "2.0K/s↑"));
+        assert!(!with_bar_speed.iter().any(|s| s.title == "5.0K/s↓"));
+        session::TRAY_SPEED.store(false, Ordering::Relaxed);
     }
 }
 

@@ -294,20 +294,19 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     let _session = preview_session();
     session::clear();
     let tr = t();
-    let config = nsh_engine::EngineConfig {
-        ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
-    };
-    let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.wait_for(tr.logs.updating).unwrap();
-    app.wait_for("id:logs-level-trigger").unwrap();
     let entry = |time, message: &str| clashlite::logs::Entry {
         time,
         level: clashlite::logs::Level::Info,
         text: message.to_owned(),
     };
     session::note_core_logs(vec![entry(10, "repeat"), entry(11, "repeat")]);
-    app.press(tr.logs.core_logs).unwrap();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("id:logs-level-trigger").unwrap();
+    // Core logs are selected by default, so repeated core entries show right away.
     assert!(!app.shows(tr.logs.record_level));
     app.wait_for("×2").unwrap();
     app.press("×2").unwrap();
@@ -325,6 +324,7 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     app.press(tr.logs.clear).unwrap();
     app.wait_for(tr.common.no_records).unwrap();
     app.press(tr.logs.app_events).unwrap();
+    app.wait_for(tr.logs.updating).unwrap();
 }
 
 fn install_demo_session() {
@@ -402,27 +402,62 @@ fn shell_sidebar_and_home_status_states() {
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
     let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
-    let rows = [
-        "sidebar-system",
-        "sidebar-tun",
-        "sidebar-upload",
-        "sidebar-download",
-    ];
-    let positions = rows.map(|id| {
+    let bounds = |app: &nsh_testing::Headless, id: &str| {
         app.screen()
             .layout(&format!("id:{id}"))
             .unwrap()
             .unwrap()
             .bounds
-    });
-    for pair in positions.windows(2) {
-        assert_eq!(pair[0].origin.x, pair[1].origin.x);
-        assert!(pair[0].origin.y.0 + pair[0].size.height.0 <= pair[1].origin.y.0);
-    }
-    app.wait_for(t().links.up_speed).unwrap();
-    app.wait_for(t().links.down_speed).unwrap();
+    };
+    let sys_b = bounds(&app, "sidebar-system");
+    let tun_b = bounds(&app, "sidebar-tun");
+    let down_b = bounds(&app, "sidebar-download");
+    let up_b = bounds(&app, "sidebar-upload");
+    assert_eq!(sys_b.origin.x, tun_b.origin.x);
+    assert!(sys_b.origin.y.0 + sys_b.size.height.0 <= tun_b.origin.y.0);
+    // Download (left) and upload (right) share a compact bottom row inside the card.
+    assert!(tun_b.origin.y.0 + tun_b.size.height.0 <= down_b.origin.y.0);
+    assert!((down_b.origin.y.0 - up_b.origin.y.0).abs() <= 1.);
+    assert!(down_b.origin.x.0 < up_b.origin.x.0);
+
+    // Card and Settings button share exact left/right bounds; dot stays centered at x = 33pt.
+    let card_expanded = bounds(&app, "sidebar-status-card");
+    let settings_expanded = bounds(&app, "nav-settings");
+    let dot_expanded = bounds(&app, "sidebar-status-dot");
+    assert!((card_expanded.origin.x.0 - settings_expanded.origin.x.0).abs() <= 0.5);
+    assert!((card_expanded.size.width.0 - settings_expanded.size.width.0).abs() <= 0.5);
+    let dot_cx_expanded = dot_expanded.origin.x.0 + dot_expanded.size.width.0 / 2.;
+    assert!((dot_cx_expanded - 33.).abs() <= 1.);
+    let card_bottom_expanded = card_expanded.origin.y.0 + card_expanded.size.height.0;
+
     app.press(t().nav.collapse).unwrap();
     app.wait_for(t().nav.expand).unwrap();
+    app.wait_until(
+        "sidebar collapse to settle",
+        std::time::Duration::from_secs(2),
+        |a| {
+            a.layout("id:sidebar-status-card")
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.bounds.size.width.0 <= 44.)
+        },
+    )
+    .unwrap();
+    let card_compact = bounds(&app, "sidebar-status-card");
+    let settings_compact = bounds(&app, "nav-settings");
+    let dot_compact = bounds(&app, "sidebar-status-dot");
+    assert!((card_compact.origin.x.0 - settings_compact.origin.x.0).abs() <= 0.5);
+    assert!((card_compact.size.width.0 - settings_compact.size.width.0).abs() <= 0.5);
+    assert!((card_compact.size.height.0 - 36.).abs() <= 1.);
+    let card_bottom_compact = card_compact.origin.y.0 + card_compact.size.height.0;
+    assert!((card_bottom_compact - card_bottom_expanded).abs() <= 1.);
+    let dot_cx_compact = dot_compact.origin.x.0 + dot_compact.size.width.0 / 2.;
+    let dot_cy_compact = dot_compact.origin.y.0 + dot_compact.size.height.0 / 2.;
+    assert!((dot_cx_compact - dot_cx_expanded).abs() <= 0.5);
+    assert!(
+        (dot_cy_compact - (card_compact.origin.y.0 + card_compact.size.height.0 / 2.)).abs() <= 1.
+    );
+
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
     // Wait for the sidebar expand glide to finish so the opaque pane no longer covers Home.
@@ -449,7 +484,7 @@ fn shell_sidebar_and_home_status_states() {
     app.press(tr.pages.home).unwrap();
     app.wait_for("id:home-import-jump").unwrap();
     app.wait_for(tr.groups.empty_title).unwrap();
-    app.wait_for("203.0.113.4").unwrap();
+    app.wait_for("203.0.•••.•••").unwrap();
     app.press("id:home-import-jump").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     let visible = session::VISIBLE.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -478,7 +513,7 @@ fn shell_sidebar_and_home_status_states() {
         ..saved.clone()
     });
     app.press(tr.pages.home).unwrap();
-    app.wait_for("198.51.100.8").unwrap();
+    app.wait_for("198.51.•••.•••").unwrap();
     app.press(tr.pages.files).unwrap();
     session::note_status(saved);
     session::note_flows((
@@ -493,7 +528,7 @@ fn shell_sidebar_and_home_status_states() {
             .collect()),
     ));
     app.press(tr.pages.home).unwrap();
-    app.wait_for("203.0.113.4").unwrap();
+    app.wait_for("203.0.•••.•••").unwrap();
     app.press(tr.pages.files).unwrap();
     app.wait_for("id:library-card-menu-1").unwrap();
     let commands: Vec<_> = rx.try_iter().collect();
@@ -617,14 +652,24 @@ fn history_reply_survives_popup_and_check_update_takes_one_click() {
     app.press(tr.pages.settings).unwrap();
     app.wait_for(tr.settings.tab_about).unwrap();
     app.press(tr.settings.tab_about).unwrap();
-    app.wait_for("id:about-check-update").unwrap();
-    app.press("id:about-check-update").unwrap();
-    assert_eq!(
-        rx.try_iter()
-            .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
-            .count(),
-        1
-    );
+    if clashlite::IS_RELEASE {
+        app.wait_for("id:about-check-update").unwrap();
+        app.press("id:about-check-update").unwrap();
+        assert_eq!(
+            rx.try_iter()
+                .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
+                .count(),
+            1
+        );
+    } else {
+        app.wait_for(tr.update.latest).unwrap();
+        assert!(
+            app.screen()
+                .layout("id:about-check-update")
+                .unwrap()
+                .is_none()
+        );
+    }
     session::note_status(initial.as_ref().clone());
 }
 
@@ -652,7 +697,8 @@ fn library_card_menu_copy_edit_and_missing_file() {
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
-    app.wait_for(tr.subscription.io).unwrap();
+    app.wait_for(&toast::clean_toast_text(tr.subscription.io))
+        .unwrap();
     std::fs::write(&path, "rules:\r\n  - MATCH,DIRECT\r\n").unwrap();
     app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
@@ -773,9 +819,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             for tile in ["id:site-tile-1", "id:site-tile-7"] {
                 assert!((bounds(&app, tile).size.width.0 - first).abs() <= 1.);
             }
-            app.press("id:probes-filter-bad").unwrap();
-            app.wait_for(tr.probes.empty_bad).unwrap();
-            app.press("id:probes-filter-all").unwrap();
+            assert!(!app.shows("id:probes-filter-ok"));
+            assert!(!app.shows("id:probes-filter-bad"));
+            assert!(!app.shows("正常 0"));
+            assert!(!app.shows("异常 0"));
             app.wait_for("id:site-tile-0").unwrap();
             app.press("id:probes-tool-speed").unwrap();
             app.wait_for(tr.probes.speed_quota_hint).unwrap();
@@ -875,7 +922,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 std::sync::Arc::make_mut(&mut sample.samples).push_back((down, 0));
                 sample.rate = Some(clashlite::core::Rate { down, up: 0 });
                 session::note_status(sample.clone());
-                app.wait_for(&dashboard::rate(down)).unwrap();
+                let formatted = dashboard::rate(down);
+                let (num, unit) = formatted.split_once(' ').unwrap();
+                app.wait_for(num).unwrap();
+                app.wait_for(unit).unwrap();
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
                 assert_eq!(full_size_nodes(&app), mounted);
@@ -1054,7 +1104,10 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             sample.samples = samples;
             sample.rate = Some(clashlite::core::Rate { down: 202, up: 0 });
             session::note_status(sample.clone());
-            app.wait_for(&dashboard::rate(202)).unwrap();
+            let formatted = dashboard::rate(202);
+            let (num, unit) = formatted.split_once(' ').unwrap();
+            app.wait_for(num).unwrap();
+            app.wait_for(unit).unwrap();
             app.wait_for(&figures[0]).unwrap();
             sample.network_error = Some("offline".into());
             session::note_status(sample.clone());
@@ -1476,16 +1529,30 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     app.press(tr.settings.tab_about).unwrap();
     app.wait_for("id:settings-page-about").unwrap();
     let about = check(&app, "id:settings-page-about", 3);
-    let auto = button_row(&app, tr.update.auto_check);
-    assert!((auto.size.height.0 - 44.).abs() <= 1.);
-    let mirror = app
-        .screen()
-        .layout(&format!("text:{}", tr.update.mirror))
-        .unwrap()
-        .unwrap()
-        .bounds;
-    assert!(auto.origin.y.0 >= about[0].3);
-    assert!(mirror.origin.y.0 + mirror.size.height.0 <= about[0].3 + about[0].5 + 1.);
+    if clashlite::IS_RELEASE {
+        let auto = button_row(&app, tr.update.auto_check);
+        assert!((auto.size.height.0 - 44.).abs() <= 1.);
+        let mirror = app
+            .screen()
+            .layout(&format!("text:{}", tr.update.mirror))
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(auto.origin.y.0 >= about[0].3);
+        assert!(mirror.origin.y.0 + mirror.size.height.0 <= about[0].3 + about[0].5 + 1.);
+    } else {
+        let latest = app
+            .screen()
+            .layout(&format!("text:{}", tr.update.latest))
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let repo = button_row(&app, tr.update.repository);
+        assert!(latest.origin.y.0 >= about[0].3);
+        assert!(repo.origin.y.0 + repo.size.height.0 <= about[0].3 + about[0].5 + 1.);
+        assert!(!app.shows(tr.update.auto_check));
+        assert!(!app.shows(tr.update.mirror));
+    }
 
     // Stacked layout keeps a hairline between the groups.
     app.set_viewport(nsh_core::Size::new(px(640.), px(720.)))
@@ -1494,6 +1561,47 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     app.wait_for("id:settings-page-data").unwrap();
     check(&app, "id:settings-page-data", 3);
     session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn proxy_expanded_nodes_virtualize_by_row() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, _initial) = start_demo_app(dir.path());
+    let mut snap = clashlite::proxy::Snapshot::default();
+    snap.groups.push(clashlite::proxy::Group {
+        name: "G1".into(),
+        kind: "Selector".into(),
+        now: "Node-000".into(),
+        fixed: false,
+        members: (0..200).map(|n| format!("Node-{n:03}")).collect(),
+    });
+    for n in 0..200 {
+        snap.nodes.insert(
+            format!("Node-{n:03}"),
+            clashlite::proxy::Node {
+                kind: "ss".into(),
+                udp: true,
+                delay: Some(42),
+            },
+        );
+    }
+    session::note_groups(Ok(snap));
+    app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("G1").unwrap();
+    app.wait_for("Node-000").unwrap();
+    app.wait_for(t().groups.expand).unwrap();
+    app.press(t().groups.expand).unwrap();
+    app.wait_for(t().groups.collapse).unwrap();
+    app.wait_for("Node-000").unwrap();
+    // Only rows near the viewport are mounted; far rows appear on scroll.
+    assert!(!app.shows("Node-199"));
+    app.press(t().groups.collapse).unwrap();
+    app.wait_for(t().groups.expand).unwrap();
 }
 
 #[test]
@@ -1608,24 +1716,35 @@ fn local_editor_save_and_update_dialogs() {
     app.press(tr.pages.settings).unwrap();
     app.wait_for(tr.settings.tab_about).unwrap();
     app.press(tr.settings.tab_about).unwrap();
-    app.wait_for(tr.update.notes).unwrap();
+    let anchor = if clashlite::IS_RELEASE {
+        tr.update.notes
+    } else {
+        tr.update.repository
+    };
+    app.wait_for(anchor).unwrap();
     let first = app
         .screen()
-        .layout(tr.update.notes)
+        .layout(anchor)
         .unwrap()
         .unwrap()
         .bounds
         .origin
         .y
         .0;
-    let labels = [
-        tr.update.notes,
-        tr.update.check,
-        tr.update.releases,
-        tr.update.repository,
-    ];
+    let labels: &[&str] = if clashlite::IS_RELEASE {
+        &[
+            tr.update.notes,
+            tr.update.check,
+            tr.update.releases,
+            tr.update.repository,
+        ]
+    } else {
+        assert!(!app.shows(tr.update.notes));
+        assert!(!app.shows(tr.update.check));
+        &[tr.update.releases, tr.update.repository]
+    };
     let nodes = app.screen().layout_nodes();
-    for label in labels {
+    for &label in labels {
         assert!(
             nodes.iter().any(|n| {
                 n.text
@@ -2002,14 +2121,15 @@ fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     app.wait_for("id:library-import").unwrap();
     app.wait_for("id:library-new-menu").unwrap();
     assert!(!app.shows("id:library-onboarding-begin"));
-    // Pressing import with an empty input shows the inline validation hint.
+    // Pressing import with an empty input shows the floating warning toast.
     app.press("id:library-import").unwrap();
-    app.wait_for(t().files.link_required).unwrap();
-    // Pressing paste with a link fills the input, clears the hint, and reveals clear.
+    let link_required = toast::clean_toast_text(t().files.link_required);
+    app.wait_for(&link_required).unwrap();
+    // Pressing paste with a link fills the input, clears the warning, and reveals clear.
     app.set_clipboard(Some("https://example.invalid/sub".into()));
     app.press("id:library-paste").unwrap();
     app.wait_for("id:library-clear").unwrap();
-    app.wait_for_gone(t().files.link_required, std::time::Duration::from_secs(2))
+    app.wait_for_gone(&link_required, std::time::Duration::from_secs(2))
         .unwrap();
     app.press("id:library-clear").unwrap();
     app.wait_for_gone("id:library-clear", std::time::Duration::from_secs(2))
@@ -2711,12 +2831,24 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
     app.wait_for("id:logs-level-trigger").unwrap();
     app.wait_for("id:logs-order-toggle").unwrap();
 
+    let core_tab = app
+        .screen()
+        .layout(t().logs.core_logs)
+        .unwrap()
+        .unwrap()
+        .bounds;
     let app_tab = app
         .screen()
         .layout(t().logs.app_events)
         .unwrap()
         .unwrap()
         .bounds;
+    assert!(
+        core_tab.origin.x.0 < app_tab.origin.x.0,
+        "core logs tab must appear left of app events tab: core_x={}, app_x={}",
+        core_tab.origin.x.0,
+        app_tab.origin.x.0,
+    );
     let level_btn = app
         .screen()
         .layout("id:logs-level-trigger")
@@ -2729,4 +2861,366 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
         app_tab.origin.y.0,
         level_btn.origin.y.0,
     );
+}
+
+#[test]
+fn home_ip_masks_by_default_and_toggles_visibility() {
+    let _session = preview_session();
+
+    #[component]
+    fn HomeIpMaskPreview() -> impl IntoElement {
+        let mut inputs = Inputs::new();
+        inputs.ip.fetch = |_| {
+            Ok(clashlite::ipinfo::IpInfo {
+                ip: "198.51.100.42".parse().unwrap(),
+                city: "Test City".into(),
+                country: "SG".into(),
+                hosting: Some(true),
+                mobile: false,
+                risk: Some(0),
+            })
+        };
+        let status = clashlite::service::Status {
+            phase: clashlite::service::Phase::Idle,
+            ..clashlite::service::Status::default()
+        };
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .child(dynamic(move || dashboard::ip(inputs, &status)))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HomeIpMaskPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(640.), px(360.)))
+        .unwrap();
+    app.wait_for("198.51.•••.•••").unwrap();
+    assert!(
+        app.screen().layout("198.51.100.42").unwrap().is_none(),
+        "full IP must be hidden by default"
+    );
+
+    app.press("id:home-ip-mask-toggle").unwrap();
+    app.wait_for("198.51.100.42").unwrap();
+
+    app.press("id:home-ip-mask-toggle").unwrap();
+    app.wait_for("198.51.•••.•••").unwrap();
+}
+
+#[test]
+fn settings_global_shortcuts_default_off_and_customizable() {
+    use clashlite::preferences::{Change, ShortcutAction, ShortcutBindings, ShortcutKey};
+    let _session = preview_session();
+    let initial = session::status();
+    let mut base = initial.as_ref().clone();
+    base.prefs.global_shortcuts = false;
+    base.prefs.shortcuts = ShortcutBindings::default();
+    session::note_status(base);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Change>::new()));
+    let seen_bg = seen.clone();
+    session::bind_commands(tx);
+
+    static RX: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Message>>> =
+        std::sync::Mutex::new(None);
+    static SEEN: std::sync::Mutex<Option<std::sync::Arc<std::sync::Mutex<Vec<Change>>>>> =
+        std::sync::Mutex::new(None);
+    static LAST_TOAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    *RX.lock().unwrap() = Some(rx);
+    *SEEN.lock().unwrap() = Some(seen_bg);
+    *LAST_TOAST.lock().unwrap() = None;
+
+    #[component]
+    fn ShortcutsSettingsPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let owner = Owner::current();
+        effect(move || {
+            let (_, msg) = i.toast.get();
+            if !msg.is_empty() {
+                *LAST_TOAST.lock().unwrap() = Some(msg);
+            }
+        });
+        fn poll(owner: Owner, i: Inputs) {
+            let mut changed = false;
+            if let Some(rx) = RX.lock().unwrap().as_ref() {
+                while let Ok(msg) = rx.try_recv() {
+                    if let Message::Set(change) = msg {
+                        if let Some(log) = SEEN.lock().unwrap().as_ref() {
+                            log.lock().unwrap().push(change);
+                        }
+                        let mut next = session::status().as_ref().clone();
+                        next.prefs.apply(change);
+                        session::note_status(next);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let r = i.settings_section_rev[0];
+                r.set(r.get_untracked().wrapping_add(1));
+            }
+            owner.run(|| {
+                set_timeout(std::time::Duration::from_millis(20), move || {
+                    poll(owner, i);
+                });
+            });
+        }
+        owner.run(|| {
+            set_timeout(std::time::Duration::from_millis(20), move || {
+                poll(owner, i);
+            });
+        });
+        preview_shell(i)
+    }
+
+    let mut config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(1100.), px(1120.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ShortcutsSettingsPreview>())
+    };
+    config.environment.os = nsh_core::platform::Os::Linux;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+
+    let has_id = |app: &nsh_testing::Headless, id: &str| app.screen().layout(id).unwrap().is_some();
+    let tr = t();
+    app.wait_for(tr.pages.settings).unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
+    app.wait_for(tr.settings.basic.shortcuts).unwrap();
+    assert!(
+        !has_id(&app, "id:shortcut-input-show"),
+        "shortcut assignment rows must stay hidden while global shortcuts are off"
+    );
+
+    // Toggle global shortcuts ON -> sends Change::GlobalShortcuts(true) and reveals 4 inputs.
+    app.press(tr.settings.basic.shortcuts).unwrap();
+    app.wait_for("id:shortcut-input-show").unwrap();
+    assert!(has_id(&app, "id:shortcut-input-system"));
+    assert!(has_id(&app, "id:shortcut-input-tun"));
+    assert!(has_id(&app, "id:shortcut-input-next_mode"));
+    assert!(!has_id(&app, "id:shortcuts-reset"));
+
+    let focus_and_key = |app: &mut nsh_testing::Headless,
+                         sel: &str,
+                         key: &str,
+                         ctrl: bool,
+                         alt: bool,
+                         shift: bool| {
+        let target = app.screen().id(sel).unwrap();
+        app.press(sel).unwrap();
+        app.engine().control().dispatch_event(
+            target,
+            nsh_core::EventKind::Focus,
+            nsh_core::EventPayload::None,
+        );
+        let mut ev = nsh_core::KeyEvent::default();
+        ev.key = key.to_owned().into();
+        ev.modifiers = nsh_core::keymap::Modifiers {
+            ctrl,
+            alt,
+            shift,
+            cmd: false,
+            alt_graph: false,
+        };
+        app.engine().control().dispatch_event(
+            target,
+            nsh_core::EventKind::KeyDown,
+            nsh_core::EventPayload::Key(ev),
+        );
+        app.settle();
+    };
+
+    // Bare key must be rejected with a modifier toast.
+    focus_and_key(&mut app, "id:shortcut-input-show", "c", false, false, false);
+    assert_eq!(
+        LAST_TOAST.lock().unwrap().as_deref(),
+        Some(tr.settings.shortcuts.need_modifier)
+    );
+    // Equivalent modifier order conflicting with System must be rejected.
+    focus_and_key(&mut app, "id:shortcut-input-show", "p", true, true, false);
+    assert_eq!(
+        LAST_TOAST.lock().unwrap().as_deref(),
+        Some(
+            tr.settings
+                .shortcuts
+                .conflict(tr.settings.shortcuts.system)
+                .as_str()
+        )
+    );
+    // Valid custom shortcut is accepted and shows reset button.
+    focus_and_key(&mut app, "id:shortcut-input-show", "o", true, false, true);
+    app.wait_for("id:shortcuts-reset").unwrap();
+    // Backspace clears the slot.
+    focus_and_key(
+        &mut app,
+        "id:shortcut-input-show",
+        "Backspace",
+        false,
+        false,
+        false,
+    );
+    app.wait_for(tr.settings.shortcuts.placeholder).unwrap();
+    // Clicking reset restores defaults.
+    app.press("id:shortcuts-reset").unwrap();
+    app.wait_for_gone("id:shortcuts-reset", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // Verify dirty() marks section 0 dirty when shortcut bindings change.
+    let s1 = SettingsSnapshot::from(&initial);
+    let mut modified = initial.as_ref().clone();
+    modified.prefs.shortcuts.set(
+        ShortcutAction::Tun,
+        ShortcutKey::parse("ctrl+alt+y").unwrap(),
+    );
+    let s2 = SettingsSnapshot::from(&modified);
+    assert_ne!(s1.dirty(&s2) & (1 << 0), 0);
+
+    *RX.lock().unwrap() = None;
+    *SEEN.lock().unwrap() = None;
+    *LAST_TOAST.lock().unwrap() = None;
+    session::note_status(initial.as_ref().clone());
+    let commands = seen.lock().unwrap().clone();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Change::GlobalShortcuts(true)))
+    );
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Change::Shortcut(ShortcutAction::Show, k) if k.as_str() == "ctrl+shift+o"
+    )));
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Change::Shortcut(ShortcutAction::Show, k) if k.is_empty()
+    )));
+    assert!(commands.iter().any(|c| matches!(c, Change::ResetShortcuts)));
+}
+
+#[test]
+fn settings_header_fades_title_while_keeping_tabs_pinned() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsRevPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(560.)))
+        .unwrap();
+    app.wait_for("id:settings-page-general").unwrap();
+
+    let bounds =
+        |app: &nsh_testing::Headless, sel: &str| app.screen().layout(sel).unwrap().unwrap().bounds;
+    let opacity = |app: &nsh_testing::Headless, sel: &str| {
+        app.screen().view_style(sel).unwrap().unwrap().opacity
+    };
+
+    let tabs_start = bounds(&app, t().settings.tab_general);
+    let search_start = bounds(&app, "id:settings-search-open");
+    assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
+    assert!(opacity(&app, "id:settings-header-veil") < 0.02);
+
+    // Mid-fade at 16px: title fades roughly halfway, veil ramps in, controls stay pinned.
+    app.scroll("id:settings-scroll", px(16.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let mid_title = opacity(&app, "id:settings-title");
+    let mid_veil = opacity(&app, "id:settings-header-veil");
+    assert!(
+        mid_title > 0.1 && mid_title < 0.9,
+        "mid title opacity {mid_title}"
+    );
+    assert!(
+        mid_veil > 0.1 && mid_veil < 0.9,
+        "mid veil opacity {mid_veil}"
+    );
+    let tabs_mid = bounds(&app, t().settings.tab_general);
+    let search_mid = bounds(&app, "id:settings-search-open");
+    assert!((tabs_mid.origin.y.0 - tabs_start.origin.y.0).abs() <= 0.5);
+    assert!((tabs_mid.origin.x.0 - tabs_start.origin.x.0).abs() <= 0.5);
+    assert!((search_mid.origin.y.0 - search_start.origin.y.0).abs() <= 0.5);
+    assert!((search_mid.origin.x.0 - search_start.origin.x.0).abs() <= 0.5);
+
+    // Past 32px: title is fully hidden while controls remain fixed at the exact same spot.
+    app.scroll("id:settings-scroll", px(48.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(opacity(&app, "id:settings-title") < 0.02);
+    assert!((opacity(&app, "id:settings-header-veil") - 1.0).abs() < 0.02);
+    let tabs_end = bounds(&app, t().settings.tab_general);
+    let search_end = bounds(&app, "id:settings-search-open");
+    assert!((tabs_end.origin.y.0 - tabs_start.origin.y.0).abs() <= 0.5);
+    assert!((tabs_end.origin.x.0 - tabs_start.origin.x.0).abs() <= 0.5);
+    assert!((search_end.origin.y.0 - search_start.origin.y.0).abs() <= 0.5);
+    assert!((search_end.origin.x.0 - search_start.origin.x.0).abs() <= 0.5);
+
+    // Scrolling back to top restores the title and clears the veil tail.
+    app.scroll("id:settings-scroll", px(-64.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
+    assert!(opacity(&app, "id:settings-header-veil") < 0.02);
+
+    // Switching tabs from a scrolled position also resets the header back to visible.
+    app.scroll("id:settings-scroll", px(64.)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(opacity(&app, "id:settings-title") < 0.02);
+    app.press(t().settings.tab_network).unwrap();
+    app.wait_for("id:settings-page-network").unwrap();
+    assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
+    assert!(opacity(&app, "id:settings-header-veil") < 0.02);
+}
+
+#[component]
+fn LibraryToastPreview() -> impl IntoElement {
+    let visible = signal(true);
+    let rev = signal(0u64);
+    let collapsed = signal(false);
+    let mut inputs = Inputs::new();
+    inputs.page = signal(Page::Files);
+    let page = inputs.page;
+    shell(visible, page, rev, collapsed, inputs)
+}
+
+#[test]
+fn library_empty_submit_shows_single_floating_toast_without_shifting_neighbors() {
+    let _session = preview_session();
+    session::note_status(clashlite::service::Status::default());
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryToastPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1080.), px(720.)))
+        .unwrap();
+    app.wait_for("id:library-url-input").unwrap();
+
+    let rect = |app: &mut nsh_testing::Headless, sel: &str| {
+        app.screen().layout(sel).unwrap().unwrap().bounds
+    };
+    let import_before = rect(&mut app, "id:library-import");
+    let menu_before = rect(&mut app, "id:library-new-menu");
+
+    // Empty submit triggers a single floating warning toast without moving outer buttons.
+    app.press("id:library-import").unwrap();
+    app.wait_for("id:floating-toast").unwrap();
+    let expected = toast::clean_toast_text(t().files.link_required);
+    assert!(app.wait_for(&expected).is_ok());
+
+    let import_after = rect(&mut app, "id:library-import");
+    let menu_after = rect(&mut app, "id:library-new-menu");
+    assert!((import_after.origin.x.0 - import_before.origin.x.0).abs() <= 0.5);
+    assert!((import_after.origin.y.0 - import_before.origin.y.0).abs() <= 0.5);
+    assert!((menu_after.origin.x.0 - menu_before.origin.x.0).abs() <= 0.5);
+    assert!((menu_after.origin.y.0 - menu_before.origin.y.0).abs() <= 0.5);
+
+    // Repeating ten times keeps a single toast and never shifts neighbors.
+    for _ in 0..10 {
+        app.press("id:library-import").unwrap();
+    }
+    app.wait_for("id:floating-toast").unwrap();
+    let import_repeat = rect(&mut app, "id:library-import");
+    assert!((import_repeat.origin.y.0 - import_before.origin.y.0).abs() <= 0.5);
 }

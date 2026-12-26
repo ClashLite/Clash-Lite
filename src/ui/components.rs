@@ -42,8 +42,8 @@ pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_PAGE, MOTION_PANEL, MOTION_TAP, PRESSED_SCALE, SIDEBAR_EASING,
-    pill_spring, toast_enter_spec, toast_text_enter_spec,
+    MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
+    PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
@@ -263,6 +263,8 @@ pub(super) fn animate_next(moves: bool) {
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
+pub(super) const SPEED_UP: &str = include_str!("../../assets/ui/arrow-up-line.svg");
+pub(super) const SPEED_DOWN: &str = include_str!("../../assets/ui/arrow-down-line.svg");
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
 pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
 pub(super) const CALENDAR: &str = include_str!("../../assets/ui/calendar.svg");
@@ -270,6 +272,10 @@ pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
 pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
 pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
+pub(super) const TOAST_WARN: &str = include_str!("../../assets/ui/alert-triangle-filled.svg");
+pub(super) const TOAST_SUCCESS: &str = include_str!("../../assets/ui/check-circle-filled.svg");
+pub(super) const TOAST_ERROR: &str = include_str!("../../assets/ui/octagon-x-filled.svg");
+pub(super) const TOAST_INFO: &str = include_str!("../../assets/ui/info-circle-filled.svg");
 pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
 pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
 pub(super) const CLIPBOARD: &str = include_str!("../../assets/ui/clipboard.svg");
@@ -302,7 +308,7 @@ pub(super) const WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.sv
 
 pub(super) fn chevron(down: bool) -> impl IntoElement {
     let shape = if down { CHEVRON_DOWN } else { CHEVRON_RIGHT };
-    svg(nsh_core::element::ImageSrc::svg_markup(shape))
+    svg(cached_svg(shape))
         .w(px(16.))
         .h(px(16.))
         .text_color(muted())
@@ -326,11 +332,7 @@ pub(super) fn add_button(enabled: bool, press: impl Fn() + 'static) -> nsh_base:
                 .active(|s| s.opacity(PRESSED_OPACITY))
         })
         .on_press(press)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(PLUS))
-                .w(px(16.))
-                .h(px(16.)),
-        )
+        .child(svg(cached_svg(PLUS)).w(px(16.)).h(px(16.)))
 }
 // rain-ui AppIcon (Hugeicons). Keep only the glyphs used by this client.
 const TOGGLE: &str = include_str!("../../assets/ui/panel-left.svg");
@@ -348,17 +350,31 @@ fn glyph_markup(id: Page) -> &'static str {
     }
 }
 
+/// Percent-encoded `data:` URI for a static SVG shape, encoded once per
+/// distinct `&'static str` and reused afterwards. Node cards render hundreds
+/// of icons per rebuild, so re-encoding the markup byte-by-byte on every
+/// render dominated that cost; the cached clone is a shared-string bump.
+/// Dynamically built markup must keep using `ImageSrc::svg_markup` directly.
+pub(super) fn cached_svg(shape: &'static str) -> nsh_core::element::ImageSrc {
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<std::collections::HashMap<usize, nsh_core::element::ImageSrc>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(shape.as_ptr() as usize)
+        .or_insert_with(|| nsh_core::element::ImageSrc::svg_markup(shape))
+        .clone()
+}
+
 pub(super) fn symbol(shape: &'static str, size: f32, color: AdaptiveColor) -> impl IntoElement {
-    svg(nsh_core::element::ImageSrc::svg_markup(shape))
+    svg(cached_svg(shape))
         .w(px(size))
         .h(px(size))
         .text_color(color)
 }
 
 pub(super) fn glyph(id: Page) -> impl IntoElement {
-    svg(nsh_core::element::ImageSrc::svg_markup(glyph_markup(id)))
-        .w(px(18.))
-        .h(px(18.))
+    svg(cached_svg(glyph_markup(id))).w(px(18.)).h(px(18.))
 }
 
 const EMOJI_FONT: &str = "Clash Lite Emoji";
@@ -689,11 +705,7 @@ pub(super) fn modal_header_close(
                 .hover(move |s| s.bg(hover).text_color(ink()))
                 .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                 .on_press(close)
-                .child(
-                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                        .w(px(16.))
-                        .h(px(16.)),
-                ),
+                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
         )
 }
 
@@ -736,12 +748,7 @@ pub(super) fn task_action(
                 .inset_0()
                 .items_center()
                 .justify_center()
-                .child(
-                    svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
-                        .w(px(17.))
-                        .h(px(17.))
-                        .animate_spin(),
-                ),
+                .child(svg(cached_svg(LOADER)).w(px(17.)).h(px(17.)).animate_spin()),
         )
 }
 pub(super) fn action(
@@ -912,7 +919,7 @@ pub(super) fn icon_button(
         .when(!enabled || busy, |b| b.opacity(DISABLED_OPACITY));
     if busy {
         b = b.child(
-            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+            svg(cached_svg(LOADER))
                 .w(px(icon_size))
                 .h(px(icon_size))
                 .animate_spin(),
@@ -1053,7 +1060,7 @@ impl SegmentSpec {
     }
 }
 
-fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
+pub(super) fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
     if size == SegmentSize::Large {
         return 88.;
     }
@@ -1275,11 +1282,7 @@ pub(super) fn top_sidebar_toggle(
         .justify_center()
         .rounded(px(CONTROL_RADIUS))
         .text_color(muted())
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(TOGGLE))
-                .w(px(16.))
-                .h(px(16.)),
-        );
+        .child(svg(cached_svg(TOGGLE)).w(px(16.)).h(px(16.)));
     if enabled {
         b.cursor_pointer()
             .transition()
@@ -1725,6 +1728,63 @@ pub(super) fn info_row(
     )
 }
 
+/// Shared popup look + native entrance transition for menus and context menus.
+/// Right-edge triggers pass `align_end = true` so the popup scales from top-right.
+pub(super) fn menu_popup_style(
+    s: nsh_core::element::StyleRefinement,
+    min_width: f32,
+    radius: f32,
+    padding: f32,
+    align_end: bool,
+) -> nsh_core::element::StyleRefinement {
+    let s = s
+        .bg(surface())
+        .border_1()
+        .border_color(edge())
+        .rounded(px(radius))
+        .p(px(padding))
+        .min_w(px(min_width))
+        .shadow_lg()
+        .transition_all()
+        .duration(MOTION_MENU_IN)
+        .ease_out();
+    if align_end {
+        s.origin_top_right()
+    } else {
+        s.origin_top_left()
+    }
+}
+
+pub(super) fn menu_starting_style(
+    s: nsh_core::element::StyleRefinement,
+    align_end: bool,
+) -> nsh_core::element::StyleRefinement {
+    let s = s.opacity(0.).scale(0.95).translate_y(px(-4.));
+    if align_end {
+        s.origin_top_right()
+    } else {
+        s.origin_top_left()
+    }
+}
+
+pub(super) fn menu_ending_style(
+    s: nsh_core::element::StyleRefinement,
+    align_end: bool,
+) -> nsh_core::element::StyleRefinement {
+    let s = s
+        .opacity(0.)
+        .scale(0.97)
+        .translate_y(px(-2.))
+        .transition_all()
+        .duration(MOTION_MENU_OUT)
+        .ease_in();
+    if align_end {
+        s.origin_top_right()
+    } else {
+        s.origin_top_left()
+    }
+}
+
 pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::SelectElement {
     dropdown_state(label, true)
 }
@@ -1754,14 +1814,47 @@ pub(super) fn dropdown_state(
         .child(chevron(true));
     nsh_base::select()
         .disabled(!enabled)
+        .offset(px(4.))
+        .margin(px(8.))
         .trigger(trigger)
         .popup_style(|s| {
-            s.bg(surface())
+            let s = s
+                .bg(surface())
                 .border_1()
                 .border_color(edge())
                 .rounded(px(CONTROL_RADIUS))
                 .p_1()
                 .max_h(px(290.))
+                .shadow_lg()
+                .transition_all()
+                .duration(MOTION_MENU_IN)
+                .ease_out();
+            if cfg!(target_os = "macos") {
+                s.origin_center()
+            } else {
+                s.origin_top()
+            }
+        })
+        .popup_starting_style(|s| {
+            let s = s.opacity(0.).scale(0.96);
+            if cfg!(target_os = "macos") {
+                s.origin_center()
+            } else {
+                s.origin_top().translate_y(px(-4.))
+            }
+        })
+        .popup_ending_style(|s| {
+            let s = s
+                .opacity(0.)
+                .scale(0.97)
+                .transition_all()
+                .duration(MOTION_MENU_OUT)
+                .ease_in();
+            if cfg!(target_os = "macos") {
+                s.origin_center()
+            } else {
+                s.origin_top().translate_y(px(-2.))
+            }
         })
         .search_style(|s| s.h(px(BTN_H)).px_2().bg(control()).text_color(ink()))
         .render_group(|g: &nsh_base::SelectGroup| {
@@ -1968,6 +2061,10 @@ mod tests {
         check_svg("search", SEARCH);
         check_svg("pin", PIN);
         check_svg("check", CHECK);
+        check_svg("toast-warn", TOAST_WARN);
+        check_svg("toast-success", TOAST_SUCCESS);
+        check_svg("toast-error", TOAST_ERROR);
+        check_svg("toast-info", TOAST_INFO);
         check_svg("arrow-right", ARROW_RIGHT);
         check_svg("copy", COPY);
         check_svg("clipboard", CLIPBOARD);
@@ -1990,6 +2087,8 @@ mod tests {
         assert_eq!(logo.pixels[3], 0, "logo corner must be transparent");
         check_svg("upload", ARROW_UP);
         check_svg("download", ARROW_DOWN);
+        check_svg("speed-up", SPEED_UP);
+        check_svg("speed-down", SPEED_DOWN);
         #[cfg(not(target_os = "macos"))]
         for (name, icon) in [
             ("minimize", WIN_MINIMIZE),

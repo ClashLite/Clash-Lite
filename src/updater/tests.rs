@@ -100,7 +100,7 @@ fn exit_then_restart_or_cancel() {
     for discard in [false, true] {
         let (data, json, p) = fixture();
         let tmp = tempfile::tempdir().unwrap();
-        let mut manager = Manager::new(tmp.path(), false);
+        let mut manager = Manager::with_release(tmp.path(), false, true);
         let dir = manager.dir.clone();
         fs::create_dir(&dir).unwrap();
         let (worker, rx, server) = mock(vec![(full(data.clone()).0, data[..131072].to_vec())]);
@@ -408,7 +408,7 @@ fn current_manifest_survives_github_failure() {
 fn switching_channel_cancels_the_current_job() {
     use std::sync::atomic::{AtomicU8, Ordering};
     let dir = tempfile::tempdir().unwrap();
-    let mut manager = Manager::new(dir.path(), false);
+    let mut manager = Manager::with_release(dir.path(), false, true);
     let cancel = Arc::new(AtomicU8::new(0));
     let (tx, rx) = mpsc::channel();
     manager.job = Some(Job {
@@ -472,7 +472,7 @@ fn speed_excludes_partial_and_drops_to_zero() {
 #[test]
 fn check_prompts_once_and_details_can_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Manager::new(dir.path(), false);
+    let mut m = Manager::with_release(dir.path(), false, true);
     let (_, _, pkg) = fixture();
     let (tx, rx) = mpsc::channel();
     m.state = State::Checking;
@@ -706,7 +706,7 @@ fn prefers_installer_and_rechecks_before_launch() {
     let path = p.path(dir.path()).unwrap();
     assert!(verified(&path, &p));
     fs::write(&path, b"MZ-test-changed").unwrap();
-    let mut m = Manager::new(dir.path(), false);
+    let mut m = Manager::with_release(dir.path(), false, true);
     m.dir = dir.path().to_owned();
     m.state = state;
     assert!(!m.install());
@@ -718,7 +718,7 @@ fn prefers_installer_and_rechecks_before_launch() {
 #[test]
 fn background_ready_only_confirms_once() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Manager::new(dir.path(), false);
+    let mut m = Manager::with_release(dir.path(), false, true);
     let (_, _, pkg) = fixture();
     let (tx, rx) = mpsc::channel();
     m.job = Some(Job {
@@ -736,4 +736,17 @@ fn background_ready_only_confirms_once() {
     assert!(!m.confirm && !m.prompt);
     m.command(Action::Details);
     assert!(m.prompt && !m.confirm);
+}
+
+#[test]
+fn dev_build_disables_all_update_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Manager::with_release(dir.path(), true, false);
+    assert!(matches!(m.state, State::Current));
+    assert!(m.wait().is_none());
+    assert!(!m.tick(true));
+    assert!(!m.set_beta(true));
+    m.command(Action::Check);
+    assert!(matches!(m.state, State::Current));
+    assert!(m.job.is_none());
 }

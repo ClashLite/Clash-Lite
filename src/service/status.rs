@@ -252,7 +252,7 @@ pub enum Message {
     },
     Restore(PathBuf),
     #[serde(skip)]
-    RestoreBundle(crate::backup::Bundle),
+    RestoreBundle(Box<crate::backup::Bundle>),
     Geo(GeoRequest),
     Quit,
 }

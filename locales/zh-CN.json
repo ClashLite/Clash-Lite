@@ -154,6 +154,8 @@
   },
   "common": {
     "busy": "{label}中",
+    "saved": "已保存",
+    "copy": "复制",
     "stop": "停止",
     "on": "已开启",
     "off": "已关闭",
@@ -685,8 +687,21 @@
       "accent_reset": "默认",
       "accent_keywords": "color 颜色 配色",
       "shortcuts": "全局快捷键",
-      "shortcuts_hint": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+T 开关 TUN，Ctrl+Alt+M 切换代理模式。",
-      "shortcuts_hint_linux": "Ctrl+Alt+C 打开窗口，Ctrl+Alt+P 开关系统代理，Ctrl+Alt+T 开关 TUN，Ctrl+Alt+M 切换代理模式。Linux 桌面可能会弹窗确认或让你改键。"
+      "shortcuts_hint": "默认关闭。开启后可为每项操作自定义系统级快捷键。",
+      "shortcuts_hint_linux": "默认关闭。开启后可为每项操作自定义系统级快捷键。Linux 桌面可能会弹窗确认或让你改键。"
+    },
+    "shortcuts": {
+      "show": "打开主窗口",
+      "system": "开关系统代理",
+      "tun": "开关 TUN",
+      "next_mode": "切换代理模式",
+      "placeholder": "点击设置",
+      "record_hint": "点击输入框后按下组合键（需含 Ctrl / Alt / Cmd 或使用 F1–F24）。Esc 取消，Backspace 清除。",
+      "need_modifier": "全局快捷键需包含 Ctrl、Alt 或 Cmd，或使用 F1–F24",
+      "invalid": "不支持该快捷键",
+      "conflict": "与「{action}」快捷键冲突",
+      "register_failed": "无法注册，可能已被其他应用占用",
+      "reset": "恢复默认"
     },
     "startup": {
       "title": "启动与运行",
@@ -1156,11 +1171,7 @@
     "route_unavailable": "网络未就绪",
     "retest_all": "全部重测",
     "filter_all": "全部 {n}",
-    "filter_ok": "正常 {n}",
-    "filter_bad": "异常 {n}",
     "retry_failed": "重试异常",
-    "empty_ok": "暂无正常结果",
-    "empty_bad": "暂无异常",
     "diagnose_row_title": "网络诊断",
     "diagnose_summary": "配置 · 代理 · DNS",
     "diagnose_done": "诊断完成",
@@ -1375,6 +1386,7 @@
     "interval": "间隔秒数",
     "members": "成员（已选 {count} 个）",
     "rules_empty": "还没有自定义规则",
+    "rule_exists": "该规则已存在",
     "sets_empty": "还没有远程规则集",
     "chains_title": "链式代理",
     "chains_hint": "按「入口 → 落地」串联多个节点，保存在本机并在生成配置时写入，不修改订阅文件。链可作为代理组成员、规则和测速目标。",

@@ -28,6 +28,34 @@ impl RuleList {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[repr(u8)]
+pub enum ToastLevel {
+    Working = 0,
+    Info = 1,
+    Success = 2,
+    Warn = 3,
+    Error = 4,
+}
+
+impl ToastLevel {
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Working,
+            2 => Self::Success,
+            3 => Self::Warn,
+            4 => Self::Error,
+            _ => Self::Info,
+        }
+    }
+}
+
 struct State {
     page: crate::preferences::Page,
     tx: Option<Sender<Message>>,
@@ -35,7 +63,7 @@ struct State {
     // UI readers share these snapshots. Updates mutate only while no reader
     // holds a clone, or copy once per update rather than once per read.
     status: Arc<Status>,
-    toast: Option<String>,
+    toast: Option<(ToastLevel, String)>,
     // Counts the manual library operations the service finished, seen before the UI
     // coalesces their snapshots. A caller compares it with what it saw when submitting.
     library_results: u64,
@@ -362,6 +390,15 @@ pub fn release_ui_caches() {
 }
 pub static INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub fn take_toast() -> Option<String> {
+    state()
+        .lock()
+        .expect("session")
+        .toast
+        .take()
+        .map(|(_, s)| s)
+}
+
+pub fn take_toast_event() -> Option<(ToastLevel, String)> {
     state().lock().expect("session").toast.take()
 }
 
@@ -371,40 +408,63 @@ pub fn library_results() -> u64 {
 }
 
 // Capture completions before the UI coalesces busy and finished snapshots.
-fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
+fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'a str)> {
     if let Some(msg) = new.notice.as_deref() {
-        return Some(msg);
+        return Some((ToastLevel::Info, msg));
     }
     if !new.library.busy
         && !new.library.automatic
         && (old.library.busy || old.library.result != new.library.result)
-        && let Some(Ok(msg) | Err(msg)) = &new.library.result
+        && let Some(result) = &new.library.result
     {
-        return Some(msg);
+        return Some(match result {
+            Ok(msg) => {
+                let partial = new
+                    .library
+                    .updates
+                    .as_ref()
+                    .is_some_and(|u| !u.failed.is_empty());
+                let level = if partial {
+                    ToastLevel::Warn
+                } else {
+                    ToastLevel::Success
+                };
+                (level, msg.as_str())
+            }
+            Err(msg) => (ToastLevel::Error, msg.as_str()),
+        });
     }
     if !new.geo.busy
         && new.geo.result != old.geo.result
-        && let Some(Ok(msg) | Err(msg)) = &new.geo.result
+        && let Some(result) = &new.geo.result
     {
-        return Some(msg);
+        return Some(match result {
+            Ok(msg) => (ToastLevel::Success, msg.as_str()),
+            Err(msg) => (ToastLevel::Error, msg.as_str()),
+        });
     }
     // Global errors are events on transition, not page content. Explicit
     // operation notices above take priority over accompanying error fields.
     if new.network_error != old.network_error
         && let Some(msg) = new.network_error.as_deref()
     {
-        return Some(msg);
+        return Some((ToastLevel::Error, msg));
     }
     if new.error != old.error
         && let Some(msg) = new.error.as_deref()
     {
-        return Some(msg);
+        return Some((ToastLevel::Error, msg));
     }
     let report = &new.bandwidth;
     (!report.running
         && !report.message.is_empty()
         && (old.bandwidth.running || old.bandwidth.message != report.message))
-        .then_some(report.message.as_str())
+        .then_some((ToastLevel::Info, report.message.as_str()))
+}
+
+#[cfg(test)]
+fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
+    completion_event(old, new).map(|(_, msg)| msg)
 }
 
 /// Whether a published status finishes a library operation. Unlike `completion` this
@@ -454,7 +514,7 @@ pub fn note_status(mut status: Status) {
     {
         state.log("WARN", e.clone());
     }
-    let toast = completion(&state.status, &status).map(str::to_owned);
+    let toast = completion_event(&state.status, &status).map(|(lvl, msg)| (lvl, msg.to_owned()));
     let notify = toast.is_some() && VISIBLE.load(Ordering::Relaxed);
     if notify {
         state.toast = toast;
@@ -653,16 +713,9 @@ impl State {
                     self.provider_busy = None;
                     bump(&CH_PROVIDERS);
                 } else {
-                    if let Some(active_id) = self
-                        .status
-                        .library
-                        .cards
-                        .iter()
-                        .find(|c| c.active)
-                        .map(|c| c.id)
-                    {
-                        crate::delay_cache::sync(active_id, &mut snap, crate::subscriptions::now());
-                    }
+                    // The delay cache is synced by `note_groups` before the
+                    // session lock is taken, so lock-held code never serializes
+                    // or waits on filesystem I/O here.
                     self.groups = Some(Arc::new(snap));
                     bump(&CH_GROUPS);
                 }
@@ -676,6 +729,10 @@ impl State {
             }
         }
     }
+}
+
+pub fn groups_rev() -> u64 {
+    CH_GROUPS.load(Ordering::Acquire)
 }
 
 pub fn note_groups(reply: crate::proxy::Reply) {
@@ -712,6 +769,22 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             error_changed || rules_changed
         }
         reply => {
+            // Sync the delay cache before taking the session lock: hydration
+            // and throttled serialization must not stall UI readers behind
+            // the state mutex, and the disk write runs unlocked (see
+            // `delay_cache::sync`).
+            let mut reply = reply;
+            if let Ok(snap) = &mut reply
+                && snap.providers.is_none()
+            {
+                let cur = status();
+                if let Some(active_id) = cur.library.cards.iter().find(|c| c.active).map(|c| c.id) {
+                    // Never backfill cached delays while a probe is in flight, or
+                    // freshly cleared `None` nodes lose their loading spinners.
+                    let hydrate = cur.delay_group.is_none() && cur.delay_node.is_none();
+                    crate::delay_cache::sync(active_id, snap, crate::subscriptions::now(), hydrate);
+                }
+            }
             state().lock().unwrap().apply_groups(reply);
             true
         }
@@ -746,6 +819,15 @@ pub fn reload_providers() {
 }
 pub fn provider_busy() -> Option<String> {
     state().lock().unwrap().provider_busy.clone()
+}
+/// Identity of the providers snapshot for change detection without cloning it.
+pub fn providers_ptr() -> usize {
+    state()
+        .lock()
+        .unwrap()
+        .providers
+        .as_ref()
+        .map_or(0, |p| std::sync::Arc::as_ptr(p) as usize)
 }
 pub fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
     let mut s = state().lock().unwrap();
@@ -1200,6 +1282,52 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     assert!(route_targets().is_empty());
 }
 
+#[test]
+fn groups_rev_increments_even_when_previous_arc_drops() {
+    let make_groups = |delay: Option<u64>| {
+        let mut nodes = std::collections::BTreeMap::new();
+        nodes.insert(
+            "Node A".to_owned(),
+            crate::proxy::Node {
+                delay,
+                ..Default::default()
+            },
+        );
+        Ok(Snapshot {
+            providers: None,
+            groups: vec![crate::proxy::Group {
+                name: "Auto".to_owned(),
+                members: vec!["Node A".to_owned()],
+                ..Default::default()
+            }],
+            nodes,
+            ..Default::default()
+        })
+    };
+
+    note_groups(make_groups(None));
+    let rev1 = groups_rev();
+    note_groups(make_groups(Some(88)));
+    let rev2 = groups_rev();
+    assert!(
+        rev2 > rev1,
+        "expected groups_rev to advance on delay update"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        apply_remote_groups(GroupsMsg {
+            groups: make_groups(Some(120)).ok(),
+            error: None,
+        });
+        let rev3 = groups_rev();
+        assert!(
+            rev3 > rev2,
+            "expected apply_remote_groups to advance groups_rev"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn remote_visibility_keeps_rules_channel_revision() {
@@ -1400,6 +1528,8 @@ pub(crate) struct StatusMsg {
     totals: (u64, u64),
     traffic: crate::traffic::Summary,
     toast: Option<String>,
+    #[serde(default)]
+    toast_level: Option<u8>,
 }
 
 #[cfg(target_os = "macos")]
@@ -1463,13 +1593,18 @@ pub(crate) fn status_channel() -> StatusMsg {
     let samples = (*state.status.samples).clone();
     let totals = state.status.totals;
     let traffic = (*state.status.traffic).clone();
+    let (toast, toast_level) = match state.toast.take() {
+        Some((level, text)) => (Some(text), Some(level.as_u8())),
+        None => (None, None),
+    };
     StatusMsg {
         status,
         samples,
         totals,
         traffic,
         // Toasts are one-shot: whichever send takes one must not repeat it.
-        toast: state.toast.take(),
+        toast,
+        toast_level,
     }
 }
 
@@ -1563,7 +1698,10 @@ pub(crate) fn apply_remote_status(mut msg: StatusMsg) {
     let mut state = state().lock().expect("session");
     state.status = Arc::new(msg.status);
     if let Some(toast) = msg.toast {
-        state.toast = Some(toast);
+        let level = msg
+            .toast_level
+            .map_or(ToastLevel::Info, ToastLevel::from_u8);
+        state.toast = Some((level, toast));
     }
     drop(state);
     INITIALIZED.store(true, Ordering::Release);
@@ -1593,6 +1731,7 @@ pub(crate) fn apply_remote_groups(msg: GroupsMsg) {
     state.groups = msg.groups.map(Arc::new);
     state.error = msg.error;
     drop(state);
+    bump(&CH_GROUPS);
     HOME_DIRTY.store(true, Ordering::Release);
     wake_ui();
 }
@@ -1688,6 +1827,7 @@ fn remote_status_and_flows_roundtrip_skipped_fields() {
             days: vec![(1, 2, 3)],
         },
         toast: Some("ok".into()),
+        toast_level: Some(ToastLevel::Success.as_u8()),
     };
     let wire_status = serde_json::to_string(&status_msg).expect("encode status");
     let decoded_status: StatusMsg = serde_json::from_str(&wire_status).expect("decode status");

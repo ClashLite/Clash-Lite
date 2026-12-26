@@ -176,19 +176,6 @@ pub(crate) fn exit_node(
     (!now.is_empty()).then_some((path, now))
 }
 
-pub(crate) fn reveal(id: &str) {
-    let dir = crate::session::data_dir();
-    let folder = match id {
-        "bin" => std::env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(|path| path.to_owned()))
-            .unwrap_or(dir),
-        "profiles" => dir.join("profiles"),
-        _ => dir,
-    };
-    crate::commands::reveal_folder(&folder);
-}
-
 pub fn start_agent_server(dir: PathBuf, tx: Sender<Message>) {
     use std::os::unix::fs::PermissionsExt;
     let _ = SERVICE_TX.set(tx);

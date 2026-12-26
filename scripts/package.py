@@ -5,7 +5,6 @@ import http.client
 import os
 import platform
 import plistlib
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,7 +43,9 @@ TAG = VERSION.replace("+", "%2B")
 GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"
 GEO = [tuple(line.split()) for line in (ROOT / "scripts/geodata.lock").read_text(encoding="utf-8").splitlines()]
 
-APP_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+from verify_release import cargo_version
+
+APP_VERSION = cargo_version(ROOT)
 OS_NAME = "macos" if SYSTEM == "darwin" else SYSTEM
 ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 
@@ -177,23 +178,42 @@ MISANS_SHA = "0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79"
 
 
 def prepare_misans():
-    """Keep the original Xiaomi font out of source distribution. Bundle with app only."""
+    """Keep the original Xiaomi font out of source distribution and ship a GB2312 L1 subset."""
+    from misans_subset import charset_sha256, collect_charset, subset_misans
+
     dest = ROOT / MISANS
-    if matches(dest, MISANS_SHA):
-        return
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        archive = Path(tmp) / "MiSans.zip"
-        download_file("https://hyperos.mi.com/font-download/MiSans.zip", archive, timeout=180)
-        staged = Path(tmp) / dest.name
-        with zipfile.ZipFile(archive) as z:
-            entry, = [f for f in z.infolist() if f.filename.endswith("/MiSansVF.ttf")]
-            if entry.file_size != 20093424:
-                raise ValueError("Unexpected MiSans VF size")
-            with z.open(entry) as src, staged.open("wb") as out:
-                shutil.copyfileobj(src, out)
-        if not matches(staged, MISANS_SHA):
-            raise ValueError("MiSans VF SHA-256 mismatch")
-        staged.replace(dest)
+    full_cache = TARGET / "MiSansVF-full.ttf"
+    stamp_file = TARGET / "MiSansVF.subset.stamp"
+    expected_charset = charset_sha256(collect_charset(ROOT))
+
+    # Fast cache hit when the existing subset matches the current charset and file hash.
+    if dest.is_file() and stamp_file.is_file():
+        parts = stamp_file.read_text(encoding="utf-8").strip().split()
+        if len(parts) == 2 and parts[0] == expected_charset and matches(dest, parts[1]):
+            return
+
+    TARGET.mkdir(parents=True, exist_ok=True)
+    if not matches(full_cache, MISANS_SHA):
+        if matches(dest, MISANS_SHA):
+            shutil.copyfile(dest, full_cache)
+        else:
+            with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+                archive = Path(tmp) / "MiSans.zip"
+                download_file("https://hyperos.mi.com/font-download/MiSans.zip", archive, timeout=180)
+                staged = Path(tmp) / full_cache.name
+                with zipfile.ZipFile(archive) as z:
+                    entry, = [f for f in z.infolist() if f.filename.endswith("/MiSansVF.ttf")]
+                    if entry.file_size != 20093424:
+                        raise ValueError("Unexpected MiSans VF size")
+                    with z.open(entry) as src, staged.open("wb") as out:
+                        shutil.copyfileobj(src, out)
+                if not matches(staged, MISANS_SHA):
+                    raise ValueError("MiSans VF SHA-256 mismatch")
+                staged.replace(full_cache)
+
+    _, glyphs, digest = subset_misans(full_cache, dest, root=ROOT)
+    stamp_file.write_text(f"{digest} {sha256_file(dest)}\n", encoding="utf-8")
+    print(f"Prepared MiSans subset: {dest.stat().st_size} bytes ({glyphs} glyphs)")
 
 
 def prepare_geo(folder):
@@ -300,9 +320,9 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
         if not is_codesigned(helper):
             subprocess.run(["codesign", "--force", "--sign", "-", str(helper)], check=True)
     # The host locates its core and GeoData next to the running executable.
+    # macOS uses the native system font stack (`system-ui, PingFang SC`), so MiSans is omitted.
     resources = contents / "Resources"
     resources.mkdir()
-    shutil.copy2(ROOT / MISANS, resources / "MiSansVF.ttf")
     for name, _ in GEO:
         shutil.copy2(folder / name, resources / name)
         (binaries / name).symlink_to("../Resources/" + name)
@@ -357,7 +377,6 @@ def verify_mac_bundle(
         "Contents/MacOS/clashlite",
         "Contents/MacOS/concord",
         "Contents/Resources/AppIcon.icns",
-        "Contents/Resources/MiSansVF.ttf",
         *(f"Contents/Resources/{name}" for name, _ in geo),
         *(f"Contents/Resources/Licenses/{dest}" for _, dest in LICENSE_FILES),
         *(f"Contents/Resources/Licenses/{name}" for name in notice_texts().keys()),
@@ -411,7 +430,6 @@ def verify_archive(
                 "Clash Lite.app/Contents/MacOS/clashlite",
                 "Clash Lite.app/Contents/MacOS/concord",
                 "Clash Lite.app/Contents/Resources/AppIcon.icns",
-                "Clash Lite.app/Contents/Resources/MiSansVF.ttf",
                 *(f"Clash Lite.app/Contents/Resources/{name}" for name, _ in geo),
             }
             missing = sorted(required - names)
@@ -463,7 +481,8 @@ def verify_archive(
 
 
 def package(output_dir=None, skip_build=False):
-    prepare_misans()
+    if SYSTEM != "darwin":
+        prepare_misans()
     out_dir = Path(output_dir).resolve() if output_dir else TARGET
     out_dir.mkdir(parents=True, exist_ok=True)
     args = ["cargo", "build", "--locked", "--release"]
@@ -522,10 +541,10 @@ if __name__ == "__main__":
         prepare_misans()
     elif args.prepare:
         prepare(args.prepare)
-        if not (ROOT / MISANS).is_file():
+        if SYSTEM != "darwin" and not (ROOT / MISANS).is_file():
             try:
                 prepare_misans()
-            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
                 print(f"Dev only: MiSans unavailable ({exc}), using fallback fonts.")
     elif args.verify:
         if args.verify.is_dir():
