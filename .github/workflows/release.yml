@@ -38,6 +38,7 @@ permissions:
 env:
   RESUME: ${{ inputs.resume }}
   MODE: ${{ inputs.mode }}
+  CLASHLITE_OFFICIAL_RELEASE: '1'
 
 jobs:
   validate:

@@ -32,3 +32,4 @@ Desktop.ini
 .pytest_cache/
 *.pyc
 !.env.example
+/assets/fonts/MiSansVF.ttf

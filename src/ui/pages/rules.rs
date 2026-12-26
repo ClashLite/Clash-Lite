@@ -279,14 +279,14 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(illustration)
                 .child(
                     text(r.empty_title)
-                        .mt(px(19.))
-                        .text_size(px(17.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .mt(px(20.))
+                        .text_size(px(TEXT_TITLE))
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .child(
                     text(r.empty)
-                        .mt(px(7.))
+                        .mt(px(8.))
                         .px_3()
                         .text_center()
                         .text_size(px(TEXT_SMALL))
@@ -295,7 +295,7 @@ fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(
                     button()
                         .test_id("rules-empty-import")
-                        .mt(px(14.))
+                        .mt(px(12.))
                         .px_3()
                         .py_2()
                         .rounded(px(CONTROL_RADIUS))
@@ -649,9 +649,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(filters)
         .when_some(session::error(), |v, e| v.child(warning(e)))
         .when(!wide && i.route_open.get(), |v| {
-            v.child(popup(editor.take().unwrap_or_else(view), move || {
-                i.route_open.set(false)
-            }))
+            let close = move || i.route_open.set(false);
+            v.child(popup(
+                view()
+                    .gap_3()
+                    .child(modal_header_close(r.title, close))
+                    .child(editor.take().unwrap_or_else(view)),
+                close,
+            ))
         });
     let list = out.child(dynamic(move || {
         let q = f.query.get().trim().to_lowercase();

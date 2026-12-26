@@ -8,6 +8,32 @@ use std::{
 };
 use windows_sys::Win32::System::JobObjects::*;
 
+use ::windows::Win32::{Foundation::CloseHandle, System::Diagnostics::ToolHelp::*};
+fn decode(buf: &[u16]) -> String {
+    String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
+}
+pub fn processes() -> Vec<(u32, u32, String)> {
+    let mut processes = Vec::new();
+    // SAFETY: The snapshot is owned here, the entry has the required size, and the handle is closed after iteration.
+    unsafe {
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut result = Process32FirstW(snapshot, &mut entry);
+            while result.is_ok() {
+                let name = decode(&entry.szExeFile);
+                if name.to_lowercase().ends_with(".exe") {
+                    processes.push((entry.th32ProcessID, entry.th32ParentProcessID, name))
+                }
+                result = Process32NextW(snapshot, &mut entry);
+            }
+            let _ = CloseHandle(snapshot);
+        }
+    }
+    processes
+}
 pub fn executable(path: &Path) -> Result<(), &'static str> {
     if path.is_absolute()
         && path.is_file()

@@ -1,6 +1,7 @@
 //! 标量与行内词法辅助：引号解析、注释截断、映射冒号定位与 plain 标量类型推断。
 
 /// Returns the byte offset of the mapping colon, if this content is a mapping entry.
+#[optimize(speed)]
 pub(super) fn mapping_colon(content: &str) -> Option<usize> {
     let bytes = content.as_bytes();
     let first = *bytes.first()?;
@@ -62,6 +63,7 @@ pub(super) fn mapping_colon(content: &str) -> Option<usize> {
     None
 }
 
+#[optimize(speed)]
 pub(super) fn strip_comment(s: &str) -> &str {
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -94,6 +96,7 @@ pub(super) fn strip_comment(s: &str) -> &str {
     s.trim_end()
 }
 
+#[optimize(speed)]
 pub(super) fn parse_single_at(s: &str, start: usize) -> Result<(String, usize), String> {
     let bytes = s.as_bytes();
     if bytes.get(start) != Some(&b'\'') {
@@ -131,6 +134,7 @@ pub(super) fn parse_single_at(s: &str, start: usize) -> Result<(String, usize), 
     Err("unterminated single-quoted scalar".into())
 }
 
+#[optimize(speed)]
 pub(super) fn parse_double_at(s: &str, start: usize) -> Result<(String, usize), String> {
     let bytes = s.as_bytes();
     if bytes.get(start) != Some(&b'"') {
@@ -213,6 +217,7 @@ pub(super) enum Plain {
     Str(String),
 }
 
+#[optimize(speed)]
 pub(super) fn resolve_plain(raw: &str) -> Plain {
     let s = raw.trim();
     if s.is_empty() || s == "~" || matches!(s, "null" | "Null" | "NULL") {

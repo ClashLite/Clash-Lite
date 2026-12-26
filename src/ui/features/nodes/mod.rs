@@ -94,8 +94,8 @@ fn creation(u: Ui, existing: bool) -> AnyElement {
         .test_id("custom-create")
         .child(
             text(tr("ui.title"))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(22.)),
+                .font_weight(crate::ui::components::weight_semibold())
+                .text_size(px(TEXT_PAGE)),
         )
         .child(text(hint).text_color(muted()))
         .child(labeled_input(
@@ -124,8 +124,8 @@ fn header(u: Ui, snap: &Value) -> AnyElement {
             .gap_1()
             .child(
                 text(tr("ui.title"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(22.)),
+                    .font_weight(crate::ui::components::weight_semibold())
+                    .text_size(px(TEXT_PAGE)),
             )
             .child(
                 text(tr("ui.subtitle"))
@@ -231,7 +231,7 @@ fn feedback(u: Ui) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .p_2()
-                .rounded(px(8.))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(control())
                 .border_1()
                 .border_color(danger_color())
@@ -252,7 +252,7 @@ fn feedback(u: Ui) -> AnyElement {
                 .flex_wrap()
                 .gap_2()
                 .p_2()
-                .rounded(px(8.))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(surface_alt())
                 .border_1()
                 .border_color(edge())
@@ -274,7 +274,7 @@ fn feedback(u: Ui) -> AnyElement {
             .flex_col()
             .gap_1()
             .p_2()
-            .rounded(px(8.))
+            .rounded(px(CONTROL_RADIUS))
             .bg(surface_alt())
             .border_1()
             .border_color(edge())
@@ -293,7 +293,7 @@ fn feedback(u: Ui) -> AnyElement {
                         color,
                         true,
                     ))
-                    .child(text(action_label).font_weight(FontWeight::SEMIBOLD))
+                    .child(text(action_label).font_weight(crate::ui::components::weight_semibold()))
                     .child(
                         text(r.request_id)
                             .text_color(muted())
@@ -333,13 +333,13 @@ fn feedback(u: Ui) -> AnyElement {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(SUBCARD_RADIUS))
             .bg(surface())
             .border_1()
             .border_color(warn_color())
             .child(
                 text(format!("{} · {}", tr("ui.preview_banner"), intent_label))
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .font_weight(crate::ui::components::weight_semibold()),
             )
             .child(
                 text(tr("ui.preview_summary"))

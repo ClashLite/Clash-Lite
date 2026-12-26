@@ -40,7 +40,7 @@ fn empty_subscription_jump_card(
         .w_full()
         .h(px(112.))
         .px(px(24.))
-        .rounded(px(14.))
+        .rounded(px(CARD_RADIUS))
         .bg(jump_bg)
         .group()
         .cursor_pointer()
@@ -57,11 +57,11 @@ fn empty_subscription_jump_card(
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(10.))
+                .gap(px(12.))
                 .child(
                     text(t().groups.empty_title)
-                        .text_size(px(17.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(TEXT_TITLE))
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .child(
@@ -129,19 +129,6 @@ fn empty_subscription_jump_card(
         .gap_2()
         .child(jump_card)
         .when_some(proxy_footer, |v, footer| v.child(footer))
-        .when_some(
-            s.error.clone().or_else(|| s.network_error.clone()),
-            |v, e| {
-                v.child(
-                    view()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(with_alpha(danger_color(), 22))
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color())),
-                )
-            },
-        )
         .when(s.recovery, |v| {
             v.child(
                 text(t().home.note.recovery)
@@ -151,6 +138,152 @@ fn empty_subscription_jump_card(
             )
         })
         .into_element()
+}
+
+fn copy_port(inputs: Inputs, port: u16) {
+    let text = port.to_string();
+    let owner = inputs.owner;
+    run_task(owner, async move {
+        let result = nsh_core::element::set_clipboard_text(text).await;
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            inputs.notify(t().files.copy_failed);
+        } else {
+            inputs.notify(&t().home.port_copied(port));
+        }
+    });
+}
+
+fn delay_control(
+    node_name: String,
+    delay: Option<u64>,
+    node_testing: bool,
+    can_test: bool,
+) -> AnyElement {
+    let hover = hover_fill();
+    let h = &t().home;
+    let enabled = can_test && !node_testing;
+    let (icon_el, label_text, label_color, show_retest) = if node_testing {
+        (
+            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                .w(px(14.))
+                .h(px(14.))
+                .text_color(muted())
+                .animate_spin()
+                .into_element(),
+            h.testing_delay.to_owned(),
+            muted(),
+            false,
+        )
+    } else if let Some(ms) = delay.filter(|&ms| ms > 0) {
+        let color = pages::latency(ms);
+        (
+            symbol(ZAP, 14., color).into_element(),
+            format!("{ms} ms"),
+            color,
+            true,
+        )
+    } else if delay == Some(0) {
+        (
+            symbol(ZAP, 14., warn_color()).into_element(),
+            h.delay_failed.to_owned(),
+            warn_color(),
+            true,
+        )
+    } else {
+        (
+            symbol(ZAP, 14., muted()).into_element(),
+            h.click_test_delay.to_owned(),
+            muted(),
+            false,
+        )
+    };
+    let tip = if node_testing {
+        h.testing_delay
+    } else if delay.is_some() {
+        h.retest_delay
+    } else {
+        h.click_test_delay
+    };
+    button()
+        .test_id("home-delay-test")
+        .accessibility_label(tip)
+        .tooltip(icon_tooltip(tip))
+        .disabled(!enabled)
+        .h(px(28.))
+        .px(px(6.))
+        .ml(px(-6.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .when(enabled, move |b| {
+            b.cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| s.bg(hover))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+        })
+        .when(!enabled && !node_testing, |b| b.opacity(DISABLED_OPACITY))
+        .on_press(move || {
+            session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
+                node_name.clone(),
+            )))
+        })
+        .child(icon_el)
+        .child(
+            text(label_text)
+                .number_of_lines(1)
+                .text_size(px(TEXT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(label_color),
+        )
+        .when(show_retest, |b| b.child(symbol(REFRESH, 13., muted())))
+        .into_element()
+}
+
+fn port_control(inputs: Inputs, port: Option<u16>) -> AnyElement {
+    let h = &t().home;
+    match port {
+        Some(p) => {
+            let hover = hover_fill();
+            button()
+                .test_id("home-port-copy")
+                .accessibility_label(h.copy_port)
+                .tooltip(icon_tooltip(h.copy_port))
+                .h(px(28.))
+                .px(px(6.))
+                .rounded(px(CONTROL_RADIUS))
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| s.bg(hover))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || copy_port(inputs, p))
+                .child(
+                    text(format!("{} {p}", h.proxy_port))
+                        .number_of_lines(1)
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted()),
+                )
+                .child(symbol(COPY, 14., muted()))
+                .into_element()
+        }
+        None => view()
+            .test_id("home-port-empty")
+            .h(px(28.))
+            .flex_row()
+            .items_center()
+            .child(
+                text(format!("{} —", h.proxy_port))
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(muted()),
+            )
+            .into_element(),
+    }
 }
 
 pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElement {
@@ -208,15 +341,15 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             let node = snap.nodes.get(&name);
             let kind = node.map(|n| n.kind.as_str());
             let flag = regions::node_flag(&name, kind);
-            let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
-            let region = regions::node_region(&name, kind);
-            (name, flag, delay, region)
+            let delay = node.and_then(|n| n.delay);
+            (name, flag, delay)
         })
     });
-    let map_widget = active_node
-        .as_ref()
-        .and_then(|(_, _, _, code)| code.as_deref())
-        .and_then(region_map::region_map_view);
+    let map_widget = if proxy_active || active_node.is_some() {
+        dashboard::exit_map(inputs, &s)
+    } else {
+        region_map::world_view()
+    };
     let state = view()
         .flex_1()
         .min_w(px(180.))
@@ -230,7 +363,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 .child(
                     text(phase)
                         .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .when(proxy_active && s.proxy_started_at != 0, |v| {
@@ -247,11 +380,20 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     )
                 }),
         )
-        .when(active_node.is_none(), |v| v.child(subtle(hint)))
-        .when_some(active_node, |v, (node_name, flag, delay, _)| {
+        .when(active_node.is_none(), |v| {
+            let hint_text = if running && (s.http_port.is_some() || s.endpoint.is_empty()) {
+                s.mode.label().to_owned()
+            } else {
+                hint
+            };
+            v.child(subtle(hint_text))
+                .when(running, |v| v.child(port_control(inputs, s.http_port)))
+        })
+        .when_some(active_node, |v, (node_name, flag, delay)| {
             let display = regions::without_flag(&node_name).to_owned();
-            let ping_name = node_name.clone();
-            let testing = s.testing();
+            let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
+            let can_test = running && !s.testing();
+            let show_sep = inputs.home_two_col.get();
             v.child(
                 button()
                     .self_start()
@@ -268,8 +410,8 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     .child(
                         text(display)
                             .number_of_lines(1)
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(TEXT_PAGE))
+                            .font_weight(crate::ui::components::weight_bold())
                             .text_color(ink()),
                     )
                     .child(chevron(true)),
@@ -279,50 +421,12 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap_3()
-                    .child(
-                        text(delay.map_or_else(|| "--".into(), |ms| format!("{ms} ms")))
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(delay.map_or_else(muted, pages::latency)),
-                    )
-                    .child(
-                        button()
-                            .disabled(testing)
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(selected_fill())
-                            .text_color(accent())
-                            .text_size(px(TEXT_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.))
-                            .when(!testing, |b| pressable(b).hover(|s| s.opacity(0.88)))
-                            .when(testing, |b| b.opacity(DISABLED_OPACITY))
-                            .on_press(move || {
-                                session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
-                                    ping_name.clone(),
-                                )))
-                            })
-                            .child(
-                                svg(nsh_core::element::ImageSrc::svg_markup(if testing {
-                                    LOADER
-                                } else {
-                                    ZAP
-                                }))
-                                .w(px(13.))
-                                .h(px(13.))
-                                .text_color(accent())
-                                .when(testing, |s| s.animate_spin()),
-                            )
-                            .child(text(if testing {
-                                t().home.testing_delay
-                            } else {
-                                t().home.test_delay
-                            })),
-                    ),
+                    .gap(px(8.))
+                    .child(delay_control(node_name, delay, node_testing, can_test))
+                    .when(show_sep, |v| {
+                        v.child(view().w(px(1.)).h(px(12.)).bg(edge()))
+                    })
+                    .child(port_control(inputs, s.http_port)),
             )
         });
     let hero_row = view()
@@ -331,7 +435,7 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
         .justify_between()
         .gap_3()
         .child(state)
-        .when_some(map_widget, |v, map| v.child(map))
+        .child(map_widget)
         .when(empty && s.phase == Phase::Idle, |v| {
             v.child(task_action(
                 t().common.import_subscription,
@@ -426,27 +530,15 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
     let status = view()
         .gap_3()
         .child(hero)
-        .when_some(
-            s.error.clone().or_else(|| s.network_error.clone()),
-            |v, e| {
-                v.child(
-                    view()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(with_alpha(danger_color(), 22))
-                        .gap_2()
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
-                        .when(s.restart_exhausted, |v| {
-                            v.child(view().flex_row().child(action(
-                                t().home.retry_now,
-                                can_start(&s),
-                                || session::send(Message::Run(Action::Start)),
-                            )))
-                        }),
-                )
-            },
-        )
+        .when(s.restart_exhausted, |v| {
+            v.child(
+                view()
+                    .flex_row()
+                    .child(action(t().home.retry_now, can_start(&s), || {
+                        session::send(Message::Run(Action::Start))
+                    })),
+            )
+        })
         .when(show_proxy_warn, |v| {
             v.child(system_proxy_status(
                 s.system_proxy.as_ref(),
@@ -543,7 +635,7 @@ pub(in crate::ui) fn system_proxy_status(
                 .gap(px(2.))
                 .child(
                     text(label)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_size(px(TEXT_SMALL))
                         .text_color(if warn { warn_color() } else { ink() }),
                 )

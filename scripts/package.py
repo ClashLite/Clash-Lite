@@ -48,6 +48,32 @@ APP_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text
 OS_NAME = "macos" if SYSTEM == "darwin" else SYSTEM
 ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 
+
+def is_official_release(env=None):
+    """True only when CI explicitly marks an official release build."""
+    source = os.environ if env is None else env
+    return source.get("CLASHLITE_OFFICIAL_RELEASE") == "1"
+
+
+def local_build_time(now=None):
+    """Local build timestamp formatted like build.rs (`YYYY-MM-DD HH:MM`)."""
+    return time.strftime("%Y-%m-%d %H:%M", now) if now is not None else time.strftime("%Y-%m-%d %H:%M")
+
+
+def artifact_version(env=None, *, official_version=APP_VERSION, now=None):
+    """Display version for installers and bundles: semver for releases, `<time> dev` otherwise."""
+    if is_official_release(env):
+        return official_version
+    return f"{local_build_time(now)} dev"
+
+
+def artifact_stem(os_name=OS_NAME, arch_name=ARCH_NAME, env=None, *, official_version=APP_VERSION, now=None):
+    """Filename stem without colons or spaces: `<ver>` for releases, `<YYYY-MM-DD-HHMM>-dev` otherwise."""
+    if is_official_release(env):
+        return f"ClashLite-{official_version}-{os_name}-{arch_name}"
+    stamp = time.strftime("%Y-%m-%d-%H%M", now) if now is not None else time.strftime("%Y-%m-%d-%H%M")
+    return f"ClashLite-{stamp}-dev-{os_name}-{arch_name}"
+
 # (source path relative to ROOT, archive filename)
 LICENSE_FILES = [
     ("LICENSE", "LICENSE"),
@@ -58,10 +84,8 @@ LICENSE_FILES = [
 
 # Windows-only runtime assets staged beside clashlite.exe so DirectWrite/GDI
 # map the large CJK variable font from disk instead of embedding it in the binary.
-WINDOWS_ASSET_FILES = [
-    ("assets/fonts/NotoSansSC-VF.ttf", "assets/fonts/NotoSansSC-VF.ttf"),
-    ("assets/fonts/LICENSE-NotoSansSC.txt", "assets/fonts/LICENSE-NotoSansSC.txt"),
-]
+MISANS = "assets/fonts/MiSansVF.ttf"
+WINDOWS_ASSET_FILES = [(MISANS, MISANS)]
 
 
 def notice_texts(bundled_core_sha=None):
@@ -147,6 +171,29 @@ def download_file(url, dest, *, timeout, attempts=DOWNLOAD_ATTEMPTS, backoff=2.0
             if attempt == attempts:
                 raise
         time.sleep(backoff * attempt)
+
+
+MISANS_SHA = "0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79"
+
+
+def prepare_misans():
+    """Keep the original Xiaomi font out of source distribution. Bundle with app only."""
+    dest = ROOT / MISANS
+    if matches(dest, MISANS_SHA):
+        return
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        archive = Path(tmp) / "MiSans.zip"
+        download_file("https://hyperos.mi.com/font-download/MiSans.zip", archive, timeout=180)
+        staged = Path(tmp) / dest.name
+        with zipfile.ZipFile(archive) as z:
+            entry, = [f for f in z.infolist() if f.filename.endswith("/MiSansVF.ttf")]
+            if entry.file_size != 20093424:
+                raise ValueError("Unexpected MiSans VF size")
+            with z.open(entry) as src, staged.open("wb") as out:
+                shutil.copyfileobj(src, out)
+        if not matches(staged, MISANS_SHA):
+            raise ValueError("MiSans VF SHA-256 mismatch")
+        staged.replace(dest)
 
 
 def prepare_geo(folder):
@@ -255,16 +302,20 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
     # The host locates its core and GeoData next to the running executable.
     resources = contents / "Resources"
     resources.mkdir()
+    shutil.copy2(ROOT / MISANS, resources / "MiSansVF.ttf")
     for name, _ in GEO:
         shutil.copy2(folder / name, resources / name)
         (binaries / name).symlink_to("../Resources/" + name)
-    build_mac_icns(ROOT / "icons/icon.png", resources / "AppIcon.icns")
+    # macOS 27 plates icons with transparent corners on a default gray tile, so the bundle ships
+    # the mark on its own white squircle; icon.png stays the bare round mark shown in the README.
+    build_mac_icns(ROOT / "icons/icon-macos.png", resources / "AppIcon.icns")
     licenses_dir = resources / "Licenses"
     licenses_dir.mkdir()
     for rel, dest_name in LICENSE_FILES:
         shutil.copy2(ROOT / rel, licenses_dir / dest_name)
     for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
         (licenses_dir / name).write_text(text, encoding="utf-8")
+    bundle_version = artifact_version()
     info = dict(
         CFBundleExecutable="clashlite",
         CFBundleIdentifier="app.clashlite.desktop",
@@ -272,8 +323,8 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
         CFBundleDisplayName="Clash Lite",
         CFBundleIconFile="AppIcon",
         CFBundlePackageType="APPL",
-        CFBundleShortVersionString=APP_VERSION,
-        CFBundleVersion=APP_VERSION,
+        CFBundleShortVersionString=bundle_version,
+        CFBundleVersion=bundle_version,
         LSMinimumSystemVersion="13.0",
         LSApplicationCategoryType="public.app-category.utilities",
         NSHumanReadableCopyright="PolyForm Noncommercial 1.0.0",
@@ -306,6 +357,7 @@ def verify_mac_bundle(
         "Contents/MacOS/clashlite",
         "Contents/MacOS/concord",
         "Contents/Resources/AppIcon.icns",
+        "Contents/Resources/MiSansVF.ttf",
         *(f"Contents/Resources/{name}" for name, _ in geo),
         *(f"Contents/Resources/Licenses/{dest}" for _, dest in LICENSE_FILES),
         *(f"Contents/Resources/Licenses/{name}" for name in notice_texts().keys()),
@@ -359,6 +411,7 @@ def verify_archive(
                 "Clash Lite.app/Contents/MacOS/clashlite",
                 "Clash Lite.app/Contents/MacOS/concord",
                 "Clash Lite.app/Contents/Resources/AppIcon.icns",
+                "Clash Lite.app/Contents/Resources/MiSansVF.ttf",
                 *(f"Clash Lite.app/Contents/Resources/{name}" for name, _ in geo),
             }
             missing = sorted(required - names)
@@ -371,6 +424,7 @@ def verify_archive(
             required = {
                 f"clashlite{exe}",
                 f"concord{exe}",
+                MISANS,
                 *(name for name, _ in geo),
             }
             if system == "windows":
@@ -409,6 +463,7 @@ def verify_archive(
 
 
 def package(output_dir=None, skip_build=False):
+    prepare_misans()
     out_dir = Path(output_dir).resolve() if output_dir else TARGET
     out_dir.mkdir(parents=True, exist_ok=True)
     args = ["cargo", "build", "--locked", "--release"]
@@ -437,10 +492,12 @@ def package(output_dir=None, skip_build=False):
         verify_mac_bundle(output, check_codesign=True)
         print(output)
         return output
-    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
+    output = out_dir / f"{artifact_stem()}.zip"
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, dest_name in LICENSE_FILES:
             z.write(ROOT / rel, dest_name)
+        if SYSTEM != "windows":
+            z.write(ROOT / MISANS, MISANS)
         for file in [folder / ("clashlite" + EXE), core, *(folder / name for name, _ in GEO)]:
             z.write(file, file.name)
         if SYSTEM == "windows":
@@ -459,9 +516,17 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", type=Path, help="Directory for the output payload (default: CARGO_TARGET_DIR).")
     parser.add_argument("--skip-build", action="store_true", help="Reuse an existing release binary without cargo build.")
     parser.add_argument("--verify", type=Path, help="Verify an existing portable ZIP archive or macOS .app bundle and exit.")
+    parser.add_argument("--prepare-font", action="store_true", help="Fetch and verify MiSans VF for local development.")
     args = parser.parse_args()
-    if args.prepare:
+    if args.prepare_font:
+        prepare_misans()
+    elif args.prepare:
         prepare(args.prepare)
+        if not (ROOT / MISANS).is_file():
+            try:
+                prepare_misans()
+            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                print(f"Dev only: MiSans unavailable ({exc}), using fallback fonts.")
     elif args.verify:
         if args.verify.is_dir():
             verify_mac_bundle(args.verify, check_codesign=(SYSTEM == "darwin"))

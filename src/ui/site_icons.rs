@@ -59,6 +59,49 @@ thread_local! {
     static DARK_CACHE: [std::cell::OnceCell<Option<ImageSrc>>; MARKS.len()] = Default::default();
 }
 
+#[cfg(windows)]
+pub(super) fn webview_mark(host: &str) -> Option<ImageSrc> {
+    lookup(webview_target(host)?)
+}
+
+#[cfg(any(windows, test))]
+fn webview_target(host: &str) -> Option<&'static str> {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let belongs =
+        |base: &str| host == base || host.strip_suffix(base).is_some_and(|s| s.ends_with('.'));
+    if [
+        "office.com",
+        "office365.com",
+        "microsoft.com",
+        "skype.com",
+        "live.com",
+        "microsoftonline.com",
+    ]
+    .into_iter()
+    .any(belongs)
+    {
+        return Some("www.microsoft.com");
+    }
+    MARKS
+        .iter()
+        .map(|(name, ..)| *name)
+        .find(|name| belongs(name.trim_start_matches("www.")))
+}
+
+#[test]
+fn webview_domains_respect_site_boundaries() {
+    assert_eq!(
+        webview_target("config.edge.skype.com"),
+        Some("www.microsoft.com")
+    );
+    assert_eq!(
+        webview_target("substrate.office.com"),
+        Some("www.microsoft.com")
+    );
+    assert_eq!(webview_target("not-office.com"), None);
+    assert_eq!(webview_target("office.com.example.org"), None);
+}
+
 pub(super) fn lookup(host: &str) -> Option<ImageSrc> {
     let id = MARKS.iter().position(|(target, ..)| *target == host)?;
     CACHE.with(|cache| {

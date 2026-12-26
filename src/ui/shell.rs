@@ -1,45 +1,62 @@
 use super::*;
 
-const SIDEBAR_DELTA: f32 = SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH;
-
-/// Horizontal shift of the centered content container between expanded and
-/// collapsed sidebar widths for a window of `shell_width` DIPs.
-fn sidebar_content_shift(shell_width: f32) -> f32 {
-    if shell_width <= 0. {
-        return SIDEBAR_DELTA * 0.5;
+/// Evaluates a cubic Bézier curve `y(x)` for `x` in `[0.0, 1.0]`.
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    if x <= 0. {
+        return 0.;
     }
-    let content_box = CONTENT_MAX_WIDTH + 40.;
-    let expanded_left = SIDEBAR_WIDTH + ((shell_width - SIDEBAR_WIDTH - content_box).max(0.) * 0.5);
-    let collapsed_left = SIDEBAR_COLLAPSED_WIDTH
-        + ((shell_width - SIDEBAR_COLLAPSED_WIDTH - content_box).max(0.) * 0.5);
-    (expanded_left - collapsed_left).clamp(0., SIDEBAR_DELTA)
+    if x >= 1. {
+        return 1.;
+    }
+    let sample = |a: f32, b: f32, t: f32| {
+        let inv = 1. - t;
+        3. * inv * inv * t * a + 3. * inv * t * t * b + t * t * t
+    };
+    let deriv = |a: f32, b: f32, t: f32| {
+        let inv = 1. - t;
+        3. * inv * inv * a + 6. * inv * t * (b - a) + 3. * t * t * (1. - b)
+    };
+    let mut t = x;
+    for _ in 0..6 {
+        let err = sample(x1, x2, t) - x;
+        if err.abs() < 1e-4 {
+            break;
+        }
+        let d = deriv(x1, x2, t);
+        if d.abs() < 1e-5 {
+            break;
+        }
+        t = (t - err / d).clamp(0., 1.);
+    }
+    sample(y1, y2, t)
+}
+
+fn ease_sidebar(progress: f32) -> f32 {
+    match SIDEBAR_EASING {
+        nsh_core::animation::Easing::Bezier(x1, y1, x2, y2) => {
+            cubic_bezier(x1, y1, x2, y2, progress)
+        }
+        _ => progress,
+    }
 }
 
 #[derive(Clone, Copy)]
 struct SidebarAnim {
-    /// UI-thread animated curtain offset in `[0.0, SIDEBAR_DELTA]`:
-    /// `0.0` = collapsed (`left = 66`), `SIDEBAR_DELTA` = expanded (`left = 176`).
-    curtain_x: nsh_core::element::AnimatedValue,
-    /// Instant offset `-target_curtain` so derived `content_x` starts smoothly
-    /// from the exact pre-toggle position even on rapid mid-flight reversals.
-    content_offset: nsh_core::element::AnimatedValue,
-    /// Scale factor `content_shift / SIDEBAR_DELTA` for the current window width.
-    content_scale: nsh_core::element::AnimatedValue,
-    /// Derived UI-thread translation bound to the content pane:
-    /// `(curtain_x + content_offset) * content_scale`.
-    content_x: nsh_core::element::AnimatedNode,
-    /// Latest measured shell width in DIPs (updated without reactive invalidation).
-    shell_width: Signal<f32>,
-    /// Visual collapsed state kept in sync with the curtain glide so labels
+    /// Visual collapsed state kept in sync with the pane motion so labels
     /// slide out/in cleanly under the opaque content pane.
     shown_small: Signal<bool>,
-    /// Keeps `content-pane` transparent during the glide so
-    /// sidebar labels remain visible under the sliding curtain; at rest
-    /// `content-pane` carries `bg(backdrop())` natively.
-    pane_transparent: Signal<bool>,
-    /// Committed spacer width. Keep it stable during motion even on narrow
-    /// windows, where changing width remeasures every row in the active list.
-    layout_small: Signal<bool>,
+    /// Live animated rail width in DIPs (`SIDEBAR_COLLAPSED_WIDTH` ..= `SIDEBAR_WIDTH`).
+    /// Driving the spacer width per frame moves and resizes the left rail and
+    /// right content pane together without start- or end-of-animation jumps.
+    rail_width: Signal<f32>,
+    /// Cached label opacity derived from `rail_width`, updated only when the
+    /// clamped value actually changes so idle ends do not wake 11 label closures.
+    label_opacity: Signal<f32>,
+    /// Latest measured shell width in DIPs.
+    shell_width: Signal<f32>,
+    /// True while a frame-by-frame transition is running so `on_layout` does
+    /// not fight an animated narrow-window resize.
+    animating: Signal<bool>,
     target_small: Signal<bool>,
     generation: Signal<u64>,
     owner: Owner,
@@ -47,77 +64,121 @@ struct SidebarAnim {
 
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
-        let initial_curtain = if initial_small { 0. } else { SIDEBAR_DELTA };
-        let curtain_x = nsh_core::element::animated_value(initial_curtain);
-        let content_offset = nsh_core::element::animated_value(-initial_curtain);
-        let content_scale = nsh_core::element::animated_value(0.5);
-        let content_x = curtain_x.add(&content_offset).mul(&content_scale);
+        let width = if initial_small {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
         Self {
-            curtain_x,
-            content_offset,
-            content_scale,
-            content_x,
-            shell_width: signal(0.),
             shown_small: signal(initial_small),
-            pane_transparent: signal(false),
-            layout_small: signal(initial_small),
+            rail_width: signal(width),
+            label_opacity: signal(if initial_small { 0. } else { 1. }),
+            shell_width: signal(0.),
+            animating: signal(false),
             target_small: signal(initial_small),
             generation: signal(0),
             owner: Owner::current(),
         }
     }
 
-    fn set_shell_width(self, width: f32) {
-        if (width - self.shell_width.get_untracked()).abs() >= 0.5 {
-            self.shell_width.set(width);
-            // Track the centered content while the window is resized mid-glide.
-            if self.pane_transparent.get_untracked() {
-                self.content_scale
-                    .set(sidebar_content_shift(width) / SIDEBAR_DELTA);
-            }
+    fn set_rail_width(self, width: f32) {
+        self.rail_width.set(width);
+        let next_op = ((width - 86.) / 56.).clamp(0., 1.);
+        let prev_op = self.label_opacity.get_untracked();
+        if (next_op - prev_op).abs() >= 0.005
+            || (next_op == 0. && prev_op != 0.)
+            || (next_op == 1. && prev_op != 1.)
+        {
+            self.label_opacity.set(next_op);
         }
     }
 
     fn set_small(self, small: bool, animate: bool) {
-        if small == self.target_small.get_untracked() && animate {
+        self.set_small_with_window(small, animate, None);
+    }
+
+    fn set_small_with_window(self, small: bool, animate: bool, target_win_width: Option<f32>) {
+        if small == self.target_small.get_untracked() && animate && target_win_width.is_none() {
             return;
         }
+        let target_rail = if small {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
         self.target_small.set(small);
-        let target_curtain = if small { 0. } else { SIDEBAR_DELTA };
         let id = self.generation.get_untracked().wrapping_add(1);
         self.generation.set(id);
-        let width = self.shell_width.get_untracked();
-        let ratio = sidebar_content_shift(width) / SIDEBAR_DELTA;
-        self.content_scale.set(ratio);
         if !animate || reduce_motion() {
-            self.pane_transparent.set(false);
-            self.layout_small.set(small);
-            self.content_offset.set(-target_curtain);
-            self.curtain_x.set(target_curtain);
+            self.animating.set(false);
+            self.set_rail_width(target_rail);
             self.shown_small.set(small);
+            if let Some(w) = target_win_width {
+                desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                    x: None,
+                    y: None,
+                    width: Some(px(w)),
+                    height: None,
+                    animated: Some(false),
+                });
+            }
             return;
         }
-        // When expanding, reveal labels under the sliding pane immediately so
+        // When expanding, reveal labels under the moving pane immediately so
         // they glide into view. When collapsing, keep labels drawn until the
         // pane finishes covering them so text never jumps or clips mid-motion.
         if !small {
             self.shown_small.set(false);
         }
-        // Translate relative to the last committed layout. Reversing direction
-        // before completion leaves the offset intact and cancels the old commit.
-        self.pane_transparent.set(true);
-        let end = self
-            .curtain_x
-            .timing(target_curtain, MOTION_PANEL, SIDEBAR_EASING);
+        let from_rail = self.rail_width.get_untracked();
+        let win_resize = target_win_width.and_then(|to| {
+            let from = self.shell_width.get_untracked();
+            (from > 0. && (to - from).abs() >= 1.).then_some((from, to))
+        });
+        if (target_rail - from_rail).abs() < 0.5 && win_resize.is_none() {
+            self.animating.set(false);
+            self.set_rail_width(target_rail);
+            self.shown_small.set(small);
+            return;
+        }
+        self.animating.set(true);
+        let duration = std::time::Duration::from_millis(MOTION_PANEL as u64);
+        let start = std::time::Instant::now();
+        let mut last_win_w = win_resize.map(|(from_w, _)| from_w.round() as i32);
         run_task(self.owner, async move {
-            if end.await && self.generation.get_untracked() == id {
-                if self.layout_small.get_untracked() != small {
-                    self.layout_small.set(small);
-                    self.content_offset.set(-target_curtain);
+            loop {
+                nsh_core::element::next_frame().await;
+                if self.generation.get_untracked() != id {
+                    return;
                 }
-                self.pane_transparent.set(false);
-                if small {
-                    self.shown_small.set(true);
+                let raw = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+                let eased = ease_sidebar(raw);
+                self.set_rail_width(from_rail + (target_rail - from_rail) * eased);
+                if let Some((from_w, to_w)) = win_resize {
+                    let next_w = if raw >= 1. {
+                        to_w
+                    } else {
+                        from_w + (to_w - from_w) * eased
+                    };
+                    let rounded = next_w.round() as i32;
+                    if raw >= 1. || last_win_w != Some(rounded) {
+                        last_win_w = Some(rounded);
+                        desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                            x: None,
+                            y: None,
+                            width: Some(px(next_w)),
+                            height: None,
+                            animated: Some(false),
+                        });
+                    }
+                }
+                if raw >= 1. {
+                    self.set_rail_width(target_rail);
+                    self.animating.set(false);
+                    if small {
+                        self.shown_small.set(true);
+                    }
+                    return;
                 }
             }
         });
@@ -132,12 +193,33 @@ fn header_actions(
 ) -> AnyElement {
     match current {
         Page::Proxy => pages::groups::header_controls(inputs, rev).into_element(),
-        Page::Home => compact(t().shell.edit_cards, true, move || {
-            inputs
-                .dashboard
-                .set(Some(session::status().prefs.dashboard))
-        })
-        .into_element(),
+        Page::Home => {
+            let hover = hover_fill();
+            button()
+                .test_id("home-edit-cards")
+                .accessibility_label(t().shell.edit_cards)
+                .on_press(move || {
+                    inputs
+                        .dashboard
+                        .set(Some(session::status().prefs.dashboard))
+                })
+                .px(px(10.))
+                .h(px(BTN_H))
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(CONTROL_RADIUS))
+                .text_color(muted())
+                .text_size(px(TEXT_SMALL))
+                .cursor_pointer()
+                .transition()
+                .duration(MOTION_FAST)
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                .child(symbol(SLIDERS, 14., muted()))
+                .child(text(t().shell.edit_cards).font_weight(FontWeight::MEDIUM))
+                .into_element()
+        }
         Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
         Page::Links => pages::links::header_controls(inputs, rev).into_element(),
         _ => view().into_element(),
@@ -192,7 +274,7 @@ fn full_page_header(
             .child(
                 text(title)
                     .number_of_lines(1)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(crate::ui::components::weight_semibold())
                     .text_size(px(TEXT_PAGE)),
             )
             .when(current == Page::Links, |v| {
@@ -416,17 +498,13 @@ pub(super) fn shell(
                     let was_small = collapsed.get_untracked() || inputs.narrow.get_untracked();
                     if was_small {
                         collapsed.set(false);
-                        if inputs.narrow.get_untracked() {
-                            desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
-                                x: None,
-                                y: None,
-                                width: Some(px(NARROW_WINDOW)),
-                                height: None,
-                                animated: Some(true),
-                            });
+                        let widen = if inputs.narrow.get_untracked() {
                             inputs.narrow.set(false);
-                        }
-                        sidebar_anim.set_small(false, true);
+                            Some(NARROW_WINDOW)
+                        } else {
+                            None
+                        };
+                        sidebar_anim.set_small_with_window(false, true, widen);
                     } else {
                         collapsed.set(true);
                         sidebar_anim.set_small(true, true);
@@ -452,75 +530,27 @@ pub(super) fn shell(
             .flex_row()
             .items_center()
             .bg(rail())
-            .pl(px(22.))
+            .pl(px(24.))
             .child(toggle)
             .child(view().flex_1())
             .child(dynamic(move || {
                 let _ = inputs.locale_rev.get();
                 window_buttons()
             }));
-        let pane_backdrop = dynamic(move || {
-            if !sidebar_anim.pane_transparent.get() {
-                view().into_element()
-            } else {
-                view()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(SIDEBAR_COLLAPSED_WIDTH))
-                    .right(px(-SIDEBAR_DELTA))
-                    .bg(backdrop())
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(edge())
-                    .rounded_tl(px(14.))
-                    .pointer_events(PointerEvents::None)
-                    .bind_translate_x(&sidebar_anim.curtain_x)
-                    .into_element()
-            }
-        });
         let pane = view()
             .test_id("content-pane")
             .flex_1()
             .min_w(px(0.))
-            .bg(move || {
-                if sidebar_anim.pane_transparent.get() {
-                    AdaptiveColor::from(rgba(0))
-                } else {
-                    backdrop()
-                }
-            })
+            .bg(backdrop())
             .border_t_1()
             .border_l_1()
-            .border_color(move || {
-                if sidebar_anim.pane_transparent.get() {
-                    AdaptiveColor::from(rgba(0))
-                } else {
-                    edge()
-                }
-            })
+            .border_color(edge())
             .rounded_tl(px(14.))
-            .child(
-                view()
-                    .bind_translate_x(&sidebar_anim.content_x)
-                    .child(full_page_header(sections, page, rev, inputs)),
-            )
-            // Move the viewport with its contents. A transform inside a scroll
-            // view would clip the leftmost columns while the rail retracts.
-            .child(
-                view()
-                    .flex_1()
-                    .bind_translate_x(&sidebar_anim.content_x)
-                    .child(make_body_frame()),
-            );
+            .child(full_page_header(sections, page, rev, inputs))
+            .child(view().flex_1().child(make_body_frame()));
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
         let frame = view().flex_1().bg(rail()).test_id("shell-frame");
-        // Microsoft YaHei UI has no Medium or Semibold static face, so NSH snaps
-        // those styles to Bold. Segoe UI shapes Latin; the disk-mapped variable
-        // Noto Sans SC covers CJK with the intermediate weights when present.
-        #[cfg(windows)]
-        let frame = frame.font_family("Segoe UI, Noto Sans SC");
         frame
             .text_color(ink())
             .text_size(px(TEXT_BODY))
@@ -528,10 +558,15 @@ pub(super) fn shell(
                 if frame.size.width.0 <= 0. {
                     return;
                 }
-                sidebar_anim.set_shell_width(frame.size.width.0);
+                if (frame.size.width.0 - sidebar_anim.shell_width.get_untracked()).abs() >= 0.5 {
+                    sidebar_anim.shell_width.set(frame.size.width.0);
+                }
                 let first = !laid_out.get_untracked();
                 if first {
                     laid_out.set(true);
+                }
+                if sidebar_anim.animating.get_untracked() {
+                    return;
                 }
                 let narrow = frame.size.width.0 < NARROW_WINDOW;
                 if narrow != inputs.narrow.get_untracked() {
@@ -546,14 +581,11 @@ pub(super) fn shell(
                     .flex_row()
                     .overflow_hidden()
                     .child(sidebar_overlay(page, sidebar_anim, inputs))
-                    .child(pane_backdrop)
-                    .child(view().pointer_events(PointerEvents::None).w(move || {
-                        px(if sidebar_anim.layout_small.get() {
-                            SIDEBAR_COLLAPSED_WIDTH
-                        } else {
-                            SIDEBAR_WIDTH
-                        })
-                    }))
+                    .child(
+                        view()
+                            .pointer_events(PointerEvents::None)
+                            .w(move || px(sidebar_anim.rail_width.get())),
+                    )
                     .child(pane),
             )
     };
@@ -561,7 +593,23 @@ pub(super) fn shell(
     // place without rebuilding the frame or the mounted page.
     view()
         .flex_1()
+        .font_family(ui_font_stack())
         .child(with_overlays(make_root(), page, inputs))
+}
+
+// Apply the stack above the shell and overlays. Explicit mono and emoji
+// families in children retain their own shaping and metrics.
+// macOS uses the native system font stack (SF Pro + PingFang SC); Windows and
+// Linux stay on the bundled MiSans variable font with fallbacks.
+pub(super) fn ui_font_stack() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "system-ui, PingFang SC"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
+    }
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
@@ -689,6 +737,7 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
 fn service_status(
     page: Signal<Page>,
     small: bool,
+    label_opacity: Signal<f32>,
     live_rate: Signal<Option<clashlite::core::Rate>>,
 ) -> impl IntoElement {
     let status = session::status();
@@ -711,7 +760,16 @@ fn service_status(
             .child(text(label).text_size(px(TEXT_CAPTION)).text_color(muted()))
     };
     let mode = |id, label, enabled| {
-        let value = if enabled {
+        let value = if id == "sidebar-system" && cfg!(windows) {
+            use clashlite::network::ProxyOwner;
+            match status.system_proxy.as_ref().map(|p| p.owner) {
+                Some(ProxyOwner::External) => t().system_proxy.external_short,
+                Some(ProxyOwner::Unknown) => "—",
+                Some(ProxyOwner::None) => t().common.off,
+                _ if enabled => t().common.on,
+                _ => t().common.off,
+            }
+        } else if enabled {
             t().common.on
         } else {
             t().common.off
@@ -720,7 +778,7 @@ fn service_status(
             text(value)
                 .text_size(px(TEXT_CAPTION))
                 .font_weight(if enabled {
-                    FontWeight::SEMIBOLD
+                    crate::ui::components::weight_semibold()
                 } else {
                     FontWeight::NORMAL
                 })
@@ -756,7 +814,8 @@ fn service_status(
             b.px_2().py(px(6.)).child(
                 view()
                     .flex_1()
-                    .gap(px(5.))
+                    .gap(px(4.))
+                    .opacity(move || label_opacity.get())
                     .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
@@ -845,6 +904,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     label,
                     current == id,
                     small,
+                    anim.label_opacity,
                     move || navigate(page, id),
                 ));
             }
@@ -855,7 +915,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
     let footer_status = dynamic(move || {
         let _ = inputs.sidebar_status_rev.get();
         let _ = inputs.locale_rev.get();
-        service_status(page, small.get(), inputs.live_rate)
+        service_status(page, small.get(), anim.label_opacity, inputs.live_rate)
     });
     let settings_item = {
         let pill = dynamic(move || {
@@ -884,6 +944,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 t().pages.settings,
                 page.get() == Page::Settings,
                 small,
+                anim.label_opacity,
                 move || navigate(page, Page::Settings),
             )
         });
@@ -901,13 +962,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         .bg(rail())
         .child(
             view()
-                .w(move || {
-                    px(if small.get() {
-                        SIDEBAR_COLLAPSED_WIDTH
-                    } else {
-                        SIDEBAR_WIDTH
-                    })
-                })
+                .w(move || px(anim.rail_width.get()))
                 .h_full()
                 .px_3()
                 .pt_2()
@@ -919,7 +974,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                         .test_id("sidebar-brand")
                         .flex_row()
                         .items_center()
-                        .pl(px(7.))
+                        .pl(px(8.))
                         .gap(move || px(if small.get() { 0. } else { 8. }))
                         .h(px(44.))
                         .child(
@@ -938,12 +993,17 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                         )
                         .child(when(
                             move || !small.get(),
-                            || {
-                                text("Clash Lite")
-                                    .number_of_lines(1)
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(ink())
+                            move || {
+                                view()
+                                    .overflow_hidden()
+                                    .opacity(move || anim.label_opacity.get())
+                                    .child(
+                                        text("Clash Lite")
+                                            .number_of_lines(1)
+                                            .text_size(px(TEXT_PAGE))
+                                            .font_weight(crate::ui::components::weight_bold())
+                                            .text_color(ink()),
+                                    )
                             },
                         )),
                 )
@@ -1011,7 +1071,7 @@ fn window_buttons() -> impl IntoElement {
                 .hover(move |s| {
                     let s = s.bg(hover);
                     if close {
-                        s.text_color(rgb(0xffffff))
+                        s.text_color(on_primary())
                     } else {
                         s.text_color(ink())
                     }
@@ -1032,31 +1092,54 @@ mod tests {
 
     #[component]
     fn SidebarAnimProbe() -> impl IntoElement {
-        let anim = SidebarAnim::new(false);
-        anim.set_shell_width(1560.);
-        assert_eq!(sidebar_content_shift(1560.), SIDEBAR_DELTA * 0.5);
-        assert_eq!(sidebar_content_shift(1100.), SIDEBAR_DELTA);
+        // Verify easing curve endpoints and monotonic interior.
+        assert_eq!(cubic_bezier(0.32, 0.1, 0.26, 1., 0.), 0.);
+        assert_eq!(cubic_bezier(0.32, 0.1, 0.26, 1., 1.), 1.);
+        let mid = cubic_bezier(0.32, 0.1, 0.26, 1., 0.5);
+        assert!(mid > 0. && mid < 1.);
 
-        // Collapse starts UI-thread animation while keeping labels drawn until covered.
+        let anim = SidebarAnim::new(false);
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
+
+        // Collapse starts per-frame transition without snapping rail width
+        // (unless the host prefers reduced motion).
         anim.set_small(true, true);
         assert!(anim.target_small.get_untracked());
-        assert!(!anim.shown_small.get_untracked());
-        assert!(!anim.layout_small.get_untracked());
-        anim.set_shell_width(1100.);
-        assert!(!anim.layout_small.get_untracked());
-        anim.set_shell_width(1560.);
+        if reduce_motion() {
+            assert!(!anim.animating.get_untracked());
+            assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
+            assert!(anim.shown_small.get_untracked());
+        } else {
+            assert!(anim.animating.get_untracked());
+            assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
+            assert!(!anim.shown_small.get_untracked());
+        }
         let g1 = anim.generation.get_untracked();
 
-        // Rapid expand mid-flight increments generation, retargets, keeps labels visible.
+        // Rapid expand back to the starting width on the same tick cancels the
+        // collapse immediately without running a redundant animation loop.
         anim.set_small(false, true);
         assert!(!anim.target_small.get_untracked());
         assert!(!anim.shown_small.get_untracked());
         assert!(anim.generation.get_untracked() > g1);
+        assert!(!anim.animating.get_untracked());
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
 
-        // Immediate (non-animated) collapse updates visual collapsed state at once.
+        // Immediate (non-animated) collapse updates rail width and labels at once.
         anim.set_small(true, false);
         assert!(anim.target_small.get_untracked());
+        assert!(!anim.animating.get_untracked());
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
+        assert_eq!(anim.label_opacity.get_untracked(), 0.);
         assert!(anim.shown_small.get_untracked());
+
+        // Cached label opacity tracks the 86..=142 fade ramp and clamps cleanly.
+        anim.set_rail_width(142.);
+        assert_eq!(anim.label_opacity.get_untracked(), 1.);
+        anim.set_rail_width(114.);
+        assert!((anim.label_opacity.get_untracked() - 0.5).abs() < 1e-4);
+        anim.set_rail_width(86.);
+        assert_eq!(anim.label_opacity.get_untracked(), 0.);
 
         text("sidebar-anim-ok")
     }

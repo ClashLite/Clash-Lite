@@ -120,7 +120,8 @@ fn settings(flags: u32, server: Vec<u16>, bypass: Vec<u16>) -> Settings {
 }
 
 /// One point of the state space: indices pick each field's relation.
-fn case(
+fn case_with_port(
+    port: u16,
     flags_rel: usize,
     server_rel: usize,
     bypass_rel: usize,
@@ -132,7 +133,7 @@ fn case(
     } else {
         vec!["*.corp.example".to_string()]
     };
-    let ours = Settings::local_with(PORT, &extra);
+    let ours = Settings::local_with(port, &extra);
     let before = if before_is_ours {
         ours.clone()
     } else {
@@ -158,10 +159,27 @@ fn case(
         settings(flags, server, bypass),
         Backup {
             before,
-            port: PORT,
+            port,
             extra,
             exceptions: None,
         },
+    )
+}
+
+fn case(
+    flags_rel: usize,
+    server_rel: usize,
+    bypass_rel: usize,
+    extra_empty: bool,
+    before_is_ours: bool,
+) -> (Settings, Backup) {
+    case_with_port(
+        PORT,
+        flags_rel,
+        server_rel,
+        bypass_rel,
+        extra_empty,
+        before_is_ours,
     )
 }
 
@@ -251,6 +269,13 @@ fn recovery_decision_matches_predicates_across_state_space() {
 
 #[test]
 fn recovery_state_space_exhaustive() {
+    // A freshly released ephemeral port is dead for the duration of the pass,
+    // so the Windows stale-before normalization is deterministic rather than
+    // depending on whether a well-known test port happens to be occupied.
+    let port = {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    };
     let mut count = 0usize;
     for flags_rel in 0..3 {
         for server_rel in 0..3 {
@@ -259,7 +284,8 @@ fn recovery_state_space_exhaustive() {
                     for before_is_ours in [true, false] {
                         for outcome in OUTCOMES {
                             count += 1;
-                            let (current, backup) = case(
+                            let (current, backup) = case_with_port(
+                                port,
                                 flags_rel,
                                 server_rel,
                                 bypass_rel,
@@ -274,6 +300,26 @@ fn recovery_state_space_exhaustive() {
                                 before_is_ours,
                                 outcome,
                             );
+                            // On Windows an exact stale loopback `before` is
+                            // retired to direct only while we still own the
+                            // proxy and its port is dead. The chosen port is
+                            // dead, so mirror that effective backup.
+                            let backup = {
+                                #[cfg(windows)]
+                                {
+                                    let mut backup = backup;
+                                    if current.owns_any(&backup)
+                                        && backup.before.local_endpoint().is_some()
+                                    {
+                                        backup.before = backup.before.clone().without_stale_proxy();
+                                    }
+                                    backup
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    backup
+                                }
+                            };
                             let decision = recovery_decision(&current, &backup);
 
                             let dir = tempfile::tempdir().unwrap();

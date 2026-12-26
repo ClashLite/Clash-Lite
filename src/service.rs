@@ -98,13 +98,38 @@ fn spawn_catalog(
     });
 }
 
+// A running service is positive evidence. A missing core or network mode may
+// just mean recovery, a blocked takeover, or --local-once. Only explicit
+// Stop / network switches clear the corresponding persisted intent.
+fn checkpoint_startup(
+    path: &std::path::Path,
+    files: &mut Files,
+    view: &mut Status,
+    running: bool,
+    mode: Mode,
+    proxy_override: bool,
+) {
+    let prefs = &mut files.prefs;
+    let previous = *prefs;
+    if running {
+        prefs.startup_running = true;
+        if !view.recovery && view.network_error.is_none() {
+            prefs.startup_proxy |= mode.system() && !proxy_override;
+            prefs.startup_tun |= mode.tun();
+        }
+    }
+    if previous != *prefs || view.save_failed {
+        save_state(path, files, view);
+    }
+}
+
 /// The host-side changes of a repair. Runs on the service thread, which owns the
 /// proxy session, the core and the settings file.
 struct LiveRepair<'a, 's> {
     session: &'a mut Session<'s>,
     core: &'a mut Option<Core>,
     tasks: &'a mut CoreTasks,
-    files: &'a Files,
+    files: &'a mut Files,
     dir: &'a Path,
     path: &'a Path,
     view: &'a mut Status,
@@ -123,6 +148,7 @@ impl RepairOps for LiveRepair<'_, '_> {
             Ok(next) => {
                 *self.view = Status::running(self.files, &next);
                 *self.core = Some(next);
+                self.files.prefs.startup_running = true;
                 Ok(())
             }
             Err(e) => {
@@ -554,6 +580,8 @@ pub(crate) fn serve(
         let mut native_apply_pending = false;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
+        let mut manual_update = false;
+        let mut proxy_start_override = false;
         let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
         updater.mirror = files.prefs.update_mirror;
         let mut history = crate::traffic::History::load(&dir);
@@ -573,6 +601,9 @@ pub(crate) fn serve(
         let mut dns_pending: Option<Vec<String>> = None;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut dns_restart = false;
+        // Status is rebuilt during a core restart. Keep the operation identity
+        // through download, validation and applying the active profile.
+        let refreshing = std::cell::Cell::new(None);
         let proxy_started_at = std::cell::Cell::new(0u64);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
@@ -594,6 +625,10 @@ pub(crate) fn serve(
             status.traffic = traffic.borrow().clone();
             status.geo = geo.borrow().clone();
             status.library.busy = busy;
+            if !busy {
+                refreshing.set(None);
+            }
+            status.library.refreshing = refreshing.get();
             status.update_prompt = updater.prompt;
             status.update_confirm = updater.confirm;
             (*status.update).clone_from(&updater.state);
@@ -636,14 +671,25 @@ pub(crate) fn serve(
                     desired.and_then(|c| crate::logs::follow(&c.controller, level, logs.clone()));
             }
             #[cfg(windows)]
-            if proxy_watch.due(session.mode.system() && core.is_some())
-                && let Some(port) = core.as_ref().and_then(|c| c.http_port)
-                && session.check_windows_proxy(port) == Ok(true)
-            {
-                view.network = session.mode;
-                view.recovery = session.pending();
-                view.network_error = Some(t().service.windows_proxy_changed.into());
-                publish(&view, pending.is_some(), &updater);
+            if proxy_watch.due(
+                session.mode.system()
+                    || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed),
+            ) {
+                let changed = session.mode.system()
+                    && core
+                        .as_ref()
+                        .and_then(|c| c.http_port)
+                        .is_some_and(|port| session.check_windows_proxy(port) == Ok(true));
+                let observed = session.system_proxy(core.as_ref());
+                if changed {
+                    view.network = session.mode;
+                    view.recovery = session.pending();
+                    view.network_error = Some(t().service.windows_proxy_changed.into());
+                }
+                if changed || view.system_proxy != observed {
+                    view.system_proxy = observed;
+                    publish(&view, pending.is_some(), &updater);
+                }
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if core.is_none() {
@@ -708,7 +754,22 @@ pub(crate) fn serve(
             let switched = updater
                 .set_beta(files.prefs.update_channel == crate::preferences::UpdateChannel::Beta);
             if switched || updater.tick(files.prefs.auto_update_check) {
-                publish(&view, pending.is_some(), &updater);
+                use crate::updater::State;
+                if manual_update && !matches!(updater.state, State::Checking) {
+                    manual_update = false;
+                    let u = &t().update;
+                    view.notice = match &updater.state {
+                        State::Current => Some(u.latest.into()),
+                        State::Empty => Some(u.no_release.into()),
+                        State::Failed(err) => Some(err.clone()),
+                        State::Missing(version) => Some(t().update_state.missing(version)),
+                        _ => None, // Available releases already open their own dialog.
+                    };
+                    publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
+                } else {
+                    publish(&view, pending.is_some(), &updater);
+                }
             }
             if let Some((epoch, rx)) = &tasks.fetching {
                 if *epoch != tasks.epoch {
@@ -1098,6 +1159,22 @@ pub(crate) fn serve(
                 _ => false,
             };
             if shutting_down {
+                // Stop records its own intent only after a successful release.
+                if !matches!(msg, Message::Run(Action::Stop)) {
+                    checkpoint_startup(
+                        &path,
+                        &mut files,
+                        &mut view,
+                        core.is_some(),
+                        session.mode,
+                        proxy_start_override,
+                    );
+                    if view.save_failed && !matches!(msg, Message::Quit) {
+                        view.notice = Some(t().service.save_failed.into());
+                        publish(&view, pending.is_some(), &updater);
+                        continue;
+                    }
+                }
                 history.save(true);
                 match session.prepare_shutdown(core.as_ref()) {
                     Ok(warning) => release_warning = warning,
@@ -1600,7 +1677,7 @@ pub(crate) fn serve(
                             session: &mut session,
                             core: &mut core,
                             tasks: &mut tasks,
-                            files: &files,
+                            files: &mut files,
                             dir: &dir,
                             path: &path,
                             view: &mut view,
@@ -1817,7 +1894,12 @@ pub(crate) fn serve(
                             .map(String::from);
                     }
                 }
-                Message::Update(action) => updater.command(action),
+                Message::Update(action) => {
+                    updater.command(action);
+                    if matches!(action, crate::updater::Action::Check) {
+                        manual_update = matches!(updater.state, crate::updater::State::Checking);
+                    }
+                }
                 Message::Geo(request) => {
                     if geo_task.is_some() {
                         continue;
@@ -1893,9 +1975,14 @@ pub(crate) fn serve(
                         folder: &dir,
                         port: core.as_ref().and_then(|c| c.http_port),
                     };
+                    let refresh_id = match &op {
+                        Operation::Update(id) => Some(*id),
+                        _ => None,
+                    };
                     match catalog::start_operation(cx, op) {
                         catalog::OperationStart::Busy => continue,
                         catalog::OperationStart::Started(batch) => {
+                            refreshing.set(refresh_id);
                             view.library.automatic = automatic;
                             view.library.result = None;
                             view.library.updates = batch.then(crate::subscriptions::Batch::default);
@@ -1992,6 +2079,8 @@ pub(crate) fn serve(
                     view.error = net::dns_validation_error(settings);
                 }
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
+                    let sets_startup =
+                        matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
                     let background = view.library.automatic;
@@ -2157,6 +2246,7 @@ pub(crate) fn serve(
                         view.save_failed = true;
                     }
                     if saved {
+                        proxy_start_override |= sets_startup;
                         // The catalog that ended an undo is the one on disk now.
                         files.profiles.purge_removed(&dir);
                         crate::features::network::sync_host_dns(&files.dns);
@@ -2202,6 +2292,8 @@ pub(crate) fn serve(
                                     && old.smart_checked() != files.profiles.smart_checked()
                                 {
                                     t().smart.checked
+                                } else if refreshing.get().is_some() {
+                                    t().service.subscription_updated
                                 } else {
                                     t().service.subscription_saved
                                 }
@@ -2314,6 +2406,7 @@ pub(crate) fn serve(
                                 match lifecycle::restore(action, protecting, retry, manual_resume) {
                                     lifecycle::Restore::Protecting => {
                                         // The proxy stayed claimed while the dead core lost its TUN device.
+                                        view.network_error = startup_error;
                                         resume = Some(active.with_tun(files.prefs.startup_tun));
                                     }
                                     lifecycle::Restore::Startup => {
@@ -2335,7 +2428,10 @@ pub(crate) fn serve(
                                                 .map(String::from);
                                         }
                                     }
-                                    lifecycle::Restore::None => {}
+                                    lifecycle::Restore::None => {
+                                        // A failed pre-start cleanup is a warning, not a start failure.
+                                        view.network_error = startup_error;
+                                    }
                                 }
                                 if protecting
                                     && let Err(e) = session.reconcile_protected(c.http_port)
@@ -2444,8 +2540,16 @@ pub(crate) fn serve(
                 };
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let change = session.set(core.as_ref(), next);
+                let previous_error = view.network_error.take();
                 view.network_error = change.err().map(String::from);
+                // A deliberate retry can fail identically, with no status transition.
+                if view.network_error == previous_error && view.network_error.is_some() {
+                    view.notice.clone_from(&view.network_error);
+                }
                 if view.network_error.is_none() {
+                    if core.is_some() {
+                        files.prefs.startup_running = true;
+                    }
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
                     remember_tun_network(&mut files.prefs, session.mode, tun_changed);
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -2468,7 +2572,8 @@ pub(crate) fn serve(
             view.recovery = session.pending();
             view.system_proxy = session.system_proxy(core.as_ref());
             proxy_checked = std::time::Instant::now();
-            publish(&view, pending.is_some(), &updater)
+            publish(&view, pending.is_some(), &updater);
+            view.notice = None;
         }
         drop(log_follow);
         let _ = session.release(core.as_ref());

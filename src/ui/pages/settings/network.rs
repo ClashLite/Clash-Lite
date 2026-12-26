@@ -434,7 +434,7 @@ pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
         .child(b4_row(
             "GeoSite & GeoIP",
             Some(g.hint.to_owned()),
-            text(status).text_size(px(12.5)).text_color(muted()),
+            text(status).text_size(px(TEXT_SMALL)).text_color(muted()),
         ))
         .child(b4_row(
             g.schedule,

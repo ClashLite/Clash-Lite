@@ -16,6 +16,7 @@ pub(super) struct Token {
     pub(super) column: u32,
 }
 
+#[optimize(speed)]
 fn matches_at(chars: &[char], at: usize, text: &str) -> bool {
     text.chars()
         .enumerate()
@@ -29,6 +30,7 @@ const PUNCTS: &[&str] = &[
     "^", "~",
 ];
 
+#[optimize(speed)]
 pub(super) fn lex(source: &str) -> Result<Vec<Token>, JsError> {
     let chars: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();

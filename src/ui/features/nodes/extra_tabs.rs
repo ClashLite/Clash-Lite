@@ -82,14 +82,14 @@ pub(super) fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(
         text(tr("delay.title"))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(crate::ui::components::weight_semibold())
             .text_size(px(TEXT_TITLE)),
     );
     let mut form = view()
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
@@ -191,7 +191,7 @@ pub(super) fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .items_center()
             .gap_2()
             .p_2()
-            .rounded(px(8.))
+            .rounded(px(CONTROL_RADIUS))
             .bg(surface_alt())
             .w_full();
         row = row.child(
@@ -202,7 +202,7 @@ pub(super) fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                 b["done"].as_u64().unwrap_or(0),
                 b["total"].as_u64().unwrap_or(0)
             ))
-            .font_weight(FontWeight::SEMIBOLD),
+            .font_weight(crate::ui::components::weight_semibold()),
         );
         if let Some(g) = b["group"].as_str().filter(|s| !s.is_empty()) {
             row = row.child(tag(
@@ -228,7 +228,7 @@ pub(super) fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     let mut rhead = view().flex_row().flex_wrap().items_center().gap_2();
     rhead = rhead.child(
         text(format!("{} ({})", tr("delay.results"), measured.len()))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(crate::ui::components::weight_semibold())
             .text_size(px(TEXT_TITLE)),
     );
     rhead = rhead.child(compact(&tr("delay.start_selected"), true, move || {
@@ -266,7 +266,7 @@ pub(super) fn delay_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(text(vstr(n, "name")).font_weight(FontWeight::SEMIBOLD))
+                .child(text(vstr(n, "name")).font_weight(crate::ui::components::weight_semibold()))
                 .child(status_badge(value, color, false))
                 .child(
                     text(format!(
@@ -294,14 +294,14 @@ pub(super) fn bulk_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(
         text(tr("bulk.title"))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(crate::ui::components::weight_semibold())
             .text_size(px(TEXT_TITLE)),
     );
     let mut form = view()
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
@@ -462,7 +462,7 @@ pub(super) fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .gap_2()
             .child(
                 text(tr("local.title"))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(crate::ui::components::weight_semibold())
                     .text_size(px(TEXT_TITLE)),
             )
             .child(tag(
@@ -503,12 +503,13 @@ pub(super) fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
         .w_full();
-    form = form.child(text(tr("local.add_title")).font_weight(FontWeight::SEMIBOLD));
+    form = form
+        .child(text(tr("local.add_title")).font_weight(crate::ui::components::weight_semibold()));
     let mut kinds = view().flex_row().flex_wrap().gap_1();
     if let Some(specs) = snap["node_kinds"].as_array() {
         let current = u.local_kind.get();
@@ -614,7 +615,7 @@ pub(super) fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
@@ -625,7 +626,7 @@ pub(super) fn local_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             tr("local.rules_title"),
             p["rules"].as_array().map(Vec::len).unwrap_or(0)
         ))
-        .font_weight(FontWeight::SEMIBOLD),
+        .font_weight(crate::ui::components::weight_semibold()),
     );
     rules = rules.child(
         text(tr("local.rules_hint"))
@@ -773,14 +774,14 @@ pub(super) fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
     let mut box_ = view().flex_col().gap_3().w_full();
     box_ = box_.child(
         text(tr("ui.tab_history"))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(crate::ui::components::weight_semibold())
             .text_size(px(TEXT_TITLE)),
     );
     let mut info = view()
         .flex_col()
         .gap_1()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
@@ -825,7 +826,8 @@ pub(super) fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
     if let Some(providers) = p["providers"].as_array()
         && !providers.is_empty()
     {
-        box_ = box_.child(text(tr("ui.providers")).font_weight(FontWeight::SEMIBOLD));
+        box_ = box_
+            .child(text(tr("ui.providers")).font_weight(crate::ui::components::weight_semibold()));
         for provider in providers.iter().take(50) {
             box_ = box_.child(
                 view()
@@ -833,7 +835,10 @@ pub(super) fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(text(vstr(provider, "name")).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        text(vstr(provider, "name"))
+                            .font_weight(crate::ui::components::weight_semibold()),
+                    )
                     .child(tag(vstr(provider, "status"), muted()))
                     .child(
                         text(format!(
@@ -854,7 +859,7 @@ pub(super) fn history_tab(_u: Ui, snap: &Value, p: &Value) -> AnyElement {
                 tr("ui.unmanaged_groups"),
                 unmanaged.len()
             ))
-            .font_weight(FontWeight::SEMIBOLD),
+            .font_weight(crate::ui::components::weight_semibold()),
         );
         for group in unmanaged {
             let name = vstr(group, "name");

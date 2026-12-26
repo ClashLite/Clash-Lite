@@ -30,11 +30,11 @@ use components::*;
 use nsh_base::button;
 use nsh_base::title_bar;
 #[cfg(any(windows, test))]
-const WINDOWS_UI_FONT_REL: &str = "fonts/NotoSansSC-VF.ttf";
+const WINDOWS_UI_FONT_REL: &str = "fonts/MiSansVF.ttf";
 
 #[cfg(any(windows, test))]
 const WINDOWS_UI_FONTS: [nsh_core::element::AssetFile; 1] = [nsh_core::element::AssetFile {
-    uri: "asset:/fonts/NotoSansSC-VF.ttf",
+    uri: "asset:/fonts/MiSansVF.ttf",
     source: None,
     kind: nsh_core::element::AssetKind::Font,
 }];
@@ -50,7 +50,7 @@ pub(crate) fn widget_registry() -> nsh_core::element::Registry {
 }
 
 /// Locates the `assets` directory containing the Windows CJK variable font so
-/// DirectWrite and GDI can map it from disk instead of copying ~18 MB into
+/// DirectWrite and GDI can map it from disk instead of copying ~20 MB into
 /// private process memory.
 #[cfg(any(windows, test))]
 pub(crate) fn resolve_windows_asset_dir(
@@ -79,9 +79,11 @@ pub(crate) fn windows_asset_dir() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn desktop_widget_registry(with_windows_font: bool) -> nsh_core::element::Registry {
+pub(crate) fn desktop_widget_registry(
+    assets: Option<&std::path::Path>,
+) -> nsh_core::element::Registry {
     let mut registry = widget_registry();
-    if with_windows_font {
+    if assets.is_some() {
         registry.assets_for(&[nsh_core::platform::Os::Windows], &WINDOWS_UI_FONTS);
     }
     registry
@@ -538,6 +540,7 @@ pub fn App() -> impl IntoElement {
             if started && status.prefs.global_shortcuts != shortcuts.get_untracked() {
                 shortcuts.set(status.prefs.global_shortcuts);
             }
+
             if started && status.prefs.language != language.get_untracked() {
                 language.set(status.prefs.language);
             }
@@ -563,8 +566,12 @@ pub fn App() -> impl IntoElement {
                 // fresh mount reads the current snapshot itself.
                 if open_task.get_untracked() && page_task.get_untracked() == Page::Settings {
                     let snapshot = SettingsSnapshot::from(&status);
-                    if let Some(previous) = &last_settings {
-                        let dirty = previous.dirty(&snapshot);
+                    {
+                        // The first change after entering Settings may already be
+                        // the reply to a button press. Refresh even without a baseline.
+                        let dirty = last_settings
+                            .as_ref()
+                            .map_or(!0, |previous| previous.dirty(&snapshot));
                         for (k, rev) in inputs.settings_section_rev.iter().enumerate() {
                             if dirty & (1 << k) != 0 {
                                 rev.set(rev.get_untracked().wrapping_add(1));
@@ -580,6 +587,7 @@ pub fn App() -> impl IntoElement {
                 inputs.notify(&msg);
             } else if started
                 && status.library.busy
+                && status.library.refreshing.is_none()
                 && !last_library_busy
                 && !status.library.automatic
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
@@ -846,6 +854,7 @@ impl SettingsSnapshot {
         }
         if old.auto_update_check != new.auto_update_check
             || old.update_channel != new.update_channel
+            || old.update_mirror != new.update_mirror
             || self.update != next.update
         {
             mask |= 1 << 8;
@@ -889,9 +898,13 @@ impl Inputs {
         self.login.set(None);
         run_task(self.owner, async move {
             let result = desktop::set_launch_at_login(!active).await;
+            #[cfg(windows)]
+            let marked = active || (result.is_ok() && mark_login_launch());
+            #[cfg(not(windows))]
+            let marked = true;
             let enabled = desktop::launch_at_login().await;
             self.login.set(Some(enabled));
-            self.notify(if result.is_err() || enabled == active {
+            self.notify(if !marked || result.is_err() || enabled == active {
                 t().shell.login_check
             } else if enabled {
                 t().shell.login_on
@@ -1392,5 +1405,112 @@ fn history_plot(days: &[(i64, u64, u64)], grid: u32, download: u32, upload: u32)
     plot.push_str("</svg>");
     plot
 }
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum LoginLaunchChange {
+    Keep,
+    Update(String),
+    Ignore,
+}
+
+/// NSH registers the quoted executable path. Append `--login` only to that
+/// exact command, and never shorten or rewrite a value someone else owns.
+#[cfg(any(windows, test))]
+fn login_launch_change(current: &str, exe: &str) -> LoginLaunchChange {
+    let command = format!("\"{exe}\"");
+    let tagged = format!("{command} --login");
+    if current == tagged {
+        LoginLaunchChange::Keep
+    } else if current == command && tagged.encode_utf16().count() <= 260 {
+        LoginLaunchChange::Update(tagged)
+    } else {
+        LoginLaunchChange::Ignore
+    }
+}
+
+#[cfg(windows)]
+fn read_login_command(branch: &[u16], key: &[u16]) -> Option<String> {
+    use windows_sys::Win32::{Foundation::ERROR_MORE_DATA, System::Registry::*};
+
+    if branch.last() != Some(&0) || key.last() != Some(&0) {
+        return None;
+    }
+    // SAFETY: Both UTF-16 names are NUL-terminated and live through the call.
+    // A null buffer queries size. Each retry allocates exactly the validated
+    // byte count in writable u16 storage before passing the pointer to Win32.
+    let read = |data: Option<&mut [u16]>, bytes: &mut u32| unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            branch.as_ptr(),
+            key.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            data.map_or(std::ptr::null_mut(), |b| b.as_mut_ptr().cast()),
+            bytes,
+        )
+    };
+    let mut bytes = 0u32;
+    if read(None, &mut bytes) != 0 {
+        return None;
+    }
+    for _ in 0..3 {
+        if bytes < 2 || bytes & 1 != 0 {
+            return None;
+        }
+        let mut current = vec![0u16; (bytes as usize) / 2];
+        let status = read(Some(&mut current), &mut bytes);
+        if status == ERROR_MORE_DATA {
+            continue;
+        }
+        if status != 0 {
+            return None;
+        }
+        let units = &current[..(bytes as usize / 2).min(current.len())];
+        let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+        return String::from_utf16(&units[..end]).ok();
+    }
+    None
+}
+
+#[cfg(windows)]
+fn mark_login_launch() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(exe) = exe.to_str() else {
+        return false;
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let branch = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let key = wide(if std::env::args_os().any(|a| a == "--dev-host") {
+        "app.clashlite.nsh.dev"
+    } else {
+        "app.clashlite.desktop"
+    });
+    let Some(current) = read_login_command(&branch, &key) else {
+        return false;
+    };
+    let tagged_text = match login_launch_change(&current, exe) {
+        LoginLaunchChange::Keep => return true,
+        LoginLaunchChange::Update(tagged) => tagged,
+        LoginLaunchChange::Ignore => return false,
+    };
+    let tagged = wide(&tagged_text);
+    // SAFETY: NUL-terminated UTF-16 keys and buffers live through both calls.
+    let written = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            branch.as_ptr(),
+            key.as_ptr(),
+            REG_SZ,
+            tagged.as_ptr().cast(),
+            (tagged.len() * 2) as u32,
+        )
+    };
+    written == 0 && read_login_command(&branch, &key).is_some_and(|current| current == tagged_text)
+}
+
 #[cfg(test)]
 mod tests;

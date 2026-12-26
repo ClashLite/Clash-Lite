@@ -23,9 +23,9 @@ pub mod vault;
 pub use fetch::{FetchVia, Usage};
 pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot};
 
-#[allow(unused_imports)]
-pub(crate) use fetch::profile_title;
 use fetch::{Fetched, download};
+#[allow(unused_imports)]
+pub(crate) use fetch::{content_disposition_title, profile_title};
 pub use fetch::{curl, sanitize_timeout, sanitize_user_agent};
 #[cfg(test)]
 use fetch::{curl_failure, response_headers};
@@ -1132,8 +1132,12 @@ impl Catalog {
                 (None, fetched.body, fetched.usage, fetched.title)
             }
         };
-        // The provider's title only names a new import; user-chosen names are kept.
-        let name = name.or(title.filter(|_| id.is_none()));
+        // The provider's title names a new import, or replaces the default host fallback
+        // on refresh. Any user-chosen name is kept.
+        let upgrade_fallback = id
+            .and_then(|key| self.items.iter().find(|p| p.id == key))
+            .is_some_and(|p| p.name == source.label());
+        let name = name.or(title.filter(|_| id.is_none() || upgrade_fallback));
         fs::create_dir_all(dir).map_err(|_| io())?;
         crate::service::verify_core(exe)?;
         let mut routes = if let Some(id) = id {
@@ -1336,6 +1340,43 @@ mod tests {
         assert!(Usage::parse("nothing here").is_none());
         assert!(profile_title("bad\u{7}name").is_none());
         assert!(profile_title(&"x".repeat(65)).is_none());
+        assert_eq!(
+            content_disposition_title("attachment;filename*=UTF-8''HENET").as_deref(),
+            Some("HENET")
+        );
+        assert_eq!(
+            content_disposition_title(
+                "attachment; filename*=utf-8'zh-CN'%E6%9C%BA%E5%9C%BA%20A.yaml"
+            )
+            .as_deref(),
+            Some("机场 A")
+        );
+        assert_eq!(
+            content_disposition_title("attachment; filename=\"my-sub.yml\"").as_deref(),
+            Some("my-sub")
+        );
+        assert_eq!(
+            content_disposition_title(
+                "attachment; filename=\"fallback.yaml\"; filename*=UTF-8''preferred.json"
+            )
+            .as_deref(),
+            Some("preferred")
+        );
+        assert_eq!(
+            content_disposition_title("attachment; filename=\"a/b/node-sub.yaml\"").as_deref(),
+            Some("node-sub")
+        );
+        assert!(content_disposition_title("attachment; filename=\"\"").is_none());
+        assert!(content_disposition_title("attachment; filename*=UTF-8''%ZZ").is_none());
+        assert!(content_disposition_title("attachment; filename=\"bad\\u0007\"").is_some());
+        assert!(content_disposition_title("attachment; filename=\"bad\u{7}\"").is_none());
+        let cd_only =
+            "HTTP/2 200\r\ncontent-disposition: attachment;filename*=UTF-8''HENET\r\n\r\n";
+        assert_eq!(response_headers(cd_only).1.as_deref(), Some("HENET"));
+        let both = "HTTP/2 200\r\ncontent-disposition: attachment;filename*=UTF-8''HENET\r\nprofile-title: Priority\r\n\r\n";
+        assert_eq!(response_headers(both).1.as_deref(), Some("Priority"));
+        let invalid_pt = "HTTP/2 200\r\nprofile-title: bad\u{7}\r\ncontent-disposition: attachment;filename*=UTF-8''HENET\r\n\r\n";
+        assert_eq!(response_headers(invalid_pt).1.as_deref(), Some("HENET"));
         assert!(looks_like_html("\u{feff}  <!DOCTYPE html><html>"));
         assert!(looks_like_html("<html lang=en>"));
         assert!(!looks_like_html("proxies: []\n# <html>"));
@@ -1828,10 +1869,15 @@ mod tests {
         );
         let recv = || rx.recv_timeout(Duration::from_secs(40)).unwrap();
         let op = |op, ok| {
+            let refreshing = match &op {
+                Operation::Update(id) => Some(*id),
+                _ => None,
+            };
             svc.send(Message::Subscription(op)).unwrap();
             let mut busy = false;
             loop {
                 let s: Status = recv();
+                assert_eq!(s.library.refreshing, refreshing.filter(|_| s.library.busy));
                 if s.library.busy {
                     busy = true;
                 }
@@ -1945,8 +1991,6 @@ mod tests {
         op(Operation::Update(1), true);
         let s = op(Operation::Remove(2), true);
         assert_eq!(s.mode.as_str(), "direct");
-        // The last card stays while the service runs.
-        op(Operation::Remove(1), false);
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         // The card removed before it is kept, with its cache, until it can no longer be
         // undone; coming back it is the enabled configuration again.
@@ -1961,6 +2005,11 @@ mod tests {
         let s = op(save(yaml.replace("direct", "rule")), true);
         assert!(s.library.removed.is_none());
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
+        // Local-only service stops when the final card is removed.
+        assert_eq!(s.network, crate::network::Mode::Local);
+        let removed = op(Operation::Remove(1), true);
+        assert_eq!(removed.phase, Phase::Idle);
+        assert!(removed.library.cards.is_empty());
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             yaml.replace("direct", "rule")

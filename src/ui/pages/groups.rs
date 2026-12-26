@@ -13,8 +13,8 @@ use model::{
     group_kind_label, group_regions,
 };
 use node_card::{
-    chip, ctx_menu_item, ctx_separator, direct_mode_view, no_subscription, node,
-    node_detail_dialog, providers_card,
+    ctx_menu_item, ctx_separator, direct_mode_view, no_subscription, node, node_detail_dialog,
+    providers_card,
 };
 
 const KEYCAP_MOTION_MS: f32 = 95.;
@@ -82,61 +82,37 @@ fn mode_icon(mode: ProxyMode) -> &'static str {
 
 /// Segmented mode switcher for the proxy groups header with icons and raised active pill.
 pub(in crate::ui) fn mode_tabs(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    let track = tone(0x15181c, 0xe8ebef);
-    let mut row = view()
-        .flex_row()
-        .items_center()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(10.))
-        .bg(track)
-        .test_id("proxy-mode-tabs");
-    for m in ProxyMode::ALL {
-        let active = m == mode;
-        let icon_color = if active { accent() } else { muted() };
-        let b = button()
-            .test_id(match m {
-                ProxyMode::Rule => "proxy-mode-rule",
-                ProxyMode::Global => "proxy-mode-global",
-                ProxyMode::Direct => "proxy-mode-direct",
+    sliding_segmented(
+        "proxy-mode-pill",
+        ProxyMode::ALL
+            .into_iter()
+            .map(|m| {
+                let active = m == mode;
+                let color = if active && running {
+                    on_primary()
+                } else if active {
+                    accent()
+                } else {
+                    muted()
+                };
+                SegmentSpec::new(m.label(), active, running, move || {
+                    session::send(Message::Proxy(Request::Mode(m)))
+                })
+                .icon(Some(symbol(mode_icon(m), 15., color).into_element()))
+                .test_id(match m {
+                    ProxyMode::Rule => "proxy-mode-rule",
+                    ProxyMode::Global => "proxy-mode-global",
+                    ProxyMode::Direct => "proxy-mode-direct",
+                })
             })
-            .disabled(!running)
-            .on_press(move || session::send(Message::Proxy(Request::Mode(m))))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(5.))
-            .h(px(28.))
-            .px(px(12.))
-            .rounded(px(7.))
-            .text_size(px(TEXT_SMALL))
-            .transition()
-            .duration(MOTION_FAST)
-            .when(active, |b| b.bg(surface()).shadow_sm())
-            .child(symbol(mode_icon(m), 15., icon_color))
-            .child(text(m.label()).font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }));
-        let b = if !running {
-            b.opacity(DISABLED_OPACITY)
-                .text_color(if active { accent() } else { muted() })
-        } else if active {
-            b.cursor_pointer().text_color(accent())
-        } else {
-            pressable(b)
-                .text_color(muted())
-                .hover(|s| s.text_color(ink()))
-        };
-        row = row.child(b);
-    }
-    row
+            .collect(),
+    )
+    .test_id("proxy-mode-tabs")
 }
 
 /// Prominent home outbound mode switcher using the shared `SegmentSize::Large` pill bar.
 pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoElement + use<> {
-    sliding_segmented_sized(
+    home_segmented(
         "home-mode-pill",
         SegmentSize::Large,
         ProxyMode::ALL
@@ -150,7 +126,7 @@ pub(in crate::ui) fn mode_bar_wide(mode: ProxyMode, running: bool) -> impl IntoE
                         ARROW_RIGHT,
                         15.,
                         if active && running {
-                            rgb(0xffffff).into()
+                            on_primary()
                         } else if active {
                             accent()
                         } else {
@@ -180,28 +156,7 @@ fn header_tool_button(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    let b = button()
-        .disabled(!enabled)
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .px(px(8.))
-        .h(px(30.))
-        .rounded(px(CHIP_RADIUS))
-        .text_color(ink())
-        .text_size(px(TEXT_SMALL))
-        .transition()
-        .duration(MOTION_FAST)
-        .child(symbol(icon, 15., muted()))
-        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
-    if !enabled {
-        return b.opacity(DISABLED_OPACITY);
-    }
-    b.cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+    chip_action(label, Some(icon), false, enabled, press)
 }
 
 fn toolset_icon_button(
@@ -255,24 +210,7 @@ fn toolset_icon_button(
 }
 
 fn close_icon_button(label: &'static str, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    button()
-        .w(px(24.))
-        .h(px(24.))
-        .rounded(px(CHIP_RADIUS))
-        .items_center()
-        .justify_center()
-        .accessibility_label(label)
-        .tooltip(icon_tooltip(label))
-        .text_color(muted())
-        .when(true, pressable)
-        .hover(move |s| s.bg(hover).text_color(ink()))
-        .on_press(press)
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                .w(px(12.))
-                .h(px(12.)),
-        )
+    icon_button(WIN_CLOSE, 24., 12., true, false, false, label, press).tooltip(icon_tooltip(label))
 }
 
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
@@ -303,7 +241,7 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .when(show_tools, |v| {
                 v.child(
                     view()
@@ -339,14 +277,20 @@ fn proxy_management_modal(i: Inputs) -> impl IntoElement {
         } else {
             custom::groups_card(i).into_element()
         };
+        let heading = if kind == 0 {
+            t().custom.chains_title
+        } else {
+            t().custom.groups_title
+        };
         modal_shell(
             620.,
             None,
             true,
             close,
-            view().gap_3().child(content).child(dialog_footer(vec![
-                action(t().common.close, true, close).into_element(),
-            ])),
+            view()
+                .gap_3()
+                .child(modal_header_close(heading, close))
+                .child(content),
         )
         .into_element()
     })
@@ -482,20 +426,13 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             })
             .or_else(|| (!snapshot.nodes.is_empty()).then(|| synthetic_all(&snapshot)));
 
+        // Column count comes from the shell breakpoint signal (same effective
+        // content width); no page-local on_layout needed here.
         return out
-            .child(
-                view()
-                    .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                        let count = node_columns(frame.size.width.0);
-                        if i.columns.get_untracked() != count {
-                            i.columns.set(count);
-                        }
-                    })
-                    .child(match global_source {
-                        Some(source) => group_board(i, source, running, s.clone()).into_element(),
-                        None => card(subtle(gt.none)).into_element(),
-                    }),
-            )
+            .child(view().child(match global_source {
+                Some(source) => group_board(i, source, running, s.clone()).into_element(),
+                None => card(subtle(gt.none)).into_element(),
+            }))
             .when_some(sources, |v, c| v.child(c))
             .child(proxy_management_modal(i))
             .child(detail);
@@ -517,65 +454,56 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         HashMap::new()
     });
 
-    out.child(
+    out.child(view().child(dynamic(move || {
+        if group_sources.is_empty() {
+            return card(subtle(gt.none)).into_element();
+        }
+        let mine = custom::group_names();
+        let picked_name = i.selected_group.get();
+        let active_idx = group_sources
+            .iter()
+            .position(|src| src.group().name == picked_name)
+            .unwrap_or(0);
+        let active_source = group_sources[active_idx].clone();
+
+        let mut keycap_row = view()
+            .test_id("proxy-keycaps")
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(2.))
+            .pb(px(6.));
+        let scrollable = group_sources.len() > 5;
+        for (idx, src) in group_sources.iter().enumerate() {
+            let g = src.group();
+            keycap_row = keycap_row.child(group_keycap(
+                i,
+                idx,
+                src.clone(),
+                idx == active_idx,
+                scrollable,
+                Arc::clone(&delay_index),
+                running,
+                s.clone(),
+                mine.contains(&g.name),
+            ));
+        }
+        let keycaps: AnyElement = if scrollable {
+            scroll()
+                .horizontal()
+                .w_full()
+                .child(keycap_row)
+                .into_element()
+        } else {
+            keycap_row.w_full().into_element()
+        };
+
         view()
-            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-                let count = node_columns(frame.size.width.0);
-                if i.columns.get_untracked() != count {
-                    i.columns.set(count);
-                }
-            })
-            .child(dynamic(move || {
-                if group_sources.is_empty() {
-                    return card(subtle(gt.none)).into_element();
-                }
-                let mine = custom::group_names();
-                let picked_name = i.selected_group.get();
-                let active_idx = group_sources
-                    .iter()
-                    .position(|src| src.group().name == picked_name)
-                    .unwrap_or(0);
-                let active_source = group_sources[active_idx].clone();
-
-                let mut keycap_row = view()
-                    .test_id("proxy-keycaps")
-                    .flex_row()
-                    .items_center()
-                    .gap(px(9.))
-                    .pt(px(2.))
-                    .pb(px(6.));
-                let scrollable = group_sources.len() > 5;
-                for (idx, src) in group_sources.iter().enumerate() {
-                    let g = src.group();
-                    keycap_row = keycap_row.child(group_keycap(
-                        i,
-                        idx,
-                        src.clone(),
-                        idx == active_idx,
-                        scrollable,
-                        Arc::clone(&delay_index),
-                        running,
-                        s.clone(),
-                        mine.contains(&g.name),
-                    ));
-                }
-                let keycaps: AnyElement = if scrollable {
-                    scroll()
-                        .horizontal()
-                        .w_full()
-                        .child(keycap_row)
-                        .into_element()
-                } else {
-                    keycap_row.w_full().into_element()
-                };
-
-                view()
-                    .gap(px(6.))
-                    .child(keycaps)
-                    .child(group_board(i, active_source, running, s.clone()))
-                    .into_element()
-            })),
-    )
+            .gap(px(6.))
+            .child(keycaps)
+            .child(group_board(i, active_source, running, s.clone()))
+            .into_element()
+    })))
     .when_some(sources, |v, c| v.child(c))
     .child(proxy_management_modal(i))
     .child(detail)
@@ -646,7 +574,8 @@ fn group_keycap(
         .test_id(&format!("proxy-keycap-{idx}"))
         .w_full()
         .h(px(38.))
-        .rounded(px(9.))
+        .justify_center()
+        .rounded(px(SUBCARD_RADIUS))
         .border_1()
         .border_color(if chosen { rec_edge } else { rim })
         .bg(if chosen { recess } else { face })
@@ -680,7 +609,8 @@ fn group_keycap(
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(7.))
+                .h_full()
+                .gap(px(8.))
                 .px(px(12.))
                 .min_w(px(0.))
                 .child(symbol(
@@ -691,11 +621,11 @@ fn group_keycap(
                 .child(
                     text(g.name.clone())
                         .number_of_lines(1)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(if chosen {
-                            FontWeight::SEMIBOLD
-                        } else {
                             FontWeight::MEDIUM
+                        } else {
+                            crate::ui::components::weight_medium()
                         }),
                 ),
         );
@@ -712,7 +642,7 @@ fn group_keycap(
                 .right(px(0.))
                 .top(px(3.))
                 .bottom(px(0.))
-                .rounded(px(9.))
+                .rounded(px(SUBCARD_RADIUS))
                 .bg(if chosen { rec_edge } else { side })
                 .border_1()
                 .border_color(if chosen { rec_edge } else { lip })
@@ -801,7 +731,7 @@ fn group_board(
                 .flex_row()
                 .items_center()
                 .gap(px(8.))
-                .px(px(11.))
+                .px(px(12.))
                 .h(px(32.))
                 .rounded(px(CONTROL_RADIUS))
                 .border_1()
@@ -936,17 +866,15 @@ fn group_board(
 
     let unpin_btn = (g.fixed && running).then(|| {
         let id = g_name.clone();
-        chip(true, move || {
+        chip_action(gt.unpin, Some(PIN), true, true, move || {
             session::send(Message::Proxy(Request::Unpin(id.clone())))
         })
-        .child(symbol(PIN, 13., accent()))
-        .child(text(gt.unpin))
     });
 
     let toolbar = view()
         .flex_row()
         .items_center()
-        .gap(px(10.))
+        .gap(px(12.))
         .child(search_box)
         .when_some(unpin_btn, |v, b| v.child(b))
         .child(
@@ -957,7 +885,7 @@ fn group_board(
                 .child(fav_btn)
                 .child(sort_btn)
                 .child(hide_btn)
-                .child(view().w(px(1.)).h(px(17.)).bg(edge()).mx(px(3.)))
+                .child(view().w(px(1.)).h(px(17.)).bg(edge()).mx(px(4.)))
                 .child(test_btn),
         );
 
@@ -997,35 +925,10 @@ fn group_board(
         let any_filter = !group_q.is_empty() || hide || only_fav || region.is_some();
 
         let region_pill = |label: String, active: bool, press: Box<dyn Fn()>| {
-            let idle_bg = tone(0x2d3239, 0xebedf1);
-            let hover_bg = edge();
-            let b = button()
-                .on_press(press)
-                .h(px(26.))
-                .min_w(px(43.))
-                .px(px(10.))
-                .rounded(px(CHIP_RADIUS))
-                .items_center()
-                .justify_center()
-                .text_size(px(12.))
-                .bg(if active { ink() } else { idle_bg })
-                .text_color(if active { surface() } else { muted() })
-                .cursor_pointer()
-                .transition()
-                .duration(MOTION_FAST)
-                .child(text(label).font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                }));
-            if active {
-                pressable(b)
-            } else {
-                pressable(b).hover(move |s| s.bg(hover_bg).text_color(ink()))
-            }
+            filter_chip(label, active, true, press)
         };
 
-        let mut body = view().gap(px(10.));
+        let mut body = view().gap(px(12.));
 
         if regions.len() > 1 {
             let g_all = g.name.clone();
@@ -1072,7 +975,7 @@ fn group_board(
                     .items_center()
                     .justify_center()
                     .py(px(36.))
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .child(subtle(if any_filter { gt.no_match } else { gt.no_nodes }))
                     .when(any_filter, |v| {
                         v.child(compact(gt.clear_filters, true, move || {
@@ -1129,39 +1032,43 @@ fn group_board(
                     } else {
                         g.now.clone()
                     };
-                    v.child(text(gt.current_node).text_size(px(12.)).text_color(muted()))
-                        .child(
-                            button()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(5.))
-                                .h(px(26.))
-                                .px(px(8.))
-                                .rounded(px(CHIP_RADIUS))
-                                .bg(selected_fill())
-                                .text_color(accent())
-                                .cursor_pointer()
-                                .transition()
-                                .duration(MOTION_FAST)
-                                .on_press(move || {
-                                    set_map_value(i.group_queries, &clear_for_now, String::new());
-                                    set_map_value(i.group_regions, &clear_for_now, String::new());
-                                    set_remove(i.group_hide_timeouts, &clear_for_now);
-                                    set_remove(i.group_only_favorites, &clear_for_now);
-                                })
-                                .when_some(now_flag, |b, f| b.child(emoji(f, 12.)))
-                                .child(
-                                    text(shown_now)
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .number_of_lines(1),
-                                ),
-                        )
+                    v.child(
+                        text(gt.current_node)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted()),
+                    )
+                    .child(
+                        button()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(26.))
+                            .px(px(8.))
+                            .rounded(px(CHIP_RADIUS))
+                            .bg(selected_fill())
+                            .text_color(accent())
+                            .cursor_pointer()
+                            .transition()
+                            .duration(MOTION_FAST)
+                            .on_press(move || {
+                                set_map_value(i.group_queries, &clear_for_now, String::new());
+                                set_map_value(i.group_regions, &clear_for_now, String::new());
+                                set_remove(i.group_hide_timeouts, &clear_for_now);
+                                set_remove(i.group_only_favorites, &clear_for_now);
+                            })
+                            .when_some(now_flag, |b, f| b.child(emoji(f, 12.)))
+                            .child(
+                                text(shown_now)
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .number_of_lines(1),
+                            ),
+                    )
                 })
                 .child(view().flex_1())
                 .child(
                     text(gt.nodes_ratio(total_filtered, g.members.len()))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 ),
         );
@@ -1169,5 +1076,5 @@ fn group_board(
         body.child(footer)
     });
 
-    view().gap(px(10.)).child(toolbar).child(body)
+    view().gap(px(12.)).child(toolbar).child(body)
 }

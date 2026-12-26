@@ -4,6 +4,8 @@ pub struct Library {
     pub cards: Vec<Card>,
     pub busy: bool,
     #[serde(default)]
+    pub refreshing: Option<u64>,
+    #[serde(default)]
     pub automatic: bool,
     pub result: Option<Result<String, String>>,
     /// The batch refresh running now or just finished.

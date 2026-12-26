@@ -2,6 +2,10 @@ use super::*;
 use clashlite::service::Status;
 use nsh_core::element::ImageSrc;
 
+pub(in crate::ui) const ICON_CHEVRON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>"#;
+pub(in crate::ui) const ICON_EXPORT: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7.5 11.5 12 16l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>"#;
+pub(in crate::ui) const ICON_ARROW_UP_RIGHT: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum TrayIcon {
@@ -457,6 +461,15 @@ fn mark_box(native: Option<ImageSrc>, site: Option<ImageSrc>, size: f32) -> View
     }
 }
 pub(super) fn mark(i: Inputs, name: &str, path: &str, host: &str, size: f32) -> AnyElement {
+    // Several unrelated apps can share a WebView2 executable and path.
+    // Without a PID, use a verified destination mark for known web services.
+    #[cfg(windows)]
+    if (name.eq_ignore_ascii_case("msedgewebview2.exe")
+        || name.eq_ignore_ascii_case("msedgewebview2"))
+        && let Some(site) = site_icons::webview_mark(host)
+    {
+        return mark_box(None, Some(site), size).into_element();
+    }
     let site = site_icons::lookup(host);
     // Fixed offline site marks never change after startup; skipping `dynamic`
     // avoids recreating their image nodes during parent layout rebuilds.

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -25,8 +26,8 @@ import release_matrix
 import verify_release
 
 
-def _png_info(data: bytes):
-    """Return ``((width, height), top_left_alpha)`` from a PNG byte stream using stdlib only."""
+def _png_stream(data: bytes):
+    """Return ``((width, height, bit_depth, color_type), decompressed_scanlines)`` for a PNG."""
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise AssertionError("not a PNG image")
     pos = 8
@@ -44,9 +45,14 @@ def _png_info(data: bytes):
             break
     if width is None or height is None:
         raise AssertionError("PNG missing IHDR")
+    return (width, height, bit_depth, color_type), zlib.decompress(bytes(idat))
+
+
+def _png_info(data: bytes):
+    """Return ``((width, height), top_left_alpha)`` from a PNG byte stream using stdlib only."""
+    (width, height, bit_depth, color_type), raw = _png_stream(data)
     # Top-left pixel (0, 0) has no left or above neighbor, so its raw bytes
     # after decompression are identical under all five PNG filter methods.
-    raw = zlib.decompress(bytes(idat))
     if color_type == 6 and bit_depth == 8:  # RGBA8
         alpha = raw[4]
     elif color_type == 6 and bit_depth == 16:  # RGBA16
@@ -56,6 +62,25 @@ def _png_info(data: bytes):
     else:
         alpha = None
     return (width, height), alpha
+
+
+def _png_first_row_alphas(data: bytes):
+    """Return the alpha values of the first scanline of an 8-bit RGBA PNG."""
+    (width, _, bit_depth, color_type), raw = _png_stream(data)
+    if color_type != 6 or bit_depth != 8:
+        raise AssertionError("expected an 8-bit RGBA PNG")
+    stride = width * 4
+    method = raw[0]
+    row = bytearray(raw[1 : 1 + stride])
+    if method in (1, 4):  # Sub; Paeth reduces to the left neighbour without a row above
+        for i in range(4, stride):
+            row[i] = (row[i] + row[i - 4]) & 255
+    elif method == 3:  # Average of the left neighbour and zero
+        for i in range(4, stride):
+            row[i] = (row[i] + (row[i - 4] >> 1)) & 255
+    elif method not in (0, 2):  # None; Up reduces to no change without a row above
+        raise AssertionError("unknown PNG filter method")
+    return row[3::4]
 
 
 def _ico_frames(data: bytes):
@@ -97,6 +122,7 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
             mode = 0o100755 if executable else 0o100644
             info.external_attr = mode << 16
             z.writestr(info, data)
+        z.writestr(package.MISANS, b"synthetic-font")
         for geo_name, _ in package.GEO:
             payload = f"synthetic-{geo_name}".encode("utf-8")
             geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -109,6 +135,13 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
 
 
 class PackageVerificationTests(unittest.TestCase):
+    def fixture_font(self, folder):
+        # CI runs these offline tests before downloading the release font.
+        path = folder / "MiSansVF.ttf"
+        path.write_bytes(b"fixture-font")
+        return mock.patch.object(package, "MISANS", path)
+
+
     def test_download_file_retries_transient_http_errors(self):
         calls = []
 
@@ -174,7 +207,7 @@ class PackageVerificationTests(unittest.TestCase):
                         check_hashes=True,
                     )
                 else:
-                    with self.assertRaisesRegex(ValueError, "NotoSansSC-VF.ttf"):
+                    with self.assertRaisesRegex(ValueError, "MiSansVF.ttf"):
                         package.verify_archive(
                             archive,
                             system="windows",
@@ -232,6 +265,7 @@ class PackageVerificationTests(unittest.TestCase):
                 z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
                 z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
                 z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
+                z.writestr("Clash Lite.app/Contents/Resources/MiSansVF.ttf", b"fixture-font")
                 for geo_name, _ in package.GEO:
                     payload = f"geo-{geo_name}".encode("utf-8")
                     geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -255,6 +289,7 @@ class PackageVerificationTests(unittest.TestCase):
             z.writestr("Clash Lite.app/Contents/MacOS/clashlite", b"macho-app")
             z.writestr("Clash Lite.app/Contents/MacOS/concord", core_bytes)
             z.writestr("Clash Lite.app/Contents/Resources/AppIcon.icns", b"icns")
+            z.writestr("Clash Lite.app/Contents/Resources/MiSansVF.ttf", b"fixture-font")
             for geo_name, _ in package.GEO:
                 payload = f"geo-{geo_name}".encode("utf-8")
                 geo_map.append((geo_name, hashlib.sha256(payload).hexdigest()))
@@ -358,11 +393,16 @@ class PackageVerificationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
-                mock.patch.object(package, "build_mac_icns"),
+                self.fixture_font(folder),
+                mock.patch.object(package, "build_mac_icns") as icns,
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
                 app, core_signed_sha = package.mac_bundle(folder, core, out)
 
+            self.assertEqual((app / "Contents/Resources/MiSansVF.ttf").read_bytes(), b"fixture-font")
+            icns.assert_called_once_with(
+                package.ROOT / "icons/icon-macos.png", app / "Contents/Resources/AppIcon.icns"
+            )
             self.assertEqual(core_signed_sha, signed_sha)
             self.assertTrue(calls[0][:3] == ["codesign", "--verify", "--strict"])
             self.assertTrue(calls[1][:4] == ["codesign", "--force", "--sign", "-"] and calls[1][4].endswith("concord"))
@@ -394,6 +434,7 @@ class PackageVerificationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                self.fixture_font(folder),
                 mock.patch.object(package, "build_mac_icns"),
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
@@ -433,6 +474,7 @@ class PackageVerificationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                self.fixture_font(folder),
                 mock.patch.object(package, "build_mac_icns"),
                 mock.patch.object(package.subprocess, "run", side_effect=fake_run),
             ):
@@ -484,6 +526,7 @@ class PackageVerificationTests(unittest.TestCase):
                 mock.patch.object(package, "REQUESTED", ""),
                 mock.patch.object(package, "TARGET", target_dir),
                 mock.patch.object(package, "BINARY_SHA", upstream_sha),
+                mock.patch.object(package, "prepare_misans"),
                 mock.patch.object(package, "prepare", return_value=core),
                 mock.patch.object(package, "sign_mac_core_if_needed", side_effect=fake_sign),
                 mock.patch.object(package, "mac_bundle", side_effect=fake_bundle),
@@ -513,6 +556,7 @@ class PackageVerificationTests(unittest.TestCase):
             (app / "Contents/MacOS/clashlite").write_bytes(b"bin")
             (app / "Contents/MacOS/concord").write_bytes(signed_bytes)
             (app / "Contents/Resources/AppIcon.icns").write_bytes(b"icns")
+            (app / "Contents/Resources/MiSansVF.ttf").write_bytes(b"fixture-font")
             geo_map = []
             for geo_name, _ in package.GEO:
                 payload = f"geo-{geo_name}".encode()
@@ -527,6 +571,11 @@ class PackageVerificationTests(unittest.TestCase):
                     (app / "Contents/Resources/Licenses" / name).write_text(text, encoding="utf-8")
 
             package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+
+            (app / "Contents/Resources/MiSansVF.ttf").unlink()
+            with self.assertRaisesRegex(ValueError, "MiSansVF.ttf"):
+                package.verify_mac_bundle(app, binary_sha=upstream_sha, geo=geo_map, check_codesign=False)
+            (app / "Contents/Resources/MiSansVF.ttf").write_bytes(b"fixture-font")
 
             (app / "Contents/MacOS/concord").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "Concord SHA-256 mismatch"):
@@ -612,6 +661,17 @@ class InstallerBuilderTests(unittest.TestCase):
         for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
             self.assertIn((size, size), frames)
             self.assertEqual(frames[(size, size)], 0)
+
+    def test_macos_icon_carries_edge_to_edge_plate(self):
+        # macOS 27 puts artwork with transparent corners on a default gray plate, so the macOS
+        # source needs an opaque plate that reaches the canvas edge while icon.png stays bare.
+        data = (package.ROOT / "icons/icon-macos.png").read_bytes()
+        dim, alpha = _png_info(data)
+        self.assertEqual(dim, (1024, 1024))
+        self.assertEqual(alpha, 0)
+        # The bare round mark only touches the top edge at a handful of pixels; the plate spans ~40 %.
+        opaque = sum(1 for value in _png_first_row_alphas(data) if value == 255)
+        self.assertGreater(opaque, dim[0] * 0.3)
 
     def test_linux_tree_and_control_and_rpm_spec(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -703,6 +763,41 @@ class InstallerBuilderTests(unittest.TestCase):
             with self.subTest(version):
                 self.assertEqual(installer.package_version(version), package_version)
                 self.assertEqual(installer.file_version(version), file_version)
+        self.assertEqual(installer.file_version("2026-12-26 13:42 dev"), "0.0.0.0")
+        self.assertEqual(installer.file_version("2026-12-26-1342-dev"), "0.0.0.0")
+        now = time.struct_time((2026, 12, 26, 13, 42, 0, 5, 360, -1))
+        self.assertEqual(
+            package.artifact_version(env={}, official_version="0.6.0-rc.5", now=now),
+            "2026-12-26 13:42 dev",
+        )
+        self.assertEqual(
+            package.artifact_version(
+                env={"CLASHLITE_OFFICIAL_RELEASE": "1"},
+                official_version="0.6.0-rc.5",
+                now=now,
+            ),
+            "0.6.0-rc.5",
+        )
+        self.assertEqual(
+            package.artifact_stem(
+                "windows",
+                "arm64",
+                env={},
+                official_version="0.6.0-rc.5",
+                now=now,
+            ),
+            "ClashLite-2026-12-26-1342-dev-windows-arm64",
+        )
+        self.assertEqual(
+            package.artifact_stem(
+                "windows",
+                "arm64",
+                env={"CLASHLITE_OFFICIAL_RELEASE": "1"},
+                official_version="0.6.0-rc.5",
+                now=now,
+            ),
+            "ClashLite-0.6.0-rc.5-windows-arm64",
+        )
         control = installer.render_deb_control("0.5.0-alpha.1", "amd64", 1)
         self.assertIn("Version: 0.5.0~alpha.1\n", control)
         spec = installer.render_rpm_spec("0.5.0-alpha.1", "x86_64", Path("."))
@@ -802,6 +897,23 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("InitializeUninstall", iss)
         self.assertIn("App Paths\\clashlite.exe", iss)
         self.assertIn("创建桌面快捷方式", iss)
+        self.assertIn('Name: "en"; MessagesFile: "compiler:Default.isl"', iss)
+        self.assertIn('Name: "zh"; MessagesFile: "ChineseSimplified.isl"', iss)
+        self.assertIn("ShowLanguageDialog=no", iss)
+        self.assertIn("{cm:LaunchAfterInstall}", iss)
+        self.assertIn("{cm:CreateDesktopShortcut}", iss)
+        # Every custom message must exist in both languages, and no
+        # user-facing string may stay hardcoded outside [CustomMessages].
+        keys = {}
+        for lang, key in re.findall(r"^(en|zh)\.(\w+)=", iss, re.M):
+            keys.setdefault(lang, set()).add(key)
+        self.assertEqual(keys.get("en"), keys.get("zh"))
+        self.assertTrue(keys.get("en"))
+        code_and_run = iss.split("[Code]", 1)[1] + iss.split("[Run]", 1)[1].split("[Code]", 1)[0]
+        self.assertFalse(re.search(r"[\u4e00-\u9fff]", code_and_run))
+        isl = (package.ROOT / "scripts/ChineseSimplified.isl").read_text(encoding="utf-8")
+        self.assertIn("LanguageID=$0804", isl)
+        self.assertIn("LanguageName=简体中文", isl)
         self.assertIn("VersionInfoVersion={#FileVersion}", iss)
         self.assertIn("recursesubdirs createallsubdirs", iss)
 

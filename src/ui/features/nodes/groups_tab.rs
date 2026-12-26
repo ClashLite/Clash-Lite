@@ -373,7 +373,7 @@ pub(super) fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
         .w_full();
     head = head.child(
         text(format!("{}: {}", tr("group.title"), groups.len()))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(crate::ui::components::weight_semibold())
             .text_size(px(TEXT_TITLE)),
     );
     head = head.child(view().flex_1());
@@ -414,7 +414,7 @@ pub(super) fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(SUBCARD_RADIUS))
             .bg(surface())
             .border_1()
             .border_color(accent())
@@ -427,7 +427,7 @@ pub(super) fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                 } else {
                     format!("{}: {}", tr("group.edit"), original)
                 })
-                .font_weight(FontWeight::SEMIBOLD),
+                .font_weight(crate::ui::components::weight_semibold()),
             )
             .child(view().flex_1());
         form_head = form_head.child(compact(&tr("group.cancel"), true, move || {
@@ -526,14 +526,14 @@ pub(super) fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(SUBCARD_RADIUS))
             .bg(surface())
             .border_1()
             .border_color(if expanded { accent() } else { edge() })
             .w_full();
         let selectable = kind == "select";
         let mut top = view().flex_row().flex_wrap().items_center().gap_2();
-        top = top.child(text(name.clone()).font_weight(FontWeight::SEMIBOLD));
+        top = top.child(text(name.clone()).font_weight(crate::ui::components::weight_semibold()));
         top = top.child(tag(
             tr(&format!("group.kind_{}", kind.replace('-', "_"))),
             tone(0xa5b4fc, 0x4f46e5),

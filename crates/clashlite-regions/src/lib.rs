@@ -111,6 +111,7 @@ fn region_index() -> &'static RegionIndex {
 /// a UTF-8 continuation byte), and the earliest position always wins, so the
 /// first hit — longest in its bucket, subject to the ASCII edge rule —
 /// ends the scan.
+#[optimize(speed)]
 fn scan(lower: &str, buckets: &[Vec<Entry>; 256]) -> Option<&'static str> {
     let bytes = lower.as_bytes();
     for (at, _) in lower.char_indices() {
@@ -139,6 +140,7 @@ fn scan(lower: &str, buckets: &[Vec<Entry>; 256]) -> Option<&'static str> {
 
 /// The ISO 3166 code of the region `name` mentions first, borrowing from the
 /// static keyword table on non-flag hits.
+#[optimize(speed)]
 pub fn region_cow(name: &str) -> Option<std::borrow::Cow<'static, str>> {
     let ascii = name.is_ascii();
     if !ascii {

@@ -16,6 +16,7 @@ pub(in crate::ui) struct Target {
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Check {
+    owner: Owner,
     pub(in crate::ui) target: Signal<Option<Target>>,
     acknowledged: Signal<Vec<String>>,
     result: Signal<Option<CheckOutcome>>,
@@ -35,6 +36,7 @@ static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 impl Check {
     pub(in crate::ui) fn new() -> Self {
         Self {
+            owner: Owner::current(),
             target: signal(None),
             acknowledged: signal(Vec::new()),
             result: signal(None),
@@ -136,8 +138,10 @@ impl Check {
             payload,
         )));
         let started = std::time::Instant::now();
-        set_timeout(std::time::Duration::from_millis(80), move || {
-            self.poll(request, started)
+        self.owner.run(move || {
+            set_timeout(std::time::Duration::from_millis(80), move || {
+                self.poll(request, started)
+            });
         });
     }
 
@@ -180,7 +184,7 @@ impl Check {
             return;
         };
         let text = clashlite::features::compat::check::redacted_report(&outcome);
-        run_task(Owner::current(), async move {
+        run_task(self.owner, async move {
             let written = nsh_core::element::set_clipboard_text(text).await;
             notify(
                 if matches!(written, nsh_core::element::ClipboardWrite::Failed) {
@@ -304,7 +308,10 @@ impl Check {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text(f.check_confirm_title).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                text(f.check_confirm_title)
+                                    .font_weight(crate::ui::components::weight_semibold()),
+                            )
                             .child(subtle(f.check_confirm_hint))
                             .children(report.needs_confirmation.iter().map(|path| {
                                 let on = acknowledged.iter().any(|p| p == path);
@@ -329,7 +336,10 @@ impl Check {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text(f.check_issues).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                text(f.check_issues)
+                                    .font_weight(crate::ui::components::weight_semibold()),
+                            )
                             .children(report.diagnostics.iter().map(|d| {
                                 let (label, color) = match d.severity {
                                     clashlite::features::common::Severity::Error
@@ -349,10 +359,9 @@ impl Check {
                                     .child(
                                         view()
                                             .flex_1()
-                                            .child(
-                                                text(d.path.clone())
-                                                    .font_weight(FontWeight::SEMIBOLD),
-                                            )
+                                            .child(text(d.path.clone()).font_weight(
+                                                crate::ui::components::weight_semibold(),
+                                            ))
                                             .child(subtle(d.message.clone())),
                                     )
                             })),

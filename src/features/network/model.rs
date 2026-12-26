@@ -126,33 +126,19 @@ fn os_interface_names() -> Vec<String> {
 
 #[cfg(windows)]
 fn os_interface_names() -> Vec<String> {
-    use std::ffi::c_void;
-    #[repr(C)]
-    struct AdapterAddresses {
-        length: u32,
-        if_index: u32,
-        next: *const AdapterAddresses,
-        adapter_name: *const std::ffi::c_char,
-        first_unicast: *const c_void,
-        first_anycast: *const c_void,
-        first_multicast: *const c_void,
-        first_dns: *const c_void,
-        dns_suffix: *const u16,
-        description: *const u16,
-        friendly_name: *const u16,
-        if_type: u32,
-        oper_status: u32,
-    }
-    #[link(name = "iphlpapi")]
-    unsafe extern "system" {
-        fn GetAdaptersAddresses(
-            family: u32,
-            flags: u32,
-            reserved: *mut c_void,
-            addresses: *mut u8,
-            size: *mut u32,
-        ) -> u32;
-    }
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK,
+        IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+
+    const GAA_FLAGS: u32 = GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER
+        | GAA_FLAG_INCLUDE_PREFIX;
+    const _: () = assert!(align_of::<IP_ADAPTER_ADDRESSES_LH>() <= align_of::<u64>());
     std::thread_local! {
         static CACHE: std::cell::RefCell<Option<(std::time::Instant, Vec<String>)>> =
             const { std::cell::RefCell::new(None) };
@@ -165,43 +151,49 @@ fn os_interface_names() -> Vec<String> {
         }
         let mut names = Vec::new();
         let mut size = 16 * 1024u32;
-        let mut buf = vec![0u8; size as usize];
-        // SAFETY: buf is large enough for the current reported size; overflow
-        // grows it and only parsing happens after ERROR_SUCCESS. Struct layout
-        // matches IP_ADAPTER_ADDRESSES up through IfType on 32/64-bit Windows.
+        // Vec<u64> keeps 8-byte alignment, satisfying IP_ADAPTER_ADDRESSES_LH
+        // on 32- and 64-bit Windows (asserted above).
+        let mut buf = vec![0u64; size.div_ceil(8) as usize];
+        // SAFETY: `buf` is 8-byte aligned and holds at least `size` bytes; on
+        // overflow `GetAdaptersAddresses` updates `size` with the required byte
+        // count so we reallocate before retrying. Entries are parsed only after
+        // `ERROR_SUCCESS`, and `buf` outlives every pointer read below.
         unsafe {
-            let mut rc =
-                GetAdaptersAddresses(0, 0x1E, std::ptr::null_mut(), buf.as_mut_ptr(), &mut size);
-            if rc == 111 {
-                buf = vec![0u8; size as usize];
+            size = (buf.len() * 8) as u32;
+            let mut rc = GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                GAA_FLAGS,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            );
+            if rc == ERROR_BUFFER_OVERFLOW {
+                buf = vec![0u64; (size as usize).div_ceil(8)];
+                size = (buf.len() * 8) as u32;
                 rc = GetAdaptersAddresses(
-                    0,
-                    0x1E,
-                    std::ptr::null_mut(),
-                    buf.as_mut_ptr(),
+                    u32::from(AF_UNSPEC),
+                    GAA_FLAGS,
+                    std::ptr::null(),
+                    buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
                     &mut size,
                 );
             }
-            if rc == 0 {
-                let mut ptr = buf.as_ptr() as *const AdapterAddresses;
+            if rc == ERROR_SUCCESS {
+                let mut ptr = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
                 while !ptr.is_null() {
                     let a = &*ptr;
-                    if a.if_type != 24 {
-                        const LOOPBACK: u32 = 0x0100_0000; // ADAPTER_FLAG_... not used; filter by name below
-                        let _ = LOOPBACK;
-                        if !a.friendly_name.is_null() {
-                            let mut len = 0;
-                            while *a.friendly_name.add(len) != 0 {
-                                len += 1;
-                            }
-                            let slice = std::slice::from_raw_parts(a.friendly_name, len);
-                            let name = String::from_utf16_lossy(slice);
-                            if !name.is_empty() && !name.contains("Loopback") {
-                                names.push(name);
-                            }
+                    if a.IfType != IF_TYPE_SOFTWARE_LOOPBACK && !a.FriendlyName.is_null() {
+                        let mut len = 0;
+                        while *a.FriendlyName.add(len) != 0 {
+                            len += 1;
+                        }
+                        let slice = std::slice::from_raw_parts(a.FriendlyName, len);
+                        let name = String::from_utf16_lossy(slice);
+                        if !name.is_empty() && !name.contains("Loopback") {
+                            names.push(name);
                         }
                     }
-                    ptr = a.next;
+                    ptr = a.Next;
                 }
             }
         }

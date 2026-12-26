@@ -47,6 +47,7 @@ struct CharSet {
 }
 
 impl CharSet {
+    #[optimize(speed)]
     fn matches(&self, c: char) -> bool {
         let inside = self.items.iter().any(|item| match &item.kind {
             Some(kind) => {
@@ -589,27 +590,47 @@ impl Regex {
     }
 
     /// True when the pattern matches anywhere in `text`.
+    #[optimize(speed)]
     pub fn is_match(&self, text: &str) -> bool {
         let chars: Vec<char> = text.chars().collect();
+        let prog_len = self.prog.len();
+        let mut states = Vec::new();
+        let mut next = Vec::new();
+        let mut stack = Vec::new();
+        let mut seen = vec![0u32; prog_len];
+        let mut stamp = 0u32;
         for start in 0..=chars.len() {
-            if self.run_from(&chars, start) {
+            if self.run_from(
+                &chars,
+                start,
+                &mut states,
+                &mut next,
+                &mut stack,
+                &mut seen,
+                &mut stamp,
+            ) {
                 return true;
             }
         }
         false
     }
 
-    fn run_from(&self, chars: &[char], start: usize) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    #[optimize(speed)]
+    fn run_from(
+        &self,
+        chars: &[char],
+        start: usize,
+        states: &mut Vec<usize>,
+        next: &mut Vec<usize>,
+        stack: &mut Vec<usize>,
+        seen: &mut [u32],
+        stamp: &mut u32,
+    ) -> bool {
         let len = chars.len();
-        let mut states = Vec::new();
-        let mut next = Vec::new();
-        self.add_state(
-            self.start,
-            start,
-            len,
-            &mut states,
-            &mut vec![false; self.prog.len()],
-        );
+        states.clear();
+        next_stamp(seen, stamp);
+        self.add_state(self.start, start, len, states, stack, seen, *stamp);
         let mut pos = start;
         loop {
             if states
@@ -623,36 +644,42 @@ impl Regex {
             }
             let ch = chars[pos];
             next.clear();
-            let mut seen = vec![false; self.prog.len()];
-            for &pc in &states {
+            next_stamp(seen, stamp);
+            let cur_stamp = *stamp;
+            for &pc in states.iter() {
                 let advance = match &self.prog[pc] {
                     Inst::Char(set) => set.matches(ch),
                     Inst::Any => true,
                     _ => false,
                 };
                 if advance {
-                    self.add_state(pc + 1, pos + 1, len, &mut next, &mut seen);
+                    self.add_state(pc + 1, pos + 1, len, next, stack, seen, cur_stamp);
                 }
             }
-            std::mem::swap(&mut states, &mut next);
+            std::mem::swap(states, next);
             pos += 1;
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[optimize(speed)]
     fn add_state(
         &self,
         pc: usize,
         pos: usize,
         len: usize,
         out: &mut Vec<usize>,
-        seen: &mut [bool],
+        stack: &mut Vec<usize>,
+        seen: &mut [u32],
+        stamp: u32,
     ) {
-        let mut stack = vec![pc];
+        stack.clear();
+        stack.push(pc);
         while let Some(pc) = stack.pop() {
-            if pc >= self.prog.len() || seen[pc] {
+            if pc >= self.prog.len() || seen[pc] == stamp {
                 continue;
             }
-            seen[pc] = true;
+            seen[pc] = stamp;
             match &self.prog[pc] {
                 Inst::Jump(target) => stack.push(*target),
                 Inst::Split(a, b) => {
@@ -672,6 +699,16 @@ impl Regex {
                 Inst::Char(_) | Inst::Any | Inst::Match => out.push(pc),
             }
         }
+    }
+}
+
+#[optimize(speed)]
+fn next_stamp(seen: &mut [u32], stamp: &mut u32) {
+    if *stamp == u32::MAX {
+        seen.fill(0);
+        *stamp = 1;
+    } else {
+        *stamp += 1;
     }
 }
 

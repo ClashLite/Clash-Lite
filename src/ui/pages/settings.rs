@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::features::Tab;
+pub(super) use crate::ui::icons::{ICON_ARROW_UP_RIGHT, ICON_CHEVRON, ICON_EXPORT as ICON_BACKUP};
 
 mod network;
 mod system;
@@ -9,7 +10,6 @@ const LEFT_COL_W: f32 = 156.;
 
 const ICON_SEARCH: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
 const ICON_CLOSE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>"#;
-const ICON_CHEVRON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>"#;
 
 pub(super) const ICON_APPEARANCE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>"#;
 pub(super) const ICON_STARTUP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>"#;
@@ -18,13 +18,11 @@ pub(super) const ICON_GLOBE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stro
 pub(super) const ICON_LINK: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6H8a6 6 0 1 0 0 12h2M14 6h2a6 6 0 1 1 0 12h-2"/><path d="M8 12h8"/></svg>"#;
 pub(super) const ICON_SHIELD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3.5 5v6q0 7 8.5 11 8.5-4 8.5-11V5Z"/></svg>"#;
 pub(super) const ICON_DNS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 6.5a2.75 2.75 0 1 0 5.5 0 2.75 2.75 0 1 0-5.5 0M2.75 17.5a2.75 2.75 0 1 0 5.5 0 2.75 2.75 0 1 0-5.5 0"/><path d="M13.5 6.5h7.75M13.5 17.5h7.75"/></svg>"#;
-pub(super) const ICON_BACKUP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7.5 11.5 12 16l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>"#;
 pub(super) const ICON_FOLDER: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7q0-3 3-3h5l2 3h7q3 0 3 3v7q0 3-3 3H5q-3 0-3-3ZM2 10h20"/></svg>"#;
 pub(super) const ICON_ACTIVITY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12H6q1 0 1.4-1l2-5q.75-1.8 1.35.1l3 11.8q.6 1.9 1.35.1l2-5q.4-1 1.4-1h3"/></svg>"#;
 pub(super) const ICON_CODE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6"/></svg>"#;
 pub(super) const ICON_REFRESH: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 0 1 16-5L21 8M21 3v5h-5M21 13a9 9 0 0 1-16 5l-2-2M3 21v-5h5"/></svg>"#;
 pub(super) const ICON_INFO: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5M12 7v.5"/></svg>"#;
-pub(super) const ICON_ARROW_UP_RIGHT: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
 pub(in crate::ui) fn settings(
     i: Inputs,
@@ -35,6 +33,8 @@ pub(in crate::ui) fn settings(
     view()
         .w_full()
         .items_center()
+        // Discrete <520px breakpoint only; guarded set keeps drags from
+        // rebuilding the settings tree per pixel (no shell signal covers it).
         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
             let next = frame.size.width.0 > 0. && frame.size.width.0 < 520.;
             if next != stacked.get_untracked() {
@@ -46,7 +46,7 @@ pub(in crate::ui) fn settings(
                 .w_full()
                 .max_w(px(SETTINGS_MAX_W))
                 .child(settings_header(i))
-                .child(failure_and_update_banners(rev))
+                .child(update_banners(rev))
                 .child(dynamic(move || {
                     let _ = i.locale_rev.get();
                     let query = i.settings_query.get();
@@ -91,8 +91,8 @@ fn settings_header(i: Inputs) -> impl IntoElement {
             .min_h(px(64.))
             .child(
                 text(t().pages.settings)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(21.))
+                    .font_weight(crate::ui::components::weight_semibold())
+                    .text_size(px(TEXT_PAGE))
                     .text_color(ink())
                     .number_of_lines(1),
             )
@@ -121,7 +121,7 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                         .accessibility_label(t().shell.search_settings)
                         .w(px(34.))
                         .h(px(34.))
-                        .rounded(px(17.))
+                        .rounded(px(CARD_RADIUS))
                         .bg(search_btn_bg)
                         .text_color(muted())
                         .items_center()
@@ -149,115 +149,93 @@ fn settings_header(i: Inputs) -> impl IntoElement {
                                 .child(field(i.settings_query, t().shell.search_settings)),
                         )
                         .child(
-                            button()
-                                .test_id("settings-search-close")
-                                .accessibility_label(t().common.close)
-                                .w(px(30.))
-                                .h(px(30.))
-                                .rounded(px(15.))
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(muted())
-                                .hover(|s| s.bg(hover_fill()).text_color(ink()))
-                                .on_press(move || {
+                            icon_button(
+                                ICON_CLOSE,
+                                30.,
+                                15.,
+                                true,
+                                false,
+                                false,
+                                t().common.close,
+                                move || {
                                     i.settings_query.set(String::new());
                                     i.settings_search_open.set(false);
-                                })
-                                .child(symbol(ICON_CLOSE, 15., muted())),
+                                },
+                            )
+                            .test_id("settings-search-close"),
                         ),
                 )
             })
     })
 }
 
-fn failure_and_update_banners(rev: Signal<u64>) -> impl IntoElement {
-    view()
-        .gap_3()
-        .child(dynamic(move || {
-            let _ = rev.get();
-            let s = session::status();
-            s.error
-                .clone()
-                .or_else(|| s.network_error.clone())
-                .map(|e| {
-                    view()
-                        .mb_3()
-                        .p_3()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(surface_alt())
-                        .border_1()
-                        .border_color(danger_color())
-                        .child(text(e).text_size(px(TEXT_SMALL)).text_color(danger_color()))
-                        .into_element()
-                })
-        }))
-        .child(dynamic(move || {
-            let _ = rev.get();
-            let s = session::status();
-            let u = &t().update;
-            match s.update.as_ref() {
-                clashlite::updater::State::Available(pkg) => Some(
-                    view()
-                        .mb_3()
-                        .p_4()
-                        .rounded(px(CARD_RADIUS))
-                        .bg(selected_fill())
-                        .border_1()
-                        .border_color(selected_edge())
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(200.))
-                                .gap(px(2.))
-                                .child(
-                                    text(u.available(&pkg.version, bytes(pkg.size)))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(TEXT_BODY)),
-                                )
-                                .child(subtle(u.title)),
-                        )
-                        .child(primary_action(u.download, true, || {
-                            session::send(Message::Update(clashlite::updater::Action::Download))
-                        }))
-                        .into_element(),
-                ),
-                clashlite::updater::State::Ready(pkg) => Some(
-                    view()
-                        .mb_3()
-                        .p_4()
-                        .rounded(px(CARD_RADIUS))
-                        .bg(selected_fill())
-                        .border_1()
-                        .border_color(selected_edge())
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(200.))
-                                .gap(px(2.))
-                                .child(
-                                    text(format!("v{}", pkg.version))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(TEXT_BODY)),
-                                )
-                                .child(subtle(u.title)),
-                        )
-                        .child(action(u.open_folder, true, || {
-                            session::send(Message::Update(clashlite::updater::Action::Open))
-                        }))
-                        .into_element(),
-                ),
-                _ => None,
-            }
-        }))
+fn update_banners(rev: Signal<u64>) -> impl IntoElement {
+    view().gap_3().child(dynamic(move || {
+        let _ = rev.get();
+        let s = session::status();
+        let u = &t().update;
+        match s.update.as_ref() {
+            clashlite::updater::State::Available(pkg) => Some(
+                view()
+                    .mb_3()
+                    .p_4()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(selected_fill())
+                    .border_1()
+                    .border_color(selected_edge())
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .gap(px(2.))
+                            .child(
+                                text(u.available(&pkg.version, bytes(pkg.size)))
+                                    .font_weight(crate::ui::components::weight_semibold())
+                                    .text_size(px(TEXT_BODY)),
+                            )
+                            .child(subtle(u.title)),
+                    )
+                    .child(primary_action(u.download, true, || {
+                        session::send(Message::Update(clashlite::updater::Action::Download))
+                    }))
+                    .into_element(),
+            ),
+            clashlite::updater::State::Ready(pkg) => Some(
+                view()
+                    .mb_3()
+                    .p_4()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(selected_fill())
+                    .border_1()
+                    .border_color(selected_edge())
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .gap(px(2.))
+                            .child(
+                                text(format!("v{}", pkg.version))
+                                    .font_weight(crate::ui::components::weight_semibold())
+                                    .text_size(px(TEXT_BODY)),
+                            )
+                            .child(subtle(u.title)),
+                    )
+                    .child(action(u.open_folder, true, || {
+                        session::send(Message::Update(clashlite::updater::Action::Open))
+                    }))
+                    .into_element(),
+            ),
+            _ => None,
+        }
+    }))
 }
 
 fn section_region(
@@ -324,7 +302,7 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
         _ => view()
             .test_id("settings-page-about")
             .pb_6()
-            .child(section_region(i, 9, move |_| {
+            .child(section_region(i, 8, move |_| {
                 system::about_hero(&session::status())
             }))
             .child(section_region(i, 8, move |_| {
@@ -529,8 +507,8 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
 
     let mut list = view().pt_2().pb_6().gap_1().child(
         text(st.search_results)
-            .text_size(px(14.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(TEXT_BODY))
+            .font_weight(crate::ui::components::weight_semibold())
             .text_color(ink())
             .pb_2(),
     );
@@ -551,9 +529,9 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             button()
                 .w_full()
                 .min_h(px(44.))
-                .px(px(10.))
+                .px(px(12.))
                 .mx(px(-10.))
-                .rounded(px(7.))
+                .rounded(px(CONTROL_RADIUS))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -567,13 +545,13 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
                 })
                 .child(
                     text(entry.label)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
                 .child(
                     text(format!("{tab_name} › {}", entry.section))
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted())
                         .number_of_lines(1),
                 ),
@@ -609,8 +587,8 @@ pub(super) fn split_section(
         .child(symbol(icon, 17., muted()))
         .child(
             text(heading)
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(TEXT_BODY))
+                .font_weight(crate::ui::components::weight_semibold())
                 .text_color(ink())
                 .number_of_lines(1),
         );
@@ -618,7 +596,7 @@ pub(super) fn split_section(
     let outer = view().test_id("settings-group").w_full();
     // A hairline belongs to the group that follows it and spans both columns.
     let outer = if first {
-        outer.pt(px(10.))
+        outer.pt(px(12.))
     } else {
         outer
             .mt(px(16.))
@@ -632,87 +610,10 @@ pub(super) fn split_section(
         outer
             .flex_row()
             .items_start()
-            .gap(px(18.))
+            .gap(px(16.))
             .child(left)
             .child(view().flex_1().min_w(px(0.)).child(body))
     }
-}
-
-/// Tactile B4 slide switch: 40x22 rounded-rectangle track with `|` / `○` state
-/// marks and a 19x18 white thumb with 3 subtle vertical grip bars.
-pub(super) fn b4_toggle_track(active: bool) -> impl IntoElement {
-    let track_bg = if active {
-        primary_fill()
-    } else {
-        tone(0x3a3e44, 0xd4d9e0)
-    };
-    let track_edge = if active {
-        primary_fill()
-    } else {
-        tone(0x4a4f57, 0xc3c9d1)
-    };
-    let grip = tone(0xadb4be, 0xbbc1c9);
-    let ring = tone(0x8b94a1, 0x8b94a1);
-    view()
-        .w(px(40.))
-        .h(px(22.))
-        .rounded(px(8.))
-        .bg(track_bg)
-        .border_1()
-        .border_color(track_edge)
-        .flex_shrink(0.)
-        .transition_colors()
-        .duration(160.)
-        // Left vertical bar when ON.
-        .when(active, |v| {
-            v.child(
-                view()
-                    .absolute()
-                    .left(px(8.))
-                    .top(px(6.5))
-                    .w(px(1.6))
-                    .h(px(7.))
-                    .rounded(px(1.))
-                    .bg(rgb(0xffffff)),
-            )
-        })
-        // Right hollow circle when OFF.
-        .when(!active, |v| {
-            v.child(
-                view()
-                    .absolute()
-                    .right(px(6.))
-                    .top(px(6.5))
-                    .w(px(7.))
-                    .h(px(7.))
-                    .rounded(px(3.5))
-                    .border(px(1.4))
-                    .border_color(ring),
-            )
-        })
-        // Sliding thumb with 3 tiny grip lines.
-        .child(
-            view()
-                .absolute()
-                .left(px(1.5))
-                .top(px(1.))
-                .w(px(19.))
-                .h(px(18.))
-                .rounded(px(6.))
-                .bg(rgb(0xffffff))
-                .shadow_sm()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(2.))
-                .transition_transform()
-                .duration(180.)
-                .ease_out()
-                .translate_x(px(if active { 17. } else { 0. }))
-                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
-                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
-                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip)),
-        )
 }
 
 /// Cardless, dividerless 44px toggle row with right-aligned tactile switch.
@@ -730,9 +631,7 @@ pub(super) fn b4_toggle(
         .w_full()
         .min_h(px(if has_sub { 54. } else { 44. }))
         .py(px(if has_sub { 8. } else { 5. }))
-        .px(px(8.))
-        .mx(px(-8.))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_row()
         .items_center()
         .justify_between()
@@ -754,15 +653,15 @@ pub(super) fn b4_toggle(
                 .gap(px(2.))
                 .child(
                     text(label)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
                 .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
-                    v.child(text(sub).text_size(px(12.)).text_color(muted()))
+                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
                 }),
         )
-        .child(b4_toggle_track(active))
+        .child(toggle_track(active))
 }
 
 /// Cardless, dividerless 44px setting row with right-aligned control.
@@ -776,14 +675,12 @@ pub(super) fn b4_row(
         .w_full()
         .min_h(px(if has_sub { 54. } else { 44. }))
         .py(px(if has_sub { 8. } else { 5. }))
-        .px(px(8.))
-        .mx(px(-8.))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_row()
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(14.))
+        .gap(px(12.))
         .child(
             view()
                 .flex_1()
@@ -791,12 +688,12 @@ pub(super) fn b4_row(
                 .gap(px(2.))
                 .child(
                     text(label)
-                        .text_size(px(13.5))
+                        .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
                 .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
-                    v.child(text(sub).text_size(px(12.)).text_color(muted()))
+                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
                 }),
         )
         .child(control)
@@ -807,9 +704,7 @@ pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl In
         .accessibility_label(label)
         .w_full()
         .min_h(px(44.))
-        .px(px(8.))
-        .mx(px(-8.))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_row()
         .items_center()
         .justify_between()
@@ -820,7 +715,7 @@ pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl In
         .on_press(press)
         .child(
             text(label)
-                .text_size(px(13.5))
+                .text_size(px(TEXT_BODY))
                 .text_color(ink())
                 .number_of_lines(1),
         )
@@ -831,16 +726,18 @@ pub(super) fn b4_info_row(label: impl Into<String>, value: impl Into<String>) ->
     view()
         .w_full()
         .min_h(px(40.))
-        .px(px(8.))
-        .mx(px(-8.))
         .flex_row()
         .items_center()
         .justify_between()
         .gap_3()
-        .child(text(label.into()).text_size(px(13.5)).text_color(ink()))
+        .child(
+            text(label.into())
+                .text_size(px(TEXT_BODY))
+                .text_color(ink()),
+        )
         .child(
             text(value.into())
-                .text_size(px(12.5))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted())
                 .number_of_lines(1),
         )
@@ -861,9 +758,7 @@ pub(super) fn b4_collapsible(
                     .accessibility_label(label)
                     .w_full()
                     .min_h(px(44.))
-                    .px(px(8.))
-                    .mx(px(-8.))
-                    .rounded(px(7.))
+                    .rounded(px(CONTROL_RADIUS))
                     .flex_row()
                     .items_center()
                     .justify_between()
@@ -873,7 +768,7 @@ pub(super) fn b4_collapsible(
                     .on_press(move || open.set(!open.get_untracked()))
                     .child(
                         text(label)
-                            .text_size(px(13.5))
+                            .text_size(px(TEXT_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink()),
                     )
@@ -886,7 +781,7 @@ pub(super) fn b4_collapsible(
                     ),
             )
             .when(expanded, |v| {
-                v.child(view().pl(px(14.)).pt_1().pb_2().child(body()))
+                v.child(view().pl(px(12.)).pt_1().pb_2().child(body()))
             })
     })
 }

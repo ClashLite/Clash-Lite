@@ -60,6 +60,35 @@ pub(super) const TEXT_BODY: f32 = 13.5;
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
 
+/// Font weights tuned per platform UI font: macOS and Windows use the original
+/// weights; Linux steps down one notch for MiSans VF.
+#[inline]
+pub(super) const fn weight_bold() -> FontWeight {
+    if cfg!(any(target_os = "macos", windows)) {
+        FontWeight::BOLD
+    } else {
+        FontWeight::SEMIBOLD
+    }
+}
+
+#[inline]
+pub(super) const fn weight_semibold() -> FontWeight {
+    if cfg!(any(target_os = "macos", windows)) {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::MEDIUM
+    }
+}
+
+#[inline]
+pub(super) const fn weight_medium() -> FontWeight {
+    if cfg!(any(target_os = "macos", windows)) {
+        FontWeight::MEDIUM
+    } else {
+        FontWeight::NORMAL
+    }
+}
+
 /// Adaptive palette: NSH switches light and dark values without rebuilding views.
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(day, night)
@@ -177,9 +206,27 @@ pub(super) fn danger_fill() -> AdaptiveColor {
 fn danger_hover() -> AdaptiveColor {
     fixed(0xab2432)
 }
+/// Foreground on the primary (brand-blue) fill, identical in both palettes.
+pub(super) fn on_primary() -> AdaptiveColor {
+    fixed(0xffffff)
+}
 /// Faint red behind destructive icon buttons such as closing a connection.
 pub(super) fn danger_soft() -> AdaptiveColor {
     tone(0x3a2a30, 0xfde8ea)
+}
+/// Inverted prominent-action palette (dark button on light theme, light on
+/// dark): the probes "run all" action and similar high-contrast inversions.
+pub(super) fn inverse_fill() -> AdaptiveColor {
+    tone(0xf1f3f6, 0x2b3037)
+}
+pub(super) fn inverse_fill_hover() -> AdaptiveColor {
+    tone(0xe2e6ec, 0x414855)
+}
+pub(super) fn inverse_edge() -> AdaptiveColor {
+    tone(0xdfe3e9, 0x242932)
+}
+pub(super) fn inverse_fg() -> AdaptiveColor {
+    tone(0x181a20, 0xffffff)
 }
 pub(super) fn warn_soft() -> AdaptiveColor {
     tone(0x342f25, 0xfff7e5)
@@ -217,6 +264,8 @@ pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
 pub(super) const LOADER: &str = include_str!("../../assets/ui/loader-circle.svg");
+pub(super) const REFRESH: &str = include_str!("../../assets/ui/refresh.svg");
+pub(super) const CALENDAR: &str = include_str!("../../assets/ui/calendar.svg");
 pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
 pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
@@ -314,11 +363,41 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
 
 const EMOJI_FONT: &str = "Clash Lite Emoji";
 
-/// Registers the bundled emoji font once. Text naming it before then is laid out again when it lands.
-/// The Windows CJK variable font is registered from disk via NSH asset files instead of `include_bytes!`.
-pub(super) fn register_bundled_fonts() {
+// Windows maps this file directly. Other platforms only read it on first use.
+// macOS uses the native system font stack and does not need to register MiSans.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub(super) fn register_misans() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(dir) = exe.parent() else { return };
+        #[cfg(target_os = "macos")]
+        let path = dir.join("../Resources/MiSansVF.ttf");
+        #[cfg(not(target_os = "macos"))]
+        let path = dir.join("assets/fonts/MiSansVF.ttf");
+        let bytes = std::fs::read(path);
+        #[cfg(debug_assertions)]
+        let bytes = bytes.or_else(|_| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/MiSansVF.ttf"),
+            )
+        });
+        if let Ok(data) = bytes {
+            drop(register_font(data));
+        }
+    });
+}
+
+/// Register the bundled MiSans and emoji fonts once.
+/// The Windows CJK variable font is registered from disk via NSH asset files instead of `include_bytes!`.
+pub(super) fn register_bundled_fonts() {
+    use std::sync::Once;
+    static EMOJI: Once = Once::new();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    register_misans();
+    EMOJI.call_once(|| {
         drop(register_font(
             include_bytes!("../../assets/emoji/ClashLiteEmoji.ttf").to_vec(),
         ));
@@ -376,7 +455,7 @@ pub(super) fn status_badge(
         .child(
             text(label)
                 .text_size(px(TEXT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(weight_semibold())
                 .text_color(color),
         )
 }
@@ -394,28 +473,80 @@ pub(super) fn tag(label: impl Into<String>, color: AdaptiveColor) -> impl IntoEl
         .font_weight(FontWeight::MEDIUM)
 }
 
+/// Tactile slide switch matching the settings page: 40x22 rounded-rectangle
+/// track with `|` / `○` state marks and a 19x18 white thumb with 3 subtle grip bars.
 pub(super) fn toggle_track(active: bool) -> impl IntoElement {
+    let track_bg = if active {
+        primary_fill()
+    } else {
+        tone(0x3a3e44, 0xd4d9e0)
+    };
+    let track_edge = if active {
+        primary_fill()
+    } else {
+        tone(0x4a4f57, 0xc3c9d1)
+    };
+    let grip = tone(0xadb4be, 0xbbc1c9);
+    let ring = tone(0x8b94a1, 0x8b94a1);
     view()
-        .w(px(38.))
-        .p(px(3.))
-        .flex_row()
-        .rounded(px(PILL_RADIUS))
-        .bg(if active {
-            primary_fill()
-        } else {
-            tone(0x383b42, 0xcad0da)
-        })
+        .w(px(40.))
+        .h(px(22.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(track_bg)
+        .border_1()
+        .border_color(track_edge)
+        .flex_shrink(0.)
         .transition_colors()
-        .duration(MOTION_CONTROL)
+        .duration(160.)
+        // Left vertical bar when ON.
+        .when(active, |v| {
+            v.child(
+                view()
+                    .absolute()
+                    .left(px(8.))
+                    .top(px(6.5))
+                    .w(px(1.6))
+                    .h(px(7.))
+                    .rounded(px(1.))
+                    .bg(on_primary()),
+            )
+        })
+        // Right hollow circle when OFF.
+        .when(!active, |v| {
+            v.child(
+                view()
+                    .absolute()
+                    .right(px(6.))
+                    .top(px(6.5))
+                    .w(px(7.))
+                    .h(px(7.))
+                    .rounded(px(3.5))
+                    .border(px(1.4))
+                    .border_color(ring),
+            )
+        })
+        // Sliding thumb with 3 tiny grip lines.
         .child(
             view()
-                .h(px(16.))
-                .w(px(16.))
-                .rounded(px(PILL_RADIUS))
-                .bg(rgb(0xffffff))
+                .absolute()
+                .left(px(1.5))
+                .top(px(1.))
+                .w(px(19.))
+                .h(px(18.))
+                .rounded(px(CHIP_RADIUS))
+                .bg(on_primary())
+                .shadow_sm()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
                 .transition_transform()
-                .ease_spring(pill_spring())
-                .translate_x(px(if active { 16. } else { 0. })),
+                .duration(180.)
+                .ease_out()
+                .translate_x(px(if active { 17. } else { 0. }))
+                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
+                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
+                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip)),
         )
 }
 
@@ -443,6 +574,38 @@ pub(super) fn card_tinted(
         .child(content)
 }
 
+/// Card heading with an inline trailing chevron; heading and chevron share one click target.
+pub(super) fn title_link(
+    label: impl Into<String>,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let label = label.into();
+    button()
+        .self_start()
+        .h(px(28.))
+        .px(px(4.))
+        .ml(px(-4.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .cursor_pointer()
+        .accessibility_label(label.clone())
+        .transition()
+        .duration(MOTION_FAST)
+        .hover(move |s| s.bg(hover))
+        .active(|s| s.opacity(PRESSED_OPACITY))
+        .on_press(press)
+        .child(
+            text(label)
+                .font_weight(weight_semibold())
+                .text_size(px(TEXT_TITLE))
+                .text_color(ink()),
+        )
+        .child(symbol(CHEVRON_RIGHT, 13., muted()))
+}
+
 pub(super) fn section_header(
     heading: impl Into<String>,
     meta: Option<String>,
@@ -464,7 +627,7 @@ pub(super) fn section_header(
                 .flex_wrap()
                 .child(
                     text(heading.into())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(weight_semibold())
                         .text_size(px(TEXT_TITLE)),
                 )
                 .when_some(inline, |v, m| v.child(caption(m).number_of_lines(1)))
@@ -487,6 +650,51 @@ pub(super) fn dialog_footer(children: Vec<AnyElement>) -> impl IntoElement {
         row = row.child(child);
     }
     row
+}
+
+/// Read-only dialog header with a borderless, accessible close icon on the right.
+pub(super) fn modal_header_close(
+    heading: impl Into<String>,
+    close: impl Fn() + 'static,
+) -> impl IntoElement {
+    let close_label = clashlite::i18n::t().common.close;
+    let hover = hover_fill();
+    view()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .child(
+            text(heading.into())
+                .flex_1()
+                .min_w(px(0.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(TEXT_TITLE))
+                .text_color(ink())
+                .number_of_lines(2),
+        )
+        .child(
+            button()
+                .test_id("modal-close")
+                .flex_shrink(0.)
+                .w(px(28.))
+                .h(px(28.))
+                .items_center()
+                .justify_center()
+                .rounded(px(CONTROL_RADIUS))
+                .text_color(muted())
+                .cursor_pointer()
+                .tooltip(setting_tip(close_label))
+                .accessibility_label(close_label)
+                .hover(move |s| s.bg(hover).text_color(ink()))
+                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                .on_press(close)
+                .child(
+                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
+                        .w(px(16.))
+                        .h(px(16.)),
+                ),
+        )
 }
 
 pub(super) fn task_action(
@@ -516,7 +724,7 @@ pub(super) fn task_action(
         .border_color(if primary { fill } else { edge() })
         .bg(fill)
         .text_size(px(TEXT_SMALL))
-        .text_color(if primary { fixed(0xffffff) } else { accent() })
+        .text_color(if primary { on_primary() } else { accent() })
         .child(
             text(label.to_owned())
                 .font_weight(FontWeight::MEDIUM)
@@ -581,7 +789,29 @@ pub(super) fn primary_action(
     b.cursor_pointer()
         .bg(fill)
         .border_color(fill)
-        .text_color(rgb(0xffffff))
+        .text_color(on_primary())
+        .hover(move |s| s.bg(hover).border_color(hover))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+/// High-contrast neutral primary button used for edit dialog submissions.
+pub(super) fn dark_primary_action(
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = action(label, enabled, press);
+    let fill = inverse_fill();
+    let hover = inverse_fill_hover();
+    let edge = inverse_edge();
+    let fg = inverse_fg();
+    if !enabled {
+        return b.bg(fill).border_color(edge).text_color(fg);
+    }
+    b.cursor_pointer()
+        .bg(fill)
+        .border_color(edge)
+        .text_color(fg)
         .hover(move |s| s.bg(hover).border_color(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
@@ -602,7 +832,7 @@ fn danger_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     b.cursor_pointer()
         .bg(danger_fill())
         .border_color(danger_fill())
-        .text_color(rgb(0xffffff))
+        .text_color(on_primary())
         .hover(|s| s.bg(danger_hover()).border_color(danger_hover()))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
@@ -641,6 +871,118 @@ pub(super) fn ghost_action(
     b.cursor_pointer()
         .hover(move |s| s.bg(hover).text_color(ink()))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+/// Pure-icon button at a caller-chosen box size. Selected uses the shared
+/// selected fill/edge; busy shows the shared spinner and blocks presses.
+/// Callers chain `.test_id(..)` / `.tooltip(..)` as needed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn icon_button(
+    shape: &'static str,
+    box_size: f32,
+    icon_size: f32,
+    enabled: bool,
+    selected: bool,
+    busy: bool,
+    label: impl Into<String>,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let tint = if selected { accent() } else { muted() };
+    let radius = if box_size <= 24. {
+        CHIP_RADIUS
+    } else {
+        CONTROL_RADIUS
+    };
+    let mut b = button()
+        .disabled(!enabled || busy)
+        .accessibility_label(label.into())
+        .w(px(box_size))
+        .h(px(box_size))
+        .rounded(px(radius))
+        .items_center()
+        .justify_center()
+        .text_color(tint)
+        .on_press(press)
+        .when(selected, |b| {
+            b.bg(selected_fill())
+                .border_1()
+                .border_color(selected_edge())
+        })
+        .when(!enabled || busy, |b| b.opacity(DISABLED_OPACITY));
+    if busy {
+        b = b.child(
+            svg(nsh_core::element::ImageSrc::svg_markup(LOADER))
+                .w(px(icon_size))
+                .h(px(icon_size))
+                .animate_spin(),
+        );
+    } else {
+        b = b.child(symbol(shape, icon_size, tint));
+    }
+    if enabled && !busy {
+        b = pressable(b).hover(move |s| s.bg(hover).text_color(ink()));
+        if selected {
+            b = b.hover(move |s| s.bg(selected_fill()));
+        }
+    }
+    b
+}
+
+/// Content-width clickable filter capsule: never stretches to the parent,
+/// so rows of chips keep their natural widths. Selected uses the shared
+/// selected fill/edge/accent text.
+pub(super) fn filter_chip(
+    label: impl Into<String>,
+    selected: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    chip_action(label, None, selected, enabled, press)
+}
+
+/// Filter capsule variant with a leading icon (same states/width rules).
+pub(super) fn chip_action(
+    label: impl Into<String>,
+    icon: Option<&'static str>,
+    selected: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let tint = if selected { accent() } else { muted() };
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .flex_row()
+        .h(px(28.))
+        .px_3()
+        .items_center()
+        .justify_center()
+        .rounded(px(PILL_RADIUS))
+        .border_1()
+        .border_color(if selected { selected_edge() } else { edge() })
+        .bg(if selected { selected_fill() } else { control() })
+        .text_size(px(TEXT_SMALL))
+        .text_color(if selected { accent() } else { muted() })
+        .transition()
+        .duration(MOTION_FAST)
+        .when_some(icon, |b, shape| {
+            b.child(symbol(shape, 14., tint)).gap(px(4.))
+        })
+        .child(text(label.into()).font_weight(if selected {
+            FontWeight::MEDIUM
+        } else {
+            weight_medium()
+        }));
+    if !enabled {
+        return b.opacity(DISABLED_OPACITY);
+    }
+    if selected {
+        // interactive() would repaint the hover over the selected fill.
+        pressable(b).hover(move |s| s.opacity(PRESSED_OPACITY))
+    } else {
+        interactive(b).hover(move |s| s.text_color(ink()))
+    }
 }
 
 pub(super) fn segmented_bar(children: Vec<AnyElement>) -> impl IntoElement {
@@ -724,13 +1066,29 @@ fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
 }
 
 pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> View {
-    sliding_segmented_sized(key, SegmentSize::Default, items)
+    sliding_segmented_sized(
+        key,
+        SegmentSize::Default,
+        items,
+        weight_semibold(),
+        weight_medium(),
+    )
 }
 
-pub(super) fn sliding_segmented_sized(
+pub(super) fn home_segmented(
     key: &'static str,
     size: SegmentSize,
     items: Vec<SegmentSpec>,
+) -> View {
+    sliding_segmented_sized(key, size, items, weight_semibold(), FontWeight::NORMAL)
+}
+
+fn sliding_segmented_sized(
+    key: &'static str,
+    size: SegmentSize,
+    items: Vec<SegmentSpec>,
+    active_weight: FontWeight,
+    inactive_weight: FontWeight,
 ) -> View {
     let seg_h = match size {
         SegmentSize::Default => BTN_H - 6.,
@@ -778,16 +1136,16 @@ pub(super) fn sliding_segmented_sized(
             .gap(px(if has_icon { 6. } else { 8. }))
             .when_some(item.icon, |b, icon| b.child(icon))
             .child(text(item.label).number_of_lines(1).font_weight(if active {
-                FontWeight::SEMIBOLD
+                active_weight
             } else {
-                FontWeight::MEDIUM
+                inactive_weight
             }));
         let b = if !enabled {
             b.opacity(DISABLED_OPACITY)
                 .text_color(if active { accent() } else { muted() })
         } else if active {
             b.cursor_pointer()
-                .text_color(rgb(0xffffff))
+                .text_color(on_primary())
                 .active(|s| s.scale(PRESSED_SCALE))
         } else {
             let hover = hover_fill();
@@ -802,7 +1160,7 @@ pub(super) fn sliding_segmented_sized(
     // Zero on_layout / Signal feedback loops: button widths and pill geometry
     // share the exact deterministic formula, driven solely by GPU spring transform.
     let pill = view()
-        .key(key)
+        .key("pill")
         .absolute()
         .top(px(2.))
         .left(px(0.))
@@ -816,11 +1174,12 @@ pub(super) fn sliding_segmented_sized(
         })
         .pointer_events(PointerEvents::None)
         .opacity(pill_visible)
-        .transition_transform()
+        .transition()
         .ease_spring(pill_spring())
         .translate_x(px(pill_left));
 
     view()
+        .key(key)
         .flex_row()
         .flex_shrink(0.)
         .when(!widths.is_empty(), |v| v.w(px(bar_w)))
@@ -868,9 +1227,9 @@ pub(super) fn segment_button_with_icon(
         .gap(px(if has_icon { 6. } else { 8. }))
         .when_some(icon, |b, icon| b.child(icon))
         .child(text(label.to_owned()).font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
             FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
         }));
     if !enabled {
         return b
@@ -880,7 +1239,7 @@ pub(super) fn segment_button_with_icon(
     if active {
         b.cursor_pointer()
             .bg(primary_fill())
-            .text_color(rgb(0xffffff))
+            .text_color(on_primary())
             .active(|s| s.scale(PRESSED_SCALE))
     } else {
         let hover = hover_fill();
@@ -937,6 +1296,7 @@ pub(super) fn nav_button_bare(
     label: &'static str,
     selected: bool,
     small: Signal<bool>,
+    label_opacity: Signal<f32>,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = rail_hover();
@@ -948,7 +1308,7 @@ pub(super) fn nav_button_bare(
         .flex_row()
         .items_center()
         // Keep the 18px glyph centered on the same 42px rail in both states.
-        .gap(px(20.))
+        .gap(px(12.))
         .px(px(12.))
         .h(px(38.))
         .rounded(px(SUBCARD_RADIUS))
@@ -967,14 +1327,20 @@ pub(super) fn nav_button_bare(
         .child(when(
             move || !small.get(),
             move || {
-                text(label)
-                    .w(px(82.))
-                    .number_of_lines(1)
-                    .font_weight(if selected {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                view()
+                    .flex_1()
+                    .overflow_hidden()
+                    .opacity(move || label_opacity.get())
+                    .child(
+                        text(label)
+                            .flex_1()
+                            .number_of_lines(1)
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                weight_medium()
+                            }),
+                    )
             },
         ))
 }
@@ -1062,7 +1428,7 @@ pub(super) fn switch_tile(
                 .child(
                     text(label)
                         .number_of_lines(1)
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(weight_semibold()),
                 )
                 .child(
                     text(detail)
@@ -1106,7 +1472,7 @@ pub(super) fn proxy_switch(
         text(label)
             .number_of_lines(1)
             .text_size(px(TEXT_BODY))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(weight_semibold())
     };
     let caption = |value: &'static str, color: AdaptiveColor| {
         text(value)
@@ -1360,26 +1726,35 @@ pub(super) fn info_row(
 }
 
 pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::SelectElement {
+    dropdown_state(label, true)
+}
+
+pub(super) fn dropdown_state(
+    label: impl Fn() -> String + 'static,
+    enabled: bool,
+) -> nsh_base::SelectElement {
     let hover = hover_fill();
+    let trigger = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .when(enabled, |v| v.cursor_pointer().hover(move |s| s.bg(hover)))
+        .when(!enabled, |v| v.opacity(DISABLED_OPACITY))
+        .child(view().flex_1().overflow_hidden().child(dynamic(move || {
+            text(label())
+                .number_of_lines(1)
+                .text_color(if enabled { ink() } else { muted() })
+        })))
+        .child(chevron(true));
     nsh_base::select()
-        .trigger(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .h(px(BTN_H))
-                .rounded(px(CONTROL_RADIUS))
-                .border_1()
-                .border_color(edge())
-                .bg(control())
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(view().flex_1().overflow_hidden().child(dynamic(move || {
-                    text(label()).number_of_lines(1).text_color(ink())
-                })))
-                .child(chevron(true)),
-        )
+        .disabled(!enabled)
+        .trigger(trigger)
         .popup_style(|s| {
             s.bg(surface())
                 .border_1()
@@ -1585,6 +1960,8 @@ mod tests {
         check_svg("plus", PLUS);
         check_svg("loader", LOADER);
         check_svg("zap", ZAP);
+        check_svg("refresh", REFRESH);
+        check_svg("calendar", CALENDAR);
         check_svg("sort", SORT);
         check_svg("eye", EYE);
         check_svg("eye-off", EYE_OFF);

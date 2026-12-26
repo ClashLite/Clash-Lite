@@ -51,6 +51,7 @@ impl Interp {
 }
 
 impl Interp {
+    #[optimize(speed)]
     fn exec_stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Flow, JsError> {
         self.tick(stmt.line, 1)?;
         match &stmt.kind {
@@ -375,6 +376,7 @@ impl Interp {
         Ok(number)
     }
 
+    #[optimize(speed)]
     fn binary_value(
         &mut self,
         op: BinOp,
@@ -467,6 +469,7 @@ impl Interp {
         }
     }
 
+    #[optimize(speed)]
     fn eval_expr(&mut self, expr: &Expr, env: &Env) -> Result<Value, JsError> {
         self.tick(expr.line, expr.column)?;
         let line = expr.line;

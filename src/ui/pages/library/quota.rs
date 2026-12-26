@@ -134,203 +134,111 @@ fn split_metric(formatted: String) -> (String, String) {
     }
 }
 
-pub(super) fn active_quota_section(q: &QuotaView) -> AnyElement {
+pub(super) fn remaining_ratio(q: &QuotaView) -> f32 {
+    if q.total == 0 {
+        0.0
+    } else {
+        (q.remain as f32 / q.total as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// Unified quota readout and thin remaining-traffic bar shared by active and inactive cards.
+pub(super) fn quota_body(q: &QuotaView) -> AnyElement {
     let f = &t().files;
-    if q.total > 0 {
-        let ring_rgb = if q.near_limit { 0xedb774 } else { accent_hex() };
-        let ring_drawing =
-            crate::ui::dashboard::usage_ring_drawing(q.percent, ring_rgb, edge_hex());
-        let (rem_num, rem_unit) = split_metric(bytes(q.remain));
-        let ring = view()
-            .w(px(94.))
-            .h(px(94.))
-            .flex_shrink(0.)
-            .items_center()
-            .justify_center()
-            .child(
-                view()
-                    .absolute()
-                    .inset_0()
-                    .child(canvas(ring_drawing).w(px(94.)).h(px(94.))),
-            )
-            .child(
-                view()
-                    .items_center()
-                    .child(
-                        text(format!("{}%", q.percent))
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if q.near_limit { warn_color() } else { ink() }),
-                    )
-                    .child(text(f.used_short).text_size(px(11.)).text_color(muted())),
-            );
-        let remaining_block = view()
-            .gap(px(2.))
-            .child(
-                text(f.remaining_traffic)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-            .child(
+    let has_left = q.total > 0 || q.used > 0;
+    let stats_row = view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_end()
+        .gap(px(12.))
+        .when(q.total > 0, |v| {
+            let (rem_num, rem_unit) = split_metric(bytes(q.remain));
+            let suffix = if rem_unit.is_empty() {
+                f.remaining_unit_suffix.to_owned()
+            } else {
+                format!("{rem_unit} {}", f.remaining_unit_suffix)
+            };
+            v.child(
                 view()
                     .flex_row()
                     .items_end()
                     .gap(px(6.))
                     .child(
                         text(rem_num)
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(TEXT_PAGE))
+                            .font_weight(crate::ui::components::weight_bold())
                             .text_color(if q.near_limit { warn_color() } else { ink() }),
                     )
-                    .when(!rem_unit.is_empty(), |v| {
-                        v.child(
-                            text(rem_unit)
-                                .pb(px(4.))
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(muted()),
-                        )
-                    }),
-            )
-            .child(
-                text(f.usage(bytes(q.used), bytes(q.total)))
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            );
-        return view()
-            .py(px(16.))
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(20.))
-            .child(ring)
-            .child(remaining_block)
-            .when_some(q.expiry_date.clone(), |v, date| {
-                let expired = q.expired;
-                v.child(view().flex_1().min_w(px(8.))).child(
-                    view()
-                        .border_l_1()
-                        .border_color(edge())
-                        .pl(px(20.))
-                        .pr(px(10.))
-                        .gap(px(4.))
-                        .child(
-                            text(f.expiry_date)
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        )
-                        .child(
-                            text(if expired { f.expired(date) } else { date })
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if expired { danger_color() } else { ink() }),
-                        ),
-                )
-            })
-            .into_element();
-    }
-    if q.has_details() {
-        return view()
-            .py(px(14.))
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(24.))
-            .when(q.used > 0, |v| {
-                v.child(
-                    view()
-                        .gap(px(2.))
-                        .child(
-                            text(f.used_short)
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        )
-                        .child(
-                            text(bytes(q.used))
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-            })
-            .when_some(q.expiry_date.clone(), |v, date| {
-                let expired = q.expired;
-                v.child(
-                    view()
-                        .gap(px(2.))
-                        .child(
-                            text(f.expiry_date)
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        )
-                        .child(
-                            text(if expired { f.expired(date) } else { date })
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if expired { danger_color() } else { ink() }),
-                        ),
-                )
-            })
-            .into_element();
-    }
-    view().h(px(12.)).into_element()
-}
-
-pub(super) fn compact_quota_strip(q: &QuotaView) -> impl IntoElement {
-    let f = &t().files;
-    let fill_ratio = (f32::from(q.percent) / 100.).clamp(0.02, 1.0);
-    view()
-        .pt(px(11.))
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(14.))
-        .when(q.total > 0, |v| {
-            v.child(
-                view()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .h(px(4.))
-                    .rounded(px(PILL_RADIUS))
-                    .bg(tone(0x353b45, 0xe2e6ee))
-                    .overflow_hidden()
                     .child(
-                        view()
-                            .h_full()
-                            .w(relative(fill_ratio))
-                            .rounded(px(PILL_RADIUS))
-                            .bg(if q.near_limit { warn_color() } else { accent() }),
+                        text(suffix)
+                            .pb(px(1.))
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(muted()),
                     ),
-            )
-            .child(
-                text(f.remaining_short(bytes(q.remain)))
-                    .text_size(px(TEXT_CAPTION))
-                    .font_weight(if q.near_limit {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if q.near_limit { warn_color() } else { muted() }),
             )
         })
         .when(q.total == 0 && q.used > 0, |v| {
             v.child(
                 text(f.used(bytes(q.used)))
-                    .text_size(px(TEXT_CAPTION))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
             )
         })
+        .when(has_left && q.expiry_date.is_some(), |v| {
+            v.child(view().flex_1().min_w(px(8.)))
+        })
         .when_some(q.expiry_date.clone(), |v, date| {
             let expired = q.expired;
+            let color = if expired { danger_color() } else { muted() };
             v.child(
-                text(if expired {
-                    f.expired(date)
-                } else {
-                    f.expires(date)
-                })
-                .text_size(px(TEXT_CAPTION))
-                .text_color(if expired { danger_color() } else { muted() }),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .pb(px(1.))
+                    .child(symbol(CALENDAR, 14., color))
+                    .child(
+                        text(if expired {
+                            f.expired(date)
+                        } else {
+                            f.expires(date)
+                        })
+                        .number_of_lines(1)
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(color),
+                    ),
             )
-        })
+        });
+    if q.total > 0 {
+        let ratio = remaining_ratio(q);
+        let tip = f.usage_tooltip(bytes(q.total), bytes(q.used), q.percent, bytes(q.remain));
+        let bar = view()
+            .test_id("library-quota-bar")
+            .w_full()
+            .pt(px(10.))
+            .tooltip(icon_tooltip(tip))
+            .child(
+                view()
+                    .w_full()
+                    .h(px(3.))
+                    .rounded(px(PILL_RADIUS))
+                    .bg(tone(0x353b45, 0xe8ebf0))
+                    .overflow_hidden()
+                    .when(ratio > 0.0, |track| {
+                        track.child(
+                            view()
+                                .h_full()
+                                .w(relative(ratio))
+                                .rounded(px(PILL_RADIUS))
+                                .bg(if q.near_limit { warn_color() } else { accent() }),
+                        )
+                    }),
+            );
+        return view().w_full().child(stats_row).child(bar).into_element();
+    }
+    stats_row.into_element()
 }
 
 pub(in crate::ui) fn profile_columns(width: usize) -> usize {
@@ -378,6 +286,49 @@ fn quota_view_clamps_overuse_and_treats_the_expiry_instant_as_expired() {
     assert_eq!(unlimited.remain, 0);
     assert!(!unlimited.near_limit);
     assert!(unlimited.has_details());
+    assert_eq!(remaining_ratio(&over), 0.0);
+    assert_eq!(remaining_ratio(&unlimited), 0.0);
+    assert!((remaining_ratio(&almost) - 0.11).abs() < 0.001);
+}
+
+#[test]
+fn remaining_ratio_handles_normal_exhausted_overused_and_unknown() {
+    use clashlite::subscriptions::Usage;
+    let now = 1_700_000_000;
+    let sample = QuotaView::from_usage(
+        Some(Usage {
+            upload: 0,
+            download: 13_239,
+            total: 20_000,
+            expire: None,
+        }),
+        now,
+    );
+    assert!((remaining_ratio(&sample) - 0.33805).abs() < 0.001);
+    assert_eq!(sample.percent, 66);
+
+    let full = QuotaView::from_usage(
+        Some(Usage {
+            upload: 0,
+            download: 0,
+            total: 100,
+            expire: None,
+        }),
+        now,
+    );
+    assert_eq!(remaining_ratio(&full), 1.0);
+
+    let exhausted = QuotaView::from_usage(
+        Some(Usage {
+            upload: 50,
+            download: 50,
+            total: 100,
+            expire: None,
+        }),
+        now,
+    );
+    assert_eq!(remaining_ratio(&exhausted), 0.0);
+    assert_eq!(exhausted.percent, 100);
 }
 #[test]
 fn split_metric_splits_at_the_first_space() {

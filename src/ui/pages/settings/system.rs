@@ -49,7 +49,9 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
     let width_bucket = signal(520u16);
     view()
         .w_full()
-        .pb(px(10.))
+        .pb(px(12.))
+        // 16px width buckets only: card arithmetic needs the real available
+        // width, and the guarded set keeps drags from rebuilding per pixel.
         .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
             let w = frame.size.width.0;
             if w <= 0. {
@@ -81,9 +83,9 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     .cursor_pointer()
                     .flex_col()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(8.))
                     .w(px(card_w + 8.))
-                    .rounded(px(12.))
+                    .rounded(px(CARD_RADIUS))
                     .active(|b| b.opacity(PRESSED_OPACITY))
                     .on_press(move || {
                         set_color_scheme(appearance(value));
@@ -94,7 +96,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     .child(
                         view()
                             .p(px(2.))
-                            .rounded(px(10.))
+                            .rounded(px(SUBCARD_RADIUS))
                             .border(px(2.))
                             .border_color(if selected {
                                 accent()
@@ -105,7 +107,7 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                                 view()
                                     .w(px(card_w))
                                     .h(px(card_h))
-                                    .rounded(px(8.))
+                                    .rounded(px(CONTROL_RADIUS))
                                     .overflow_hidden()
                                     .border_1()
                                     .border_color(if selected {
@@ -118,11 +120,11 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
                     )
                     .child(
                         text(label)
-                            .text_size(px(12.5))
+                            .text_size(px(TEXT_SMALL))
                             .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
                                 FontWeight::MEDIUM
+                            } else {
+                                crate::ui::components::weight_medium()
                             })
                             .text_color(if selected { ink() } else { muted() }),
                     );
@@ -142,7 +144,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(9.));
+        .gap(px(8.));
     for (idx, preset) in clashlite::preferences::ACCENT_PRESETS
         .into_iter()
         .enumerate()
@@ -153,7 +155,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         let swatch = button()
             .w(px(24.))
             .h(px(24.))
-            .rounded(px(12.))
+            .rounded(px(CARD_RADIUS))
             .items_center()
             .justify_center()
             .border(px(if selected { 1.5 } else { 0. }))
@@ -167,13 +169,11 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                 view()
                     .w(px(19.))
                     .h(px(19.))
-                    .rounded(px(9.5))
+                    .rounded(px(PILL_RADIUS))
                     .bg(color)
                     .items_center()
                     .justify_center()
-                    .when(selected, |v| {
-                        v.child(symbol(ICON_CHECK, 12., tone(0xffffff, 0xffffff)))
-                    }),
+                    .when(selected, |v| v.child(symbol(ICON_CHECK, 12., on_primary()))),
             );
         swatches = swatches.child(swatch);
     }
@@ -182,7 +182,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let custom_ring = button()
         .w(px(22.))
         .h(px(22.))
-        .rounded(px(11.))
+        .rounded(px(SUBCARD_RADIUS))
         .border(px(2.5))
         .border_color(accent())
         .bg(surface())
@@ -335,7 +335,15 @@ pub(super) fn startup_section(
 
     let mut body = view()
         .gap(px(2.))
-        .child(b4_row(st.startup.window_display, None, mode_dropdown))
+        .child(b4_row(
+            if cfg!(windows) {
+                st.startup.login_window_display
+            } else {
+                st.startup.window_display
+            },
+            None,
+            mode_dropdown,
+        ))
         .child(b4_row(
             if silent {
                 st.startup.when_window_opens
@@ -354,7 +362,7 @@ pub(super) fn startup_section(
         ))
         .child(b4_toggle(
             sys.startup_proxy,
-            None,
+            Some(sys.startup_proxy_hint.into()),
             s.prefs.startup_proxy,
             clashlite::network::supported(),
             || {
@@ -591,7 +599,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
                 .h(px(34.))
                 .flex_row()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(8.))
                 .cursor_pointer()
                 .text_color(ink())
                 .hover(|s| s.text_color(accent()))
@@ -603,7 +611,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
                 )
                 .child(
                     text(label)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(symbol(ICON_ARROW_UP_RIGHT, 12., muted())),
@@ -753,7 +761,9 @@ pub(super) fn advanced_sections(
         popup(
             view()
                 .gap_3()
-                .child(title(at.view_config_title))
+                .child(modal_header_close(at.view_config_title, move || {
+                    i.generated_config.set(None)
+                }))
                 .child(
                     scroll()
                         .max_h(px(360.))
@@ -771,8 +781,6 @@ pub(super) fn advanced_sections(
                         });
                     })
                     .into_element(),
-                    primary_action(t().common.close, true, move || i.generated_config.set(None))
-                        .into_element(),
                 ])),
             move || i.generated_config.set(None),
         )
@@ -814,7 +822,8 @@ const RELEASES_URL: &str = "https://github.com/ClashLite/Clash-Lite/releases";
 const WEBSITE_URL: &str = "https://clashlite.github.io/ClashLite-web/";
 const COMMUNITY_URL: &str = "https://t.me/+aDylVteIMMJhZGU1";
 /// Bundled programs and assets whose licenses ask to be credited where users can see them.
-const NOTICES: [(&str, &str); 5] = [
+const NOTICES: [(&str, &str); 6] = [
+    ("MiSans VF", "Xiaomi MiSans"),
     ("Concord", "GPL-3.0-or-later"),
     ("Lucide", "ISC"),
     ("Twemoji", "CC-BY 4.0"),
@@ -827,15 +836,17 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
     let u = &t().update;
     let busy = matches!(
         s.update.as_ref(),
-        clashlite::updater::State::Checking | clashlite::updater::State::Verifying(_)
+        clashlite::updater::State::Checking
+            | clashlite::updater::State::Verifying(_)
+            | clashlite::updater::State::Downloading { .. }
     );
     view()
         .w_full()
         .flex_row()
         .items_center()
         .gap(px(16.))
-        .pt(px(10.))
-        .pb(px(18.))
+        .pt(px(12.))
+        .pb(px(16.))
         .child(
             svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
                 .w(px(56.))
@@ -845,28 +856,43 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(3.))
+                .gap(px(4.))
                 .child(
                     text("Clash Lite")
-                        .text_size(px(21.))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(TEXT_PAGE))
+                        .font_weight(crate::ui::components::weight_bold())
                         .text_color(ink()),
                 )
                 .child(
                     text(format!(
                         "{}  ·  {}",
-                        a.version(env!("CARGO_PKG_VERSION")),
+                        if clashlite::IS_RELEASE {
+                            a.version(clashlite::DISPLAY_VERSION)
+                        } else {
+                            clashlite::DISPLAY_VERSION.to_owned()
+                        },
                         a.tagline
                     ))
-                    .text_size(px(12.5))
+                    .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
                 ),
         )
-        .child(action(
-            if busy { u.checking } else { u.check },
-            !busy,
-            || session::send(Message::Update(clashlite::updater::Action::Check)),
-        ))
+        .when(
+            !matches!(
+                s.update.as_ref(),
+                clashlite::updater::State::Available(_)
+                    | clashlite::updater::State::Downloading { .. }
+                    | clashlite::updater::State::Ready(_)
+            ),
+            |v| {
+                v.child(
+                    action(if busy { u.checking } else { u.check }, !busy, || {
+                        session::send(Message::Update(clashlite::updater::Action::Check))
+                    })
+                    .test_id("about-check-update"),
+                )
+            },
+        )
         .into_element()
 }
 
@@ -899,7 +925,7 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(18.))
+        .gap(px(16.))
         .py(px(8.));
     for (label, url) in [
         (a.website, WEBSITE_URL),
@@ -912,14 +938,14 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
                 .h(px(30.))
                 .flex_row()
                 .items_center()
-                .gap(px(3.))
+                .gap(px(4.))
                 .cursor_pointer()
                 .text_color(accent())
                 .hover(|s| s.opacity(PRESSED_OPACITY))
                 .on_press(move || commands::open_url(url))
                 .child(
                     text(label)
-                        .text_size(px(13.))
+                        .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(symbol(ICON_ARROW_UP_RIGHT, 13., accent())),
@@ -955,6 +981,7 @@ fn language_control(choice: clashlite::i18n::Language) -> impl IntoElement {
         .find(|(value, _)| *value == choice)
         .map_or(t().language.follow_system, |(_, name)| *name);
     dropdown(move || current.to_owned())
+        .accessibility_label(t().language.title)
         .items(
             options
                 .iter()

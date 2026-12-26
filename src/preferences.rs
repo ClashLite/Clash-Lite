@@ -273,7 +273,7 @@ impl Default for Preferences {
             language: crate::i18n::Language::SYSTEM,
             global_shortcuts: false,
             auto_restart: true,
-            geo_days: 0,
+            geo_days: 7,
             silent_start: false,
             keep_in_dock: false,
             ipv6: false,
@@ -386,7 +386,6 @@ pub struct Dashboard {
     pub traffic: bool,
     pub subscription: bool,
     pub groups: bool,
-    pub protection: bool,
     pub sites: bool,
     pub ip: bool,
     pub proxy_switch_style: ProxySwitchStyle,
@@ -397,7 +396,6 @@ impl Default for Dashboard {
             traffic: true,
             subscription: true,
             groups: true,
-            protection: true,
             sites: true,
             ip: true,
             proxy_switch_style: ProxySwitchStyle::Compact,
@@ -414,6 +412,21 @@ fn dashboard_defaults_and_roundtrip() {
     let legacy: Dashboard = serde_json::from_str(r#"{"traffic":true,"ip":false}"#).unwrap();
     assert_eq!(legacy.proxy_switch_style, ProxySwitchStyle::Compact);
     assert!(!legacy.ip);
+    // Legacy files with `protection` set to true, false, or absent all load cleanly
+    // while preserving the remaining preferences.
+    for raw in [
+        r#"{"traffic":false,"subscription":true,"groups":false,"sites":true,"ip":false,"protection":true,"proxy_switch_style":"detailed"}"#,
+        r#"{"traffic":false,"subscription":true,"groups":false,"sites":true,"ip":false,"protection":false,"proxy_switch_style":"detailed"}"#,
+        r#"{"traffic":false,"subscription":true,"groups":false,"sites":true,"ip":false,"proxy_switch_style":"detailed"}"#,
+    ] {
+        let loaded: Dashboard = serde_json::from_str(raw).unwrap();
+        assert!(!loaded.traffic);
+        assert!(loaded.subscription);
+        assert!(!loaded.groups);
+        assert!(loaded.sites);
+        assert!(!loaded.ip);
+        assert_eq!(loaded.proxy_switch_style, ProxySwitchStyle::Detailed);
+    }
     for style in [
         ProxySwitchStyle::Standard,
         ProxySwitchStyle::Compact,
@@ -465,7 +478,7 @@ fn reset_keeps_recorded_state_and_vault() {
         }
     );
     let old: Preferences = serde_json::from_str(r#"{"auto_restart":false}"#).unwrap();
-    assert_eq!(old.geo_days, 0);
+    assert_eq!(old.geo_days, 7);
     assert!(!old.ipv6 && !old.silent_start && !old.keep_in_dock);
     assert!(!old.settings_cards && old.settings_open == DEFAULT_SETTINGS_OPEN);
 }
@@ -532,4 +545,20 @@ fn update_mirror_defaults_roundtrips_and_rewrites_github_only() {
     assert_eq!(loaded.update_mirror, UpdateMirror::WgetLa);
     prefs.apply(Change::Reset);
     assert_eq!(prefs.update_mirror, UpdateMirror::GhProxyOrg);
+}
+
+#[cfg(test)]
+#[test]
+fn older_ui_font_preferences_still_load() {
+    for stored in [
+        r#"{"ui_font":"misans"}"#,
+        r#"{"ui_font":"macos"}"#,
+        r#"{"ui_font":"inter"}"#,
+        r#"{"ui_font":"unknown"}"#,
+    ] {
+        let mut prefs: Preferences = serde_json::from_str(stored).unwrap();
+        assert!(!serde_json::to_string(&prefs).unwrap().contains("ui_font"));
+        prefs.apply(Change::Reset);
+        assert!(!serde_json::to_string(&prefs).unwrap().contains("ui_font"));
+    }
 }

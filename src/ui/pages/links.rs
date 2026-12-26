@@ -280,11 +280,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             view()
                                 .flex_row()
                                 .items_end()
-                                .gap(px(5.))
+                                .gap(px(4.))
                                 .child(
                                     text(num)
                                         .number_of_lines(1)
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(crate::ui::components::weight_semibold())
                                         .text_size(px(big))
                                         .text_color(ink()),
                                 )
@@ -352,7 +352,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             return view().into_element();
         }
         let close = move || i.links_close_confirm.set(false);
-        popup(
+        popup_sized(
+            420.,
             view()
                 .gap_3()
                 .child(title(t().links.close_all))
@@ -609,7 +610,12 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .gap(px(2.))
-                                    .child(cell(&host_text, ink(), FontWeight::SEMIBOLD, TEXT_BODY))
+                                    .child(cell(
+                                        &host_text,
+                                        ink(),
+                                        crate::ui::components::weight_semibold(),
+                                        TEXT_BODY,
+                                    ))
                                     .child(cell(&second, muted(), FontWeight::NORMAL, TEXT_SMALL)),
                             );
                         let mut content = view()
@@ -765,7 +771,7 @@ fn flow_detail<F: Fn() + Copy + 'static>(
     );
     view()
         .gap_2()
-        .child(title(l.detail_title))
+        .child(modal_header_close(l.detail_title, close))
         .child(info_row(l.process, or_dash(&flow.process), false))
         .child(info_row(l.path, or_dash(&flow.path), true))
         .child(info_row(l.host, or_dash(&flow.host), true))

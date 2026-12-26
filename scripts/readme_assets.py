@@ -8,9 +8,9 @@ from statistics import median
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 MAC_DATE = "2026-12-23"
 MAC_VERSION = "0.6.0-rc.1"
-# Windows observations from the website snapshot linked in the benchmark notes.
-WINDOWS = (
-    ("Clash Lite", 59.9, 25.2, 26.1),
+WIN_DATE = "2026-12-26"
+# Historical competitor observations (MB) from the 2026-12-22 website snapshot.
+WIN_HISTORY = (
     ("Clash Verge", 317.1, 286.0, 47.5),
     ("FlClash", 465.5, 458.6, None),
 )
@@ -41,6 +41,29 @@ def mac_totals():
                 raise ValueError(f"Inconsistent total in {phase} sample {row['sample']}")
             totals.append(total)
         yield median(totals) / 2**20
+
+
+def win_totals():
+    with (DOCS / "benchmarks" / WIN_DATE / "samples.csv").open(encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    for phase in ("open", "tray"):
+        group = [r for r in rows if r["phase"] == phase]
+        if sorted(int(r["sample"]) for r in group) != list(range(1, 13)):
+            raise ValueError(f"Incomplete Windows sample sequence for {phase}")
+        priv_totals = []
+        commit_totals = []
+        for row in group:
+            priv_totals.append(float(row["app_private_mib"]) + float(row["concord_private_mib"]))
+            commit_totals.append(float(row["app_commit_mib"]) + float(row["concord_commit_mib"]))
+        yield median(priv_totals), median(commit_totals)
+
+
+def win_rows():
+    (open_priv, open_commit), (tray_priv, tray_commit) = win_totals()
+    return (
+        (("Clash Lite", open_priv, tray_priv, None), *WIN_HISTORY),
+        (open_commit, tray_commit),
+    )
 
 
 def label(x, y, value, size=15, color="", weight=400, anchor="start"):
@@ -153,28 +176,36 @@ def graphics(lang, compact):
     ), 13, "muted")])
     yield "macos", panel("macOS · Physical footprint", 182, 46, mac)
 
+    windows, (open_commit, tray_commit) = win_rows()
     win = [label(20, 30, tr("Windows（含内核）", "Windows (incl. core)"), 18, weight=600),
-           label(820, 29, tr("历史数据", "Historical data") + "  ·  2026-12-22  ·  MB", 14, "muted", anchor="end")]
+           label(820, 29, f"{WIN_DATE}  ·  MiB / MB*", 14, "muted", anchor="end")]
     columns = (20, 217, 432, 610)
     names = tr(("客户端", "打开界面", "普通托盘", "轻量模式"), ("Client", "Window open", "In tray", "Lightweight"))
     for x, name in zip(columns, names):
         win.append(label(x, 76, name, 14, "muted", 500))
-    for i, (client, *values) in enumerate(WINDOWS):
+    for i, (client, *values) in enumerate(windows):
         y = 90 + i * 56
         color = "accent" if i == 0 else ""
         win.append(rect(1, y, 838, 1, "rule"))
         win.append(label(20, y + 33, client, 15, color, 600))
         for x, value in zip(columns[1:], values):
             if value is None:
-                win.append(label(x, y + 33, tr("无此模式", "Unavailable"), 14, "muted"))
+                win.append(label(x, y + 33, "—", 14, "muted"))
             else:
                 win.append(label(x, y + 24, f"{value:.1f}", 16, color, 600))
                 win.extend(bar(x, y + 34, 164, value, 500, i == 0))
-    win.extend([rect(1, 258, 838, 1, "rule"), label(20, 282, tr(
-        "应用与内核的专用工作集合计。轻量模式及 FlClash 为单次读数，负载不同，仅供参考。与 macOS 统计口径不同。",
-        "App + core private working set. Single readings for lightweight mode and FlClash. Workloads differ. Not comparable to macOS."
-    ), 13, "muted")])
-    yield "windows", panel("Windows · Private working set", 298, 46, win)
+    win.extend([
+        rect(1, 258, 838, 1, "rule"),
+        label(20, 282, tr(
+            f"Clash Lite 为 {WIN_DATE} Win11 ARM64 虚拟机 Argus 实测专用工作集（MiB，含 Geo 规则，提交 {open_commit:.1f} / {tray_commit:.1f} MiB）。",
+            f"Clash Lite: {WIN_DATE} Win11 ARM64 VM via Argus, private working set (MiB; Geo loaded, commit {open_commit:.1f} / {tray_commit:.1f} MiB)."
+        ), 13, "muted"),
+        label(20, 301, tr(
+            "*Clash Verge / FlClash 保留 2026-12-22 官网历史记录（MB，硬件与负载不同，仅供参考）。与 macOS 口径不同。",
+            "*Clash Verge / FlClash: 2026-12-22 website records (MB; different hardware and workloads). Not comparable to macOS."
+        ), 13, "muted"),
+    ])
+    yield "windows", panel("Windows · Private working set", 317, 46, win)
 
 
 def compact_memory(tr):
@@ -192,28 +223,34 @@ def compact_memory(tr):
                 label(14, 174, tr("物理内存占用，取 12 次合计的中位数。", "sampled at one-second intervals."), 11, "muted")])
     yield "macos", panel("macOS", 188, 40, mac, 360)
 
+    windows, (open_commit, tray_commit) = win_rows()
     win = [label(14, 26, tr("Windows（含内核）", "Windows (incl. core)"), 16, weight=600),
-           label(346, 26, "2026-12-22  ·  MB", 12, "muted", anchor="end")]
+           label(346, 26, f"{WIN_DATE} · MiB/MB*", 11, "muted", anchor="end")]
     names = tr(("打开界面", "普通托盘", "轻量模式"), ("Open", "In tray", "Lightweight"))
     for x, name in zip((14, 129, 244), names):
         win.append(label(x, 64, name, 12, "muted"))
-    for i, (client, *values) in enumerate(WINDOWS):
+    for i, (client, *values) in enumerate(windows):
         y = 76 + i * 80
         color = "accent" if not i else ""
         win.extend([rect(14, y, 332, 1, "rule"), label(14, y + 22, client, 14, color, 600)])
         for x, value in zip((14, 129, 244), values):
             if value is None:
-                win.append(label(x, y + 45, tr("无此模式", "Unavailable"), 12, "muted"))
+                win.append(label(x, y + 45, "—", 12, "muted"))
             else:
                 win.append(label(x, y + 45, f"{value:.1f}", 14, color, 500))
                 win.extend(bar(x, y + 56, 98, value, 500, i == 0))
     win.extend([rect(14, 316, 332, 1, "rule"),
-                label(14, 337, tr("历史数据 · 应用与内核的专用工作集合计。",
-                                  "Historical private working set (app + core). Single"), 11, "muted"),
-                label(14, 354, tr("轻量模式和 FlClash 为单次读数，各客户端负载不同。",
-                                  "readings for lightweight mode and FlClash. Workloads"), 11, "muted"),
-                label(14, 371, tr("与 macOS 统计口径不同。", "differ. Not comparable to macOS."), 11, "muted")])
-    yield "windows", panel("Windows", 386, 40, win, 360)
+                label(14, 337, tr(
+                    f"Clash Lite：{WIN_DATE} Win11 ARM64 虚拟机 Argus",
+                    f"Clash Lite: {WIN_DATE} Win11 ARM64 VM via Argus"), 11, "muted"),
+                label(14, 354, tr(
+                    f"专用工作集（MiB；含 Geo，提交 {open_commit:.1f} / {tray_commit:.1f} MiB）。",
+                    f"private WS (MiB; Geo, commit {open_commit:.1f} / {tray_commit:.1f} MiB)."), 11, "muted"),
+                label(14, 371, tr("*其余两项为 2026-12-22 官网历史数据（MB），",
+                                  "*Others: 2026-12-22 website records (MB);"), 11, "muted"),
+                label(14, 388, tr("硬件与负载不同。与 macOS 口径不同。",
+                                  "workloads differ. Not comparable to macOS."), 11, "muted")])
+    yield "windows", panel("Windows", 403, 40, win, 360)
 
 
 def main():

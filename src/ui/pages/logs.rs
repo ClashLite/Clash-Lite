@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::icons::ICON_EXPORT;
 use clashlite::logs::{LOG_PAGE, LogRow, visible_rows};
 use std::{collections::VecDeque, sync::Arc};
 
@@ -11,7 +12,6 @@ const MONO_FONT: &str = "monospace";
 
 const ICON_PAUSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14"/></svg>"##;
 const ICON_RESUME: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l12 8-12 8Z"/></svg>"##;
-const ICON_EXPORT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7.5 11.5 12 16l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>"##;
 const ICON_CLEAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14M10 10v7M14 10v7"/></svg>"##;
 const ICON_APP_EVENTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6q5 0 5 5v8q0 5-5 5H9q-5 0-5-5V8q0-5 5-5Z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg>"##;
 const ICON_CORE_LOGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>"##;
@@ -30,7 +30,7 @@ fn level_dot(level: &str) -> View {
         match level {
             "ERROR" => danger_color(),
             "WARN" => warn_color(),
-            _ => AdaptiveColor::rgb(0x90a7c1, 0x90a7c1),
+            _ => muted(),
         },
         5.,
     )
@@ -141,106 +141,44 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     };
 
     // Header row: Title + raised Pause/Resume button + Export + Clear + Search
-    let pause_btn = button()
-        .test_id("logs-pause-btn")
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .h(px(30.))
-        .px(px(10.))
-        .mr(px(5.))
-        .rounded(px(6.))
-        .bg(surface())
-        .border_1()
-        .border_color(edge())
-        .shadow_sm()
-        .text_size(px(TEXT_SMALL))
-        .text_color(ink())
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
-        .hover(|s| s.bg(surface_alt()))
-        .active(|s| s.translate_y(px(1.)))
-        .on_press(move || {
+    let pause_btn = chip_action(
+        if is_paused { l.resume } else { l.pause },
+        Some(if is_paused { ICON_RESUME } else { ICON_PAUSE }),
+        false,
+        true,
+        move || {
             i.log_snapshot.set((!is_paused).then(|| Snapshot {
                 events: session::events(),
                 core: session::core_logs(),
             }));
-        })
-        .child(symbol(
-            if is_paused { ICON_RESUME } else { ICON_PAUSE },
-            15.,
-            ink(),
-        ))
-        .child(
-            text(if is_paused { l.resume } else { l.pause })
-                .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM),
-        );
+        },
+    )
+    .test_id("logs-pause-btn");
 
-    let export_btn = {
-        let hover = hover_fill();
-        button()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .text_size(px(TEXT_SMALL))
-            .text_color(muted())
-            .when(true, pressable)
-            .hover(move |s| s.bg(hover).text_color(ink()))
-            .on_press(move || export(i, i.log_core.get_untracked()))
-            .child(symbol(ICON_EXPORT, 16., muted()))
-            .child(
-                text(l.export)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM),
-            )
-    };
+    let export_btn = chip_action(l.export, Some(ICON_EXPORT), false, true, move || {
+        export(i, i.log_core.get_untracked())
+    });
 
-    let clear_btn = {
-        let hover = hover_fill();
-        button()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .text_size(px(TEXT_SMALL))
-            .text_color(muted())
-            .when(true, pressable)
-            .hover(move |s| s.bg(hover).text_color(danger_color()))
-            .on_press(move || {
-                session::clear();
-                i.log_expanded.set(None);
-                i.log_snapshot.set(None);
-                i.logs.page.set(0);
-            })
-            .child(symbol(ICON_CLEAR, 16., muted()))
-            .child(
-                text(l.clear)
-                    .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM),
-            )
-    };
+    let clear_btn = chip_action(l.clear, Some(ICON_CLEAR), false, true, move || {
+        session::clear();
+        i.log_expanded.set(None);
+        i.log_snapshot.set(None);
+        i.logs.page.set(0);
+    });
 
     let search_box = view()
         .w(px(210.))
         .min_w(px(140.))
         .h(px(30.))
         .ml(px(10.))
-        .px(px(9.))
-        .rounded(px(8.))
+        .px(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(edge())
         .flex_row()
         .items_center()
-        .gap(px(7.))
+        .gap(px(8.))
         .child(symbol(SEARCH, 15., muted()))
         .child(
             nsh_base::input()
@@ -252,7 +190,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .placeholder(l.search)
                 .flex_1()
                 .h(px(28.))
-                .text_size(px(12.5))
+                .text_size(px(TEXT_SMALL))
                 .bg(rgba(0)),
         );
 
@@ -264,7 +202,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .child(
             text(t().pages.logs)
                 .number_of_lines(1)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(crate::ui::components::weight_semibold())
                 .text_size(px(TEXT_PAGE))
                 .text_color(ink()),
         )
@@ -313,7 +251,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(7.))
+                .gap(px(8.))
                 .text_size(px(TEXT_BODY))
                 .text_color(tab_color)
                 .transition_colors()
@@ -327,9 +265,9 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 })
                 .child(symbol(icon, 17., tab_color))
                 .child(text(label).number_of_lines(1).font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
+                } else {
+                    crate::ui::components::weight_medium()
                 })),
         );
     }
@@ -359,8 +297,8 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .gap(px(6.))
                 .h(px(30.))
                 .px(px(8.))
-                .rounded(px(6.))
-                .text_size(px(12.))
+                .rounded(px(CHIP_RADIUS))
+                .text_size(px(TEXT_SMALL))
                 .text_color(muted())
                 .cursor_pointer()
                 .transition()
@@ -378,7 +316,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             s.bg(surface())
                 .border_1()
                 .border_color(edge())
-                .rounded(px(10.))
+                .rounded(px(SUBCARD_RADIUS))
                 .p(px(5.))
                 .min_w(px(155.))
                 .shadow_lg()
@@ -395,7 +333,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 })
                 .h(px(30.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(CHIP_RADIUS))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -406,11 +344,11 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .child(
                     text(lvl)
                         .number_of_lines(1)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
                             FontWeight::MEDIUM
+                        } else {
+                            crate::ui::components::weight_medium()
                         })
                         .text_color(if active { accent() } else { ink() }),
                 )
@@ -418,7 +356,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     text(count.to_string())
                         .number_of_lines(1)
                         .font_family(MONO_FONT)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_SMALL))
                         .text_color(muted()),
                 ),
         );
@@ -435,7 +373,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .child(level_menu);
 
     // Log list rows
-    let row_border = tone(0x2e3135, 0xeceef1);
+    let row_border = edge();
     let mut visible_entries: Vec<(usize, usize, bool, LogRow, &LogRow)> = Vec::new();
     let mut hidden = 0;
     let runs = repeat_runs(&matching);
@@ -497,7 +435,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                     .items_center()
                     .gap(px(16.))
                     .px(px(4.))
-                    .py(px(9.))
+                    .py(px(8.))
                     .min_h(px(41.))
                     .when(true, pressable)
                     .on_press(move || copy_log_line(i, copy_text.clone()))
@@ -505,7 +443,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                         text(clock)
                             .w(px(67.))
                             .font_family(MONO_FONT)
-                            .text_size(px(12.))
+                            .text_size(px(TEXT_SMALL))
                             .text_color(muted()),
                     )
                     .child(
@@ -513,12 +451,12 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                             .w(px(58.))
                             .flex_row()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(px(8.))
                             .child(level_dot(&lvl))
                             .child(
                                 text(lvl.clone())
                                     .font_family(MONO_FONT)
-                                    .text_size(px(12.))
+                                    .text_size(px(TEXT_SMALL))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(color),
                             ),
@@ -599,7 +537,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     } else {
         l.count(total)
     };
-    let footer = view().px(px(22.)).items_center().child(
+    let footer = view().px(px(24.)).items_center().child(
         view()
             .w_full()
             .max_w(px(CONTENT_MAX_WIDTH))
@@ -613,34 +551,33 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 view()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(8.))
                     .child(status_dot(status_color, 6.))
-                    .child(text(status_label).text_size(px(11.5)).text_color(muted())),
+                    .child(
+                        text(status_label)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(muted()),
+                    ),
             )
             .child(view().w(px(1.)).h(px(11.)).bg(edge()))
-            .child(text(count_text).text_size(px(11.5)).text_color(muted()))
+            .child(
+                text(count_text)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
             .child(view().flex_1())
             .child(
-                button()
-                    .test_id("logs-order-toggle")
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(11.5))
-                    .text_color(muted())
-                    .cursor_pointer()
-                    .transition()
-                    .duration(MOTION_FAST)
-                    .hover(|s| s.bg(hover_fill()).text_color(ink()))
-                    .on_press(move || {
+                chip_action(
+                    if ascending { l.oldest } else { l.newest },
+                    Some(ICON_SORT),
+                    false,
+                    true,
+                    move || {
                         i.log_ascending.set(!ascending);
                         f.page.set(0);
-                    })
-                    .child(symbol(ICON_SORT, 13., muted()))
-                    .child(text(if ascending { l.oldest } else { l.newest })),
+                    },
+                )
+                .test_id("logs-order-toggle"),
             ),
     );
 
@@ -660,7 +597,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .flex_1()
         .child(top_gradient)
         .child(
-            view().px(px(22.)).items_center().child(
+            view().px(px(24.)).items_center().child(
                 view()
                     .w_full()
                     .max_w(px(CONTENT_MAX_WIDTH))
@@ -675,7 +612,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .scrollbar(true)
                 .child(
                     view()
-                        .px(px(22.))
+                        .px(px(24.))
                         .pb_2()
                         .items_center()
                         .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),

@@ -15,7 +15,16 @@ import time
 import zipfile
 import zlib
 
-from package import APP_VERSION, ARCH_NAME, GEO, OS_NAME, ROOT, SYSTEM, TARGET
+from package import (
+    ARCH_NAME,
+    GEO,
+    OS_NAME,
+    ROOT,
+    SYSTEM,
+    TARGET,
+    artifact_stem,
+    artifact_version,
+)
 
 REPO_URL = "https://github.com/ClashLite/Clash-Lite"
 
@@ -151,12 +160,19 @@ def package_version(version):
 
 
 def file_version(version):
-    """Windows file version: four numbers, without the pre-release suffix."""
+    """Windows file version: four numbers, without the pre-release suffix.
+
+    Non-official dev labels (such as `2026-12-26 13:42 dev`) carry no leading
+    semver version numbers and map to `0.0.0.0` so VS_FIXEDFILEINFO stays valid.
+    """
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:\.\d+)?(?:[-+][0-9A-Za-z.+-]+)?", version):
+        return "0.0.0.0"
     numbers = version.split("-", 1)[0].split("+", 1)[0].split(".")
     return ".".join((numbers + ["0"] * 4)[:4])
 
 
-def windows_exe(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+def windows_exe(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
+    version = artifact_version() if version is None else version
     compiler = shutil.which("iscc") or str(
         Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
         / "Inno Setup 6/ISCC.exe"
@@ -431,7 +447,8 @@ def render_macos_distribution_xml(version, arch_name, component_pkg):
 """
 
 
-def macos_pkg(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+def macos_pkg(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
+    version = artifact_version() if version is None else version
     output = out_dir / f"{stem}.pkg"
     app_src = stage / "Clash Lite.app"
     run("codesign", "--verify", "--deep", "--strict", app_src)
@@ -584,7 +601,8 @@ def render_deb_control(version, deb_arch, installed_kib):
     )
 
 
-def linux_deb(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+def linux_deb(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
+    version = artifact_version() if version is None else version
     deb_arch = {"x64": "amd64", "arm64": "arm64"}[arch_name]
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
         root = prepare_linux_tree(stage, Path(tmp) / "deb")
@@ -698,7 +716,8 @@ def verify_rpm_concord_digest(output, stage):
         )
 
 
-def linux_rpm(stage, stem, out_dir, *, version=APP_VERSION, arch_name=ARCH_NAME):
+def linux_rpm(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
+    version = artifact_version() if version is None else version
     rpm_arch = {"x64": "x86_64", "arm64": "aarch64"}[arch_name]
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
         tmp_path = Path(tmp)
@@ -887,7 +906,7 @@ def build_installers(
     *,
     system=SYSTEM,
     formats="all",
-    version=APP_VERSION,
+    version=None,
     arch_name=ARCH_NAME,
     stem=None,
 ):
@@ -895,6 +914,8 @@ def build_installers(
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     chosen = resolve_formats(system, formats)
+    explicit_version = version is not None
+    version = artifact_version() if version is None else version
     outputs = []
     if system == "darwin" and archive.is_dir():
         if archive.name == "Clash Lite.app":
@@ -905,7 +926,12 @@ def build_installers(
             raise FileNotFoundError(
                 f"macOS bundle not found in {archive}. Run `python scripts/package.py` first."
             )
-        installer_stem = stem or f"ClashLite-{version}-macos-{arch_name}"
+        default_stem = (
+            f"ClashLite-{version}-macos-{arch_name}"
+            if explicit_version
+            else artifact_stem(os_name="macos", arch_name=arch_name)
+        )
+        installer_stem = stem or default_stem
         for fmt in chosen:
             builder = BUILDERS[(system, fmt)]
             result = builder(stage, installer_stem, out_dir, version=version, arch_name=arch_name)
@@ -947,7 +973,7 @@ if __name__ == "__main__":
         help="Comma-separated formats to build, or 'all' (windows: exe; macos: dmg; linux: deb,rpm,AppImage,tar.gz).",
     )
     args = parser.parse_args()
-    default_stem = f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}"
+    default_stem = artifact_stem(OS_NAME, ARCH_NAME)
     default_payload = (TARGET / "Clash Lite.app") if SYSTEM == "darwin" else (TARGET / f"{default_stem}.zip")
     archive_path = args.archive or default_payload
     output_dir = args.output_dir or TARGET

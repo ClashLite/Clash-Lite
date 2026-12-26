@@ -170,7 +170,7 @@ fn field_block(label: &'static str, hint: Option<&'static str>, field: AnyElemen
     view()
         .flex_col()
         .gap_2()
-        .py(px(10.))
+        .py(px(12.))
         .w_full()
         .min_w(px(0.))
         .child(
@@ -208,7 +208,7 @@ fn text_field(
         .bg(control())
         .px_3();
     let field = if multiline {
-        field.multiline(true).min_h(px(64.))
+        field.multiline(true).min_h(px(64.)).py_2()
     } else {
         field.h(px(34.))
     };
@@ -399,12 +399,6 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
             text(clashlite::i18n::t().service.save_failed)
                 .text_size(px(TEXT_CAPTION))
                 .text_color(warn_color()),
-        );
-    } else if let Some(error) = status.error.as_ref().or(status.network_error.as_ref()) {
-        body = body.child(
-            text(error.clone())
-                .text_size(px(TEXT_CAPTION))
-                .text_color(danger_color()),
         );
     }
     let technical = snap["view"]["diagnostics_details"]
@@ -777,12 +771,25 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
         ("dns_fake_ip_filter", "fake_ip_filter"),
     ] {
         let path = format!("dns.{key}");
-        let initial = join_lines(get(draft, &path));
+        let is_nameserver = key == "nameserver";
+        let raw_initial = join_lines(get(draft, &path));
+        // Keep the internal "system" fallback out of the user-facing resolver list;
+        // clearing the box restores ["system"] so validation and bootstrap stay valid.
+        let initial = if is_nameserver && raw_initial.trim() == "system" {
+            String::new()
+        } else {
+            raw_initial
+        };
         let c2 = ctx.clone();
         let d2 = draft.clone();
         let field = text_field(initial, loc("list_hint"), true, move |text| {
             let mut d = d2.clone();
-            d["dns"][key] = json!(parse_lines(&text));
+            let lines = parse_lines(&text);
+            d["dns"][key] = if is_nameserver && lines.is_empty() {
+                json!(["system"])
+            } else {
+                json!(lines)
+            };
             c2.edit(d);
         });
         rows.push(field_block(label, Some("list_hint"), field));
@@ -1092,7 +1099,7 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
                     .child(
                         text(format!("#{} · {}", idx + 1, scalar_text(&row["pattern"])))
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(crate::ui::components::weight_semibold())
                             .text_size(px(TEXT_SMALL))
                             .text_color(if focused { accent() } else { ink() }),
                     )

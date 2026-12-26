@@ -70,6 +70,8 @@ pub(super) fn node_detail_dialog(
         let copy_name = node_name.clone();
         let probe_name = node_name.clone();
         let can_test = running && !status.testing();
+        let close_label = t().common.close;
+        let hover = hover_fill();
         modal_shell(
             440.,
             None,
@@ -86,9 +88,32 @@ pub(super) fn node_detail_dialog(
                         .child(
                             text(shown.to_owned())
                                 .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .min_w(px(0.))
+                                .font_weight(crate::ui::components::weight_semibold())
                                 .text_size(px(TEXT_TITLE))
                                 .number_of_lines(2),
+                        )
+                        .child(
+                            button()
+                                .test_id("modal-close")
+                                .flex_shrink(0.)
+                                .w(px(28.))
+                                .h(px(28.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(CONTROL_RADIUS))
+                                .text_color(muted())
+                                .cursor_pointer()
+                                .tooltip(setting_tip(close_label))
+                                .accessibility_label(close_label)
+                                .hover(move |s| s.bg(hover).text_color(ink()))
+                                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                                .on_press(close)
+                                .child(
+                                    svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
+                                        .w(px(16.))
+                                        .h(px(16.)),
+                                ),
                         ),
                 )
                 .child(divider())
@@ -107,39 +132,10 @@ pub(super) fn node_detail_dialog(
                         session::send(Message::Proxy(Request::NodeDelay(probe_name.clone())))
                     })
                     .into_element(),
-                    action(t().common.close, true, close).into_element(),
                 ])),
         )
         .into_element()
     })
-}
-
-/// A filter chip that is on or off inside an expanded proxy group.
-pub(super) fn chip(active: bool, press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    let hover = hover_fill();
-    button()
-        .on_press(press)
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .h(px(28.))
-        .px(px(9.))
-        .rounded(px(CONTROL_RADIUS))
-        .when(active, |b| b.bg(selected_fill()))
-        .text_color(if active { accent() } else { muted() })
-        .text_size(px(TEXT_SMALL))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .cursor_pointer()
-        .transition()
-        .duration(MOTION_FAST)
-        .when(!active, move |b| {
-            b.hover(move |v| v.bg(hover).text_color(ink()))
-        })
-        .active(|v| v.opacity(PRESSED_OPACITY))
 }
 
 /// Direct-mode route diagram: Clash Lite cat laptop -> dashed path + blue paper
@@ -205,7 +201,7 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
         .test_id("proxy-direct-to-rule")
         .group()
         .mt(px(17.))
-        .px(px(10.))
+        .px(px(12.))
         .h(px(32.))
         .rounded(px(CONTROL_RADIUS))
         .flex_row()
@@ -223,8 +219,8 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
         })
         .child(
             text(gt.switch_to_rule)
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(TEXT_BODY))
+                .font_weight(crate::ui::components::weight_semibold())
                 .text_color(accent()),
         )
         .child(
@@ -245,14 +241,14 @@ pub(super) fn direct_mode_view(running: bool) -> impl IntoElement {
         .child(
             text(gt.direct_heading)
                 .mt(px(25.))
-                .text_size(px(18.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(TEXT_PAGE))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ink()),
         )
         .child(
             text(gt.direct_desc)
                 .mt(px(8.))
-                .text_size(px(13.))
+                .text_size(px(TEXT_BODY))
                 .text_color(muted()),
         )
         .child(switch_btn)
@@ -297,8 +293,8 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                 .child(
                     text(gt.empty_title)
                         .mt(px(20.))
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(TEXT_TITLE))
+                        .font_weight(crate::ui::components::weight_semibold())
                         .text_color(ink()),
                 )
                 .child(
@@ -310,7 +306,7 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
                         .rounded(px(CONTROL_RADIUS))
                         .flex_row()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(4.))
                         .cursor_pointer()
                         .transition()
                         .duration(MOTION_FAST)
@@ -412,7 +408,7 @@ pub(super) fn node(
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let ms = meta.and_then(|v| v.delay);
-    let pending_probe = busy || (group_testing && ms.is_none());
+    let pending_probe = busy || group_testing;
     let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     // Shared name handles: callbacks clone the Arc when pressed and only then
@@ -426,7 +422,7 @@ pub(super) fn node(
     let mut top = view()
         .flex_row()
         .items_center()
-        .gap(px(5.))
+        .gap(px(4.))
         .when(selected, |v| {
             v.child(symbol(if g.fixed { PIN } else { CHECK }, 13., accent()))
         })
@@ -434,7 +430,7 @@ pub(super) fn node(
         .child(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::BOLD)
+                .font_weight(crate::ui::components::weight_bold())
                 .number_of_lines(1)
                 .flex_1(),
         );
@@ -470,26 +466,21 @@ pub(super) fn node(
         });
     let fav_name = Arc::clone(&id);
     let is_fav = status.favorites.contains(n);
-    let fav = button()
-        .w(px(22.))
-        .h(px(22.))
-        .items_center()
-        .justify_center()
-        .rounded(px(CHIP_RADIUS))
-        .cursor_pointer()
-        .hover(|v| v.bg(hover_fill()))
-        .accessibility_label(gt.favorite_toggle)
-        .tooltip(icon_tooltip(gt.favorite_toggle))
-        .on_press(move || {
+    let fav = icon_button(
+        if is_fav { STAR_FILLED } else { STAR },
+        22.,
+        14.,
+        true,
+        is_fav,
+        false,
+        gt.favorite_toggle,
+        move || {
             session::send(Message::Proxy(Request::ToggleFavorite(
                 (*fav_name).to_owned(),
             )))
-        })
-        .child(
-            text(if is_fav { "★" } else { "☆" })
-                .text_size(px(TEXT_CAPTION))
-                .text_color(if is_fav { accent() } else { muted() }),
-        );
+        },
+    )
+    .tooltip(icon_tooltip(gt.favorite_toggle));
     let probe = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
     let test = button()
@@ -572,7 +563,7 @@ pub(super) fn node(
                         .min_w(px(0.))
                         .h_full()
                         .justify_center()
-                        .px(px(10.))
+                        .px(px(12.))
                         .gap(px(4.))
                         .child(
                             button()

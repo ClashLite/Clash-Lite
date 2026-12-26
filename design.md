@@ -1,6 +1,6 @@
 # Clash Lite 桌面界面设计指南
 
-适用于 Windows、macOS 和 Linux 的 NSH 界面。先看[共享组件](src/ui/components.rs)，再找一个相近的[页面](src/ui/pages)。颜色、尺寸和交互以共享实现为准。
+适用于 Windows、macOS 和 Linux 的 NSH 原生桌面界面。**复用优先**：改动或新建任何界面前，必须先查[共享组件](src/ui/components.rs)和相近[页面](src/ui/pages)；能用已有组件、参数或组合实现的，**严禁在页面内重造同类控件或硬编码颜色、圆角和尺寸魔数**。颜色、尺寸、状态和交互均以共享实现为准。
 
 ## 如何选择组件
 
@@ -8,6 +8,10 @@
 | --- | --- | --- |
 | 卡片、标题、工具栏 | `card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [首页](src/ui/dashboard.rs) |
 | 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
+| 纯图标按钮（可选选中/忙碌旋转态） | `icon_button`（`components.rs`，链式 `.test_id()` / `.tooltip()`） | [节点卡片](src/ui/pages/groups/node_card.rs)、[订阅](src/ui/pages/library.rs) |
+| 可点击筛选胶囊（按内容宽度，绝不拉伸） | `filter_chip`（`components.rs`） | [测速筛选](src/ui/pages/probes.rs)、[代理组筛选](src/ui/pages/groups.rs) |
+| 工具栏加号、行尾无框按钮、图标提示、设置说明气泡 | `add_button`、`row_button`、`icon_tooltip`、`setting_tip` | [组件定义](src/ui/components.rs) |
+| 菜单行与分隔线、回车提交输入框 | `menu_item`、`menu_separator`、`field_submit` | [组件定义](src/ui/components.rs) |
 | 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
 | 设置页分组：左侧图标与标题、右侧单列设置项，仅在大分组之间用一条淡横线分隔，组内不分割 | `split_section`、`b4_toggle`、`b4_row`、`b4_nav`、`b4_info_row`、`group_rule` | [设置](src/ui/pages/settings.rs) |
@@ -55,15 +59,36 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 
 ## 新增组件与页面
 
-1. **先复用。** 搜索上表中的组件及调用点。能通过已有参数或组合实现时直接复用。多个页面需要同一行为时，优先扩展已有控件，保留默认行为。
+1. **严格复用已有组件。** 先检索上表与 [src/ui/components.rs](src/ui/components.rs)，再看相近页面如何组合。只要已有组件（`card`、`action`、`setting_row`、`sliding_segmented`、`field`、`tag`、`modal_shell` 等）能通过现有参数或组合完成，就直接调用，禁止在页面里手写一套样式相近的按钮、输入框、开关、标签、弹窗或卡片壳。多个页面需要同一新能力时，优先扩展共享组件并保持默认行为兼容；仅与单一页面强绑定的业务片段才放进该页私有模块。
 2. **划分职责。** Rust 文件和函数使用 `snake_case`，类型使用 `UpperCamelCase`。控件只接收展示数据、可用状态、忙碌状态和回调，返回可组合的 NSH 元素。页面负责业务绑定，服务层处理网络、内核与持久化。默认私有，按调用范围开放。
-3. **沿用样式。** 新控件使用下方主题和尺寸常量。确需新增通用颜色或尺寸时，在 `components.rs` 按用途命名并提供亮暗主题值。避免各页复制按钮样式、选择器、提示条或弹窗壳。
+3. **沿用共享 Token 与交互态。** 新控件必须复用 `components.rs` 的色彩函数、字号、圆角、间距和状态辅助（`pressable`、`interactive`、`hover_fill`、`selected_fill`、`DISABLED_OPACITY`、`PRESSED_OPACITY`）。确需新增通用颜色或尺寸时，统一收敛到 `components.rs` 按语义命名并提供亮暗主题值，避免各页复制样式。
 4. **接入导航。** 新增一级页面时，检查 [Page 枚举](src/preferences.rs)、[pages() 和 navigate()](src/ui.rs)、`glyph_markup`、[page_body 和滚动容器](src/ui/shell.rs) 及默认启动页选项。保留旧设置的兼容性，页面不可见时停止无用刷新。
 5. **补齐验证。** 共享控件补充上方用法表和交互测试。至少检查可用与禁用行为，异步控件还需验证防重复触发和失败恢复。新页面检查入口、返回、折叠导航、滚动及中英文长文本。
 
 ## 布局与样式
 
-桌面界面以 **macOS / GNOME HIG 的原生克制结构 + Radix Colors 中性灰阶 + GitHub Primer 信息密度**为基线，围绕 Logo 品牌色（Azure 蓝 `#1689fa`）构建高辨识度但低噪音的桌面工具视觉。
+桌面界面以 **Apple / GNOME HIG 的原生克制结构 + Microsoft Fluent 2 的 4px 间距与桌面控件密度 + Radix Colors 中性灰阶 + GitHub Primer 信息密度**为基线（连接、规则、日志等数据密集页局部借鉴 Carbon 的等宽数值与紧凑行高），围绕 Logo 品牌色（Azure 蓝 `#1689fa`）构建高辨识度但低噪音的桌面工具视觉。
+
+### 间距与留白刻度（Fluent 2 4px 体系 + HIG 亲密性）
+
+所有内边距与元素间距以 **4px 为基准步进**（对应 NSH 的 `gap_*` / `p_*` / `px_*` / `py_*` 刻度），并遵守「组内间距 < 组间间距 < 区块留白」的视觉亲密性原则：
+
+| 刻度 | NSH 常用写法 | 使用场景 |
+| --- | --- | --- |
+| `4px` | `gap_1` / `p_1` | 图标与紧邻标签、标题与副说明等强关联微间距 |
+| `8px` | `gap_2` / `p_2` | 同组按钮、工具栏 `toolbar()`、表单控件内部间距 |
+| `12px` | `gap_3` / `p_3` | 页面主区块与卡片之间的常规间距、列表行内横向间距 |
+| `16px` | `gap_4` / `p_4` | 标准卡片 `card()` 内边距、弹窗正文区与分组间留白 |
+| `20px` | `px_5` / `pb_5` | 页面内容区左右外边距与底部留白（由 [shell.rs](src/ui/shell.rs) 统一提供） |
+| `24px` | `gap_6` | 设置页大分组或首页主模块之间的明确分区留白 |
+
+仅在对齐图标基线或极紧凑徽章（如 6px）时允许半步调整，禁止随意写出 `7px`、`13px`、`18px` 等无规律魔数。
+
+### 窗口壳层与响应式断点
+
+- **全局尺寸锚点**（定义于 [src/ui.rs](src/ui.rs) 与 [src/ui/shell.rs](src/ui/shell.rs)）：最小窗口 `MIN_WINDOW_WIDTH`（740）× `MIN_WINDOW_HEIGHT`（520），顶部标题栏 `TITLE_BAR_HEIGHT`（40），侧栏展开 `SIDEBAR_WIDTH`（176） / 折叠 `SIDEBAR_COLLAPSED_WIDTH`（66），主内容区最大宽度 `CONTENT_MAX_WIDTH`（1160）居中排版。
+- **窗口级断点**：窗口宽度 `< NARROW_WINDOW`（860px）时自动折叠侧栏，避免挤压主内容区。
+- **内容区离散断点**：页面布局切换统一由 [src/ui/shell.rs](src/ui/shell.rs) 的 `on_layout` 计算内容区可用宽度并写入离散 `Signal`（例如首页顶栏拆分 `>= 940`、规则宽列 `>= 980`、连接列档位 `600 / 1010`，以及 `is_two_columns` / `node_columns` / `profile_columns` / `site_columns`）。禁止在页面内部自行监听像素宽度导致拖拽窗口时高频重建。
 
 ### 色彩与表面层级
 
@@ -77,11 +102,12 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 - **语义色克制**：成功/低延迟（`mint()`）、警告（`warn_color()`）和危险（`danger_color()`）优先以文字或小圆点呈现，非高危警示不铺大面积高饱和色块。
 - **表面层级 ≤ 2 层**：窗口背景 → 内容卡片/分组。卡片内部优先使用留白与 `divider()` 分区，避免卡片内再套带边框的子卡片或多重 `inset` 盒子。
 
-### 排版与尺寸
+### 排版、圆角与控件态
 
-- 使用 `TEXT_PAGE`（20）、`TEXT_TITLE`（15）、`TEXT_BODY`（13.5）、`TEXT_SMALL`（12.5）、`TEXT_CAPTION`（11.5）。按钮高度用 `BTN_H`，圆角按层级使用 `CARD_RADIUS`、`SUBCARD_RADIUS`、`CONTROL_RADIUS`、`CHIP_RADIUS` 和 `PILL_RADIUS`。
-- 关键数值（延迟、网速、运行时间、IP）使用清晰字重和对齐，辅助文字保持克制；默认标签 `tag()` 使用中性底色与低对比文字，仅在强语义区分时传入语义色。
-- 页面滚动条靠内容区右侧。窄窗减少列数或换行，优先保证按钮和数值完整。表头分割线横贯卡片，设置项间距一致。长弹窗只滚动正文，底部操作保持可见。
+- **五级字号**：统一使用 `TEXT_PAGE`（20）、`TEXT_TITLE`（15）、`TEXT_BODY`（13.5）、`TEXT_SMALL`（12.5）、`TEXT_CAPTION`（11.5）。
+- **尺寸与圆角梯度**：标准操作控件高度使用 `BTN_H`（32）；圆角按容器层级递增，严格使用 `CHIP_RADIUS`（6）< `CONTROL_RADIUS`（8）< `SUBCARD_RADIUS`（10）< `CARD_RADIUS`（12）< `PILL_RADIUS`（999），保持内外圆角嵌套协调。
+- **交互态统一**：悬停、按压、选中和禁用态复用 `hover_fill()`、`selected_fill()`、`selected_edge()`、`DISABLED_OPACITY`（0.5）、`PRESSED_OPACITY`（0.82）及 `pressable()` / `interactive()` 包装，不在页面内手写各自不同的反馈样式。
+- **数据与滚动排版**：关键数值（延迟、网速、运行时间、IP）使用清晰字重和对齐，辅助文字保持克制；默认标签 `tag()` 使用中性底色与低对比文字，仅在强语义区分时传入语义色。页面滚动条靠内容区右侧；窄窗减少列数或换行，优先保证按钮和数值完整；表头分割线横贯卡片，设置项间距一致；长弹窗只滚动正文，底部操作保持可见。
 
 ## 视觉红线（禁止项）
 
@@ -91,6 +117,7 @@ let arrow = || symbol(ARROW_RIGHT, 14., muted());
 4. **禁止同屏重复强调**：已在主内容区展示的状态与速率，不在侧栏用高饱和色彩重复抢夺焦点。
 5. **禁止满屏彩色胶囊**：表格、节点卡和属性行中的常规元信息（协议、类型、端口、地区）采用中性文本或淡灰标签，保留单屏最多 1–2 处高饱和焦点。
 6. **禁止控件异常拉伸与大片留白**：胶囊分段条（`sliding_segmented` / `segmented_bar`）、次级按钮和紧凑操作项必须按内容宽度排版，禁止被父级纵向容器横向拉满形成大片空白底框；同一网格行中的兄弟卡片保持统一结构与等高对齐（`items_stretch()` + 统一底栏）；配置校验/应用等瞬时反馈走 `Inputs::notify` 顶部胶囊 Toast，不在列表上方插入挤动卡片布局的常驻文字行。
+7. **禁止绕过共享组件私造轮子**：不在页面内重新拼装与 `src/ui/components.rs` 功能重叠的按钮、卡片、输入框、开关、标签、分段器或弹窗壳，也不在页面中散落硬编码 RGB 色值、非标圆角或脱离 4px 刻度的随意间距；缺失的通用能力先沉淀到共享组件再复用。
 
 ## 交互与验收
 

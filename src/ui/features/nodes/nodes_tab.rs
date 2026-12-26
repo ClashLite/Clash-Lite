@@ -123,7 +123,7 @@ pub(super) fn node_editor(u: Ui, snap: &Value) -> AnyElement {
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(SUBCARD_RADIUS))
         .bg(surface())
         .border_1()
         .border_color(accent())
@@ -135,7 +135,7 @@ pub(super) fn node_editor(u: Ui, snap: &Value) -> AnyElement {
                 .gap_2()
                 .child(
                     text(format!("{}: {}", tr("ui.edit_node"), display_name))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(crate::ui::components::weight_semibold()),
                 )
                 .child(view().flex_1())
                 .child(compact(&tr("group.cancel"), true, move || {
@@ -488,7 +488,7 @@ pub(super) fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
             .flex_col()
             .gap_1()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(SUBCARD_RADIUS))
             .bg(surface())
             .border_1()
             .border_color(if is_selected { accent() } else { edge() })
@@ -516,7 +516,7 @@ pub(super) fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         ));
         top = top.child(
             text(n["name"].as_str().unwrap_or_default().to_string())
-                .font_weight(FontWeight::SEMIBOLD),
+                .font_weight(crate::ui::components::weight_semibold()),
         );
         // Badges: kind, origin, state, delay.
         top = top.child(tag(node_kind_label(n), tone(0xa5b4fc, 0x4f46e5)));

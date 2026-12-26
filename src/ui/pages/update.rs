@@ -5,6 +5,7 @@ use clashlite::updater::{Action as Update, Package, State};
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
+    let checking = matches!(s.update.as_ref(), State::Checking);
     let rows = view()
         .gap(px(2.))
         .child(b4_toggle(
@@ -18,11 +19,15 @@ pub(super) fn update_controls() -> impl IntoElement {
                 )))
             },
         ))
-        .child(b4_row(
-            u.channel,
-            Some(u.channel_hint.to_owned()),
-            update_channel(s.prefs.update_channel),
-        ))
+        .child(
+            view()
+                .when(checking, |v| v.opacity(DISABLED_OPACITY))
+                .child(b4_row(
+                    u.channel,
+                    Some(u.channel_hint.to_owned()),
+                    update_channel(s.prefs.update_channel, checking),
+                )),
+        )
         .child(b4_row(
             u.mirror,
             Some(u.mirror_hint.to_owned()),
@@ -64,36 +69,10 @@ pub(super) fn update_controls() -> impl IntoElement {
                 session::send(Message::Update(Update::Open))
             }))
         }
-        state => {
-            let busy = matches!(state, State::Checking | State::Verifying(_));
-            let failed = matches!(state, State::Missing(_) | State::Failed(_));
-            let label = match state {
-                State::Checking => u.checking,
-                State::Verifying(_) => u.verifying,
-                State::Missing(_) | State::Failed(_) => u.retry,
-                _ => u.check,
-            };
-            let status = match state {
-                State::Idle | State::Checking => u.software,
-                State::Empty => u.no_release,
-                State::Verifying(_) => u.verify_package,
-                State::Missing(_) | State::Failed(_) => u.failed,
-                _ => u.latest,
-            };
-            update
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .h(px(42.))
-                        .child(text(status))
-                        .child(view().flex_1())
-                        .child(compact(label, !busy, || {
-                            session::send(Message::Update(Update::Check))
-                        })),
-                )
-                .when(failed, |v| v.child(warning(update_label(state))))
-        }
+        State::Verifying(_) => update.child(subtle(u.verify_package)),
+        // Checking and retry live in the About header. One-shot results use the
+        // service notice queue so fast checks cannot disappear between frames.
+        _ => update,
     };
 
     let processing = matches!(
@@ -190,7 +169,10 @@ fn install() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     session::send(Message::Update(Update::Install));
 }
-fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoElement {
+fn update_channel(
+    channel: clashlite::preferences::UpdateChannel,
+    checking: bool,
+) -> impl IntoElement {
     use clashlite::preferences::UpdateChannel;
     let u = &t().update;
     let label = move || {
@@ -201,7 +183,8 @@ fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoEl
         .to_owned()
     };
     view().flex_row().child(
-        dropdown(label)
+        dropdown_state(label, !checking)
+            .test_id("update-channel")
             .items(vec![
                 nsh_base::SelectItem::new("stable", u.stable),
                 nsh_base::SelectItem::new("beta", u.beta),
@@ -210,7 +193,10 @@ fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoEl
                 UpdateChannel::Beta => "beta",
                 UpdateChannel::Stable => "stable",
             })))
-            .on_change(|value: &Option<SharedString>| {
+            .on_change(move |value: &Option<SharedString>| {
+                if checking {
+                    return;
+                }
                 let next = match value.as_deref() {
                     Some("beta") => UpdateChannel::Beta,
                     _ => UpdateChannel::Stable,
@@ -284,12 +270,12 @@ fn release_notes(notes: &str) -> impl IntoElement {
         }
         list = list.child(
             view()
-                .py(px(10.))
+                .py(px(12.))
                 .gap_1()
                 .when_some(heading, |v, h| {
                     v.child(
                         text(format!("{number}. {h}"))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(crate::ui::components::weight_semibold())
                             .text_size(px(TEXT_BODY)),
                     )
                 })
@@ -366,7 +352,7 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
                 .gap_2()
                 .child(subtle(format!(
                     "{} → {}  ·  {}",
-                    env!("CARGO_PKG_VERSION"),
+                    clashlite::DISPLAY_VERSION,
                     pkg.version,
                     bytes(pkg.size)
                 )))
