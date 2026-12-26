@@ -243,6 +243,7 @@
     "changed": "Another program changed the system proxy. Its settings were kept.",
     "retry": "Failed to restore the system proxy. Try again or check the system proxy settings.",
     "port_unknown": "Unable to confirm the original proxy port. The current settings were kept.",
+    "vpn_active": "A VPN client is running. Automatic proxy and TUN startup was skipped. You can enable them manually.",
     "existing": "A system proxy or PAC is already set. The original settings were kept.",
     "address_taken": "This proxy address is already set. Check the system proxy first.",
     "guard_failed": "Unable to start the system proxy recovery process. The network was not taken over.",

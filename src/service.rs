@@ -2356,19 +2356,6 @@ pub(crate) fn serve(
                             && matches!(action, Action::Start)
                             && requested_network.is_none();
                         let startup_error = view.network_error.take();
-                        // Retire a dead WinINet loopback endpoint before the core can bind
-                        // its port. Never touch the proxy we still own or a pending backup.
-                        #[cfg(all(windows, not(test)))]
-                        let startup_error = if core.is_none()
-                            && !session.mode.system()
-                            && !session.pending()
-                            && startup_error.is_none()
-                            && let Err(e) = session.prepare_auto_proxy()
-                        {
-                            Some(e.into())
-                        } else {
-                            startup_error
-                        };
                         resume = Some(active);
                         tasks.retire();
                         core = None;
