@@ -1,80 +1,25 @@
 use super::*;
 
-const SIDEBAR_DELTA: f32 = SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH;
-
-/// Horizontal shift of the centered content container between expanded and
-/// collapsed sidebar widths for a window of `shell_width` DIPs.
-fn sidebar_content_shift(shell_width: f32) -> f32 {
-    if shell_width <= 0. {
-        return SIDEBAR_DELTA * 0.5;
-    }
-    let content_box = CONTENT_MAX_WIDTH + 40.;
-    let expanded_left = SIDEBAR_WIDTH + ((shell_width - SIDEBAR_WIDTH - content_box).max(0.) * 0.5);
-    let collapsed_left = SIDEBAR_COLLAPSED_WIDTH
-        + ((shell_width - SIDEBAR_COLLAPSED_WIDTH - content_box).max(0.) * 0.5);
-    (expanded_left - collapsed_left).clamp(0., SIDEBAR_DELTA)
-}
-
 #[derive(Clone, Copy)]
 struct SidebarAnim {
-    /// UI-thread animated curtain offset in `[0.0, SIDEBAR_DELTA]`:
-    /// `0.0` = collapsed (`left = 66`), `SIDEBAR_DELTA` = expanded (`left = 176`).
-    curtain_x: nsh_core::element::AnimatedValue,
-    /// Instant offset `-target_curtain` so derived `content_x` starts smoothly
-    /// from the exact pre-toggle position even on rapid mid-flight reversals.
-    content_offset: nsh_core::element::AnimatedValue,
-    /// Scale factor `content_shift / SIDEBAR_DELTA` for the current window width.
-    content_scale: nsh_core::element::AnimatedValue,
-    /// Derived UI-thread translation bound to the content pane:
-    /// `(curtain_x + content_offset) * content_scale`.
-    content_x: nsh_core::element::AnimatedNode,
-    /// Latest measured shell width in DIPs (updated without reactive invalidation).
-    shell_width: Signal<f32>,
-    /// Visual collapsed state kept in sync with the curtain glide so labels
+    /// Visual collapsed state kept in sync with the pane motion so labels
     /// slide out/in cleanly under the opaque content pane.
     shown_small: Signal<bool>,
-    /// Keeps `content-pane` transparent during the glide so
-    /// sidebar labels remain visible under the sliding curtain; at rest
-    /// `content-pane` carries `bg(backdrop())` natively.
-    pane_transparent: Signal<bool>,
-    /// Committed spacer width. Keep it stable during motion even on narrow
-    /// windows, where changing width remeasures every row in the active list.
+    /// Spacer width committed immediately with `animate_layout` so the left
+    /// rail and right content pane move and resize in lockstep without an
+    /// end-of-animation width jump.
     layout_small: Signal<bool>,
     target_small: Signal<bool>,
     generation: Signal<u64>,
-    owner: Owner,
 }
 
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
-        let initial_curtain = if initial_small { 0. } else { SIDEBAR_DELTA };
-        let curtain_x = nsh_core::element::animated_value(initial_curtain);
-        let content_offset = nsh_core::element::animated_value(-initial_curtain);
-        let content_scale = nsh_core::element::animated_value(0.5);
-        let content_x = curtain_x.add(&content_offset).mul(&content_scale);
         Self {
-            curtain_x,
-            content_offset,
-            content_scale,
-            content_x,
-            shell_width: signal(0.),
             shown_small: signal(initial_small),
-            pane_transparent: signal(false),
             layout_small: signal(initial_small),
             target_small: signal(initial_small),
             generation: signal(0),
-            owner: Owner::current(),
-        }
-    }
-
-    fn set_shell_width(self, width: f32) {
-        if (width - self.shell_width.get_untracked()).abs() >= 0.5 {
-            self.shell_width.set(width);
-            // Track the centered content while the window is resized mid-glide.
-            if self.pane_transparent.get_untracked() {
-                self.content_scale
-                    .set(sidebar_content_shift(width) / SIDEBAR_DELTA);
-            }
         }
     }
 
@@ -83,44 +28,42 @@ impl SidebarAnim {
             return;
         }
         self.target_small.set(small);
-        let target_curtain = if small { 0. } else { SIDEBAR_DELTA };
         let id = self.generation.get_untracked().wrapping_add(1);
         self.generation.set(id);
-        let width = self.shell_width.get_untracked();
-        let ratio = sidebar_content_shift(width) / SIDEBAR_DELTA;
-        self.content_scale.set(ratio);
         if !animate || reduce_motion() {
-            self.pane_transparent.set(false);
             self.layout_small.set(small);
-            self.content_offset.set(-target_curtain);
-            self.curtain_x.set(target_curtain);
             self.shown_small.set(small);
             return;
         }
-        // When expanding, reveal labels under the sliding pane immediately so
+        // When expanding, reveal labels under the moving pane immediately so
         // they glide into view. When collapsing, keep labels drawn until the
         // pane finishes covering them so text never jumps or clips mid-motion.
         if !small {
             self.shown_small.set(false);
         }
-        // Translate relative to the last committed layout. Reversing direction
-        // before completion leaves the offset intact and cancels the old commit.
-        self.pane_transparent.set(true);
-        let end = self
-            .curtain_x
-            .timing(target_curtain, MOTION_PANEL, SIDEBAR_EASING);
-        run_task(self.owner, async move {
-            if end.await && self.generation.get_untracked() == id {
-                if self.layout_small.get_untracked() != small {
-                    self.layout_small.set(small);
-                    self.content_offset.set(-target_curtain);
-                }
-                self.pane_transparent.set(false);
-                if small {
-                    self.shown_small.set(true);
-                }
+        let curve = match SIDEBAR_EASING {
+            nsh_core::animation::Easing::Bezier(x1, y1, x2, y2) => {
+                nsh_core::LayoutCurve::bezier(x1, y1, x2, y2)
             }
+            _ => nsh_core::LayoutCurve::EaseInEaseOut,
+        };
+        nsh_core::element::animate_layout(nsh_core::LayoutAnimation {
+            update: Some(nsh_core::LayoutTransition::new(curve, MOTION_PANEL)),
+            ..Default::default()
         });
+        self.layout_small.set(small);
+        if small {
+            let shown_small = self.shown_small;
+            let generation = self.generation;
+            nsh_core::element::set_timeout(
+                std::time::Duration::from_millis(MOTION_PANEL as u64),
+                move || {
+                    if generation.get_untracked() == id {
+                        shown_small.set(true);
+                    }
+                },
+            );
+        }
     }
 }
 
@@ -480,60 +423,17 @@ pub(super) fn shell(
                 let _ = inputs.locale_rev.get();
                 window_buttons()
             }));
-        let pane_backdrop = dynamic(move || {
-            if !sidebar_anim.pane_transparent.get() {
-                view().into_element()
-            } else {
-                view()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(SIDEBAR_COLLAPSED_WIDTH))
-                    .right(px(-SIDEBAR_DELTA))
-                    .bg(backdrop())
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(edge())
-                    .rounded_tl(px(14.))
-                    .pointer_events(PointerEvents::None)
-                    .bind_translate_x(&sidebar_anim.curtain_x)
-                    .into_element()
-            }
-        });
         let pane = view()
             .test_id("content-pane")
             .flex_1()
             .min_w(px(0.))
-            .bg(move || {
-                if sidebar_anim.pane_transparent.get() {
-                    AdaptiveColor::from(rgba(0))
-                } else {
-                    backdrop()
-                }
-            })
+            .bg(backdrop())
             .border_t_1()
             .border_l_1()
-            .border_color(move || {
-                if sidebar_anim.pane_transparent.get() {
-                    AdaptiveColor::from(rgba(0))
-                } else {
-                    edge()
-                }
-            })
+            .border_color(edge())
             .rounded_tl(px(14.))
-            .child(
-                view()
-                    .bind_translate_x(&sidebar_anim.content_x)
-                    .child(full_page_header(sections, page, rev, inputs)),
-            )
-            // Move the viewport with its contents. A transform inside a scroll
-            // view would clip the leftmost columns while the rail retracts.
-            .child(
-                view()
-                    .flex_1()
-                    .bind_translate_x(&sidebar_anim.content_x)
-                    .child(make_body_frame()),
-            );
+            .child(full_page_header(sections, page, rev, inputs))
+            .child(view().flex_1().child(make_body_frame()));
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
         let frame = view().flex_1().bg(rail()).test_id("shell-frame");
@@ -544,7 +444,6 @@ pub(super) fn shell(
                 if frame.size.width.0 <= 0. {
                     return;
                 }
-                sidebar_anim.set_shell_width(frame.size.width.0);
                 let first = !laid_out.get_untracked();
                 if first {
                     laid_out.set(true);
@@ -562,7 +461,6 @@ pub(super) fn shell(
                     .flex_row()
                     .overflow_hidden()
                     .child(sidebar_overlay(page, sidebar_anim, inputs))
-                    .child(pane_backdrop)
                     .child(view().pointer_events(PointerEvents::None).w(move || {
                         px(if sidebar_anim.layout_small.get() {
                             SIDEBAR_COLLAPSED_WIDTH
@@ -1074,29 +972,27 @@ mod tests {
     #[component]
     fn SidebarAnimProbe() -> impl IntoElement {
         let anim = SidebarAnim::new(false);
-        anim.set_shell_width(1560.);
-        assert_eq!(sidebar_content_shift(1560.), SIDEBAR_DELTA * 0.5);
-        assert_eq!(sidebar_content_shift(1100.), SIDEBAR_DELTA);
 
-        // Collapse starts UI-thread animation while keeping labels drawn until covered.
+        // Collapse commits layout width immediately for synchronized motion
+        // while keeping labels drawn until covered by the sliding pane.
         anim.set_small(true, true);
         assert!(anim.target_small.get_untracked());
+        assert!(anim.layout_small.get_untracked());
         assert!(!anim.shown_small.get_untracked());
-        assert!(!anim.layout_small.get_untracked());
-        anim.set_shell_width(1100.);
-        assert!(!anim.layout_small.get_untracked());
-        anim.set_shell_width(1560.);
         let g1 = anim.generation.get_untracked();
 
-        // Rapid expand mid-flight increments generation, retargets, keeps labels visible.
+        // Rapid expand mid-flight increments generation, updates layout immediately,
+        // and keeps labels visible.
         anim.set_small(false, true);
         assert!(!anim.target_small.get_untracked());
+        assert!(!anim.layout_small.get_untracked());
         assert!(!anim.shown_small.get_untracked());
         assert!(anim.generation.get_untracked() > g1);
 
         // Immediate (non-animated) collapse updates visual collapsed state at once.
         anim.set_small(true, false);
         assert!(anim.target_small.get_untracked());
+        assert!(anim.layout_small.get_untracked());
         assert!(anim.shown_small.get_untracked());
 
         text("sidebar-anim-ok")
