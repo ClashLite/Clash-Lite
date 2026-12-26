@@ -533,11 +533,12 @@ pub fn parse_with(source: &str, limits: Limits) -> ParsedDoc {
         });
         return doc;
     }
-    let normalized = source
-        .strip_prefix('\u{feff}')
-        .unwrap_or(source)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    let stripped = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let normalized: std::borrow::Cow<'_, str> = if stripped.as_bytes().contains(&b'\r') {
+        std::borrow::Cow::Owned(stripped.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(stripped)
+    };
     let mut lines = Vec::new();
     let mut tab_diag: Option<Position> = None;
     for (n, raw) in normalized.split('\n').enumerate() {
