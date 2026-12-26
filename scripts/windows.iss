@@ -34,6 +34,33 @@ SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
 WizardStyle=modern
+ShowLanguageDialog=no
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh"; MessagesFile: "ChineseSimplified.isl"
+
+; 与应用本体 zh-CN/en 双语一致：按系统语言自动选择，不弹选择框。en 列首作回退，
+; 简体中文文件不在 Inno 默认安装中，随仓 vendoring（scripts/ChineseSimplified.isl）。
+[CustomMessages]
+en.LaunchAfterInstall=Launch Clash Lite after installation
+en.RunningToInstall=Clash Lite is running. Exit it from the system tray first, then click Retry to continue installing.
+en.RunningToUninstall=Clash Lite is running. Exit it from the system tray first, then click Retry to continue uninstalling.
+en.ExitFromTrayRetry=Please exit Clash Lite from the system tray and try again.
+en.OldUninstallerUnknown=Unable to verify the previous uninstaller. Uninstall Clash Lite from Windows Settings (Apps) first, then try again.
+en.PreviousUninstallIncomplete=The previous version was not fully uninstalled, so setup stopped. Make sure Clash Lite has exited, then try again.
+en.RestartWindowsFirst=Please restart Windows, then install the new version.
+en.CreateDesktopShortcut=Create a desktop shortcut
+en.DesktopShortcutFailed=The desktop shortcut could not be created. Open Clash Lite from the Start menu instead.
+zh.LaunchAfterInstall=安装完成后启动 Clash Lite
+zh.RunningToInstall=检测到 Clash Lite 正在运行。请先从系统托盘退出旧版，再点击「重试」继续安装。
+zh.RunningToUninstall=检测到 Clash Lite 正在运行。请先从系统托盘退出旧版，再点击「重试」继续卸载。
+zh.ExitFromTrayRetry=请从系统托盘退出 Clash Lite 后重试。
+zh.OldUninstallerUnknown=无法确认旧版卸载程序。请先从 Windows 已安装的应用中卸载 Clash Lite，再重试。
+zh.PreviousUninstallIncomplete=旧版卸载未完成，已停止安装。请确认旧版已退出后重试。
+zh.RestartWindowsFirst=请重启 Windows 后再安装新版。
+zh.CreateDesktopShortcut=创建桌面快捷方式
+zh.DesktopShortcutFailed=无法创建桌面快捷方式，请从开始菜单打开 Clash Lite。
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -46,7 +73,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\clashli
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\clashlite.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"
 
 [Run]
-Filename: "{app}\clashlite.exe"; WorkingDir: "{app}"; Description: "安装完成后启动 Clash Lite"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\clashlite.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchAfterInstall}"; Flags: postinstall nowait skipifsilent
 
 [Code]
 const
@@ -80,7 +107,7 @@ begin
             HasInstance('Local\app.clashlite.desktop.gpui');
 end;
 
-function WaitForClashLiteExit(Silent: Boolean; ActionText: String): Boolean;
+function WaitForClashLiteExit(Silent: Boolean; PromptText: String): Boolean;
 begin
   Result := True;
   if Silent then
@@ -90,8 +117,7 @@ begin
   end;
   while IsClashLiteRunning do
   begin
-    if MsgBox('检测到 Clash Lite 正在运行。请先从系统托盘退出旧版，再点击「重试」继续' + ActionText + '。',
-      mbConfirmation, MB_RETRYCANCEL) = IDCANCEL then
+    if MsgBox(PromptText, mbConfirmation, MB_RETRYCANCEL) = IDCANCEL then
     begin
       Result := False;
       Exit;
@@ -109,12 +135,12 @@ begin
     if not IsClashLiteRunning then Break;
     Sleep(125);
   end;
-  Result := WaitForClashLiteExit(WizardSilent, '安装');
+  Result := WaitForClashLiteExit(WizardSilent, ExpandConstant('{cm:RunningToInstall}'));
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := WaitForClashLiteExit(UninstallSilent, '卸载');
+  Result := WaitForClashLiteExit(UninstallSilent, ExpandConstant('{cm:RunningToUninstall}'));
 end;
 
 { Run only after installation is confirmed. The per-user data directory is
@@ -127,12 +153,12 @@ begin
   Result := '';
   if IsClashLiteRunning then
   begin
-    Result := '请从系统托盘退出 Clash Lite 后重试。';
+    Result := ExpandConstant('{cm:ExitFromTrayRetry}');
     Exit;
   end;
   if not RegKeyExists(HKCU, UninstallKey) then Exit;
 
-  Result := '无法确认旧版卸载程序。请先从 Windows 已安装的应用中卸载 Clash Lite，再重试。';
+  Result := ExpandConstant('{cm:OldUninstallerUnknown}');
   if not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', OldDir) then Exit;
   if not RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', Uninstaller) then Exit;
   Uninstaller := RemoveQuotes(Trim(Uninstaller));
@@ -152,7 +178,7 @@ begin
     Exit;
   end;
 
-  Result := '旧版卸载未完成，已停止安装。请确认旧版已退出后重试。';
+  Result := ExpandConstant('{cm:PreviousUninstallIncomplete}');
   HadLoginItem := RegQueryStringValue(HKCU, RunKey, RunName, LoginCommand) and
     ((CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"') = 0) or
      (CompareText(LoginCommand, '"' + AddBackslash(OldDir) + 'clashlite.exe"' + ' --login') = 0));
@@ -162,7 +188,7 @@ begin
   if Code = 3010 then
   begin
     NeedsRestart := True;
-    Result := '请重启 Windows 后再安装新版。';
+    Result := ExpandConstant('{cm:RestartWindowsFirst}');
     Exit;
   end;
   if Code <> 0 then Exit;
@@ -211,7 +237,7 @@ begin
 
   { Use identical DPI-aware controls for both rows. Inno still runs the [Run] action. }
   WizardForm.RunList.Visible := False;
-  DesktopBox := FinishOption(0, '创建桌面快捷方式');
+  DesktopBox := FinishOption(0, ExpandConstant('{cm:CreateDesktopShortcut}'));
   LaunchBox := FinishOption(1, WizardForm.RunList.Items[0]);
 end;
 
@@ -227,7 +253,7 @@ begin
   Link := ExpandConstant('{userdesktop}\Clash Lite.lnk');
   if FileExists(Link) then Exit;
   if not FileCopy(ExpandConstant('{autoprograms}\Clash Lite.lnk'), Link, True) then
-    MsgBox('无法创建桌面快捷方式，请从开始菜单打开 Clash Lite。', mbInformation, MB_OK);
+    MsgBox(ExpandConstant('{cm:DesktopShortcutFailed}'), mbInformation, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -15,7 +15,14 @@ MAX_LINE_LEN = 512
 WARN_DESC_LEN = 180
 WARN_SEMICOLONS = 2
 RUNTIME_PREFIXES = ("src/", "assets/", "locales/", "icons/")
-RUNTIME_FILES = frozenset({"scripts/package.py", "scripts/installer.py", "scripts/windows.iss"})
+RUNTIME_FILES = frozenset(
+    {
+        "scripts/package.py",
+        "scripts/installer.py",
+        "scripts/windows.iss",
+        "scripts/ChineseSimplified.isl",
+    }
+)
 EXEMPT_COMMIT_TYPES = frozenset({"ci", "test", "docs", "style", "chore", "build", "release"})
 
 

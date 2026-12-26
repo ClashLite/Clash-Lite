@@ -861,6 +861,23 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("InitializeUninstall", iss)
         self.assertIn("App Paths\\clashlite.exe", iss)
         self.assertIn("创建桌面快捷方式", iss)
+        self.assertIn('Name: "en"; MessagesFile: "compiler:Default.isl"', iss)
+        self.assertIn('Name: "zh"; MessagesFile: "ChineseSimplified.isl"', iss)
+        self.assertIn("ShowLanguageDialog=no", iss)
+        self.assertIn("{cm:LaunchAfterInstall}", iss)
+        self.assertIn("{cm:CreateDesktopShortcut}", iss)
+        # Every custom message must exist in both languages, and no
+        # user-facing string may stay hardcoded outside [CustomMessages].
+        keys = {}
+        for lang, key in re.findall(r"^(en|zh)\.(\w+)=", iss, re.M):
+            keys.setdefault(lang, set()).add(key)
+        self.assertEqual(keys.get("en"), keys.get("zh"))
+        self.assertTrue(keys.get("en"))
+        code_and_run = iss.split("[Code]", 1)[1] + iss.split("[Run]", 1)[1].split("[Code]", 1)[0]
+        self.assertFalse(re.search(r"[\u4e00-\u9fff]", code_and_run))
+        isl = (package.ROOT / "scripts/ChineseSimplified.isl").read_text(encoding="utf-8")
+        self.assertIn("LanguageID=$0804", isl)
+        self.assertIn("LanguageName=简体中文", isl)
         self.assertIn("VersionInfoVersion={#FileVersion}", iss)
         self.assertIn("recursesubdirs createallsubdirs", iss)
 
