@@ -712,13 +712,23 @@ pub(super) fn split_section(
         .items_center()
         .gap(px(8.))
         .when(!narrow, |v| {
+            // Keep left-aligned so icons across groups of varying title widths
+            // share a single vertical axis aligned with the page title and logo.
             v.w(px(LEFT_COL_W))
                 .flex_shrink(0.)
-                .justify_center()
                 .pt(px(if align_top { 10. } else { 16. }))
         })
         .when(narrow, |v| v.pb_2())
-        .child(symbol(icon, 17., muted()))
+        .child(
+            view()
+                .test_id(&format!("settings-group-icon-{heading}"))
+                .w(px(17.))
+                .h(px(17.))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(symbol(icon, 17., muted())),
+        )
         .child(
             text(heading)
                 .text_size(px(TEXT_BODY))
@@ -971,4 +981,64 @@ fn settings_b4_icons_parse_cleanly() {
     ] {
         assert!(nsh_core::svg::drawing(icon).is_ok());
     }
+}
+
+#[test]
+fn settings_left_column_icons_share_vertical_axis() {
+    #[component]
+    fn Probe() -> impl IntoElement {
+        view()
+            .w(px(SETTINGS_MAX_W))
+            .child(split_section(
+                ICON_REFRESH,
+                "版本与更新",
+                true,
+                false,
+                false,
+                view().h(px(24.)).into_element(),
+            ))
+            .child(split_section(
+                ICON_INFO,
+                "软件信息",
+                false,
+                false,
+                false,
+                view().h(px(24.)).into_element(),
+            ))
+            .child(split_section(
+                ICON_LINK,
+                "项目链接",
+                false,
+                false,
+                false,
+                view().h(px(24.)).into_element(),
+            ))
+            .child(text("icons-aligned"))
+    }
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![crate::ui::widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Probe>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(900.), px(600.)))
+        .unwrap();
+    app.wait_for("icons-aligned").unwrap();
+    let xs: Vec<f32> = ["版本与更新", "软件信息", "项目链接"]
+        .iter()
+        .map(|h| {
+            let sel = format!("id:settings-group-icon-{h}");
+            app.screen()
+                .layout(&sel)
+                .unwrap()
+                .unwrap()
+                .bounds
+                .origin
+                .x
+                .0
+        })
+        .collect();
+    assert!(
+        (xs[0] - xs[1]).abs() < 0.01 && (xs[1] - xs[2]).abs() < 0.01,
+        "expected left-column icons on one vertical line, got x={xs:?}"
+    );
 }
