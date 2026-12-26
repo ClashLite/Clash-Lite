@@ -1,7 +1,7 @@
 # 更新日志
 
 ## Unreleased
-- **界面·侧栏收起展开与右侧内容同步过渡**：改用原生 `animate_layout` 在同一提交中同步动画左侧占位宽度与右侧内容区位置/宽度，消除动画结束后右侧宽度突然跳变和背景切换闪烁。适用于 Windows、macOS 和 Linux。
+- **界面·侧栏收起展开逐帧同步过渡**：改用 `next_frame` 按 `SIDEBAR_EASING` 逐帧同步插值左侧占位宽度（窄窗展开时同步插值窗口宽度），彻底消除动画开始前或结束后右侧内容跳变与闪烁。适用于 Windows、macOS 和 Linux。
 - **更新·检查期间禁用更新通道**：正在检查更新时，更新通道行与下拉选项置灰并禁用交互，防止检查途中切换通道。适用于 Windows、macOS 和 Linux。
 - **Windows·恢复原有字重**：Windows 端不再为 MiSans 降档，改回与 macOS 一致的原始字重（`BOLD`/`SEMIBOLD`/`MEDIUM`），Linux 仍保持降一档。仅适用于 Windows。
 - **Windows·修复网卡枚举结构体偏移**：`os_interface_names` 改用 `windows-sys` 官方 `GetAdaptersAddresses` 与 `IP_ADAPTER_ADDRESSES_LH`，移除漏掉字段的手写结构体并具名化查询标志，修复 `IfType` 读取偏移错误。仅适用于 Windows。

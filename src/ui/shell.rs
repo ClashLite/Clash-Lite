@@ -1,38 +1,111 @@
 use super::*;
 
+/// Evaluates a cubic Bézier curve `y(x)` for `x` in `[0.0, 1.0]`.
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    if x <= 0. {
+        return 0.;
+    }
+    if x >= 1. {
+        return 1.;
+    }
+    let sample = |a: f32, b: f32, t: f32| {
+        let inv = 1. - t;
+        3. * inv * inv * t * a + 3. * inv * t * t * b + t * t * t
+    };
+    let deriv = |a: f32, b: f32, t: f32| {
+        let inv = 1. - t;
+        3. * inv * inv * a + 6. * inv * t * (b - a) + 3. * t * t * (1. - b)
+    };
+    let mut t = x;
+    for _ in 0..6 {
+        let err = sample(x1, x2, t) - x;
+        if err.abs() < 1e-4 {
+            break;
+        }
+        let d = deriv(x1, x2, t);
+        if d.abs() < 1e-5 {
+            break;
+        }
+        t = (t - err / d).clamp(0., 1.);
+    }
+    sample(y1, y2, t)
+}
+
+fn ease_sidebar(progress: f32) -> f32 {
+    match SIDEBAR_EASING {
+        nsh_core::animation::Easing::Bezier(x1, y1, x2, y2) => {
+            cubic_bezier(x1, y1, x2, y2, progress)
+        }
+        _ => progress,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SidebarAnim {
     /// Visual collapsed state kept in sync with the pane motion so labels
     /// slide out/in cleanly under the opaque content pane.
     shown_small: Signal<bool>,
-    /// Spacer width committed immediately with `animate_layout` so the left
-    /// rail and right content pane move and resize in lockstep without an
-    /// end-of-animation width jump.
-    layout_small: Signal<bool>,
+    /// Live animated rail width in DIPs (`SIDEBAR_COLLAPSED_WIDTH` ..= `SIDEBAR_WIDTH`).
+    /// Driving the spacer width per frame moves and resizes the left rail and
+    /// right content pane together without start- or end-of-animation jumps.
+    rail_width: Signal<f32>,
+    /// Latest measured shell width in DIPs.
+    shell_width: Signal<f32>,
+    /// True while a frame-by-frame transition is running so `on_layout` does
+    /// not fight an animated narrow-window resize.
+    animating: Signal<bool>,
     target_small: Signal<bool>,
     generation: Signal<u64>,
+    owner: Owner,
 }
 
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
+        let width = if initial_small {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
         Self {
             shown_small: signal(initial_small),
-            layout_small: signal(initial_small),
+            rail_width: signal(width),
+            shell_width: signal(0.),
+            animating: signal(false),
             target_small: signal(initial_small),
             generation: signal(0),
+            owner: Owner::current(),
         }
     }
 
     fn set_small(self, small: bool, animate: bool) {
-        if small == self.target_small.get_untracked() && animate {
+        self.set_small_with_window(small, animate, None);
+    }
+
+    fn set_small_with_window(self, small: bool, animate: bool, target_win_width: Option<f32>) {
+        if small == self.target_small.get_untracked() && animate && target_win_width.is_none() {
             return;
         }
+        let target_rail = if small {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
         self.target_small.set(small);
         let id = self.generation.get_untracked().wrapping_add(1);
         self.generation.set(id);
         if !animate || reduce_motion() {
-            self.layout_small.set(small);
+            self.animating.set(false);
+            self.rail_width.set(target_rail);
             self.shown_small.set(small);
+            if let Some(w) = target_win_width {
+                desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                    x: None,
+                    y: None,
+                    width: Some(px(w)),
+                    height: None,
+                    animated: Some(false),
+                });
+            }
             return;
         }
         // When expanding, reveal labels under the moving pane immediately so
@@ -41,29 +114,49 @@ impl SidebarAnim {
         if !small {
             self.shown_small.set(false);
         }
-        let curve = match SIDEBAR_EASING {
-            nsh_core::animation::Easing::Bezier(x1, y1, x2, y2) => {
-                nsh_core::LayoutCurve::bezier(x1, y1, x2, y2)
-            }
-            _ => nsh_core::LayoutCurve::EaseInEaseOut,
-        };
-        nsh_core::element::animate_layout(nsh_core::LayoutAnimation {
-            update: Some(nsh_core::LayoutTransition::new(curve, MOTION_PANEL)),
-            ..Default::default()
+        let from_rail = self.rail_width.get_untracked();
+        let win_resize = target_win_width.and_then(|to| {
+            let from = self.shell_width.get_untracked();
+            (from > 0. && (to - from).abs() >= 1.).then_some((from, to))
         });
-        self.layout_small.set(small);
-        if small {
-            let shown_small = self.shown_small;
-            let generation = self.generation;
-            nsh_core::element::set_timeout(
-                std::time::Duration::from_millis(MOTION_PANEL as u64),
-                move || {
-                    if generation.get_untracked() == id {
-                        shown_small.set(true);
-                    }
-                },
-            );
+        if (target_rail - from_rail).abs() < 0.5 && win_resize.is_none() {
+            self.animating.set(false);
+            self.rail_width.set(target_rail);
+            self.shown_small.set(small);
+            return;
         }
+        self.animating.set(true);
+        let duration = std::time::Duration::from_millis(MOTION_PANEL as u64);
+        let start = std::time::Instant::now();
+        run_task(self.owner, async move {
+            loop {
+                nsh_core::element::next_frame().await;
+                if self.generation.get_untracked() != id {
+                    return;
+                }
+                let raw = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+                let eased = ease_sidebar(raw);
+                self.rail_width
+                    .set(from_rail + (target_rail - from_rail) * eased);
+                if let Some((from_w, to_w)) = win_resize {
+                    desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                        x: None,
+                        y: None,
+                        width: Some(px(from_w + (to_w - from_w) * eased)),
+                        height: None,
+                        animated: Some(false),
+                    });
+                }
+                if raw >= 1. {
+                    self.rail_width.set(target_rail);
+                    self.animating.set(false);
+                    if small {
+                        self.shown_small.set(true);
+                    }
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -380,17 +473,13 @@ pub(super) fn shell(
                     let was_small = collapsed.get_untracked() || inputs.narrow.get_untracked();
                     if was_small {
                         collapsed.set(false);
-                        if inputs.narrow.get_untracked() {
-                            desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
-                                x: None,
-                                y: None,
-                                width: Some(px(NARROW_WINDOW)),
-                                height: None,
-                                animated: Some(true),
-                            });
+                        let widen = if inputs.narrow.get_untracked() {
                             inputs.narrow.set(false);
-                        }
-                        sidebar_anim.set_small(false, true);
+                            Some(NARROW_WINDOW)
+                        } else {
+                            None
+                        };
+                        sidebar_anim.set_small_with_window(false, true, widen);
                     } else {
                         collapsed.set(true);
                         sidebar_anim.set_small(true, true);
@@ -444,9 +533,15 @@ pub(super) fn shell(
                 if frame.size.width.0 <= 0. {
                     return;
                 }
+                if (frame.size.width.0 - sidebar_anim.shell_width.get_untracked()).abs() >= 0.5 {
+                    sidebar_anim.shell_width.set(frame.size.width.0);
+                }
                 let first = !laid_out.get_untracked();
                 if first {
                     laid_out.set(true);
+                }
+                if sidebar_anim.animating.get_untracked() {
+                    return;
                 }
                 let narrow = frame.size.width.0 < NARROW_WINDOW;
                 if narrow != inputs.narrow.get_untracked() {
@@ -461,13 +556,11 @@ pub(super) fn shell(
                     .flex_row()
                     .overflow_hidden()
                     .child(sidebar_overlay(page, sidebar_anim, inputs))
-                    .child(view().pointer_events(PointerEvents::None).w(move || {
-                        px(if sidebar_anim.layout_small.get() {
-                            SIDEBAR_COLLAPSED_WIDTH
-                        } else {
-                            SIDEBAR_WIDTH
-                        })
-                    }))
+                    .child(
+                        view()
+                            .pointer_events(PointerEvents::None)
+                            .w(move || px(sidebar_anim.rail_width.get())),
+                    )
                     .child(pane),
             )
     };
@@ -971,28 +1064,44 @@ mod tests {
 
     #[component]
     fn SidebarAnimProbe() -> impl IntoElement {
-        let anim = SidebarAnim::new(false);
+        // Verify easing curve endpoints and monotonic interior.
+        assert_eq!(cubic_bezier(0.32, 0.1, 0.26, 1., 0.), 0.);
+        assert_eq!(cubic_bezier(0.32, 0.1, 0.26, 1., 1.), 1.);
+        let mid = cubic_bezier(0.32, 0.1, 0.26, 1., 0.5);
+        assert!(mid > 0. && mid < 1.);
 
-        // Collapse commits layout width immediately for synchronized motion
-        // while keeping labels drawn until covered by the sliding pane.
+        let anim = SidebarAnim::new(false);
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
+
+        // Collapse starts per-frame transition without snapping rail width
+        // (unless the host prefers reduced motion).
         anim.set_small(true, true);
         assert!(anim.target_small.get_untracked());
-        assert!(anim.layout_small.get_untracked());
-        assert!(!anim.shown_small.get_untracked());
+        if reduce_motion() {
+            assert!(!anim.animating.get_untracked());
+            assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
+            assert!(anim.shown_small.get_untracked());
+        } else {
+            assert!(anim.animating.get_untracked());
+            assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
+            assert!(!anim.shown_small.get_untracked());
+        }
         let g1 = anim.generation.get_untracked();
 
-        // Rapid expand mid-flight increments generation, updates layout immediately,
-        // and keeps labels visible.
+        // Rapid expand back to the starting width on the same tick cancels the
+        // collapse immediately without running a redundant animation loop.
         anim.set_small(false, true);
         assert!(!anim.target_small.get_untracked());
-        assert!(!anim.layout_small.get_untracked());
         assert!(!anim.shown_small.get_untracked());
         assert!(anim.generation.get_untracked() > g1);
+        assert!(!anim.animating.get_untracked());
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
 
-        // Immediate (non-animated) collapse updates visual collapsed state at once.
+        // Immediate (non-animated) collapse updates rail width and labels at once.
         anim.set_small(true, false);
         assert!(anim.target_small.get_untracked());
-        assert!(anim.layout_small.get_untracked());
+        assert!(!anim.animating.get_untracked());
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
         assert!(anim.shown_small.get_untracked());
 
         text("sidebar-anim-ok")
