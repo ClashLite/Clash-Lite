@@ -616,83 +616,6 @@ pub(super) fn split_section(
     }
 }
 
-/// Tactile B4 slide switch: 40x22 rounded-rectangle track with `|` / `○` state
-/// marks and a 19x18 white thumb with 3 subtle vertical grip bars.
-pub(super) fn b4_toggle_track(active: bool) -> impl IntoElement {
-    let track_bg = if active {
-        primary_fill()
-    } else {
-        tone(0x3a3e44, 0xd4d9e0)
-    };
-    let track_edge = if active {
-        primary_fill()
-    } else {
-        tone(0x4a4f57, 0xc3c9d1)
-    };
-    let grip = tone(0xadb4be, 0xbbc1c9);
-    let ring = tone(0x8b94a1, 0x8b94a1);
-    view()
-        .w(px(40.))
-        .h(px(22.))
-        .rounded(px(CONTROL_RADIUS))
-        .bg(track_bg)
-        .border_1()
-        .border_color(track_edge)
-        .flex_shrink(0.)
-        .transition_colors()
-        .duration(160.)
-        // Left vertical bar when ON.
-        .when(active, |v| {
-            v.child(
-                view()
-                    .absolute()
-                    .left(px(8.))
-                    .top(px(6.5))
-                    .w(px(1.6))
-                    .h(px(7.))
-                    .rounded(px(1.))
-                    .bg(on_primary()),
-            )
-        })
-        // Right hollow circle when OFF.
-        .when(!active, |v| {
-            v.child(
-                view()
-                    .absolute()
-                    .right(px(6.))
-                    .top(px(6.5))
-                    .w(px(7.))
-                    .h(px(7.))
-                    .rounded(px(3.5))
-                    .border(px(1.4))
-                    .border_color(ring),
-            )
-        })
-        // Sliding thumb with 3 tiny grip lines.
-        .child(
-            view()
-                .absolute()
-                .left(px(1.5))
-                .top(px(1.))
-                .w(px(19.))
-                .h(px(18.))
-                .rounded(px(CHIP_RADIUS))
-                .bg(on_primary())
-                .shadow_sm()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(2.))
-                .transition_transform()
-                .duration(180.)
-                .ease_out()
-                .translate_x(px(if active { 17. } else { 0. }))
-                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
-                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
-                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip)),
-        )
-}
-
 /// Cardless, dividerless 44px toggle row with right-aligned tactile switch.
 pub(super) fn b4_toggle(
     label: &'static str,
@@ -738,7 +661,7 @@ pub(super) fn b4_toggle(
                     v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
                 }),
         )
-        .child(b4_toggle_track(active))
+        .child(toggle_track(active))
 }
 
 /// Cardless, dividerless 44px setting row with right-aligned control.

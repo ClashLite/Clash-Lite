@@ -473,28 +473,80 @@ pub(super) fn tag(label: impl Into<String>, color: AdaptiveColor) -> impl IntoEl
         .font_weight(FontWeight::MEDIUM)
 }
 
+/// Tactile slide switch matching the settings page: 40x22 rounded-rectangle
+/// track with `|` / `○` state marks and a 19x18 white thumb with 3 subtle grip bars.
 pub(super) fn toggle_track(active: bool) -> impl IntoElement {
+    let track_bg = if active {
+        primary_fill()
+    } else {
+        tone(0x3a3e44, 0xd4d9e0)
+    };
+    let track_edge = if active {
+        primary_fill()
+    } else {
+        tone(0x4a4f57, 0xc3c9d1)
+    };
+    let grip = tone(0xadb4be, 0xbbc1c9);
+    let ring = tone(0x8b94a1, 0x8b94a1);
     view()
-        .w(px(38.))
-        .p(px(3.))
-        .flex_row()
-        .rounded(px(PILL_RADIUS))
-        .bg(if active {
-            primary_fill()
-        } else {
-            tone(0x383b42, 0xcad0da)
-        })
+        .w(px(40.))
+        .h(px(22.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(track_bg)
+        .border_1()
+        .border_color(track_edge)
+        .flex_shrink(0.)
         .transition_colors()
-        .duration(MOTION_CONTROL)
+        .duration(160.)
+        // Left vertical bar when ON.
+        .when(active, |v| {
+            v.child(
+                view()
+                    .absolute()
+                    .left(px(8.))
+                    .top(px(6.5))
+                    .w(px(1.6))
+                    .h(px(7.))
+                    .rounded(px(1.))
+                    .bg(on_primary()),
+            )
+        })
+        // Right hollow circle when OFF.
+        .when(!active, |v| {
+            v.child(
+                view()
+                    .absolute()
+                    .right(px(6.))
+                    .top(px(6.5))
+                    .w(px(7.))
+                    .h(px(7.))
+                    .rounded(px(3.5))
+                    .border(px(1.4))
+                    .border_color(ring),
+            )
+        })
+        // Sliding thumb with 3 tiny grip lines.
         .child(
             view()
-                .h(px(16.))
-                .w(px(16.))
-                .rounded(px(PILL_RADIUS))
+                .absolute()
+                .left(px(1.5))
+                .top(px(1.))
+                .w(px(19.))
+                .h(px(18.))
+                .rounded(px(CHIP_RADIUS))
                 .bg(on_primary())
+                .shadow_sm()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
                 .transition_transform()
-                .ease_spring(pill_spring())
-                .translate_x(px(if active { 16. } else { 0. })),
+                .duration(180.)
+                .ease_out()
+                .translate_x(px(if active { 17. } else { 0. }))
+                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
+                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip))
+                .child(view().w(px(1.)).h(px(6.)).rounded(px(1.)).bg(grip)),
         )
 }
 
