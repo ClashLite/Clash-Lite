@@ -89,6 +89,20 @@ struct Runtime {
     /// previews are accepted only against this process-local fence; the host
     /// refreshes it before preview, refresh and deletion.
     sources: HashMap<String, ObservedSource>,
+    /// Strictly non-sensitive metadata (node names, group names, rule strings,
+    /// safe scalar values) derived from `observe_source` for editor previews.
+    source_metas: HashMap<String, ObservedMeta>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct ObservedMeta {
+    revision: u64,
+    nodes: Vec<String>,
+    groups: Vec<String>,
+    rules: Vec<String>,
+    has_fallback_rule: bool,
+    group_members: HashMap<String, Vec<String>>,
+    safe_scalars: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -702,6 +716,8 @@ fn dispatch(command: FeatureCommand) -> FeatureReply {
         "move" => action_move(command),
         "trust" => action_trust(command),
         "set_enabled" => action_enabled(command),
+        "restore_version" => action_restore_version(command),
+        "dry_run_script" => action_dry_run_script(command),
         "preview" => action_preview(command),
         "cancel" => action_cancel(command),
         "confirm" => action_confirm(command),
@@ -777,6 +793,13 @@ fn action_save(command: FeatureCommand) -> FeatureReply {
         incoming.trusted_digest = existing.trusted_digest.clone();
         incoming.enabled = existing.enabled;
         incoming.digest = existing.digest.clone();
+        incoming.history = existing.history.clone();
+        if incoming.source_url.is_none() {
+            incoming.source_url = existing.source_url.clone();
+        }
+        if incoming.source_digest.is_none() {
+            incoming.source_digest = existing.source_digest.clone();
+        }
         if incoming.source != existing.source {
             incoming.trusted_digest = None;
             incoming.enabled = false;
@@ -816,6 +839,13 @@ fn action_save(command: FeatureCommand) -> FeatureReply {
     }
     let mut next = rt.state.clone();
     if let Some(index) = existing_index {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut prior = next.items[index].clone();
+        prior.push_history(rt.state.revision, ts);
+        incoming.history = prior.history;
         next.items[index] = incoming.clone();
     } else {
         bump_next_id(&mut next.next_id, &incoming.id);
@@ -1031,30 +1061,64 @@ fn action_move(command: FeatureCommand) -> FeatureReply {
             true,
         );
     };
-    let target = match command.payload.get("direction").and_then(Value::as_str) {
-        Some("up") if index > 0 => index - 1,
-        Some("down") if index + 1 < rt.state.items.len() => index + 1,
-        Some("up") | Some("down") => {
+    let item_scope = rt.state.items[index].scope;
+    let item_profile = rt.state.items[index].profile_id.clone();
+    let same_group = |other: &Item| {
+        other.scope == item_scope
+            && (item_scope == ScopeKind::Global || other.profile_id == item_profile)
+    };
+    let mut next = rt.state.clone();
+    if let Some(target_id) = command.payload.get("target_id").and_then(Value::as_str) {
+        let Some(target_idx) = find_index(&rt.state, target_id) else {
+            return error_reply_raw(
+                envelope,
+                "enhance.item.not_found",
+                "The target enhancement no longer exists.",
+                true,
+                true,
+            );
+        };
+        if !same_group(&rt.state.items[target_idx]) {
             return error_reply_raw(
                 envelope,
                 "enhance.item.boundary",
-                "The enhancement is already at the end of the order.",
+                "Items can only be reordered inside the same scope group.",
                 false,
                 true,
             );
         }
-        _ => {
+        if index != target_idx {
+            let moved = next.items.remove(index);
+            next.items.insert(target_idx, moved);
+        }
+    } else {
+        let target = match command.payload.get("direction").and_then(Value::as_str) {
+            Some("up") => rt.state.items[..index].iter().rposition(same_group),
+            Some("down") => rt.state.items[index + 1..]
+                .iter()
+                .position(same_group)
+                .map(|off| index + 1 + off),
+            Some(_) | None => {
+                return error_reply_raw(
+                    envelope,
+                    "enhance.item.direction",
+                    "The move direction must be up or down.",
+                    false,
+                    true,
+                );
+            }
+        };
+        let Some(target) = target else {
             return error_reply_raw(
                 envelope,
-                "enhance.item.direction",
-                "The move direction must be up or down.",
+                "enhance.item.boundary",
+                "The enhancement is already at the end of its group.",
                 false,
                 true,
             );
-        }
-    };
-    let mut next = rt.state.clone();
-    next.items.swap(index, target);
+        };
+        next.items.swap(index, target);
+    }
     next.revision = rt.state.revision.saturating_add(1);
     let dir = rt.dir.clone().expect("checked initialized");
     if let Err(code) = write_state(&dir, &next) {
@@ -1624,6 +1688,185 @@ fn action_undo(command: FeatureCommand) -> FeatureReply {
     rt.undo = None;
     rt.state_notice = None;
     FeatureReply::ok(envelope, MODULE, json!({ "revision": rt.state.revision }))
+}
+
+fn action_restore_version(command: FeatureCommand) -> FeatureReply {
+    let envelope = command.envelope.clone();
+    let mut rt = lock_runtime();
+    if rt.dir.is_none() {
+        return uninitialized_error(envelope);
+    }
+    if let Some(reply) = storage_blocked(&rt, envelope.clone()) {
+        return reply;
+    }
+    if let Some(reply) = mutation_revision_error(&rt, &envelope) {
+        return reply;
+    }
+    let Some(id) = payload_id(&command.payload) else {
+        return error_reply_raw(
+            envelope,
+            "enhance.item.id_required",
+            "An enhancement ID is required.",
+            false,
+            true,
+        );
+    };
+    let Some(index) = find_index(&rt.state, &id) else {
+        return error_reply_raw(
+            envelope,
+            "enhance.item.not_found",
+            "The enhancement no longer exists.",
+            true,
+            true,
+        );
+    };
+    let hist_idx = command
+        .payload
+        .get("history_index")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let Some(entry) = rt.state.items[index].history.get(hist_idx).cloned() else {
+        return error_reply_raw(
+            envelope,
+            "enhance.item.not_found",
+            "The requested history version no longer exists.",
+            false,
+            true,
+        );
+    };
+    let mut next = rt.state.clone();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let item = &mut next.items[index];
+    item.push_history(rt.state.revision, ts);
+    item.name = entry.name;
+    item.kind = entry.kind;
+    item.scope = entry.scope;
+    item.profile_id = entry.profile_id;
+    item.definition = entry.definition;
+    // Restored versions NEVER inherit trust or enabled state.
+    item.trusted_digest = None;
+    item.enabled = false;
+    item.refresh_digest();
+    let issues = validate_item(item);
+    if !issues.is_empty() {
+        return validation_reply(envelope, &issues);
+    }
+    next.revision = rt.state.revision.saturating_add(1);
+    let dir = rt.dir.clone().expect("checked initialized");
+    if let Err(code) = write_state(&dir, &next) {
+        return error_reply_raw(
+            envelope,
+            &code,
+            "The enhancement state could not be saved.",
+            true,
+            false,
+        );
+    }
+    let undo = rt.state.clone();
+    cancel_pending(&mut rt);
+    rt.state = next;
+    rt.undo = Some(undo);
+    rt.state_notice = None;
+    FeatureReply::ok(
+        envelope,
+        MODULE,
+        json!({ "id": id, "revision": rt.state.revision }),
+    )
+}
+
+fn action_dry_run_script(command: FeatureCommand) -> FeatureReply {
+    let envelope = command.envelope.clone();
+    if command.payload.get("reviewed").and_then(Value::as_bool) != Some(true) {
+        return error_reply_raw(
+            envelope,
+            "enhance.item.untrusted",
+            "Explicit one-time review is required before running an untrusted script.",
+            false,
+            true,
+        );
+    }
+    let source = command
+        .payload
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let def = json!({ "format": 1, "source": source });
+    let syntax_issues = super::js::validate_definition(&def, FORMAT_VERSION);
+    if !syntax_issues.is_empty() {
+        return validation_reply(envelope, &syntax_issues);
+    }
+    if !worker_available() {
+        return error_reply_raw(
+            envelope,
+            "enhance.worker.unavailable",
+            "The isolated script worker is unavailable.",
+            true,
+            false,
+        );
+    }
+    let input_tree = command
+        .payload
+        .get("tree")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "log-level": "info",
+                "proxies": [
+                    {"name": "HK 01", "type": "ss"},
+                    {"name": "SG 01", "type": "ss"}
+                ],
+                "proxy-groups": [
+                    {"name": "AUTO", "type": "select", "proxies": ["HK 01", "SG 01"]}
+                ],
+                "rules": ["MATCH,AUTO"]
+            })
+        });
+    let temp_item = Item {
+        id: "dry-run".to_owned(),
+        name: "dry-run".to_owned(),
+        scope: ScopeKind::Global,
+        profile_id: None,
+        kind: Kind::Script,
+        format_version: FORMAT_VERSION,
+        enabled: false,
+        trusted_digest: None,
+        source: "manual".to_owned(),
+        definition: def,
+        digest: String::new(),
+        history: Vec::new(),
+        source_url: None,
+        source_digest: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let limits = Limits::default();
+    let deadline = Instant::now() + Duration::from_millis(limits.script_ms);
+    let started = Instant::now();
+    match run_script(
+        &temp_item,
+        &input_tree,
+        &limits,
+        deadline,
+        &cancel,
+        worker_available(),
+    ) {
+        Ok(out) => {
+            let diff = diff::summary(&input_tree, &out);
+            FeatureReply::ok(
+                envelope,
+                MODULE,
+                json!({
+                    "ok": true,
+                    "duration_ms": started.elapsed().as_millis() as u64,
+                    "diff": diff,
+                }),
+            )
+        }
+        Err(issues) => validation_reply(envelope, &issues),
+    }
 }
 
 fn action_recover(command: FeatureCommand) -> FeatureReply {
@@ -2350,10 +2593,90 @@ fn worker_main() -> ! {
 /// `tree` is the original, unenhanced tree. Call on every source refresh; call
 /// `forget_source` on deletion. The registry is process-local and is not
 /// restored from disk, so the host must populate it after startup.
+fn build_observed_meta(revision: u64, tree: &Value) -> ObservedMeta {
+    let nodes = tree
+        .get("proxies")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut groups = Vec::new();
+    let mut group_members = HashMap::new();
+    if let Some(arr) = tree.get("proxy-groups").and_then(Value::as_array) {
+        for g in arr {
+            let Some(name) = g.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            groups.push(name.to_owned());
+            let members: Vec<String> = g
+                .get("proxies")
+                .and_then(Value::as_array)
+                .map(|m| {
+                    m.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            group_members.insert(name.to_owned(), members);
+        }
+    }
+    let rules: Vec<String> = tree
+        .get("rules")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .take(2000)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_fallback_rule = rules.iter().any(|r| {
+        r.trim_start()
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("MATCH,"))
+    });
+    let mut safe_scalars = serde_json::Map::new();
+    if let Some(obj) = tree.as_object() {
+        for key in [
+            "log-level",
+            "mode",
+            "allow-lan",
+            "ipv6",
+            "mixed-port",
+            "port",
+            "socks-port",
+            "find-process-mode",
+            "unified-delay",
+            "tcp-concurrent",
+        ] {
+            if let Some(v) = obj.get(key)
+                && matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_))
+            {
+                safe_scalars.insert(key.to_owned(), v.clone());
+            }
+        }
+    }
+    ObservedMeta {
+        revision,
+        nodes,
+        groups,
+        rules,
+        has_fallback_rule,
+        group_members,
+        safe_scalars,
+    }
+}
+
 pub fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> bool {
     if profile_id.trim().is_empty() || !tree.is_object() {
         return false;
     }
+    let meta = build_observed_meta(revision, tree);
     let mut rt = lock_runtime();
     rt.sources.insert(
         profile_id.to_owned(),
@@ -2362,8 +2685,92 @@ pub fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> bool {
             tree_digest: tree_digest(tree),
         },
     );
+    rt.source_metas.insert(profile_id.to_owned(), meta);
     discard_invalid_applied(&mut rt);
     true
+}
+
+/// Returns non-sensitive observed metadata (node names, group names, rules,
+/// safe scalar keys) for the given source ID without exposing credentials.
+pub fn source_meta(profile_id: &str) -> Value {
+    let rt = lock_runtime();
+    rt.source_metas
+        .get(profile_id)
+        .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null)
+}
+
+/// Preview helper for P2 dynamic node pattern replacement using the exact same
+/// bounded matcher as the runtime engine.
+pub fn dynamic_replace_preview(name: &str, pattern: &str, replacement: &str) -> Option<String> {
+    super::nodes::dynamic_replace(name, pattern, replacement)
+}
+
+/// Runs enabled and trusted extensions against each supplied `(profile_id, revision, tree)`
+/// for P2 cross-subscription global impact precheck. Never modifies state or publishes.
+pub fn precheck_all(sources: Vec<(String, u64, Value)>) -> Value {
+    let limits = Limits::default();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_ok = worker_available();
+    let mut results = Vec::with_capacity(sources.len());
+    for (profile_id, revision, tree) in sources {
+        let chain = {
+            let rt = lock_runtime();
+            chain_for(&rt.state, &profile_id)
+        };
+        if chain.is_empty() {
+            results.push(json!({
+                "profile_id": profile_id,
+                "status": "skipped",
+                "reason": "no_enabled_items",
+            }));
+            continue;
+        }
+        let candidate_val = json!({
+            "profile_id": profile_id,
+            "revision": revision,
+            "tree": tree,
+        });
+        let Ok(candidate) = Candidate::parse(&candidate_val) else {
+            results.push(json!({
+                "profile_id": profile_id,
+                "status": "failed",
+                "reason": "invalid_candidate",
+            }));
+            continue;
+        };
+        let outcome = run_chain(&candidate, &chain, &limits, &cancel, worker_ok);
+        if let Some(diff) = outcome.diff {
+            let added = diff["added"].as_u64().unwrap_or(0);
+            let removed = diff["removed"].as_u64().unwrap_or(0);
+            let changed = diff["changed"].as_u64().unwrap_or(0);
+            let status = if added + removed + changed == 0 {
+                "no_match"
+            } else {
+                "ok"
+            };
+            results.push(json!({
+                "profile_id": profile_id,
+                "status": status,
+                "added": added,
+                "removed": removed,
+                "changed": changed,
+                "item_count": chain.len(),
+            }));
+        } else {
+            let reason = outcome
+                .diagnostics
+                .first()
+                .and_then(|d| d["code"].as_str())
+                .unwrap_or("enhance.preview.failed");
+            results.push(json!({
+                "profile_id": profile_id,
+                "status": "failed",
+                "reason": reason,
+            }));
+        }
+    }
+    json!({ "results": results })
 }
 
 /// Canonical digest of the original tree used by bound previews. Service code
@@ -2375,6 +2782,7 @@ pub fn source_tree_digest(tree: &Value) -> String {
 pub fn forget_source(profile_id: &str) {
     let mut rt = lock_runtime();
     rt.sources.remove(profile_id);
+    rt.source_metas.remove(profile_id);
 }
 
 /// Re-run only the enabled and trusted chain for a freshly loaded original

@@ -739,3 +739,121 @@ fn authorized_recompute_follows_refresh_and_rejects_stale_publish() {
         Err(ref code) if code == "enhance.source.stale"
     ));
 }
+
+#[test]
+fn move_stays_inside_scope_and_history_restore_clears_trust() {
+    let (_guard, _dir) = setup();
+    let g1 = item_id(&save(
+        "merge",
+        "Global 1",
+        json!({"format":1,"ops":[{"op":"replace","path":["log-level"],"value":"info"}]}),
+        None,
+    ));
+    let p1 = item_id(&save(
+        "merge",
+        "Profile A 1",
+        json!({"format":1,"ops":[{"op":"replace","path":["log-level"],"value":"warn"}]}),
+        Some("pA"),
+    ));
+    let g2 = item_id(&save(
+        "merge",
+        "Global 2",
+        json!({"format":1,"ops":[{"op":"replace","path":["log-level"],"value":"error"}]}),
+        None,
+    ));
+    let rev = snapshot()["revision"].as_u64().unwrap();
+    // Moving g2 up swaps with g1 (NOT p1), preserving p1's isolation.
+    let reply = handle(FeatureCommand::new(
+        "enhance",
+        "move",
+        RequestEnvelope::new("mv1", None, rev),
+        json!({"id": g2, "direction": "up"}),
+    ));
+    assert!(reply.ok);
+    let ids: Vec<String> = snapshot()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, vec![g2.clone(), p1.clone(), g1.clone()]);
+
+    // Cannot drag across scope groups.
+    let rev = snapshot()["revision"].as_u64().unwrap();
+    let cross = handle(FeatureCommand::new(
+        "enhance",
+        "move",
+        RequestEnvelope::new("mv2", None, rev),
+        json!({"id": g2, "target_id": p1}),
+    ));
+    assert!(!cross.ok);
+
+    // Trust and enable g1, then edit it -> history records prior version; restore clears trust & enabled.
+    trust_and_enable(&g1, None);
+    let rev = snapshot()["revision"].as_u64().unwrap();
+    let edit_reply = handle(FeatureCommand::new(
+        "enhance",
+        "save",
+        RequestEnvelope::new("edit1", None, rev),
+        json!({"item": {
+            "id": g1, "name": "Global 1 edited", "kind": "merge", "scope": "global",
+            "format_version": 1, "definition": {"format":1,"ops":[{"op":"replace","path":["log-level"],"value":"debug"}]}
+        }}),
+    ));
+    assert!(edit_reply.ok);
+    let rev = snapshot()["revision"].as_u64().unwrap();
+    let restore = handle(FeatureCommand::new(
+        "enhance",
+        "restore_version",
+        RequestEnvelope::new("rst1", None, rev),
+        json!({"id": g1, "history_index": 0}),
+    ));
+    assert!(restore.ok);
+    let item = snapshot()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["id"] == g1)
+        .unwrap()
+        .clone();
+    assert_eq!(item["name"], "Global 1");
+    assert_eq!(item["trusted"], false);
+    assert_eq!(item["enabled"], false);
+}
+
+#[test]
+fn dry_run_script_requires_review_and_precheck_all_reports_per_profile() {
+    let (_guard, _dir) = setup();
+    let unreviewed = handle(FeatureCommand::new(
+        "enhance",
+        "dry_run_script",
+        RequestEnvelope::new("dr1", None, 1),
+        json!({"source": "function main(input) { return input; }"}),
+    ));
+    assert!(!unreviewed.ok);
+
+    let g = item_id(&save(
+        "merge",
+        "Set Info",
+        json!({"format":1,"ops":[{"op":"replace","path":["log-level"],"value":"info"}]}),
+        None,
+    ));
+    trust_and_enable(&g, None);
+    let report = precheck_all(vec![
+        (
+            "p1".into(),
+            1,
+            json!({"log-level": "debug", "proxies": [], "rules": []}),
+        ),
+        (
+            "p2".into(),
+            1,
+            json!({"log-level": "info", "proxies": [], "rules": []}),
+        ),
+        ("p3".into(), 1, json!({"proxies": [], "rules": []})),
+    ]);
+    let arr = report["results"].as_array().unwrap();
+    assert_eq!(arr[0]["status"], "ok");
+    assert_eq!(arr[1]["status"], "no_match");
+    assert_eq!(arr[2]["status"], "failed");
+}
