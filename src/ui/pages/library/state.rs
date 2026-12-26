@@ -212,18 +212,17 @@ impl Editor {
                 return;
             }
             let Some(url) = url else {
-                i.notify(t().files.link_unreadable);
+                i.notify_error(t().files.link_unreadable);
                 return;
             };
             if copy {
                 let result = nsh_core::element::set_clipboard_text(url).await;
-                i.notify(
-                    if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                        t().files.copy_failed
-                    } else {
-                        t().files.copied
-                    },
-                );
+                if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                    i.notify_error(t().files.copy_failed);
+                } else {
+                    i.feedback.mark_copied("library-link");
+                    i.notify_info(t().files.copied);
+                }
             } else {
                 self.revealed.set(Some(url));
                 set_timeout(std::time::Duration::from_secs(20), move || {
@@ -401,8 +400,8 @@ pub(super) fn pick_qr(i: Inputs) {
                 submit(Operation::Import(Source::Remote(url)))
             }
             Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
-            Ok(Err(e)) => i.notify(e),
-            Err(_) => i.notify(t().files.qr_invalid_image),
+            Ok(Err(e)) => i.notify_warn(e),
+            Err(_) => i.notify_warn(t().files.qr_invalid_image),
         }
     });
 }
@@ -412,10 +411,11 @@ pub(super) fn paste_clipboard_link(i: Inputs) {
         let text = clipboard.await;
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            i.notify(t().files.clipboard_empty);
+            i.notify_warn(t().files.clipboard_empty);
             return;
         }
         i.url.set(trimmed.to_owned());
+        i.clear_field_warn("library-url");
         i.files.notice.set(String::new());
     });
 }
@@ -430,8 +430,8 @@ pub(super) fn paste_qr(i: Inputs) {
                 submit(Operation::Import(Source::Remote(url)))
             }
             Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
-            Ok(Err(e)) => i.notify(e),
-            Err(_) => i.notify(t().files.qr_clipboard_empty),
+            Ok(Err(e)) => i.notify_warn(e),
+            Err(_) => i.notify_warn(t().files.qr_clipboard_empty),
         }
     });
 }

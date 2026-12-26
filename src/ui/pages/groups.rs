@@ -63,13 +63,11 @@ fn set_map_value(map: Signal<HashMap<String, String>>, key: &str, value: String)
 fn copy_node_name(i: Inputs, name: String) {
     run_task(i.owner, async move {
         let result = nsh_core::element::set_clipboard_text(name).await;
-        i.notify(
-            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                t().files.copy_failed
-            } else {
-                t().groups.copied
-            },
-        );
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            i.notify_error(t().files.copy_failed);
+        } else {
+            i.notify_info(t().groups.copied);
+        }
     });
 }
 fn mode_icon(mode: ProxyMode) -> &'static str {

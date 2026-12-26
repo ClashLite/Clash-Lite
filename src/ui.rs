@@ -11,6 +11,7 @@ mod dashboard;
 #[cfg(windows)]
 mod exe_icon;
 mod features;
+mod feedback;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
@@ -26,6 +27,7 @@ pub(crate) mod regions;
 mod shell;
 mod sidebar_status;
 mod site_icons;
+mod toast;
 mod tray;
 use components::*;
 use nsh_base::button;
@@ -201,6 +203,14 @@ struct Inputs {
     manual_route: Signal<bool>,
     site: Signal<bool>,
     toast: Signal<(u64, String)>,
+    toast_state: Signal<Option<toast::ActiveToast>>,
+    toast_progress: Signal<f32>,
+    toast_dark: Signal<bool>,
+    toast_ctrl: Signal<toast::ToastController>,
+    toast_working_token: Signal<u64>,
+    toast_content_seq: Signal<u64>,
+    toast_anim_kind: Signal<u8>,
+    feedback: feedback::ControlFeedback,
     #[cfg(unix)]
     vault_busy: Signal<bool>,
     #[cfg(unix)]
@@ -393,6 +403,10 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Links {
             inputs.links_close_confirm.set(false);
         }
+        inputs.feedback.on_page_change(page.get());
+        if !visible {
+            inputs.on_window_hidden();
+        }
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
@@ -457,6 +471,9 @@ pub fn App() -> impl IntoElement {
         let mut last_tray = TraySnapshot::from_status(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
+        let mut last_card_ids: Option<Vec<u64>> = None;
+        let mut last_restart_exhausted = false;
+        let mut last_batch_failed = false;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -564,6 +581,7 @@ pub fn App() -> impl IntoElement {
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);
                 set_color_scheme(appearance(status.prefs.dark));
+                inputs.toast_dark.set(status.prefs.dark.unwrap_or(false));
                 inputs
                     .sidebar_status_rev
                     .set(inputs.sidebar_status_rev.get_untracked().wrapping_add(1));
@@ -637,8 +655,16 @@ pub fn App() -> impl IntoElement {
                     last_settings = None;
                 }
             }
-            if let Some(msg) = session::take_toast() {
-                inputs.notify(&msg);
+            if let Some((level, msg)) = session::take_toast_event() {
+                if level == toast::ToastLevel::Error && status.network_error.is_some() {
+                    if status.network.system() {
+                        inputs.feedback.pulse_switch_error("system");
+                    }
+                    if status.network.tun() {
+                        inputs.feedback.pulse_switch_error("tun");
+                    }
+                }
+                inputs.notify_typed(level, &msg);
             } else if started
                 && status.library.busy
                 && status.library.refreshing.is_none()
@@ -646,14 +672,41 @@ pub fn App() -> impl IntoElement {
                 && !status.library.automatic
                 && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
             {
-                inputs.notify(t().files.applying);
+                inputs.notify_working_delayed("library-apply", t().files.applying);
             } else if let Some((prefs, failed)) = previous {
                 if status.save_failed && !failed {
-                    inputs.notify(t().shell.settings_save_failed);
+                    inputs.notify_error(t().shell.settings_save_failed);
                 } else if prefs.chosen() != status.prefs.chosen() && !status.save_failed {
-                    inputs.notify(t().shell.settings_saved);
+                    inputs.notify_success(t().shell.settings_saved);
                 }
             }
+            if !status.library.busy && last_library_busy {
+                inputs.cancel_working_delayed("library-apply");
+            }
+            if started {
+                let ids: Vec<u64> = status.library.cards.iter().map(|c| c.id).collect();
+                if let Some(prev) = &last_card_ids
+                    && ids.len() > prev.len()
+                    && let Some(&added_id) = ids.iter().find(|id| !prev.contains(id))
+                {
+                    inputs.feedback.flash_added_row(&format!("lib:{added_id}"));
+                }
+                last_card_ids = Some(ids);
+            }
+            if status.restart_exhausted && !last_restart_exhausted {
+                inputs.feedback.pulse_emphasis("home-retry");
+            }
+            last_restart_exhausted = status.restart_exhausted;
+            let batch_failed = !status.library.busy
+                && status
+                    .library
+                    .updates
+                    .as_ref()
+                    .is_some_and(|b| !b.failed.is_empty());
+            if batch_failed && !last_batch_failed {
+                inputs.feedback.pulse_emphasis("library-batch-retry");
+            }
+            last_batch_failed = batch_failed;
             last_library_busy = status.library.busy;
             previous = Some((status.prefs, status.save_failed));
             inputs
@@ -1096,16 +1149,278 @@ fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
 }
 impl Inputs {
     fn notify(self, msg: &str) {
-        let id = self.toast.get_untracked().0.wrapping_add(1);
-        animate_next(false);
-        self.toast.set((id, msg.into()));
+        self.notify_typed(toast::ToastLevel::Info, msg);
+    }
+    fn notify_info(self, msg: &str) {
+        self.notify_typed(toast::ToastLevel::Info, msg);
+    }
+    fn notify_success(self, msg: &str) {
+        self.notify_typed(toast::ToastLevel::Success, msg);
+    }
+    fn notify_warn(self, msg: &str) {
+        self.notify_typed(toast::ToastLevel::Warn, msg);
+    }
+    fn notify_error(self, msg: &str) {
+        self.notify_typed(toast::ToastLevel::Error, msg);
+    }
+    fn notify_typed(self, level: toast::ToastLevel, msg: &str) {
+        self.notify_event(toast::ToastRequest::new(level, msg));
+    }
+    fn notify_field_warn(self, target: &str, msg: &str, shake: bool) {
+        let cur_page = self.page.get_untracked();
+        let req =
+            toast::ToastRequest::new(toast::ToastLevel::Warn, msg).with_target(target, cur_page);
+        let decision = self.notify_event(req);
+        match decision {
+            toast::ToastDecision::Entered { .. } | toast::ToastDecision::Replaced { .. } => {
+                self.feedback.trigger_field_warn(target, cur_page, shake);
+            }
+            toast::ToastDecision::Refreshed { .. } => {
+                // Keep highlight ring active without re-shaking on repeated submit.
+                self.feedback.trigger_field_warn(target, cur_page, false);
+            }
+            toast::ToastDecision::Ignored => {}
+        }
+    }
+    fn clear_field_warn(self, target: &str) {
+        self.feedback.clear_field(target);
+        let mut ctrl = self.toast_ctrl.get_untracked();
+        let cleared = ctrl.dismiss_target(target);
+        self.toast_ctrl.set(ctrl);
+        if cleared {
+            self.begin_toast_exit_current();
+        }
+    }
+    fn notify_working_delayed(self, task: &'static str, msg: &'static str) {
+        let token = self.toast_working_token.get_untracked().wrapping_add(1);
+        self.toast_working_token.set(token);
+        let owner = self.owner;
+        owner.run(|| {
+            set_timeout(
+                std::time::Duration::from_millis(toast::TOAST_WORKING_DELAY_MS),
+                move || {
+                    if self.toast_working_token.get_untracked() != token
+                        || !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return;
+                    }
+                    self.notify_event(
+                        toast::ToastRequest::new(toast::ToastLevel::Working, msg).with_task(task),
+                    );
+                },
+            );
+        });
+    }
+    fn cancel_working_delayed(self, task: &str) {
+        self.toast_working_token
+            .set(self.toast_working_token.get_untracked().wrapping_add(1));
+        let mut ctrl = self.toast_ctrl.get_untracked();
+        let cleared = ctrl.dismiss_task(task);
+        self.toast_ctrl.set(ctrl);
+        if cleared {
+            self.toast_state.set(None);
+            self.toast_progress.set(0.);
+        }
+    }
+    #[allow(dead_code)]
+    fn notify_task_done(self, task: &str, level: toast::ToastLevel, msg: &str) {
+        self.toast_working_token
+            .set(self.toast_working_token.get_untracked().wrapping_add(1));
+        self.notify_event(toast::ToastRequest::new(level, msg).with_task(task));
+    }
+    fn on_window_hidden(self) {
+        self.toast_working_token
+            .set(self.toast_working_token.get_untracked().wrapping_add(1));
+        let mut ctrl = self.toast_ctrl.get_untracked();
+        ctrl.on_window_hidden();
+        let empty = ctrl.current().is_none();
+        self.toast_ctrl.set(ctrl);
+        if empty {
+            self.toast_state.set(None);
+            self.toast_progress.set(0.);
+        }
+    }
+    fn begin_toast_exit_current(self) {
+        let cur = self.toast_ctrl.get_untracked().current().cloned();
+        if let Some(cur) = cur {
+            self.begin_toast_exit(cur.seq, cur.request.target.clone());
+        } else {
+            self.toast_state.set(None);
+            self.toast_progress.set(0.);
+        }
+    }
+    fn begin_toast_exit(self, seq: u64, target: Option<String>) {
+        let mut ctrl = self.toast_ctrl.get_untracked();
+        if !ctrl.begin_exit_if_seq(seq) {
+            return;
+        }
+        let cur_snapshot = ctrl.current().cloned();
+        self.toast_ctrl.set(ctrl);
+        // anim_kind = 2 -> exiting fade up.
+        self.toast_anim_kind.set(2);
+        self.toast_state.set(cur_snapshot);
+        if let Some(t) = target {
+            self.feedback.clear_field(&t);
+        }
+        let exit_ms = if reduce_motion() {
+            120
+        } else {
+            motion::MOTION_TOAST_EXIT as u64
+        };
         self.owner.run(|| {
-            set_timeout(std::time::Duration::from_millis(2300), move || {
-                if self.toast.get_untracked().0 == id {
-                    self.toast.set((id, String::new()));
+            set_timeout(std::time::Duration::from_millis(exit_ms), move || {
+                let mut ctrl = self.toast_ctrl.get_untracked();
+                let dismissed = ctrl.dismiss_if_seq(seq);
+                self.toast_ctrl.set(ctrl);
+                if dismissed {
+                    self.toast_state.set(None);
+                    self.toast_progress.set(0.);
+                    self.toast_anim_kind.set(0);
                 }
             });
         });
+    }
+    fn start_toast_countdown(self, seq: u64, duration_ms: u64, target: Option<String>) {
+        if duration_ms == 0 {
+            return;
+        }
+        let start = std::time::Instant::now();
+        let owner = self.owner;
+        let toast_ctrl = self.toast_ctrl;
+        let toast_progress = self.toast_progress;
+        let deadline_target = target.clone();
+        let reduced = reduce_motion();
+
+        // Always drive exact dismissal via a single monotonic timer.
+        owner.run(|| {
+            set_timeout(std::time::Duration::from_millis(duration_ms), move || {
+                if self
+                    .toast_ctrl
+                    .get_untracked()
+                    .current()
+                    .is_some_and(|t| t.seq == seq && !t.exiting)
+                {
+                    toast_progress.set(1.);
+                    self.begin_toast_exit(seq, deadline_target.clone());
+                }
+            });
+        });
+
+        // When motion is enabled, smoothly advance the arc-length countdown border.
+        if !reduced {
+            fn tick(
+                owner: Owner,
+                ctrl: Signal<toast::ToastController>,
+                progress_sig: Signal<f32>,
+                seq: u64,
+                start: std::time::Instant,
+                duration_ms: u64,
+            ) {
+                owner.run(|| {
+                    request_animation_frame(move |_| {
+                        let active = ctrl
+                            .get_untracked()
+                            .current()
+                            .is_some_and(|t| t.seq == seq && !t.exiting);
+                        if !active {
+                            return;
+                        }
+                        if !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
+                        let elapsed = start.elapsed().as_secs_f32() * 1000.;
+                        let u = (elapsed / duration_ms as f32).clamp(0., 1.);
+                        progress_sig.set(u);
+                        if u < 1. {
+                            tick(owner, ctrl, progress_sig, seq, start, duration_ms);
+                        }
+                    });
+                });
+            }
+            tick(owner, toast_ctrl, toast_progress, seq, start, duration_ms);
+        }
+    }
+    fn notify_event(self, req: toast::ToastRequest) -> toast::ToastDecision {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let active_page = Some(self.page.get_untracked());
+        let mut ctrl = self.toast_ctrl.get_untracked();
+        let decision = ctrl.submit(req.clone(), now_ms, active_page);
+        let cur = ctrl.current().cloned();
+        self.toast_ctrl.set(ctrl);
+        match decision {
+            toast::ToastDecision::Ignored => {}
+            toast::ToastDecision::Refreshed { seq } => {
+                // Keep text & position; restore full colored border and restart hold+countdown.
+                if let Some(active) = cur {
+                    self.toast_progress.set(0.);
+                    self.toast_state.set(Some(active.clone()));
+                    let target = active.request.target.clone();
+                    let duration_ms = active.duration_ms;
+                    let expected_shown = active.shown_at_ms;
+                    self.owner.run(|| {
+                        set_timeout(
+                            std::time::Duration::from_millis(toast::TOAST_HOLD_MS),
+                            move || {
+                                let matches =
+                                    self.toast_ctrl.get_untracked().current().is_some_and(|t| {
+                                        t.seq == seq
+                                            && !t.exiting
+                                            && t.shown_at_ms == expected_shown
+                                    });
+                                if matches {
+                                    self.start_toast_countdown(seq, duration_ms, target.clone());
+                                }
+                            },
+                        );
+                    });
+                }
+            }
+            toast::ToastDecision::Entered { seq } | toast::ToastDecision::Replaced { seq, .. } => {
+                let is_enter = matches!(decision, toast::ToastDecision::Entered { .. });
+                let cleaned_text = cur
+                    .as_ref()
+                    .map_or_else(|| req.text.clone(), |t| t.request.text.clone());
+                animate_next(false);
+                self.toast.set((seq, cleaned_text));
+                self.toast_progress.set(0.);
+                self.toast_content_seq.set(seq);
+                // 1 = enter slide down, 3 = content cross-fade swap.
+                self.toast_anim_kind.set(if is_enter { 1 } else { 3 });
+                if let Some(active) = cur {
+                    self.toast_state.set(Some(active.clone()));
+                    if active.request.level != toast::ToastLevel::Working {
+                        let target = active.request.target.clone();
+                        let duration_ms = active.duration_ms;
+                        let expected_shown = active.shown_at_ms;
+                        self.owner.run(|| {
+                            set_timeout(
+                                std::time::Duration::from_millis(toast::TOAST_HOLD_MS),
+                                move || {
+                                    let matches =
+                                        self.toast_ctrl.get_untracked().current().is_some_and(
+                                            |t| {
+                                                t.seq == seq
+                                                    && !t.exiting
+                                                    && t.shown_at_ms == expected_shown
+                                            },
+                                        );
+                                    if matches {
+                                        self.start_toast_countdown(
+                                            seq,
+                                            duration_ms,
+                                            target.clone(),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    }
+                }
+            }
+        }
+        decision
     }
     fn toggle_login(self) {
         let Some(active) = self.login.get_untracked() else {
@@ -1120,13 +1435,20 @@ impl Inputs {
             let marked = true;
             let enabled = desktop::launch_at_login().await;
             self.login.set(Some(enabled));
-            self.notify(if !marked || result.is_err() || enabled == active {
-                t().shell.login_check
-            } else if enabled {
-                t().shell.login_on
-            } else {
-                t().shell.login_off
-            });
+            self.notify_typed(
+                if !marked || result.is_err() || enabled == active {
+                    toast::ToastLevel::Error
+                } else {
+                    toast::ToastLevel::Success
+                },
+                if !marked || result.is_err() || enabled == active {
+                    t().shell.login_check
+                } else if enabled {
+                    t().shell.login_on
+                } else {
+                    t().shell.login_off
+                },
+            );
         });
     }
     fn new() -> Self {
@@ -1213,6 +1535,14 @@ impl Inputs {
             manual_route: signal(false),
             site: signal(false),
             toast: signal((0, String::new())),
+            toast_state: signal(None),
+            toast_progress: signal(0.),
+            toast_dark: signal(session::status().prefs.dark.unwrap_or(false)),
+            toast_ctrl: signal(toast::ToastController::default()),
+            toast_working_token: signal(0),
+            toast_content_seq: signal(0),
+            toast_anim_kind: signal(0),
+            feedback: feedback::ControlFeedback::new(Owner::current()),
             #[cfg(unix)]
             vault_busy: signal(false),
             #[cfg(unix)]

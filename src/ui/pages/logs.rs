@@ -39,13 +39,11 @@ fn level_dot(level: &str) -> View {
 fn copy_log_line(i: Inputs, line: String) {
     run_task(i.owner, async move {
         let result = nsh_core::element::set_clipboard_text(line).await;
-        i.notify(
-            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                t().files.copy_failed
-            } else {
-                t().groups.copied
-            },
-        );
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            i.notify_error(t().files.copy_failed);
+        } else {
+            i.notify_info(t().groups.copied);
+        }
     });
 }
 
@@ -823,8 +821,8 @@ fn export(i: Inputs, core: bool) {
             path.set_extension("txt");
         }
         match std::fs::write(&path, text) {
-            Ok(()) => i.notify(&l.exported(count)),
-            Err(_) => i.notify(l.export_failed),
+            Ok(()) => i.notify_success(&l.exported(count)),
+            Err(_) => i.notify_error(l.export_failed),
         }
     });
 }

@@ -3139,3 +3139,55 @@ fn settings_header_fades_title_while_keeping_tabs_pinned() {
     assert!((opacity(&app, "id:settings-title") - 1.0).abs() < 0.02);
     assert!(opacity(&app, "id:settings-header-veil") < 0.02);
 }
+
+#[component]
+fn LibraryToastPreview() -> impl IntoElement {
+    let visible = signal(true);
+    let rev = signal(0u64);
+    let collapsed = signal(false);
+    let mut inputs = Inputs::new();
+    inputs.page = signal(Page::Files);
+    let page = inputs.page;
+    shell(visible, page, rev, collapsed, inputs)
+}
+
+#[test]
+fn library_empty_submit_shows_single_floating_toast_without_shifting_neighbors() {
+    let _session = preview_session();
+    session::note_status(clashlite::service::Status::default());
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryToastPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1080.), px(720.)))
+        .unwrap();
+    app.wait_for("id:library-url-input").unwrap();
+
+    let rect = |app: &mut nsh_testing::Headless, sel: &str| {
+        app.screen().layout(sel).unwrap().unwrap().bounds
+    };
+    let import_before = rect(&mut app, "id:library-import");
+    let menu_before = rect(&mut app, "id:library-new-menu");
+
+    // Empty submit triggers a single floating warning toast without moving outer buttons.
+    app.press("id:library-import").unwrap();
+    app.wait_for("id:floating-toast").unwrap();
+    let expected = toast::clean_toast_text(t().files.link_required);
+    assert!(app.wait_for(&expected).is_ok());
+
+    let import_after = rect(&mut app, "id:library-import");
+    let menu_after = rect(&mut app, "id:library-new-menu");
+    assert!((import_after.origin.x.0 - import_before.origin.x.0).abs() <= 0.5);
+    assert!((import_after.origin.y.0 - import_before.origin.y.0).abs() <= 0.5);
+    assert!((menu_after.origin.x.0 - menu_before.origin.x.0).abs() <= 0.5);
+    assert!((menu_after.origin.y.0 - menu_before.origin.y.0).abs() <= 0.5);
+
+    // Repeating ten times keeps a single toast and never shifts neighbors.
+    for _ in 0..10 {
+        app.press("id:library-import").unwrap();
+    }
+    app.wait_for("id:floating-toast").unwrap();
+    let import_repeat = rect(&mut app, "id:library-import");
+    assert!((import_repeat.origin.y.0 - import_before.origin.y.0).abs() <= 0.5);
+}

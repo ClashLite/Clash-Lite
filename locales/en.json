@@ -154,6 +154,8 @@
   },
   "common": {
     "busy": "{label}…",
+    "saved": "Saved",
+    "copy": "Copy",
     "stop": "Stop",
     "on": "On",
     "off": "Off",
@@ -1384,6 +1386,7 @@
     "interval": "Interval (s)",
     "members": "Members ({count} selected)",
     "rules_empty": "No custom rules yet",
+    "rule_exists": "This rule already exists",
     "sets_empty": "No remote rule sets yet",
     "chains_title": "Proxy chains",
     "chains_hint": "Chain multiple nodes in entry → exit order. Chains are stored on this device and injected when generating the config, without modifying the profile file.",

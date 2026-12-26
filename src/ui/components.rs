@@ -43,8 +43,7 @@ pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
     MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
-    PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring, toast_enter_spec,
-    toast_text_enter_spec,
+    PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring,
 };
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
@@ -273,6 +272,10 @@ pub(super) const ZAP: &str = include_str!("../../assets/ui/zap.svg");
 pub(super) const SORT: &str = include_str!("../../assets/ui/arrow-up-down.svg");
 pub(super) const PIN: &str = include_str!("../../assets/ui/pin.svg");
 pub(super) const CHECK: &str = include_str!("../../assets/ui/check.svg");
+pub(super) const TOAST_WARN: &str = include_str!("../../assets/ui/alert-triangle-filled.svg");
+pub(super) const TOAST_SUCCESS: &str = include_str!("../../assets/ui/check-circle-filled.svg");
+pub(super) const TOAST_ERROR: &str = include_str!("../../assets/ui/octagon-x-filled.svg");
+pub(super) const TOAST_INFO: &str = include_str!("../../assets/ui/info-circle-filled.svg");
 pub(super) const ARROW_RIGHT: &str = include_str!("../../assets/ui/arrow-right.svg");
 pub(super) const COPY: &str = include_str!("../../assets/ui/copy.svg");
 pub(super) const CLIPBOARD: &str = include_str!("../../assets/ui/clipboard.svg");
@@ -2058,6 +2061,10 @@ mod tests {
         check_svg("search", SEARCH);
         check_svg("pin", PIN);
         check_svg("check", CHECK);
+        check_svg("toast-warn", TOAST_WARN);
+        check_svg("toast-success", TOAST_SUCCESS);
+        check_svg("toast-error", TOAST_ERROR);
+        check_svg("toast-info", TOAST_INFO);
         check_svg("arrow-right", ARROW_RIGHT);
         check_svg("copy", COPY);
         check_svg("clipboard", CLIPBOARD);

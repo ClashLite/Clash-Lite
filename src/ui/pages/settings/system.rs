@@ -200,10 +200,11 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         }
         if let Some(val) = clashlite::preferences::parse_accent_hex(&raw) {
             i.accent_error.set(false);
+            i.clear_field_warn("settings-accent");
             session::send(Message::Set(Change::Accent(Some(val))));
         } else {
             i.accent_error.set(true);
-            i.notify(t().settings.basic.accent_invalid);
+            i.notify_field_warn("settings-accent", t().settings.basic.accent_invalid, true);
         }
     };
 
@@ -522,13 +523,13 @@ pub(super) fn shortcuts_section(
                             }
                         }
                         Err(commands::ShortcutValidationError::NeedModifier) => {
-                            i.notify(sc.need_modifier);
+                            i.notify_warn(sc.need_modifier);
                         }
                         Err(commands::ShortcutValidationError::Invalid) => {
-                            i.notify(sc.invalid);
+                            i.notify_warn(sc.invalid);
                         }
                         Err(commands::ShortcutValidationError::Conflict(other)) => {
-                            i.notify(&sc.conflict(shortcut_action_label(other)));
+                            i.notify_warn(&sc.conflict(shortcut_action_label(other)));
                         }
                     }
                 });
@@ -708,7 +709,7 @@ pub(super) fn security_section(
                             i.vault_busy.set(false);
                             match created {
                                 Ok(Ok(id)) => session::send(Message::Set(Change::Vault(Some(id)))),
-                                _ => i.notify(t().settings.system.vault_unavailable),
+                                _ => i.notify_error(t().settings.system.vault_unavailable),
                             }
                         });
                     },
@@ -864,8 +865,8 @@ pub(super) fn advanced_sections(
             run_task(i.owner, async move {
                 match rx.recv().await {
                     Ok(Ok(yaml)) => i.generated_config.set(Some(yaml)),
-                    Ok(Err(e)) => i.notify(&e),
-                    Err(_) => i.notify(t().settings.advanced.view_config_empty),
+                    Ok(Err(e)) => i.notify_error(&e),
+                    Err(_) => i.notify_warn(t().settings.advanced.view_config_empty),
                 }
             });
         }),
@@ -917,7 +918,7 @@ pub(super) fn advanced_sections(
                     i.port.set(String::new());
                     session::send(Message::Set(Change::Reset));
                     session::send(Message::Bypass(Vec::new()));
-                    i.notify(t().settings.advanced.reset_done);
+                    i.notify_success(t().settings.advanced.reset_done);
                 },
             ))
         });
@@ -942,8 +943,12 @@ pub(super) fn advanced_sections(
                     action(at.view_config_copy, true, move || {
                         let text = copy_text.clone();
                         run_task(i.owner, async move {
-                            let _ = nsh_core::element::set_clipboard_text(text).await;
-                            i.notify(t().settings.advanced.view_config_copied);
+                            let res = nsh_core::element::set_clipboard_text(text).await;
+                            if matches!(res, nsh_core::element::ClipboardWrite::Failed) {
+                                i.notify_error(t().files.copy_failed);
+                            } else {
+                                i.notify_info(t().settings.advanced.view_config_copied);
+                            }
                         });
                     })
                     .into_element(),

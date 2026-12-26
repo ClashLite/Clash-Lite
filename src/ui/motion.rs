@@ -21,8 +21,10 @@ pub(super) const MOTION_MENU_IN: f32 = 150.;
 pub(super) const MOTION_MENU_OUT: f32 = 100.;
 /// Collapsible sections unfolding downward.
 pub(super) const MOTION_EXPAND: f32 = 200.;
-/// Lightweight transient feedback such as toast pills.
-pub(super) const MOTION_TOAST: f32 = 300.;
+/// Lightweight transient feedback: floating notification entrance/exit/swap.
+pub(super) const MOTION_TOAST_ENTER: f32 = 250.;
+pub(super) const MOTION_TOAST_EXIT: f32 = 200.;
+pub(super) const MOTION_TOAST_SWAP: f32 = 180.;
 /// Page switch and accordion/group expansions.
 pub(super) const MOTION_PAGE: f32 = 340.;
 /// A gentle launch avoids large first-frame jumps at lower refresh rates.
@@ -47,23 +49,41 @@ pub(super) fn pill_spring() -> nsh_core::element::Spring {
     }
 }
 
-/// Reusable toast pill entrance driven by NSH's native UI-thread motion graph:
-/// fades in, scales up gently from 94%, and slides down 14pt into place.
-pub(super) fn toast_enter_spec() -> MotionSpec {
-    MotionSpec::new(KeyframeTiming::new(MOTION_TOAST).easing(EASE_OUT_EXPO))
-        .values(MotionChannel::Opacity, [0., 1.])
-        .values(MotionChannel::Scale, [0.94, 1.])
-        .values(MotionChannel::TranslateY, [-14., 0.])
+/// Floating notification entrance: slides down smoothly with opacity 0 -> 1.
+/// No bounce, no scale, no pulsing.
+pub(super) fn toast_enter_spec(reduce: bool) -> MotionSpec {
+    if reduce {
+        MotionSpec::new(KeyframeTiming::new(120.).easing(Easing::EaseOut))
+            .values(MotionChannel::Opacity, [0., 1.])
+    } else {
+        MotionSpec::new(KeyframeTiming::new(MOTION_TOAST_ENTER).easing(EASE_OUT_EXPO))
+            .values(MotionChannel::Opacity, [0., 1.])
+            .values(MotionChannel::TranslateY, [-12., 0.])
+    }
 }
 
-/// Subtle follow-through fade for toast label text, trailing the pill by 55ms.
-pub(super) fn toast_text_enter_spec() -> MotionSpec {
-    MotionSpec::new(
-        KeyframeTiming::new(MOTION_TOAST - 55.)
-            .delay(55.)
-            .easing(Easing::EaseOut),
-    )
-    .values(MotionChannel::Opacity, [0., 1.])
+/// Floating notification exit: slides up gently while fading out.
+pub(super) fn toast_exit_spec(reduce: bool) -> MotionSpec {
+    if reduce {
+        MotionSpec::new(KeyframeTiming::new(120.).easing(Easing::EaseIn))
+            .values(MotionChannel::Opacity, [1., 0.])
+    } else {
+        MotionSpec::new(KeyframeTiming::new(MOTION_TOAST_EXIT).easing(Easing::EaseIn))
+            .values(MotionChannel::Opacity, [1., 0.])
+            .values(MotionChannel::TranslateY, [0., -10.])
+    }
+}
+
+/// Content swap when replacing a live notification with a different message.
+pub(super) fn toast_swap_in_spec(reduce: bool) -> MotionSpec {
+    if reduce {
+        MotionSpec::new(KeyframeTiming::new(120.).easing(Easing::EaseOut))
+            .values(MotionChannel::Opacity, [0., 1.])
+    } else {
+        MotionSpec::new(KeyframeTiming::new(MOTION_TOAST_SWAP).easing(EASE_OUT_EXPO))
+            .values(MotionChannel::Opacity, [0., 1.])
+            .values(MotionChannel::TranslateY, [4., 0.])
+    }
 }
 
 /// Crisp downward reveal for collapsible sections and expanding panels.
@@ -91,18 +111,32 @@ mod tests {
 
     #[test]
     fn toast_motion_specs_start_and_end_at_expected_values() {
-        let pill = toast_enter_spec();
-        let pill_starts: Vec<_> = pill.start_values().collect();
-        assert_eq!(pill.timing.duration_ms, MOTION_TOAST);
-        assert!(pill_starts.contains(&(MotionChannel::Opacity, 0.)));
-        assert!(pill_starts.contains(&(MotionChannel::Scale, 0.94)));
-        assert!(pill_starts.contains(&(MotionChannel::TranslateY, -14.)));
+        let enter = toast_enter_spec(false);
+        let enter_starts: Vec<_> = enter.start_values().collect();
+        assert_eq!(enter.timing.duration_ms, MOTION_TOAST_ENTER);
+        assert!(enter_starts.contains(&(MotionChannel::Opacity, 0.)));
+        assert!(enter_starts.contains(&(MotionChannel::TranslateY, -12.)));
+        assert!(!enter_starts.iter().any(|(c, _)| *c == MotionChannel::Scale));
 
-        let text = toast_text_enter_spec();
-        let text_starts: Vec<_> = text.start_values().collect();
-        assert_eq!(text.timing.delay_ms, 55.);
-        assert_eq!(text.timing.duration_ms, MOTION_TOAST - 55.);
-        assert!(text_starts.contains(&(MotionChannel::Opacity, 0.)));
+        let exit = toast_exit_spec(false);
+        let exit_starts: Vec<_> = exit.start_values().collect();
+        assert_eq!(exit.timing.duration_ms, MOTION_TOAST_EXIT);
+        assert!(exit_starts.contains(&(MotionChannel::Opacity, 1.)));
+        assert!(exit_starts.contains(&(MotionChannel::TranslateY, 0.)));
+
+        let swap = toast_swap_in_spec(false);
+        let swap_starts: Vec<_> = swap.start_values().collect();
+        assert_eq!(swap.timing.duration_ms, MOTION_TOAST_SWAP);
+        assert!(swap_starts.contains(&(MotionChannel::Opacity, 0.)));
+        assert!(swap_starts.contains(&(MotionChannel::TranslateY, 4.)));
+
+        let reduced = toast_enter_spec(true);
+        let reduced_starts: Vec<_> = reduced.start_values().collect();
+        assert!(
+            !reduced_starts
+                .iter()
+                .any(|(c, _)| *c == MotionChannel::TranslateY)
+        );
 
         let expand = expand_enter_spec();
         let expand_starts: Vec<_> = expand.start_values().collect();

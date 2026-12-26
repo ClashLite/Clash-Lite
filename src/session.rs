@@ -28,6 +28,34 @@ impl RuleList {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[repr(u8)]
+pub enum ToastLevel {
+    Working = 0,
+    Info = 1,
+    Success = 2,
+    Warn = 3,
+    Error = 4,
+}
+
+impl ToastLevel {
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Working,
+            2 => Self::Success,
+            3 => Self::Warn,
+            4 => Self::Error,
+            _ => Self::Info,
+        }
+    }
+}
+
 struct State {
     page: crate::preferences::Page,
     tx: Option<Sender<Message>>,
@@ -35,7 +63,7 @@ struct State {
     // UI readers share these snapshots. Updates mutate only while no reader
     // holds a clone, or copy once per update rather than once per read.
     status: Arc<Status>,
-    toast: Option<String>,
+    toast: Option<(ToastLevel, String)>,
     // Counts the manual library operations the service finished, seen before the UI
     // coalesces their snapshots. A caller compares it with what it saw when submitting.
     library_results: u64,
@@ -362,6 +390,15 @@ pub fn release_ui_caches() {
 }
 pub static INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub fn take_toast() -> Option<String> {
+    state()
+        .lock()
+        .expect("session")
+        .toast
+        .take()
+        .map(|(_, s)| s)
+}
+
+pub fn take_toast_event() -> Option<(ToastLevel, String)> {
     state().lock().expect("session").toast.take()
 }
 
@@ -371,40 +408,63 @@ pub fn library_results() -> u64 {
 }
 
 // Capture completions before the UI coalesces busy and finished snapshots.
-fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
+fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'a str)> {
     if let Some(msg) = new.notice.as_deref() {
-        return Some(msg);
+        return Some((ToastLevel::Info, msg));
     }
     if !new.library.busy
         && !new.library.automatic
         && (old.library.busy || old.library.result != new.library.result)
-        && let Some(Ok(msg) | Err(msg)) = &new.library.result
+        && let Some(result) = &new.library.result
     {
-        return Some(msg);
+        return Some(match result {
+            Ok(msg) => {
+                let partial = new
+                    .library
+                    .updates
+                    .as_ref()
+                    .is_some_and(|u| !u.failed.is_empty());
+                let level = if partial {
+                    ToastLevel::Warn
+                } else {
+                    ToastLevel::Success
+                };
+                (level, msg.as_str())
+            }
+            Err(msg) => (ToastLevel::Error, msg.as_str()),
+        });
     }
     if !new.geo.busy
         && new.geo.result != old.geo.result
-        && let Some(Ok(msg) | Err(msg)) = &new.geo.result
+        && let Some(result) = &new.geo.result
     {
-        return Some(msg);
+        return Some(match result {
+            Ok(msg) => (ToastLevel::Success, msg.as_str()),
+            Err(msg) => (ToastLevel::Error, msg.as_str()),
+        });
     }
     // Global errors are events on transition, not page content. Explicit
     // operation notices above take priority over accompanying error fields.
     if new.network_error != old.network_error
         && let Some(msg) = new.network_error.as_deref()
     {
-        return Some(msg);
+        return Some((ToastLevel::Error, msg));
     }
     if new.error != old.error
         && let Some(msg) = new.error.as_deref()
     {
-        return Some(msg);
+        return Some((ToastLevel::Error, msg));
     }
     let report = &new.bandwidth;
     (!report.running
         && !report.message.is_empty()
         && (old.bandwidth.running || old.bandwidth.message != report.message))
-        .then_some(report.message.as_str())
+        .then_some((ToastLevel::Info, report.message.as_str()))
+}
+
+#[cfg(test)]
+fn completion<'a>(old: &Status, new: &'a Status) -> Option<&'a str> {
+    completion_event(old, new).map(|(_, msg)| msg)
 }
 
 /// Whether a published status finishes a library operation. Unlike `completion` this
@@ -454,7 +514,7 @@ pub fn note_status(mut status: Status) {
     {
         state.log("WARN", e.clone());
     }
-    let toast = completion(&state.status, &status).map(str::to_owned);
+    let toast = completion_event(&state.status, &status).map(|(lvl, msg)| (lvl, msg.to_owned()));
     let notify = toast.is_some() && VISIBLE.load(Ordering::Relaxed);
     if notify {
         state.toast = toast;
@@ -1418,6 +1478,8 @@ pub(crate) struct StatusMsg {
     totals: (u64, u64),
     traffic: crate::traffic::Summary,
     toast: Option<String>,
+    #[serde(default)]
+    toast_level: Option<u8>,
 }
 
 #[cfg(target_os = "macos")]
@@ -1481,13 +1543,18 @@ pub(crate) fn status_channel() -> StatusMsg {
     let samples = (*state.status.samples).clone();
     let totals = state.status.totals;
     let traffic = (*state.status.traffic).clone();
+    let (toast, toast_level) = match state.toast.take() {
+        Some((level, text)) => (Some(text), Some(level.as_u8())),
+        None => (None, None),
+    };
     StatusMsg {
         status,
         samples,
         totals,
         traffic,
         // Toasts are one-shot: whichever send takes one must not repeat it.
-        toast: state.toast.take(),
+        toast,
+        toast_level,
     }
 }
 
@@ -1581,7 +1648,10 @@ pub(crate) fn apply_remote_status(mut msg: StatusMsg) {
     let mut state = state().lock().expect("session");
     state.status = Arc::new(msg.status);
     if let Some(toast) = msg.toast {
-        state.toast = Some(toast);
+        let level = msg
+            .toast_level
+            .map_or(ToastLevel::Info, ToastLevel::from_u8);
+        state.toast = Some((level, toast));
     }
     drop(state);
     INITIALIZED.store(true, Ordering::Release);
@@ -1706,6 +1776,7 @@ fn remote_status_and_flows_roundtrip_skipped_fields() {
             days: vec![(1, 2, 3)],
         },
         toast: Some("ok".into()),
+        toast_level: Some(ToastLevel::Success.as_u8()),
     };
     let wire_status = serde_json::to_string(&status_msg).expect("encode status");
     let decoded_status: StatusMsg = serde_json::from_str(&wire_status).expect("decode status");

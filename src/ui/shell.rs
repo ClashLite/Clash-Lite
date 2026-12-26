@@ -637,7 +637,12 @@ pub(super) fn shell(
     view()
         .flex_1()
         .font_family(ui_font_stack())
-        .child(with_overlays(make_root(), page, inputs))
+        .child(with_overlays(
+            make_root(),
+            page,
+            inputs,
+            sidebar_anim.shell_width,
+        ))
 }
 
 // Apply the stack above the shell and overlays. Explicit mono and emoji
@@ -655,10 +660,12 @@ pub(super) fn ui_font_stack() -> &'static str {
     }
 }
 
-fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
+fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Signal<f32>) -> View {
     let toast_motion = motion();
-    let toast_text_motion = motion();
+    let toast_content_motion = motion();
     let last_toast_seq = signal(0u64);
+    let last_anim_kind = signal(0u8);
+    let card_size = signal((180.0_f32, toast::TOAST_HEIGHT));
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -678,38 +685,131 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {
             })
     }))
     .child(dynamic(move || {
-        let (seq, msg) = inputs.toast.get();
-        if !msg.is_empty() && seq != last_toast_seq.get_untracked() {
+        let active = inputs.toast_state.get();
+        let kind = inputs.toast_anim_kind.get();
+        let reduced = reduce_motion();
+        let Some(active) = active else {
+            return view();
+        };
+        let seq = active.seq;
+        let level = active.request.level;
+        let message = active.request.text.clone();
+        if seq != last_toast_seq.get_untracked() || kind != last_anim_kind.get_untracked() {
             last_toast_seq.set(seq);
-            toast_motion.entering(toast_enter_spec());
-            toast_text_motion.entering(toast_text_enter_spec());
+            last_anim_kind.set(kind);
+            match kind {
+                1 => {
+                    toast_motion.entering(motion::toast_enter_spec(reduced));
+                }
+                2 => {
+                    toast_motion.entering(motion::toast_exit_spec(reduced));
+                }
+                3 => {
+                    toast_content_motion.entering(motion::toast_swap_in_spec(reduced));
+                }
+                _ => {}
+            }
         }
-        view().when(!msg.is_empty(), |v| {
-            v.child(
-                view()
-                    .absolute()
-                    .inset_0()
-                    .h(px(62.))
-                    .pt_4()
-                    .items_center()
-                    .child(
-                        view()
-                            .bg(surface_alt())
-                            .rounded(px(PILL_RADIUS))
-                            .border_1()
-                            .border_color(edge())
-                            .px_4()
-                            .py_2()
-                            .bind_motion(&toast_motion)
-                            .child(
-                                text(msg)
-                                    .text_color(ink())
-                                    .text_size(px(TEXT_SMALL))
-                                    .bind_motion(&toast_text_motion),
-                            ),
-                    ),
+        let max_w = (shell_width.get() - 32.).clamp(160., toast::TOAST_MAX_WIDTH);
+        let live_region = if level == toast::ToastLevel::Error {
+            nsh_core::LiveRegion::Assertive
+        } else {
+            nsh_core::LiveRegion::Polite
+        };
+        let icon_el = if level == toast::ToastLevel::Working {
+            svg(cached_svg(LOADER))
+                .w(px(toast::TOAST_ICON_SIZE))
+                .h(px(toast::TOAST_ICON_SIZE))
+                .text_color(toast::level_icon_color(level))
+                .when(!reduced, |s| s.animate_spin())
+                .into_element()
+        } else {
+            svg(cached_svg(toast::level_svg(level)))
+                .w(px(toast::TOAST_ICON_SIZE))
+                .h(px(toast::TOAST_ICON_SIZE))
+                .text_color(toast::level_icon_color(level))
+                .into_element()
+        };
+        let border_canvas = canvas(move || {
+            let (w, h) = card_size.get();
+            if w <= 4. || h <= 4. || level == toast::ToastLevel::Working {
+                return view_box_drawing(1., 1., false);
+            }
+            let is_dark = inputs.toast_dark.get();
+            let progress = inputs.toast_progress.get();
+            toast::countdown_border_drawing(
+                w,
+                h,
+                toast::TOAST_RADIUS,
+                toast::TOAST_STROKE_WIDTH,
+                progress,
+                toast::level_border_hex(level, is_dark),
+                reduce_motion(),
             )
         })
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None);
+
+        let card_bg = tone(0x1f2228, 0xffffff);
+        let card_edge = tone(0x363b45, 0xe2e6ed);
+
+        view()
+            .absolute()
+            .left(px(0.))
+            .right(px(0.))
+            .top(px(TITLE_BAR_HEIGHT - 20.))
+            .items_center()
+            .pointer_events(PointerEvents::None)
+            .child(
+                view()
+                    .test_id("floating-toast")
+                    .relative()
+                    .min_h(px(toast::TOAST_HEIGHT))
+                    .max_w(px(max_w))
+                    .px(px(toast::TOAST_PAD_X))
+                    .py(px(8.))
+                    .rounded(px(toast::TOAST_RADIUS))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_edge)
+                    .shadow_sm()
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_live_region(move || live_region)
+                    .on_layout(move |bounds: &nsh_core::Bounds<nsh_core::Points>| {
+                        let w = bounds.size.width.0;
+                        let h = bounds.size.height.0;
+                        if w > 0. && h > 0. {
+                            let prev = card_size.get_untracked();
+                            if (w - prev.0).abs() >= 0.5 || (h - prev.1).abs() >= 0.5 {
+                                card_size.set((w, h));
+                            }
+                        }
+                    })
+                    .bind_motion(&toast_motion)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(toast::TOAST_GAP))
+                            .bind_motion(&toast_content_motion)
+                            .child(icon_el)
+                            .child(
+                                text(message)
+                                    .test_id("floating-toast-text")
+                                    .text_color(ink())
+                                    .text_size(px(toast::TOAST_FONT_SIZE))
+                                    .font_weight(weight_semibold())
+                                    .number_of_lines(2)
+                                    .max_w(px((max_w
+                                        - toast::TOAST_PAD_X * 2.
+                                        - toast::TOAST_ICON_SIZE
+                                        - toast::TOAST_GAP)
+                                        .max(80.))),
+                            ),
+                    )
+                    .child(border_canvas),
+            )
     }))
 }
 

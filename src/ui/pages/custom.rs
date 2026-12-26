@@ -153,12 +153,29 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
     let total = lists.rules.len();
     let mut rows = view().gap_1();
     for (k, rule) in lists.rules.iter().enumerate() {
+        let row_key = format!("rule:{k}");
         rows = rows.child(divider()).child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .py_1()
+                .px_2()
+                .rounded(px(CONTROL_RADIUS))
+                .bg({
+                    let row_key = row_key.clone();
+                    move || {
+                        if i.feedback.is_added_row(&row_key) {
+                            feedback::added_row_tint()
+                        } else if i.feedback.is_highlighted_row(&row_key) {
+                            feedback::highlight_row_tint()
+                        } else {
+                            rgba(0).into()
+                        }
+                    }
+                })
+                .transition_colors()
+                .duration(220.)
                 .child(
                     text(format!("{},{}  →  {}", rule.kind, rule.value, rule.target))
                         .flex_1()
@@ -205,6 +222,8 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
             view()
                 .min_w(px(180.))
                 .flex_1()
+                .relative()
+                .translate_x(move || px(i.feedback.field_offset_x("custom-rule-value")))
                 .flex_row()
                 .child(field(c.value, ct.value)),
         )
@@ -226,16 +245,31 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                 target: c.target.get_untracked(),
             };
             if rule.value.is_empty() || rule.target.is_empty() {
+                i.notify_field_warn("custom-rule-value", t().rules.missing_fields, true);
                 c.error.set(t().rules.missing_fields.into());
                 return;
             }
             let Some(mut l) = Lists::active() else {
                 return;
             };
+            if let Some(dup_idx) = l
+                .rules
+                .iter()
+                .position(|r| r.kind == rule.kind && r.value.eq_ignore_ascii_case(&rule.value))
+            {
+                i.clear_field_warn("custom-rule-value");
+                c.error.set(String::new());
+                i.feedback.highlight_row(&format!("rule:{dup_idx}"));
+                i.notify_warn(ct.rule_exists);
+                return;
+            }
+            let new_idx = l.rules.len();
+            i.clear_field_warn("custom-rule-value");
             c.error.set(String::new());
             c.value.set(String::new());
             l.rules.push(rule);
             l.save();
+            i.feedback.flash_added_row(&format!("rule:{new_idx}"));
         }));
     let exported = clashlite::routing::export_custom_rules(&lists.rules);
     let has_rules = !lists.rules.is_empty();
@@ -284,9 +318,12 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                                 l.save();
                             }
                             Err(clashlite::routing::BatchRulesError::Line(line)) => {
-                                c.error.set(ct.batch_invalid_line(line));
+                                let msg = ct.batch_invalid_line(line);
+                                i.notify_warn(&msg);
+                                c.error.set(msg);
                             }
                             Err(clashlite::routing::BatchRulesError::Empty) => {
+                                i.notify_warn(ct.batch_empty);
                                 c.error.set(ct.batch_empty.into());
                             }
                         }
@@ -312,13 +349,18 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
                     }))
                     .child(compact(ct.batch_export, has_rules, move || {
                         if exported.is_empty() {
-                            i.notify(t().custom.batch_none);
+                            i.notify_warn(t().custom.batch_none);
                             return;
                         }
                         let text = exported.clone();
                         run_task(i.owner, async move {
-                            let _ = nsh_core::element::set_clipboard_text(text).await;
-                            i.notify(t().custom.batch_exported);
+                            let res = nsh_core::element::set_clipboard_text(text).await;
+                            if matches!(res, nsh_core::element::ClipboardWrite::Failed) {
+                                i.notify_error(t().files.copy_failed);
+                            } else {
+                                i.feedback.mark_copied("custom-export");
+                                i.notify_info(t().custom.batch_exported);
+                            }
                         });
                     })),
             )

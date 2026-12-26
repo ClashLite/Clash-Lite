@@ -1255,7 +1255,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 true,
                 move || {
                     if !open_diagnostics() {
-                        i.notify(t().probes.webrtc_failed);
+                        i.notify_error(t().probes.webrtc_failed);
                     }
                 },
             )),
@@ -1482,16 +1482,14 @@ fn capability_line(i: Inputs, status: &clashlite::service::Status) -> impl IntoE
                                                 let written =
                                                     nsh_core::element::set_clipboard_text(payload)
                                                         .await;
-                                                i.notify(
-                                                    if matches!(
-                                                        written,
-                                                        nsh_core::element::ClipboardWrite::Failed
-                                                    ) {
-                                                        t().files.check_copy_failed
-                                                    } else {
-                                                        t().files.check_copied
-                                                    },
-                                                );
+                                                if matches!(
+                                                    written,
+                                                    nsh_core::element::ClipboardWrite::Failed
+                                                ) {
+                                                    i.notify_error(t().files.check_copy_failed);
+                                                } else {
+                                                    i.notify_info(t().files.check_copied);
+                                                }
                                             });
                                         }))
                                     })
@@ -1742,13 +1740,11 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                     );
                     run_task(i.owner, async move {
                         let result = nsh_core::element::set_clipboard_text(text).await;
-                        i.notify(
-                            if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
-                                t().files.copy_failed
-                            } else {
-                                t().diagnose.copied
-                            },
-                        );
+                        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                            i.notify_error(t().files.copy_failed);
+                        } else {
+                            i.notify_info(t().diagnose.copied);
+                        }
                     });
                 }))
             })
