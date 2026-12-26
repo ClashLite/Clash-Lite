@@ -408,7 +408,7 @@ pub(super) fn node(
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let ms = meta.and_then(|v| v.delay);
-    let pending_probe = busy || (group_testing && ms.is_none());
+    let pending_probe = busy || group_testing;
     let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     // Shared name handles: callbacks clone the Arc when pressed and only then
