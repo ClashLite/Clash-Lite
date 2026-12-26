@@ -1811,11 +1811,19 @@ fn windows_asset_dir_prefers_exe_dir_then_dev_manifest() {
 #[test]
 fn ui_font_stack_is_fixed_to_misans() {
     let stack = shell::ui_font_stack();
-    assert_eq!(
-        stack,
-        "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
-    );
-    assert!(stack.starts_with("MiSans VF,"));
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(stack, "system-ui, PingFang SC");
+        assert!(stack.starts_with("system-ui"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(
+            stack,
+            "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
+        );
+        assert!(stack.starts_with("MiSans VF,"));
+    }
     assert!(!stack.contains("Noto"));
     assert!(!stack.contains("Geist"));
     assert!(!stack.contains("Hiragino"));

@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **macOS·使用系统默认字体**：macOS 端界面字体栈改为 `system-ui, PingFang SC` 并跳过注册内置 MiSans 字体；Windows 和 Linux 继续使用 MiSans VF。仅适用于 macOS。
 - **界面·全局字重下调一档**：配合内置 MiSans 字体将界面中原有 `BOLD` 统一降至 `SEMIBOLD`、原有 `SEMIBOLD` 降至 `MEDIUM`，分段控件选中/未选中降至 `MEDIUM`/`NORMAL`，保留原有字号。适用于 Windows、macOS 和 Linux。
 - **macOS·应用图标增加白色圆角底板**：macOS 打包使用的应用图标在蓝圆外增加铺满画布的白色圆角底板，蓝圆直径为底板的 0.80，不再因图标四角透明而被系统垫在灰色底板上。仅适用于 macOS。
 - **Windows·代理恢复**：避免恢复已失效且匹配默认接管配置的本地代理，保留正在监听的代理、PAC 和自定义设置。

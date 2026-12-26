@@ -583,10 +583,17 @@ pub(super) fn shell(
 
 // Apply the stack above the shell and overlays. Explicit mono and emoji
 // families in children retain their own shaping and metrics.
-// MiSans is the single fixed UI family on every platform; the remaining
-// entries only cover glyphs the bundled variable font lacks.
+// macOS uses the native system font stack (SF Pro + PingFang SC); Windows and
+// Linux stay on the bundled MiSans variable font with fallbacks.
 pub(super) fn ui_font_stack() -> &'static str {
-    "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
+    #[cfg(target_os = "macos")]
+    {
+        "system-ui, PingFang SC"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "MiSans VF, MiSans, Inter, Microsoft YaHei UI, PingFang SC, system-ui"
+    }
 }
 
 fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs) -> View {

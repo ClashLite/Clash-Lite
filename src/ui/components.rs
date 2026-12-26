@@ -335,7 +335,8 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
 const EMOJI_FONT: &str = "Clash Lite Emoji";
 
 // Windows maps this file directly. Other platforms only read it on first use.
-#[cfg(not(windows))]
+// macOS uses the native system font stack and does not need to register MiSans.
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub(super) fn register_misans() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -365,7 +366,7 @@ pub(super) fn register_misans() {
 pub(super) fn register_bundled_fonts() {
     use std::sync::Once;
     static EMOJI: Once = Once::new();
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     register_misans();
     EMOJI.call_once(|| {
         drop(register_font(
