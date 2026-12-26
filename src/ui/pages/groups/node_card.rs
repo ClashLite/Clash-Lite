@@ -391,6 +391,12 @@ pub(super) fn providers_card() -> Option<AnyElement> {
     Some(card(body).into_element())
 }
 
+/// Show the spinner while a single-node probe is active, or while a group
+/// probe has not yet reported a result for this node (`delay == None`).
+fn is_probe_pending(busy: bool, group_testing: bool, delay: Option<u64>) -> bool {
+    busy || (group_testing && delay.is_none())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn node(
     i: Inputs,
@@ -408,7 +414,7 @@ pub(super) fn node(
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
     let ms = meta.and_then(|v| v.delay);
-    let pending_probe = busy || group_testing;
+    let pending_probe = is_probe_pending(busy, group_testing, ms);
     let color = ms.map(latency).unwrap_or_else(muted);
     let selected = g.now == n;
     // Shared name handles: callbacks clone the Arc when pressed and only then
@@ -661,6 +667,21 @@ pub(super) fn node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_probe_spinner_clears_as_each_delay_arrives() {
+        // Group probe clears delays to None first -> spinner shows.
+        assert!(is_probe_pending(false, true, None));
+        // As soon as a node reports latency or timeout -> spinner clears immediately.
+        assert!(!is_probe_pending(false, true, Some(42)));
+        assert!(!is_probe_pending(false, true, Some(0)));
+        // Single-node probe always spins regardless of cached delay.
+        assert!(is_probe_pending(true, false, None));
+        assert!(is_probe_pending(true, false, Some(42)));
+        // Idle cards never spin.
+        assert!(!is_probe_pending(false, false, None));
+        assert!(!is_probe_pending(false, false, Some(42)));
+    }
 
     #[test]
     fn direct_route_illustration_renders_in_light_and_dark() {
