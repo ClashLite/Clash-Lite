@@ -1667,26 +1667,35 @@ pub(super) fn info_row(
 }
 
 pub(super) fn dropdown(label: impl Fn() -> String + 'static) -> nsh_base::SelectElement {
+    dropdown_state(label, true)
+}
+
+pub(super) fn dropdown_state(
+    label: impl Fn() -> String + 'static,
+    enabled: bool,
+) -> nsh_base::SelectElement {
     let hover = hover_fill();
+    let trigger = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .when(enabled, |v| v.cursor_pointer().hover(move |s| s.bg(hover)))
+        .when(!enabled, |v| v.opacity(DISABLED_OPACITY))
+        .child(view().flex_1().overflow_hidden().child(dynamic(move || {
+            text(label())
+                .number_of_lines(1)
+                .text_color(if enabled { ink() } else { muted() })
+        })))
+        .child(chevron(true));
     nsh_base::select()
-        .trigger(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .h(px(BTN_H))
-                .rounded(px(CONTROL_RADIUS))
-                .border_1()
-                .border_color(edge())
-                .bg(control())
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(view().flex_1().overflow_hidden().child(dynamic(move || {
-                    text(label()).number_of_lines(1).text_color(ink())
-                })))
-                .child(chevron(true)),
-        )
+        .disabled(!enabled)
+        .trigger(trigger)
         .popup_style(|s| {
             s.bg(surface())
                 .border_1()

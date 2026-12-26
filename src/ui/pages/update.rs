@@ -5,6 +5,7 @@ use clashlite::updater::{Action as Update, Package, State};
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
+    let checking = matches!(s.update.as_ref(), State::Checking);
     let rows = view()
         .gap(px(2.))
         .child(b4_toggle(
@@ -18,11 +19,15 @@ pub(super) fn update_controls() -> impl IntoElement {
                 )))
             },
         ))
-        .child(b4_row(
-            u.channel,
-            Some(u.channel_hint.to_owned()),
-            update_channel(s.prefs.update_channel),
-        ))
+        .child(
+            view()
+                .when(checking, |v| v.opacity(DISABLED_OPACITY))
+                .child(b4_row(
+                    u.channel,
+                    Some(u.channel_hint.to_owned()),
+                    update_channel(s.prefs.update_channel, checking),
+                )),
+        )
         .child(b4_row(
             u.mirror,
             Some(u.mirror_hint.to_owned()),
@@ -164,7 +169,10 @@ fn install() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     session::send(Message::Update(Update::Install));
 }
-fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoElement {
+fn update_channel(
+    channel: clashlite::preferences::UpdateChannel,
+    checking: bool,
+) -> impl IntoElement {
     use clashlite::preferences::UpdateChannel;
     let u = &t().update;
     let label = move || {
@@ -175,7 +183,8 @@ fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoEl
         .to_owned()
     };
     view().flex_row().child(
-        dropdown(label)
+        dropdown_state(label, !checking)
+            .test_id("update-channel")
             .items(vec![
                 nsh_base::SelectItem::new("stable", u.stable),
                 nsh_base::SelectItem::new("beta", u.beta),
@@ -184,7 +193,10 @@ fn update_channel(channel: clashlite::preferences::UpdateChannel) -> impl IntoEl
                 UpdateChannel::Beta => "beta",
                 UpdateChannel::Stable => "stable",
             })))
-            .on_change(|value: &Option<SharedString>| {
+            .on_change(move |value: &Option<SharedString>| {
+                if checking {
+                    return;
+                }
                 let next = match value.as_deref() {
                     Some("beta") => UpdateChannel::Beta,
                     _ => UpdateChannel::Stable,
