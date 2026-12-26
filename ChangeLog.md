@@ -7,6 +7,8 @@
 - **界面·分段滑块保持节点身份**：为 `sliding_segmented_sized` 外层容器补充 `.key(key)` 并使内部滑块使用与侧栏一致的 `.transition().ease_spring(pill_spring())`，修复状态更新重建页面时切换模式滑块丢失滑动动画的问题。适用于 Windows、macOS 和 Linux。
 - **macOS·使用系统默认字体**：macOS 端界面字体栈改为 `system-ui, PingFang SC` 并跳过注册内置 MiSans 字体；Windows 和 Linux 继续使用 MiSans VF。仅适用于 macOS。
 - **界面·全局字重下调一档**：配合内置 MiSans 字体将界面中原有 `BOLD` 统一降至 `SEMIBOLD`、原有 `SEMIBOLD` 降至 `MEDIUM`，分段控件选中/未选中降至 `MEDIUM`/`NORMAL`，保留原有字号。适用于 Windows、macOS 和 Linux。
+- **Windows·VPN 共存**：启动时检测到已识别的 VPN 客户端正在运行，跳过本次自动开启系统代理和 TUN，保留手动开关与启动偏好。
+- **Windows·代理共存**：安装版和开发版协调接管与恢复，手动开启时也保留其他代理和 PAC。启动时仅依据恢复记录处理失效代理，避免误清其他客户端的设置。
 - **macOS·应用图标增加白色圆角底板**：macOS 打包使用的应用图标在蓝圆外增加铺满画布的白色圆角底板，蓝圆直径为底板的 0.80，不再因图标四角透明而被系统垫在灰色底板上。仅适用于 macOS。
 - **Windows·代理恢复**：避免恢复已失效且匹配默认接管配置的本地代理，保留正在监听的代理、PAC 和自定义设置。
 - **Windows·系统代理状态**：侧栏和首页显示外部代理状态，区分系统设置和应用接管开关。

@@ -217,6 +217,77 @@ impl ProxyWatch {
     }
 }
 
+// Only the interactive VPN clients signal a login attempt. The VPN's
+// always-on services alone must not disable automatic startup.
+pub(super) fn vpn_client_open(processes: &[(u32, u32, String)]) -> bool {
+    processes.iter().any(|(_, _, name)| {
+        name.eq_ignore_ascii_case("SangforCSClient.exe")
+            || name.eq_ignore_ascii_case("EasyConnect.exe")
+    })
+}
+
+#[test]
+fn vpn_startup_guard_ignores_background_services() {
+    let mut processes = vec![
+        (1, 0, "SangforServiceClient.exe".to_owned()),
+        (2, 0, "SangforUDProtectEx.exe".to_owned()),
+    ];
+    assert!(!vpn_client_open(&processes));
+    for name in ["sangforcsclient.EXE", "EasyConnect.exe"] {
+        processes.push((3, 1, name.to_owned()));
+        assert!(vpn_client_open(&processes));
+        processes.pop();
+    }
+}
+
+// All editions use the same WinINet settings. The operating system releases
+// the lock even on a forced exit. Never truncate or remove the lock file.
+pub(super) fn proxy_lock(root: &std::path::Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("app.clashlite.proxy.lock"))
+        .map_err(|_| super::io())?;
+    for _ in 0..120 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => return Err(super::io()),
+        }
+    }
+    Err(super::retry())
+}
+
+// An older build may not participate in the lock. Its single-instance event
+// remains alive for the lifetime of the host. Access denied means "unknown".
+#[cfg(not(test))]
+pub(super) fn peer_absent(dev: bool) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, GetLastError},
+        System::Threading::OpenEventW,
+    };
+    let name: Vec<u16> = if dev {
+        r"Local\app.clashlite.nsh.dev"
+    } else {
+        r"Local\app.clashlite.desktop"
+    }
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: the event name is NUL-terminated. A successful open returns
+    // one owned handle, released here without signalling the other instance.
+    unsafe {
+        let handle = OpenEventW(0x00100000, 0, name.as_ptr());
+        if handle.is_null() {
+            return GetLastError() == ERROR_FILE_NOT_FOUND;
+        }
+        drop(OwnedHandle::from_raw_handle(handle));
+    }
+    false
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::*;
