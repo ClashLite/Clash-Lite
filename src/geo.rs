@@ -83,16 +83,32 @@ impl Meta {
     }
 }
 
-/// Puts the databases the core will load into its working directory.
+/// Puts the databases the core will load into its working directory, taking
+/// bundled copies from `exe`'s directory.
 pub fn stage(exe: &Path, dir: &Path) -> Result<()> {
+    stage_from_dir(exe.parent().unwrap_or(dir), dir)
+}
+
+/// Puts the databases the core will load into its working directory, taking
+/// bundled copies from `bundled_dir` (which differs from `exe`'s directory on
+/// platforms like Android where `nativeLibraryDir` only holds shared objects).
+pub fn stage_from_dir(bundled_dir: &Path, dir: &Path) -> Result<()> {
+    let entries: Vec<(&str, &str)> = include_str!("../scripts/geodata.lock")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?, fields.next()?))
+        })
+        .collect();
+    stage_entries(bundled_dir, dir, &entries)
+}
+
+fn stage_entries(bundled_dir: &Path, dir: &Path, entries: &[(&str, &str)]) -> Result<()> {
     let meta = Meta::load(dir);
-    for entry in include_str!("../scripts/geodata.lock").lines() {
-        let mut fields = entry.split_whitespace();
-        let name = fields.next().unwrap();
-        let bundled = fields.next().unwrap();
+    for &(name, bundled) in entries {
         let (src, expected) = meta
             .verified(dir, name)
-            .unwrap_or_else(|| (exe.with_file_name(name), bundled.to_owned()));
+            .unwrap_or_else(|| (bundled_dir.join(name), bundled.to_owned()));
         let dest = dir.join(name);
         if crate::core::digest(&dest).is_ok_and(|sha| sha == expected) {
             continue;
@@ -269,5 +285,29 @@ mod tests {
             crate::core::digest(&dir.path().join(MMDB)).unwrap(),
             crate::core::digest(&exe.with_file_name(MMDB)).unwrap()
         );
+    }
+
+    #[test]
+    fn stage_entries_uses_separate_bundled_dir_and_rejects_bad_digest() {
+        let bundled = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let payload = b"synthetic-geo-data";
+        let file = bundled.path().join("Synthetic.dat");
+        fs::write(&file, payload).unwrap();
+        let sha = crate::core::digest(&file).unwrap();
+
+        assert!(stage_entries(bundled.path(), dir.path(), &[("Synthetic.dat", &sha)]).is_ok());
+        assert_eq!(fs::read(dir.path().join("Synthetic.dat")).unwrap(), payload);
+
+        let bad_dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            stage_entries(
+                bundled.path(),
+                bad_dir.path(),
+                &[("Synthetic.dat", &"0".repeat(64))]
+            ),
+            Err(crate::i18n::t().core.geodata_corrupt)
+        );
+        assert!(!bad_dir.path().join("Synthetic.dat").exists());
     }
 }

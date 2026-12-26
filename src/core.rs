@@ -52,6 +52,8 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
 pub struct Files {
     #[serde(skip)]
     pub exe: PathBuf,
+    #[serde(skip)]
+    pub(crate) bundled_geo: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[serde(skip)]
     pub(crate) tun_grant: Option<crate::platform::TunGrant>,
@@ -387,7 +389,7 @@ pub(crate) fn system_dns_servers() -> Vec<String> {
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     parse_resolv_conf(&resolv)
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 pub(crate) fn system_dns_servers() -> Vec<String> {
     Vec::new()
 }
@@ -929,7 +931,9 @@ impl Core {
         let mut tun_dns_snapshot = Vec::new();
         #[cfg(target_os = "macos")]
         let apply_tun_dns = files.tun_grant.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "android")]
+        let apply_tun_dns = false;
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
         let apply_tun_dns = crate::network::tun_supported();
         if apply_tun_dns {
             prepare_tun_dns(&mut v, || {
@@ -947,7 +951,11 @@ impl Core {
         if let Some(routes) = files.profiles.routes() {
             crate::routing::overlay_in(&mut v, routes, dir)?;
         }
-        crate::geo::stage(&files.exe, dir)?;
+        let bundled_geo = files
+            .bundled_geo
+            .as_deref()
+            .unwrap_or_else(|| files.exe.parent().unwrap_or(dir));
+        crate::geo::stage_from_dir(bundled_geo, dir)?;
         // Concord run copies the profile to config.yaml. Isolate its mutable files.
         let home = tempfile::Builder::new()
             .prefix("run-")

@@ -1,6 +1,8 @@
 use crate::core::Core;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(any(target_os = "android", test))]
+pub mod android;
 #[cfg(target_os = "linux")]
 mod kde;
 #[cfg(target_os = "linux")]
@@ -441,7 +443,9 @@ impl Backend for Option<&Core> {
         let core = self.ok_or(crate::i18n::t().network.not_running)?;
         #[cfg(target_os = "macos")]
         return core.set_tun(enable);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "android")]
+        return android::set_tun(core, enable);
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
         core.controller.set_tun(enable)
     }
     fn elevated(&self) -> bool {
@@ -449,7 +453,14 @@ impl Backend for Option<&Core> {
         return windows::elevated();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         return self.is_some_and(Core::privileged_session);
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "android")]
+        return crate::platform::android::vpn_prepared();
+        #[cfg(not(any(
+            windows,
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "android"
+        )))]
         false
     }
     #[cfg(target_os = "linux")]
@@ -503,7 +514,12 @@ pub fn experimental() -> bool {
 }
 /// TUN does not depend on a desktop proxy API, so it has its own platform gate.
 pub fn tun_supported() -> bool {
-    cfg!(any(windows, target_os = "macos", target_os = "linux"))
+    cfg!(any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))
 }
 fn io() -> &'static str {
     crate::i18n::t().network.backup_io

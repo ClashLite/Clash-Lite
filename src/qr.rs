@@ -98,12 +98,18 @@ pub fn decode_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<Payload, 
 }
 
 /// Reads an image from the system clipboard on explicit user action and extracts a payload.
+#[cfg(not(target_os = "android"))]
 pub fn decode_clipboard() -> Result<Payload, &'static str> {
     let mut clipboard = arboard::Clipboard::new().map_err(|_| t().files.qr_clipboard_empty)?;
     let image = clipboard
         .get_image()
         .map_err(|_| t().files.qr_clipboard_empty)?;
     decode_rgba(image.width, image.height, image.bytes.as_ref())
+}
+
+#[cfg(target_os = "android")]
+pub fn decode_clipboard() -> Result<Payload, &'static str> {
+    Err(t().files.qr_clipboard_empty)
 }
 
 /// Reads an image file (bounded to 16 MiB) and extracts a subscription URL or share link.

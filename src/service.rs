@@ -507,7 +507,33 @@ pub fn start(
     // system's languages, so start from the saved choice and the environment.
     let saved = saved_prefs(&dir).map(|p| p.language).unwrap_or_default();
     crate::i18n::apply(saved, crate::i18n::environment().iter().map(String::as_str));
-    serve(dir, exe, publish, groups, flows, logs, finished)
+    serve_with_geo(dir, exe, None, publish, groups, flows, logs, finished)
+}
+/// Starts the service with explicit core executable and bundled geodata paths
+/// (used on Android where `current_exe()` is `app_process64` and `nativeLibraryDir`
+/// may only contain shared libraries).
+pub fn start_with_paths(
+    dir: PathBuf,
+    exe: PathBuf,
+    bundled_geo: PathBuf,
+    publish: impl Fn(Status) + Send + 'static,
+    groups: impl Fn(crate::proxy::Reply) + Send + 'static,
+    flows: impl Fn(crate::connections::Response) + Send + 'static,
+    logs: impl Fn(Vec<crate::logs::Entry>) + Send + Sync + 'static,
+    finished: impl FnOnce() + Send + 'static,
+) -> Sender<Message> {
+    let saved = saved_prefs(&dir).map(|p| p.language).unwrap_or_default();
+    crate::i18n::apply(saved, crate::i18n::environment().iter().map(String::as_str));
+    serve_with_geo(
+        dir,
+        exe,
+        Some(bundled_geo),
+        publish,
+        groups,
+        flows,
+        logs,
+        finished,
+    )
 }
 /// The saved choices, read before the service loads and repairs its files.
 pub fn saved_prefs(dir: &Path) -> Option<Preferences> {
@@ -519,6 +545,19 @@ pub fn saved_prefs(dir: &Path) -> Option<Preferences> {
 pub(crate) fn serve(
     dir: PathBuf,
     exe: PathBuf,
+    publish: impl Fn(Status) + Send + 'static,
+    groups: impl Fn(crate::proxy::Reply) + Send + 'static,
+    flows: impl Fn(crate::connections::Response) + Send + 'static,
+    logs: impl Fn(Vec<crate::logs::Entry>) + Send + Sync + 'static,
+    finished: impl FnOnce() + Send + 'static,
+) -> Sender<Message> {
+    serve_with_geo(dir, exe, None, publish, groups, flows, logs, finished)
+}
+#[allow(clippy::too_many_arguments)]
+fn serve_with_geo(
+    dir: PathBuf,
+    exe: PathBuf,
+    bundled_geo: Option<PathBuf>,
     publish: impl Fn(Status) + Send + 'static,
     groups: impl Fn(crate::proxy::Reply) + Send + 'static,
     flows: impl Fn(crate::connections::Response) + Send + 'static,
@@ -543,9 +582,12 @@ pub(crate) fn serve(
         // fixture must not replace every module's temporary data directory.
         #[cfg(test)]
         let feature_init = std::sync::Once::new();
+        #[cfg(target_os = "android")]
+        crate::subscriptions::vault::set_android_dir(&dir);
         #[cfg(unix)]
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
+        files.bundled_geo = bundled_geo;
         files.profiles.migrate(&files.yaml);
         // A removal that was still undoable when the last run ended has no strip now.
         files.profiles.discard_removed(&dir);

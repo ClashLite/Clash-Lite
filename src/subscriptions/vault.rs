@@ -99,6 +99,53 @@ fn access(id: &str, store: Option<&str>) -> Result<String> {
         result.map_err(|_| error())
     }
 }
+#[cfg(any(target_os = "android", test))]
+static ANDROID_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(any(target_os = "android", test))]
+pub fn set_android_dir(dir: &std::path::Path) {
+    let _ = ANDROID_DIR.set(dir.join("vault"));
+}
+
+#[cfg(any(target_os = "android", test))]
+fn file_access(dir: &std::path::Path, id: &str, store: Option<&str>) -> Result<String> {
+    use std::io::Write;
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(error());
+    }
+    let path = dir.join(format!("{id}.key"));
+    if let Some(key) = store {
+        std::fs::create_dir_all(dir).map_err(|_| error())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| error())?;
+        tmp.write_all(key.as_bytes()).map_err(|_| error())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| error())?;
+        }
+        tmp.persist(&path).map_err(|_| error())?;
+        return Ok(key.to_owned());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|_| error())?;
+    let trimmed = raw.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err(error());
+    }
+    Ok(trimmed)
+}
+
+#[cfg(target_os = "android")]
+fn access(id: &str, store: Option<&str>) -> Result<String> {
+    let dir = ANDROID_DIR.get().ok_or_else(error)?;
+    file_access(dir, id, store)
+}
 fn cache(id: Id, bytes: &[u8]) -> Result<Arc<LessSafeKey>> {
     let key = Arc::new(LessSafeKey::new(
         UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| error())?,
@@ -274,4 +321,28 @@ fn isolated_secret_service() {
             .unwrap()
             .success()
     );
+}
+
+#[test]
+fn android_file_vault_roundtrips_and_rejects_bad_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault_dir = dir.path().join("vault");
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let stored = file_access(&vault_dir, "deadbeef00112233", Some(key)).unwrap();
+    assert_eq!(stored, key);
+    let loaded = file_access(&vault_dir, "deadbeef00112233", None).unwrap();
+    assert_eq!(loaded, key);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(vault_dir.join("deadbeef00112233.key"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert!(file_access(&vault_dir, "../escape", Some(key)).is_err());
+    assert!(file_access(&vault_dir, "", None).is_err());
+    assert!(file_access(&vault_dir, "0000", None).is_err());
 }

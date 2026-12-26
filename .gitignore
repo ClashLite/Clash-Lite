@@ -33,3 +33,11 @@ Desktop.ini
 *.pyc
 !.env.example
 /assets/fonts/MiSansVF.ttf
+
+# Android generated artifacts
+/.nsh/
+/.cache-android/
+/android/build/
+/android/libs/*.aar
+/android/libs/*.jar
+/assets/geo/

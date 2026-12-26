@@ -44,7 +44,6 @@ clashlite-enhance = { path = "crates/clashlite-enhance" }
 clashlite-nodes = { path = "crates/clashlite-nodes" }
 clashlite-migration = { path = "crates/clashlite-migration" }
 image = { version="0.25", default-features=false, features=["png","ico","jpeg","bmp"], optional = true }
-arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }
 rqrr = { version = "0.11", default-features = false, optional = true }
 resvg = { version="0.48", default-features=false, optional = true }
@@ -88,7 +87,16 @@ ui = [
     "dep:gtk4",
     "dep:nsh-platform-macos",
     "dep:nsh-platform-windows",
+    "dep:nsh-platform-android",
 ]
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nsh-platform-android = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["editor", "svg"], optional = true }
+jni = "0.21"
+ndk-context = "0.1.1"
 
 [target.'cfg(unix)'.dependencies]
 ring = "0.17"

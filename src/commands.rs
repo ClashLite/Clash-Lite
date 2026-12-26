@@ -133,6 +133,9 @@ pub fn shortcut(id: &str, s: &Status) -> Option<Message> {
 }
 
 pub fn reveal_folder(folder: &std::path::Path) {
+    if cfg!(target_os = "android") {
+        return;
+    }
     if std::fs::create_dir_all(folder).is_ok() {
         let opener = if cfg!(windows) {
             "explorer.exe"
@@ -155,8 +158,10 @@ pub fn open_url(url: &str) {
         .spawn();
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "android")]
+    let _ = crate::platform::android::open_url(url);
 }
 
 // Native menus size themselves to their longest entry. Match the width
