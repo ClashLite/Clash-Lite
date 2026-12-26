@@ -402,27 +402,62 @@ fn shell_sidebar_and_home_status_states() {
     let (tx, rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
     let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
-    let rows = [
-        "sidebar-system",
-        "sidebar-tun",
-        "sidebar-upload",
-        "sidebar-download",
-    ];
-    let positions = rows.map(|id| {
+    let bounds = |app: &nsh_testing::Headless, id: &str| {
         app.screen()
             .layout(&format!("id:{id}"))
             .unwrap()
             .unwrap()
             .bounds
-    });
-    for pair in positions.windows(2) {
-        assert_eq!(pair[0].origin.x, pair[1].origin.x);
-        assert!(pair[0].origin.y.0 + pair[0].size.height.0 <= pair[1].origin.y.0);
-    }
-    app.wait_for(t().links.up_speed).unwrap();
-    app.wait_for(t().links.down_speed).unwrap();
+    };
+    let sys_b = bounds(&app, "sidebar-system");
+    let tun_b = bounds(&app, "sidebar-tun");
+    let down_b = bounds(&app, "sidebar-download");
+    let up_b = bounds(&app, "sidebar-upload");
+    assert_eq!(sys_b.origin.x, tun_b.origin.x);
+    assert!(sys_b.origin.y.0 + sys_b.size.height.0 <= tun_b.origin.y.0);
+    // Download (left) and upload (right) share a compact bottom row inside the card.
+    assert!(tun_b.origin.y.0 + tun_b.size.height.0 <= down_b.origin.y.0);
+    assert!((down_b.origin.y.0 - up_b.origin.y.0).abs() <= 1.);
+    assert!(down_b.origin.x.0 < up_b.origin.x.0);
+
+    // Card and Settings button share exact left/right bounds; dot stays centered at x = 33pt.
+    let card_expanded = bounds(&app, "sidebar-status-card");
+    let settings_expanded = bounds(&app, "nav-settings");
+    let dot_expanded = bounds(&app, "sidebar-status-dot");
+    assert!((card_expanded.origin.x.0 - settings_expanded.origin.x.0).abs() <= 0.5);
+    assert!((card_expanded.size.width.0 - settings_expanded.size.width.0).abs() <= 0.5);
+    let dot_cx_expanded = dot_expanded.origin.x.0 + dot_expanded.size.width.0 / 2.;
+    assert!((dot_cx_expanded - 33.).abs() <= 1.);
+    let card_bottom_expanded = card_expanded.origin.y.0 + card_expanded.size.height.0;
+
     app.press(t().nav.collapse).unwrap();
     app.wait_for(t().nav.expand).unwrap();
+    app.wait_until(
+        "sidebar collapse to settle",
+        std::time::Duration::from_secs(2),
+        |a| {
+            a.layout("id:sidebar-status-card")
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.bounds.size.width.0 <= 44.)
+        },
+    )
+    .unwrap();
+    let card_compact = bounds(&app, "sidebar-status-card");
+    let settings_compact = bounds(&app, "nav-settings");
+    let dot_compact = bounds(&app, "sidebar-status-dot");
+    assert!((card_compact.origin.x.0 - settings_compact.origin.x.0).abs() <= 0.5);
+    assert!((card_compact.size.width.0 - settings_compact.size.width.0).abs() <= 0.5);
+    assert!((card_compact.size.height.0 - 36.).abs() <= 1.);
+    let card_bottom_compact = card_compact.origin.y.0 + card_compact.size.height.0;
+    assert!((card_bottom_compact - card_bottom_expanded).abs() <= 1.);
+    let dot_cx_compact = dot_compact.origin.x.0 + dot_compact.size.width.0 / 2.;
+    let dot_cy_compact = dot_compact.origin.y.0 + dot_compact.size.height.0 / 2.;
+    assert!((dot_cx_compact - dot_cx_expanded).abs() <= 0.5);
+    assert!(
+        (dot_cy_compact - (card_compact.origin.y.0 + card_compact.size.height.0 / 2.)).abs() <= 1.
+    );
+
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
     // Wait for the sidebar expand glide to finish so the opaque pane no longer covers Home.

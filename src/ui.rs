@@ -24,6 +24,7 @@ mod motion;
 mod region_map;
 pub(crate) mod regions;
 mod shell;
+mod sidebar_status;
 mod site_icons;
 mod tray;
 use components::*;
@@ -555,6 +556,9 @@ pub fn App() -> impl IntoElement {
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);
                 set_color_scheme(appearance(status.prefs.dark));
+                inputs
+                    .sidebar_status_rev
+                    .set(inputs.sidebar_status_rev.get_untracked().wrapping_add(1));
             }
             if started && last_accent != Some(status.prefs.accent) {
                 last_accent = Some(status.prefs.accent);

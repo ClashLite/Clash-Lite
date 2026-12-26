@@ -41,17 +41,25 @@ fn ease_sidebar(progress: f32) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-struct SidebarAnim {
+pub(super) struct SidebarAnim {
     /// Visual collapsed state kept in sync with the pane motion so labels
     /// slide out/in cleanly under the opaque content pane.
-    shown_small: Signal<bool>,
+    pub(super) shown_small: Signal<bool>,
     /// Live animated rail width in DIPs (`SIDEBAR_COLLAPSED_WIDTH` ..= `SIDEBAR_WIDTH`).
     /// Driving the spacer width per frame moves and resizes the left rail and
     /// right content pane together without start- or end-of-animation jumps.
-    rail_width: Signal<f32>,
+    pub(super) rail_width: Signal<f32>,
     /// Cached label opacity derived from `rail_width`, updated only when the
     /// clamped value actually changes so idle ends do not wake 11 label closures.
     label_opacity: Signal<f32>,
+    /// Unified expand progress `p ∈ [0, 1]` derived directly from `rail_width`
+    /// (`0` = collapsed, `1` = expanded) so the status card shares the exact
+    /// same easing curve and timeline as the sidebar curtain.
+    pub(super) expand_progress: Signal<f32>,
+    pub(super) status_label_opacity: Signal<f32>,
+    pub(super) details_opacity: Signal<f32>,
+    pub(super) sparkline_opacity: Signal<f32>,
+    pub(super) divider_opacity: Signal<f32>,
     /// Latest measured shell width in DIPs.
     shell_width: Signal<f32>,
     /// True while a frame-by-frame transition is running so `on_layout` does
@@ -62,6 +70,13 @@ struct SidebarAnim {
     owner: Owner,
 }
 
+fn set_cached_f32(sig: Signal<f32>, next: f32) {
+    let prev = sig.get_untracked();
+    if (next - prev).abs() >= 0.005 || (next == 0. && prev != 0.) || (next == 1. && prev != 1.) {
+        sig.set(next);
+    }
+}
+
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
         let width = if initial_small {
@@ -69,10 +84,16 @@ impl SidebarAnim {
         } else {
             SIDEBAR_WIDTH
         };
+        let p = if initial_small { 0. } else { 1. };
         Self {
             shown_small: signal(initial_small),
             rail_width: signal(width),
-            label_opacity: signal(if initial_small { 0. } else { 1. }),
+            label_opacity: signal(p),
+            expand_progress: signal(p),
+            status_label_opacity: signal(p),
+            details_opacity: signal(p),
+            sparkline_opacity: signal(p),
+            divider_opacity: signal(p),
             shell_width: signal(0.),
             animating: signal(false),
             target_small: signal(initial_small),
@@ -84,13 +105,20 @@ impl SidebarAnim {
     fn set_rail_width(self, width: f32) {
         self.rail_width.set(width);
         let next_op = ((width - 86.) / 56.).clamp(0., 1.);
-        let prev_op = self.label_opacity.get_untracked();
-        if (next_op - prev_op).abs() >= 0.005
-            || (next_op == 0. && prev_op != 0.)
-            || (next_op == 1. && prev_op != 1.)
-        {
-            self.label_opacity.set(next_op);
-        }
+        set_cached_f32(self.label_opacity, next_op);
+        let p = super::sidebar_status::expand_progress(width);
+        set_cached_f32(self.expand_progress, p);
+        set_cached_f32(
+            self.status_label_opacity,
+            super::sidebar_status::smoothstep(0.42, 0.78, p),
+        );
+        set_cached_f32(
+            self.details_opacity,
+            super::sidebar_status::smoothstep(0.85, 1.0, p),
+        );
+        let tail = super::sidebar_status::smoothstep(0.82, 1.0, p);
+        set_cached_f32(self.sparkline_opacity, tail);
+        set_cached_f32(self.divider_opacity, tail);
     }
 
     fn set_small(self, small: bool, animate: bool) {
@@ -745,104 +773,7 @@ fn page_content(
         ))
         .into_element()
 }
-/// Service state for the sidebar footer, visible on every page. Pressing it opens Home.
-fn service_status(
-    page: Signal<Page>,
-    small: bool,
-    label_opacity: Signal<f32>,
-    live_rate: Signal<Option<clashlite::core::Rate>>,
-) -> impl IntoElement {
-    let status = session::status();
-    let running = status.phase == Phase::Running;
-    let color = if status.error.is_some() || status.network_error.is_some() {
-        danger_color()
-    } else if commands::takeover_warning(&status).is_some() {
-        warn_color()
-    } else if running && status.network.active() {
-        mint()
-    } else {
-        muted()
-    };
-    let row = |id: &'static str, label: &'static str| {
-        view()
-            .test_id(id)
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(text(label).text_size(px(TEXT_CAPTION)).text_color(muted()))
-    };
-    let mode = |id, label, enabled| {
-        let value = if id == "sidebar-system" && cfg!(windows) {
-            use clashlite::network::ProxyOwner;
-            match status.system_proxy.as_ref().map(|p| p.owner) {
-                Some(ProxyOwner::External) => t().system_proxy.external_short,
-                Some(ProxyOwner::Unknown) => "—",
-                Some(ProxyOwner::None) => t().common.off,
-                _ if enabled => t().common.on,
-                _ => t().common.off,
-            }
-        } else if enabled {
-            t().common.on
-        } else {
-            t().common.off
-        };
-        row(id, label).child(
-            text(value)
-                .text_size(px(TEXT_CAPTION))
-                .font_weight(if enabled {
-                    crate::ui::components::weight_semibold()
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if enabled { mint() } else { muted() }),
-        )
-    };
-    let speed = |id, label, down: bool| {
-        row(id, label).child(
-            text(move || match live_rate.get() {
-                Some(rate) if running => dashboard::rate(if down { rate.down } else { rate.up }),
-                _ => "—".to_owned(),
-            })
-            .number_of_lines(1)
-            .text_size(px(TEXT_CAPTION))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if running { ink() } else { muted() }),
-        )
-    };
-    let hover = rail_hover();
-    pressable(button())
-        .hover(move |s| s.bg(hover))
-        .accessibility_label(commands::phase_label(&status))
-        .on_press(move || navigate(page, Page::Home))
-        .flex_row()
-        .items_center()
-        .min_h(px(36.))
-        .rounded(px(SUBCARD_RADIUS))
-        .when(small, |b| {
-            b.justify_center()
-                .child(status_dot(color, 8.).when(busy_dot(&status), |d| d.animate_pulse()))
-        })
-        .when(!small, |b| {
-            b.px_2().py(px(6.)).child(
-                view()
-                    .flex_1()
-                    .gap(px(4.))
-                    .opacity(move || label_opacity.get())
-                    .child(mode(
-                        "sidebar-system",
-                        t().common.system_proxy,
-                        status.network.system(),
-                    ))
-                    .child(mode(
-                        "sidebar-tun",
-                        t().common.tun_mode,
-                        status.network.tun(),
-                    ))
-                    .child(speed("sidebar-upload", t().links.up_speed, false))
-                    .child(speed("sidebar-download", t().links.down_speed, true)),
-            )
-        })
-}
+/// Positions the sidebar nav pill vertically for `current`.
 fn sidebar_pill_y(current: Page) -> Option<f32> {
     let mut y = 0.0_f32;
     let mut prev = false;
@@ -924,11 +855,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         });
         view().child(pill).child(rows)
     };
-    let footer_status = dynamic(move || {
-        let _ = inputs.sidebar_status_rev.get();
-        let _ = inputs.locale_rev.get();
-        service_status(page, small.get(), anim.label_opacity, inputs.live_rate)
-    });
+    let footer_status = super::sidebar_status::sidebar_status_card(page, anim, inputs);
     let settings_item = {
         let pill = dynamic(move || {
             let active = page.get() == Page::Settings;
@@ -1020,9 +947,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                         )),
                 )
                 .child(scroll().flex_1().child(nav_items))
-                .child(divider())
                 .child(footer_status)
-                .child(divider())
                 .child(settings_item),
         )
 }
