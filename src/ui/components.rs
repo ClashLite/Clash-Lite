@@ -1079,7 +1079,7 @@ fn sliding_segmented_sized(
     // Zero on_layout / Signal feedback loops: button widths and pill geometry
     // share the exact deterministic formula, driven solely by GPU spring transform.
     let pill = view()
-        .key(key)
+        .key("pill")
         .absolute()
         .top(px(2.))
         .left(px(0.))
@@ -1093,11 +1093,12 @@ fn sliding_segmented_sized(
         })
         .pointer_events(PointerEvents::None)
         .opacity(pill_visible)
-        .transition_transform()
+        .transition()
         .ease_spring(pill_spring())
         .translate_x(px(pill_left));
 
     view()
+        .key(key)
         .flex_row()
         .flex_shrink(0.)
         .when(!widths.is_empty(), |v| v.w(px(bar_w)))
