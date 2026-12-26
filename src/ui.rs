@@ -913,7 +913,7 @@ impl TraySnapshot {
             profiles_hash: profiles.finish(),
             nodes_hash: nodes.finish(),
             rate: (status.phase == Phase::Running)
-                .then(|| status.rate)
+                .then_some(status.rate)
                 .flatten()
                 .map(|r| (r.down, r.up)),
         }

@@ -708,6 +708,9 @@ fn group_keycap(
         })
 }
 
+/// Memoized `(member fingerprint, region counts)` for [`group_board`].
+type RegionsCache = std::rc::Rc<std::cell::RefCell<Option<(u64, Vec<(String, usize)>)>>>;
+
 fn group_board(
     i: Inputs,
     source: GroupSource,
@@ -900,8 +903,7 @@ fn group_board(
     // Region counts depend only on member names/kinds, not on delays or
     // filters, so memoize them by a member fingerprint: typing in the search
     // box or toggling filters must not rescan every member on each keystroke.
-    let regions_cache: std::rc::Rc<std::cell::RefCell<Option<(u64, Vec<(String, usize)>)>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let regions_cache: RegionsCache = std::rc::Rc::new(std::cell::RefCell::new(None));
     let body = dynamic(move || {
         let g = source.group();
         let chains = custom::chain_names();
