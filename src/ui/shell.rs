@@ -49,6 +49,9 @@ struct SidebarAnim {
     /// Driving the spacer width per frame moves and resizes the left rail and
     /// right content pane together without start- or end-of-animation jumps.
     rail_width: Signal<f32>,
+    /// Cached label opacity derived from `rail_width`, updated only when the
+    /// clamped value actually changes so idle ends do not wake 11 label closures.
+    label_opacity: Signal<f32>,
     /// Latest measured shell width in DIPs.
     shell_width: Signal<f32>,
     /// True while a frame-by-frame transition is running so `on_layout` does
@@ -69,6 +72,7 @@ impl SidebarAnim {
         Self {
             shown_small: signal(initial_small),
             rail_width: signal(width),
+            label_opacity: signal(if initial_small { 0. } else { 1. }),
             shell_width: signal(0.),
             animating: signal(false),
             target_small: signal(initial_small),
@@ -77,8 +81,16 @@ impl SidebarAnim {
         }
     }
 
-    fn label_opacity(self) -> f32 {
-        ((self.rail_width.get() - 86.) / 56.).clamp(0., 1.)
+    fn set_rail_width(self, width: f32) {
+        self.rail_width.set(width);
+        let next_op = ((width - 86.) / 56.).clamp(0., 1.);
+        let prev_op = self.label_opacity.get_untracked();
+        if (next_op - prev_op).abs() >= 0.005
+            || (next_op == 0. && prev_op != 0.)
+            || (next_op == 1. && prev_op != 1.)
+        {
+            self.label_opacity.set(next_op);
+        }
     }
 
     fn set_small(self, small: bool, animate: bool) {
@@ -99,7 +111,7 @@ impl SidebarAnim {
         self.generation.set(id);
         if !animate || reduce_motion() {
             self.animating.set(false);
-            self.rail_width.set(target_rail);
+            self.set_rail_width(target_rail);
             self.shown_small.set(small);
             if let Some(w) = target_win_width {
                 desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
@@ -125,13 +137,14 @@ impl SidebarAnim {
         });
         if (target_rail - from_rail).abs() < 0.5 && win_resize.is_none() {
             self.animating.set(false);
-            self.rail_width.set(target_rail);
+            self.set_rail_width(target_rail);
             self.shown_small.set(small);
             return;
         }
         self.animating.set(true);
         let duration = std::time::Duration::from_millis(MOTION_PANEL as u64);
         let start = std::time::Instant::now();
+        let mut last_win_w = win_resize.map(|(from_w, _)| from_w.round() as i32);
         run_task(self.owner, async move {
             loop {
                 nsh_core::element::next_frame().await;
@@ -140,19 +153,27 @@ impl SidebarAnim {
                 }
                 let raw = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
                 let eased = ease_sidebar(raw);
-                self.rail_width
-                    .set(from_rail + (target_rail - from_rail) * eased);
+                self.set_rail_width(from_rail + (target_rail - from_rail) * eased);
                 if let Some((from_w, to_w)) = win_resize {
-                    desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
-                        x: None,
-                        y: None,
-                        width: Some(px(from_w + (to_w - from_w) * eased)),
-                        height: None,
-                        animated: Some(false),
-                    });
+                    let next_w = if raw >= 1. {
+                        to_w
+                    } else {
+                        from_w + (to_w - from_w) * eased
+                    };
+                    let rounded = next_w.round() as i32;
+                    if raw >= 1. || last_win_w != Some(rounded) {
+                        last_win_w = Some(rounded);
+                        desktop::current_window().set_bounds(nsh_core::desktop::WindowFrame {
+                            x: None,
+                            y: None,
+                            width: Some(px(next_w)),
+                            height: None,
+                            animated: Some(false),
+                        });
+                    }
                 }
                 if raw >= 1. {
-                    self.rail_width.set(target_rail);
+                    self.set_rail_width(target_rail);
                     self.animating.set(false);
                     if small {
                         self.shown_small.set(true);
@@ -716,7 +737,7 @@ fn page_content(current: Page, content: AnyElement, save_failed: bool) -> AnyEle
 fn service_status(
     page: Signal<Page>,
     small: bool,
-    rail_width: Signal<f32>,
+    label_opacity: Signal<f32>,
     live_rate: Signal<Option<clashlite::core::Rate>>,
 ) -> impl IntoElement {
     let status = session::status();
@@ -794,7 +815,7 @@ fn service_status(
                 view()
                     .flex_1()
                     .gap(px(4.))
-                    .opacity(move || ((rail_width.get() - 86.) / 56.).clamp(0., 1.))
+                    .opacity(move || label_opacity.get())
                     .child(mode(
                         "sidebar-system",
                         t().common.system_proxy,
@@ -854,7 +875,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
-                .w(move || px((anim.rail_width.get() - 24.).max(SIDEBAR_COLLAPSED_WIDTH - 24.)))
+                .right(px(0.))
                 .h(px(38.))
                 .rounded(px(SUBCARD_RADIUS))
                 .bg(tone(0x1f3654, 0xd8e8ff))
@@ -883,7 +904,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                     label,
                     current == id,
                     small,
-                    anim.rail_width,
+                    anim.label_opacity,
                     move || navigate(page, id),
                 ));
             }
@@ -894,7 +915,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
     let footer_status = dynamic(move || {
         let _ = inputs.sidebar_status_rev.get();
         let _ = inputs.locale_rev.get();
-        service_status(page, small.get(), anim.rail_width, inputs.live_rate)
+        service_status(page, small.get(), anim.label_opacity, inputs.live_rate)
     });
     let settings_item = {
         let pill = dynamic(move || {
@@ -904,7 +925,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
-                .w(move || px((anim.rail_width.get() - 24.).max(SIDEBAR_COLLAPSED_WIDTH - 24.)))
+                .right(px(0.))
                 .h(px(38.))
                 .rounded(px(SUBCARD_RADIUS))
                 .bg(tone(0x1f3654, 0xd8e8ff))
@@ -923,7 +944,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 t().pages.settings,
                 page.get() == Page::Settings,
                 small,
-                anim.rail_width,
+                anim.label_opacity,
                 move || navigate(page, Page::Settings),
             )
         });
@@ -975,7 +996,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                             move || {
                                 view()
                                     .overflow_hidden()
-                                    .opacity(move || anim.label_opacity())
+                                    .opacity(move || anim.label_opacity.get())
                                     .child(
                                         text("Clash Lite")
                                             .number_of_lines(1)
@@ -1109,7 +1130,16 @@ mod tests {
         assert!(anim.target_small.get_untracked());
         assert!(!anim.animating.get_untracked());
         assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_COLLAPSED_WIDTH);
+        assert_eq!(anim.label_opacity.get_untracked(), 0.);
         assert!(anim.shown_small.get_untracked());
+
+        // Cached label opacity tracks the 86..=142 fade ramp and clamps cleanly.
+        anim.set_rail_width(142.);
+        assert_eq!(anim.label_opacity.get_untracked(), 1.);
+        anim.set_rail_width(114.);
+        assert!((anim.label_opacity.get_untracked() - 0.5).abs() < 1e-4);
+        anim.set_rail_width(86.);
+        assert_eq!(anim.label_opacity.get_untracked(), 0.);
 
         text("sidebar-anim-ok")
     }
