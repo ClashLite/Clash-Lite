@@ -342,25 +342,18 @@ pub(in crate::ui) fn files(
         .child(dynamic(move || {
             view().when(!url.get().is_empty(), |v| {
                 v.child(
-                    button()
-                        .test_id("library-clear")
-                        .accessibility_label(t().common.clear)
-                        .tooltip(icon_tooltip(t().common.clear))
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(CHIP_RADIUS))
-                        .items_center()
-                        .justify_center()
-                        .text_color(muted())
-                        .when(true, move |b| {
-                            pressable(b).hover(move |s| s.bg(hover).text_color(ink()))
-                        })
-                        .on_press(move || url.set(String::new()))
-                        .child(
-                            svg(nsh_core::element::ImageSrc::svg_markup(WIN_CLOSE))
-                                .w(px(12.))
-                                .h(px(12.)),
-                        ),
+                    icon_button(
+                        WIN_CLOSE,
+                        24.,
+                        12.,
+                        true,
+                        false,
+                        false,
+                        t().common.clear,
+                        move || url.set(String::new()),
+                    )
+                    .test_id("library-clear")
+                    .tooltip(icon_tooltip(t().common.clear)),
                 )
             })
         }))
@@ -451,30 +444,15 @@ pub(in crate::ui) fn files(
                 let cid = c.id;
                 let picked = selected.contains(&cid);
                 let label = c.name.clone();
-                chips = chips.child(
-                    button()
-                        .px_3()
-                        .py(px(5.))
-                        .rounded(px(CHIP_RADIUS))
-                        .bg(if picked { selected_fill() } else { control() })
-                        .border_1()
-                        .border_color(if picked { selected_edge() } else { edge() })
-                        .when(ready, interactive)
-                        .on_press(move || {
-                            let mut next = e.merge_ids.get_untracked();
-                            if let Some(pos) = next.iter().position(|x| *x == cid) {
-                                next.remove(pos);
-                            } else {
-                                next.push(cid);
-                            }
-                            e.merge_ids.set(next);
-                        })
-                        .child(
-                            text(label)
-                                .text_size(px(TEXT_SMALL))
-                                .when(picked, |t| t.text_color(accent())),
-                        ),
-                );
+                chips = chips.child(filter_chip(label, picked, ready, move || {
+                    let mut next = e.merge_ids.get_untracked();
+                    if let Some(pos) = next.iter().position(|x| *x == cid) {
+                        next.remove(pos);
+                    } else {
+                        next.push(cid);
+                    }
+                    e.merge_ids.set(next);
+                }));
             }
             let do_merge = move || {
                 let ids = e.merge_ids.get_untracked();

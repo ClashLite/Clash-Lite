@@ -8,6 +8,10 @@
 | --- | --- | --- |
 | 卡片、标题、工具栏 | `card`、`card_tinted`、`section_header`、`toolbar`、`divider` | [首页](src/ui/dashboard.rs) |
 | 主操作、次操作、无框工具、危险操作 | `primary_action`、`action`、`ghost_action`、`danger_action`、`compact` | [订阅](src/ui/pages/library.rs) |
+| 纯图标按钮（可选选中/忙碌旋转态） | `icon_button`（`components.rs`，链式 `.test_id()` / `.tooltip()`） | [节点卡片](src/ui/pages/groups/node_card.rs)、[订阅](src/ui/pages/library.rs) |
+| 可点击筛选胶囊（按内容宽度，绝不拉伸） | `filter_chip`（`components.rs`） | [测速筛选](src/ui/pages/probes.rs)、[代理组筛选](src/ui/pages/groups.rs) |
+| 工具栏加号、行尾无框按钮、图标提示、设置说明气泡 | `add_button`、`row_button`、`icon_tooltip`、`setting_tip` | [组件定义](src/ui/components.rs) |
+| 菜单行与分隔线、回车提交输入框 | `menu_item`、`menu_separator`、`field_submit` | [组件定义](src/ui/components.rs) |
 | 启动、测速等耗时操作 | `task_action` | [代理服务](src/ui/pages/home.rs) |
 | 设置项、开关、跳转 | `setting_row`、`setting_switch`、`setting_toggle`、`setting_nav` | [设置](src/ui/pages/settings.rs) |
 | 设置页分组：左侧图标与标题、右侧单列设置项，仅在大分组之间用一条淡横线分隔，组内不分割 | `split_section`、`b4_toggle`、`b4_row`、`b4_nav`、`b4_info_row`、`group_rule` | [设置](src/ui/pages/settings.rs) |

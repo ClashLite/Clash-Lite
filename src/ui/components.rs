@@ -59,7 +59,6 @@ pub(super) const TEXT_BODY: f32 = 13.5;
 /// Section and card headings.
 pub(super) const TEXT_TITLE: f32 = 15.;
 pub(super) const TEXT_PAGE: f32 = 20.;
-
 /// Adaptive palette: NSH switches light and dark values without rebuilding views.
 pub(super) fn tone(night: u32, day: u32) -> AdaptiveColor {
     AdaptiveColor::rgb(day, night)
@@ -176,6 +175,10 @@ pub(super) fn danger_fill() -> AdaptiveColor {
 }
 fn danger_hover() -> AdaptiveColor {
     fixed(0xab2432)
+}
+/// Foreground on the primary (brand-blue) fill, identical in both palettes.
+pub(super) fn on_primary() -> AdaptiveColor {
+    fixed(0xffffff)
 }
 /// Faint red behind destructive icon buttons such as closing a connection.
 pub(super) fn danger_soft() -> AdaptiveColor {
@@ -545,7 +548,7 @@ pub(super) fn task_action(
         .border_color(if primary { fill } else { edge() })
         .bg(fill)
         .text_size(px(TEXT_SMALL))
-        .text_color(if primary { fixed(0xffffff) } else { accent() })
+        .text_color(if primary { on_primary() } else { accent() })
         .child(
             text(label.to_owned())
                 .font_weight(FontWeight::MEDIUM)
@@ -610,7 +613,7 @@ pub(super) fn primary_action(
     b.cursor_pointer()
         .bg(fill)
         .border_color(fill)
-        .text_color(rgb(0xffffff))
+        .text_color(on_primary())
         .hover(move |s| s.bg(hover).border_color(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
@@ -631,7 +634,7 @@ fn danger_style(b: nsh_base::ButtonElement) -> nsh_base::ButtonElement {
     b.cursor_pointer()
         .bg(danger_fill())
         .border_color(danger_fill())
-        .text_color(rgb(0xffffff))
+        .text_color(on_primary())
         .hover(|s| s.bg(danger_hover()).border_color(danger_hover()))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }

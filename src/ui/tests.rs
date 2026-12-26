@@ -75,6 +75,92 @@ fn LoadingPreview() -> impl IntoElement {
         .child(action("完成", true, move || busy.set(false)))
 }
 
+#[component]
+fn PrimitivePreview() -> impl IntoElement {
+    let count = signal(0_i32);
+    let selected = signal(false);
+    view()
+        .flex_col()
+        .gap_2()
+        .child(
+            icon_button(
+                PLUS,
+                28.,
+                16.,
+                true,
+                selected.get(),
+                false,
+                "prim-icon-label",
+                move || {
+                    count.update(|c| *c += 1);
+                    selected.update(|s| *s = !*s);
+                },
+            )
+            .test_id("prim-icon"),
+        )
+        .child(
+            icon_button(
+                PLUS,
+                28.,
+                16.,
+                false,
+                false,
+                false,
+                "prim-disabled-label",
+                move || {
+                    count.update(|c| *c += 100);
+                },
+            )
+            .test_id("prim-disabled"),
+        )
+        .child(
+            icon_button(
+                PLUS,
+                28.,
+                16.,
+                true,
+                false,
+                true,
+                "prim-busy-label",
+                move || {
+                    count.update(|c| *c += 1000);
+                },
+            )
+            .test_id("prim-busy"),
+        )
+        .child(
+            filter_chip("chip-a", selected.get(), true, move || {
+                count.update(|c| *c += 10);
+            })
+            .test_id("prim-chip"),
+        )
+        .child(text(move || format!("count-{}", count.get())))
+}
+
+#[test]
+fn shared_icon_and_filter_primitives_fire_once_and_respect_states() {
+    let _session = preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PrimitivePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(800.), px(520.)))
+        .unwrap();
+    app.wait_for("count-0").unwrap();
+    // Disabled and busy controls must not fire.
+    assert!(app.press("id:prim-disabled").is_err());
+    assert!(app.press("id:prim-busy").is_err());
+    // Enabled icon button fires and toggles the chip to selected.
+    app.press("id:prim-icon").unwrap();
+    app.wait_for("count-1").unwrap();
+    app.press("id:prim-chip").unwrap();
+    app.wait_for("count-11").unwrap();
+    // Toggling back through the icon clears selection; chip still fires.
+    app.press("id:prim-icon").unwrap();
+    app.wait_for("count-12").unwrap();
+}
+
 #[test]
 fn the_app_draws_the_title_bar() {
     let attrs = main_window_attributes();

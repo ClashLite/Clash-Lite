@@ -962,22 +962,16 @@ fn ip(i: Inputs, s: &Status) -> AnyElement {
                                     .text_size(px(17.))
                                     .font_weight(FontWeight::BOLD),
                             )
-                            .child(
-                                button()
-                                    .w(px(22.))
-                                    .h(px(22.))
-                                    .rounded(px(CHIP_RADIUS))
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(hover_fill()))
-                                    .on_press(move || lookup.masked.set(!masked))
-                                    .child(symbol(
-                                        if masked { EYE_OFF } else { EYE },
-                                        14.,
-                                        muted(),
-                                    )),
-                            ),
+                            .child(icon_button(
+                                if masked { EYE_OFF } else { EYE },
+                                22.,
+                                14.,
+                                true,
+                                false,
+                                false,
+                                String::new(),
+                                move || lookup.masked.set(!masked),
+                            )),
                     )
                     .child(
                         view()
