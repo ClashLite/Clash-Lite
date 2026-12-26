@@ -3524,3 +3524,72 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
     )
     .unwrap();
 }
+
+#[test]
+fn connections_route_filter_persists_across_refresh_and_resize() {
+    use clashlite::connections::Flow;
+    let dir = tempfile::tempdir().unwrap();
+    let mut status = clashlite::service::Status {
+        available: true,
+        phase: Phase::Running,
+        yaml: "demo.yaml".into(),
+        ..Default::default()
+    };
+    status.prefs.page = Page::Links;
+    session::install(dir.path().to_path_buf(), true, true);
+    session::note_status(status);
+    session::note_flows((
+        1,
+        Ok(vec![
+            Flow {
+                id: "1".into(),
+                host: "proxy.example.com".into(),
+                process: "curl".into(),
+                chain: "PROXY → SG02-Mieru".into(),
+                rule: "DomainSuffix(example.com)".into(),
+                network: "TCP".into(),
+                ..Default::default()
+            },
+            Flow {
+                id: "2".into(),
+                host: "direct.example.cn".into(),
+                process: "app".into(),
+                chain: "DIRECT".into(),
+                rule: "GeoIP(CN)".into(),
+                network: "TCP".into(),
+                ..Default::default()
+            },
+        ]),
+    ));
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1020.), px(720.)))
+        .unwrap();
+    app.press(t().pages.links).unwrap();
+    app.wait_for("proxy.example.com").unwrap();
+    app.wait_for("direct.example.cn").unwrap();
+
+    // Switch to Proxy filter and force a page rebuild via viewport tier change + flow update.
+    app.press(t().links.filter_proxy).unwrap();
+    app.wait_for_gone("direct.example.cn", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(app.shows("proxy.example.com"));
+    app.set_viewport(nsh_core::Size::new(px(800.), px(720.)))
+        .unwrap();
+    app.wait_for("proxy.example.com").unwrap();
+    assert!(!app.shows("direct.example.cn"));
+
+    // Switch to Direct filter and force another rebuild back to wide viewport.
+    app.press(t().links.filter_direct).unwrap();
+    app.wait_for_gone("proxy.example.com", std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(app.shows("direct.example.cn"));
+    app.set_viewport(nsh_core::Size::new(px(1080.), px(720.)))
+        .unwrap();
+    app.wait_for("direct.example.cn").unwrap();
+    assert!(!app.shows("proxy.example.com"));
+}

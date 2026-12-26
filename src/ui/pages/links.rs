@@ -220,7 +220,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let running = session::status().phase == Phase::Running;
     let paused = i.links_paused;
     let frozen = i.links_frozen;
-    let route_filter = signal(0usize);
+    let route_filter = f.tab;
     let tier = i.links_tier.get();
     let wide = tier & 1 != 0;
     let extreme = tier & 2 != 0;
