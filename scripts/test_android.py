@@ -1,0 +1,127 @@
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import android
+
+
+class AndroidHelperTests(unittest.TestCase):
+    def test_validate_android_concord_elf_accepts_bionic_and_rejects_musl(self):
+        bionic_out = (
+            "ELF Header:\n"
+            "  Machine:                           AArch64\n"
+            "Dynamic section:\n"
+            "  0x0000000000000001 (NEEDED)       Shared library: [libdl.so]\n"
+            "  0x0000000000000001 (NEEDED)       Shared library: [libc.so]\n"
+        )
+        android.validate_android_concord_elf(bionic_out, "arm64-v8a")
+
+        musl_out = (
+            "ELF Header:\n"
+            "  Machine:                           AArch64\n"
+            "Dynamic section:\n"
+            "  0x0000000000000001 (NEEDED)       Shared library: [libstdc++.so.6]\n"
+            "  0x0000000000000001 (NEEDED)       Shared library: [libgcc_s.so.1]\n"
+            "  0x0000000000000001 (NEEDED)       Shared library: [libc.so]\n"
+        )
+        with self.assertRaises(SystemExit) as ctx:
+            android.validate_android_concord_elf(musl_out, "arm64-v8a")
+        self.assertIn("NOT Android Bionic", str(ctx.exception))
+
+        x64_out = (
+            "ELF Header:\n"
+            "  Machine:                           Advanced Micro Devices X86-64\n"
+            "Dynamic section:\n"
+            "  0x0000000000000001 (NEEDED)       Shared library: [libc.so]\n"
+        )
+        with self.assertRaises(SystemExit):
+            android.validate_android_concord_elf(x64_out, "arm64-v8a")
+        android.validate_android_concord_elf(x64_out, "x86_64")
+
+    def test_package_concord_aar_contains_manifest_and_executable_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "concord"
+            fake_bin.write_bytes(b"\x7fELFfake")
+            out_aar = root / "concord-bundle.aar"
+            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar)
+            with zipfile.ZipFile(out_aar, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("AndroidManifest.xml", names)
+                self.assertIn("classes.jar", names)
+                self.assertIn("jni/arm64-v8a/libconcord.so", names)
+                self.assertEqual(zf.read("jni/arm64-v8a/libconcord.so"), b"\x7fELFfake")
+
+    def test_verify_hev_aar_rejects_incomplete_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.aar"
+            with zipfile.ZipFile(bad, "w") as zf:
+                zf.writestr("classes.jar", b"")
+            with self.assertRaises(SystemExit):
+                android.verify_hev_aar(bad)
+
+    def test_package_geodata_aar_contains_manifest_and_geo_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            geo_dir = root / "geo"
+            geo_dir.mkdir()
+            (geo_dir / "GeoSite.dat").write_bytes(b"geosite-data")
+            (geo_dir / "Country.mmdb").write_bytes(b"mmdb-data")
+            out_aar = root / "geodata-bundle.aar"
+            android.package_geodata_aar(geo_dir, out_aar, entries=["GeoSite.dat", "Country.mmdb"])
+            with zipfile.ZipFile(out_aar, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("AndroidManifest.xml", names)
+                self.assertIn("classes.jar", names)
+                self.assertEqual(zf.read("assets/geo/GeoSite.dat"), b"geosite-data")
+                self.assertEqual(zf.read("assets/geo/Country.mmdb"), b"mmdb-data")
+            with self.assertRaises(SystemExit):
+                android.package_geodata_aar(geo_dir, out_aar, entries=["Missing.dat"])
+
+    def test_build_concord_env_sets_ndk_cmake_bindgen_and_boringssl_vars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = root / "sdk"
+            ndk = root / "ndk"
+            toolchain = root / "android.toolchain.cmake"
+            target, env = android.build_concord_env(sdk, ndk, "arm64-v8a", toolchain, base_env={})
+            self.assertEqual(target, "aarch64-linux-android")
+            self.assertEqual(env["ANDROID_HOME"], str(sdk))
+            self.assertEqual(env["ANDROID_NDK_HOME"], str(ndk))
+            self.assertEqual(env["ANDROID_NDK_ROOT"], str(ndk))
+            self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
+            self.assertEqual(env["CMAKE_TOOLCHAIN_FILE_aarch64_linux_android"], str(toolchain))
+            self.assertEqual(env["BORING_BSSL_RUST_CPPLIB"], "c++_static")
+            self.assertEqual(env["CFLAGS"], "-DNDEBUG")
+            self.assertEqual(env["CXXFLAGS"], "-DNDEBUG")
+            self.assertIn("--target=aarch64-linux-android26", env["BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android"])
+            self.assertIn(
+                "aarch64-linux-android26-clang",
+                env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"],
+            )
+            cmake_text = toolchain.read_text(encoding="utf-8")
+            self.assertIn('set(ANDROID_ABI "arm64-v8a")', cmake_text)
+            self.assertIn('set(ANDROID_PLATFORM "android-26")', cmake_text)
+            self.assertIn("android.toolchain.cmake", cmake_text)
+
+    def test_validate_libnsh_jni_symbols_accepts_all_four_and_rejects_missing(self):
+        ok_dynsym = "\n".join(
+            f"   {idx}: 000000000001000{idx}    16 FUNC    GLOBAL DEFAULT   14 {sym}"
+            for idx, sym in enumerate(android.REQUIRED_JNI_SYMBOLS, 1)
+        )
+        android.validate_libnsh_jni_symbols(ok_dynsym)
+
+        missing_one = "\n".join(ok_dynsym.splitlines()[:-1])
+        with self.assertRaises(SystemExit) as ctx:
+            android.validate_libnsh_jni_symbols(missing_one)
+        self.assertIn("nativeToggleVpnFromTile", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

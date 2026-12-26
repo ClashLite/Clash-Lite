@@ -91,6 +91,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertEqual(
             check.OFFLINE_SCRIPT_TESTS,
             (
+                "test_android.py",
                 "test_changelog.py",
                 "test_check.py",
                 "test_packaging.py",

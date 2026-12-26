@@ -126,6 +126,7 @@ def parse_test_counts(output):
 # Offline script suites shared by the full gate, ``--scripts-only`` and CI.
 # The Linux recovery/egress scripts need system isolation and stay out.
 OFFLINE_SCRIPT_TESTS = (
+    "test_android.py",
     "test_changelog.py",
     "test_check.py",
     "test_packaging.py",

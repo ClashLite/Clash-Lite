@@ -1,0 +1,36 @@
+{
+  "name": "Clash Lite",
+  "id": "app.clashlite.android",
+  "version": "0.6.0-rc.5",
+  "build": 1,
+  "icon": "icons/icon.svg",
+  "rust": "crates/clashlite-android",
+  "root": "AndroidApp",
+  "android": {
+    "minSdk": 26,
+    "targetSdk": 35,
+    "extractNativeLibs": true,
+    "allowBackup": false,
+    "usesCleartextTraffic": true,
+    "permissions": [
+      "ACCESS_NETWORK_STATE",
+      "FOREGROUND_SERVICE",
+      "FOREGROUND_SERVICE_SPECIAL_USE",
+      "POST_NOTIFICATIONS",
+      "RECEIVE_BOOT_COMPLETED",
+      "WAKE_LOCK"
+    ],
+    "queries": [
+      "<intent><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent>"
+    ],
+    "libraries": [
+      "android/libs/clashlite-vpn.jar",
+      "android/libs/hev-socks5-tunnel.aar"
+    ],
+    "application": [
+      "<activity android:name=\"app.clashlite.android.VpnPermissionActivity\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\"/>",
+      "<service android:name=\"app.clashlite.android.ClashLiteVpnService\" android:permission=\"android.permission.BIND_VPN_SERVICE\" android:exported=\"false\" android:foregroundServiceType=\"specialUse\"><intent-filter><action android:name=\"android.net.VpnService\"/></intent-filter><property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"vpn\"/></service>",
+      "<service android:name=\"app.clashlite.android.ClashLiteTileService\" android:icon=\"@mipmap/ic_launcher\" android:label=\"Clash Lite\" android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\" android:exported=\"true\"><intent-filter><action android:name=\"android.service.quicksettings.action.QS_TILE\"/></intent-filter></service>"
+    ]
+  }
+}

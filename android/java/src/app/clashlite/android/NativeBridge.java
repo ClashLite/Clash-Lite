@@ -1,0 +1,50 @@
+package app.clashlite.android;
+
+/**
+ * JNI callbacks implemented in {@code crates/clashlite-android}.
+ *
+ * <p>All methods are safe to call only after {@code libnsh.so} is loaded by the
+ * hosting NSH runtime. Calls before initialization are caught and ignored so
+ * system-triggered service or tile events never crash a cold process.</p>
+ */
+public final class NativeBridge {
+    private NativeBridge() {}
+
+    public static native void nativeOnVpnStarted(boolean ok, String error);
+    public static native void nativeOnVpnStopped(String reason);
+    public static native void nativeOnVpnPermissionResult(boolean granted);
+    public static native void nativeToggleVpnFromTile();
+
+    public static void notifyVpnPermissionResult(boolean granted) {
+        try {
+            nativeOnVpnPermissionResult(granted);
+        } catch (UnsatisfiedLinkError ignored) {
+            // Runtime not yet loaded.
+        }
+    }
+
+    public static void notifyVpnStarted(boolean ok, String error) {
+        try {
+            nativeOnVpnStarted(ok, error == null ? "" : error);
+        } catch (UnsatisfiedLinkError ignored) {
+            // Runtime not yet loaded.
+        }
+    }
+
+    public static void notifyVpnStopped(String reason) {
+        try {
+            nativeOnVpnStopped(reason == null ? "" : reason);
+        } catch (UnsatisfiedLinkError ignored) {
+            // Runtime not yet loaded.
+        }
+    }
+
+    public static boolean toggleVpnFromTile() {
+        try {
+            nativeToggleVpnFromTile();
+            return true;
+        } catch (UnsatisfiedLinkError ignored) {
+            return false;
+        }
+    }
+}

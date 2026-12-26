@@ -1,0 +1,433 @@
+package app.clashlite.android;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.ProxyInfo;
+import android.net.VpnService;
+import android.os.Build;
+import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
+import android.service.quicksettings.TileService;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Foreground Android {@link VpnService} hosting the TUN interface and
+ * forwarding TCP/UDP/DNS traffic to Concord's local mixed port via
+ * {@code hev-socks5-tunnel}.
+ *
+ * <p>Runs in the same process as NSH's {@code AppActivity} so swiping away
+ * the UI keeps the Rust service thread, Concord subprocess, and tunnel alive.</p>
+ */
+public final class ClashLiteVpnService extends VpnService {
+    public static final String ACTION_START = "app.clashlite.android.action.START";
+    public static final String ACTION_STOP = "app.clashlite.android.action.STOP";
+    public static final String ACTION_UPDATE_NOTIFICATION = "app.clashlite.android.action.UPDATE_NOTIFICATION";
+
+    public static final String EXTRA_PORT = "port";
+    public static final String EXTRA_MTU = "mtu";
+    public static final String EXTRA_PER_APP_ENABLE = "per_app_enable";
+    public static final String EXTRA_PER_APP_WHITELIST = "per_app_whitelist";
+    public static final String EXTRA_PER_APP_PACKAGES = "per_app_packages";
+    public static final String EXTRA_TITLE = "title";
+    public static final String EXTRA_SUBTITLE = "subtitle";
+
+    private static final String CHANNEL_ID = "clashlite_vpn";
+    private static final int NOTIFICATION_ID = 1001;
+
+    private static volatile boolean running;
+
+    private ParcelFileDescriptor vpnInterface;
+    private PowerManager.WakeLock wakeLock;
+    private String lastTitle = "Clash Lite";
+    private String lastSubtitle = "Connected";
+
+    public static boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            return START_NOT_STICKY;
+        }
+        String action = intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            stopVpn("stopped");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_UPDATE_NOTIFICATION.equals(action)) {
+            String title = intent.getStringExtra(EXTRA_TITLE);
+            String subtitle = intent.getStringExtra(EXTRA_SUBTITLE);
+            if (title != null && !title.isEmpty()) {
+                lastTitle = title;
+            }
+            if (subtitle != null) {
+                lastSubtitle = subtitle;
+            }
+            if (running) {
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
+                }
+            }
+            return START_STICKY;
+        }
+        if (ACTION_START.equals(action)) {
+            int port = intent.getIntExtra(EXTRA_PORT, 7890);
+            int mtu = clampMtu(intent.getIntExtra(EXTRA_MTU, 1500));
+            boolean perAppEnable = intent.getBooleanExtra(EXTRA_PER_APP_ENABLE, false);
+            boolean perAppWhitelist = intent.getBooleanExtra(EXTRA_PER_APP_WHITELIST, false);
+            String[] packages = intent.getStringArrayExtra(EXTRA_PER_APP_PACKAGES);
+            startVpn(port, mtu, perAppEnable, perAppWhitelist, packages);
+            return START_STICKY;
+        }
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onRevoke() {
+        stopVpn("revoked");
+        stopSelf();
+        super.onRevoke();
+    }
+
+    @Override
+    public void onDestroy() {
+        stopVpn("destroyed");
+        super.onDestroy();
+    }
+
+    private static int clampMtu(int mtu) {
+        if (mtu < 1280) return 1280;
+        if (mtu > 9000) return 9000;
+        return mtu;
+    }
+
+    private void startVpn(
+            int port,
+            int mtu,
+            boolean perAppEnable,
+            boolean perAppWhitelist,
+            String[] packages) {
+        if (port <= 0 || port > 65535) {
+            NativeBridge.notifyVpnStarted(false, "invalid port");
+            stopSelf();
+            return;
+        }
+        if (!Tun2SocksBridge.isAvailable()) {
+            NativeBridge.notifyVpnStarted(false, "hev-socks5-tunnel unavailable");
+            stopSelf();
+            return;
+        }
+        try {
+            Builder builder = new Builder()
+                    .setSession("Clash Lite")
+                    .setMtu(mtu)
+                    .addAddress("172.19.0.1", 30);
+
+            boolean applyHttpProxy = true;
+            boolean routeAll = true;
+
+            if (perAppEnable) {
+                if (perAppWhitelist) {
+                    int allowed = 0;
+                    if (packages != null) {
+                        for (String pkg : packages) {
+                            if (pkg != null && !pkg.isEmpty() && !pkg.equals(getPackageName())) {
+                                try {
+                                    builder.addAllowedApplication(pkg);
+                                    allowed++;
+                                } catch (Exception ignored) {
+                                    // Skip uninstalled package names.
+                                }
+                            }
+                        }
+                    }
+                    if (allowed == 0) {
+                        // Never turn an empty whitelist into global routing.
+                        applyHttpProxy = false;
+                        routeAll = false;
+                        safeDisallow(builder, getPackageName());
+                    }
+                } else {
+                    safeDisallow(builder, getPackageName());
+                    if (packages != null) {
+                        for (String pkg : packages) {
+                            if (pkg != null && !pkg.isEmpty() && !pkg.equals(getPackageName())) {
+                                safeDisallow(builder, pkg);
+                            }
+                        }
+                    }
+                }
+            } else {
+                safeDisallow(builder, getPackageName());
+            }
+
+            if (routeAll) {
+                builder.addRoute("0.0.0.0", 0);
+                // Capture IPv6 into the TUN to prevent bypassing IPv4-only routing.
+                try {
+                    builder.addAddress("fdfe:dcba:9876::1", 126);
+                    builder.addRoute("::", 0);
+                } catch (Exception ignored) {
+                    // Device/ROM without IPv6 TUN support.
+                }
+                builder.addDnsServer("8.8.8.8");
+                builder.addDnsServer("1.1.1.1");
+            } else {
+                builder.addDnsServer("223.5.5.5");
+                builder.addDnsServer("1.1.1.1");
+            }
+
+            if (applyHttpProxy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
+                } catch (Exception ignored) {
+                    // Best-effort system HTTP hint.
+                }
+            }
+
+            startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
+
+            ParcelFileDescriptor oldIface = vpnInterface;
+            ParcelFileDescriptor newIface = builder.establish();
+            if (newIface == null) {
+                stopVpn("establish failed");
+                NativeBridge.notifyVpnStarted(false, "VpnService.establish returned null");
+                stopSelf();
+                return;
+            }
+            vpnInterface = newIface;
+            if (oldIface != null) {
+                try {
+                    oldIface.close();
+                } catch (Exception ignored) {
+                    // Ignore.
+                }
+            }
+            if (routeAll) {
+                String cfgPath = writeTun2SocksConfig(port, mtu);
+                Tun2SocksBridge.startAsync(
+                        cfgPath,
+                        newIface,
+                        () -> {
+                            running = true;
+                            acquireWakeLock();
+                            refreshTileState();
+                            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                            if (nm != null) {
+                                nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
+                            }
+                            NativeBridge.notifyVpnStarted(true, "");
+                        },
+                        () -> {
+                            // Tear down immediately so traffic is never black-holed.
+                            stopVpn("tun2socks failed");
+                            NativeBridge.notifyVpnStarted(false, "tun2socks failed");
+                            stopSelf();
+                        });
+            } else {
+                Tun2SocksBridge.stopAsync();
+                running = true;
+                acquireWakeLock();
+                refreshTileState();
+                NativeBridge.notifyVpnStarted(true, "");
+            }
+        } catch (Throwable t) {
+            stopVpn("start exception");
+            NativeBridge.notifyVpnStarted(false, t.getMessage());
+            stopSelf();
+        }
+    }
+
+    private void safeDisallow(Builder builder, String pkg) {
+        try {
+            builder.addDisallowedApplication(pkg);
+        } catch (Exception ignored) {
+            // Skip unavailable package.
+        }
+    }
+
+    private String writeTun2SocksConfig(int port, int mtu) throws Exception {
+        String yaml = "tunnel:\n"
+                + "  mtu: " + mtu + "\n"
+                + "  ipv4: 172.19.0.1\n"
+                + "  ipv6: 'fdfe:dcba:9876::1'\n"
+                + "socks5:\n"
+                + "  port: " + port + "\n"
+                + "  address: 127.0.0.1\n"
+                + "  udp: 'udp'\n"
+                + "misc:\n"
+                + "  task-stack-size: 81920\n"
+                + "  connect-timeout: 5000\n"
+                + "  read-write-timeout: 60000\n"
+                + "  log-level: warn\n";
+        File file = new File(getFilesDir(), "tproxy.yml");
+        try (FileOutputStream out = new FileOutputStream(file, false)) {
+            out.write(yaml.getBytes(StandardCharsets.UTF_8));
+        }
+        return file.getAbsolutePath();
+    }
+
+    private void stopVpn(String reason) {
+        boolean wasActive = running || vpnInterface != null;
+        running = false;
+        releaseWakeLock();
+        Tun2SocksBridge.stopAsync();
+        ParcelFileDescriptor iface = vpnInterface;
+        vpnInterface = null;
+        if (iface != null) {
+            try {
+                iface.close();
+            } catch (Exception ignored) {
+                // Ignore.
+            }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (wasActive) {
+            refreshTileState();
+            NativeBridge.notifyVpnStopped(reason);
+        }
+    }
+
+    private void acquireWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            return;
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClashLite:VpnLock");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire();
+            }
+        } catch (Exception ignored) {
+            // WakeLock is optional.
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
+            // Ignore.
+        } finally {
+            wakeLock = null;
+        }
+    }
+
+    private void refreshTileState() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                TileService.requestListeningState(
+                        this, new ComponentName(this, ClashLiteTileService.class));
+            } catch (Exception ignored) {
+                // Ignore when tile is not added.
+            }
+        }
+    }
+
+    private void startForegroundCompat(Notification notification) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID, "Clash Lite VPN", NotificationManager.IMPORTANCE_LOW);
+            channel.setShowBadge(false);
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private Notification buildNotification(String title, String subtitle) {
+        int immutable = PendingIntent.FLAG_IMMUTABLE;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        PendingIntent contentIntent = launch != null
+                ? PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | immutable)
+                : null;
+        Intent stop = new Intent(this, ClashLiteVpnService.class).setAction(ACTION_STOP);
+        PendingIntent stopIntent = PendingIntent.getService(
+                this, 1, stop, PendingIntent.FLAG_UPDATE_CURRENT | immutable);
+
+        Notification.Action stopAction = new Notification.Action.Builder(
+                (android.graphics.drawable.Icon) null, "Disconnect", stopIntent).build();
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(subtitle)
+                .setSmallIcon(getApplicationInfo().icon != 0
+                        ? getApplicationInfo().icon
+                        : android.R.drawable.stat_sys_warning)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(stopAction);
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent);
+        }
+        return builder.build();
+    }
+
+    public static void dispatchStart(
+            Context context,
+            int port,
+            int mtu,
+            boolean perAppEnable,
+            boolean perAppWhitelist,
+            String[] packages) {
+        Intent intent = new Intent(context, ClashLiteVpnService.class)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_PORT, port)
+                .putExtra(EXTRA_MTU, mtu)
+                .putExtra(EXTRA_PER_APP_ENABLE, perAppEnable)
+                .putExtra(EXTRA_PER_APP_WHITELIST, perAppWhitelist)
+                .putExtra(EXTRA_PER_APP_PACKAGES, packages);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void dispatchStop(Context context) {
+        Intent intent = new Intent(context, ClashLiteVpnService.class).setAction(ACTION_STOP);
+        context.startService(intent);
+    }
+
+    public static void dispatchUpdateNotification(Context context, String title, String subtitle) {
+        if (!running) {
+            return;
+        }
+        Intent intent = new Intent(context, ClashLiteVpnService.class)
+                .setAction(ACTION_UPDATE_NOTIFICATION)
+                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_SUBTITLE, subtitle);
+        context.startService(intent);
+    }
+}

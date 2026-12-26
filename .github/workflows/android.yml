@@ -1,0 +1,143 @@
+name: Android checks
+on:
+  workflow_dispatch:
+    inputs:
+      build_apk:
+        description: Build arm64-v8a APK (cross-compiles Bionic Concord from source)
+        type: boolean
+        default: true
+      concord_ref:
+        description: concord-net/concord git ref/tag matching scripts/concord-android.lock
+        type: string
+        default: v0.1.1+3
+  push:
+    branches: [feat/android-test]
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'android/**'
+      - 'nsh.json'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'scripts/android.py'
+      - 'scripts/test_android.py'
+      - 'scripts/concord-android.lock'
+      - '.github/workflows/android.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  check:
+    name: android check & java glue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android platform, build-tools and NDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Android Rust targets
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Cross-check clashlite core & Android UI crate
+        shell: bash
+        run: |
+          NDK="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android26-clang" \
+          CC_aarch64_linux_android="$NDK/aarch64-linux-android26-clang" \
+          AR_aarch64_linux_android="$NDK/llvm-ar" \
+            cargo check --locked --target aarch64-linux-android --no-default-features --lib
+          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK/x86_64-linux-android26-clang" \
+          CC_x86_64_linux_android="$NDK/x86_64-linux-android26-clang" \
+          AR_x86_64_linux_android="$NDK/llvm-ar" \
+            cargo check --locked --target x86_64-linux-android --no-default-features --lib
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android26-clang" \
+          CC_aarch64_linux_android="$NDK/aarch64-linux-android26-clang" \
+          AR_aarch64_linux_android="$NDK/llvm-ar" \
+            cargo check --locked --target aarch64-linux-android -p clashlite-android
+      - name: Compile Java glue (-Werror) and run helper unit tests
+        run: |
+          python3 scripts/android.py prepare --allow-missing-concord --skip-geodata
+          python3 -m unittest scripts/test_android.py
+  package-apk:
+    name: package arm64-v8a APK
+    if: ${{ github.event_name == 'push' || inputs.build_apk }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK, NDK, cmake, ninja and libclang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Add Android Rust target
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android
+      - name: Checkout pinned longbridge/nsh
+        run: |
+          rm -rf /tmp/nsh
+          mkdir -p /tmp/nsh
+          git -C /tmp/nsh init
+          git -C /tmp/nsh remote add origin https://github.com/longbridge/nsh.git
+          git -C /tmp/nsh fetch --depth 1 origin a0fceced4c3987b531b9d54a30fbf31881a02208
+          git -C /tmp/nsh checkout --detach FETCH_HEAD
+      - name: Cache nsh CLI & Android dex runtime
+        id: nsh-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/nsh/target/release/nsh
+            /tmp/nsh/target/android/release/classes.dex
+          key: nsh-cli-linux-x86_64-a0fceced4c3987b531b9d54a30fbf31881a02208
+      - name: Build nsh CLI and dex runtime from checkout
+        if: steps.nsh-cache.outputs.cache-hit != 'true'
+        working-directory: /tmp/nsh
+        run: |
+          CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+            cargo build --release --locked -p nsh-cli
+          cargo xtask android --release --dex-only
+      - name: Cross-compile Bionic Concord for arm64-v8a
+        run: |
+          git clone --depth 1 --branch "${{ inputs.concord_ref || 'v0.1.1+3' }}" https://github.com/concord-net/concord.git /tmp/concord
+          (cd /tmp/concord && rustup target add aarch64-linux-android)
+          python3 scripts/android.py build-concord --source /tmp/concord --abi arm64-v8a
+      - name: Prepare assets and package APK
+        run: |
+          CONCORD_SHA="$(sha256sum /tmp/concord/target/aarch64-linux-android/release/concord | awk '{print $1}')"
+          python3 scripts/android.py prepare --abi arm64-v8a --concord /tmp/concord/target/aarch64-linux-android/release/concord
+          NSH_BIN=/tmp/nsh/target/release/nsh python3 scripts/android.py build --abi arm64-v8a --concord-sha256 "$CONCORD_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clashlite-android-arm64-v8a
+          path: .nsh/out/*.apk
+          if-no-files-found: error
