@@ -854,7 +854,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
-                .right(px(0.))
+                .w(move || px((anim.rail_width.get() - 24.).max(SIDEBAR_COLLAPSED_WIDTH - 24.)))
                 .h(px(38.))
                 .rounded(px(SUBCARD_RADIUS))
                 .bg(tone(0x1f3654, 0xd8e8ff))
@@ -904,7 +904,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
-                .right(px(0.))
+                .w(move || px((anim.rail_width.get() - 24.).max(SIDEBAR_COLLAPSED_WIDTH - 24.)))
                 .h(px(38.))
                 .rounded(px(SUBCARD_RADIUS))
                 .bg(tone(0x1f3654, 0xd8e8ff))
@@ -941,13 +941,7 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         .bg(rail())
         .child(
             view()
-                .w(move || {
-                    px(if small.get() {
-                        SIDEBAR_COLLAPSED_WIDTH
-                    } else {
-                        SIDEBAR_WIDTH
-                    })
-                })
+                .w(move || px(anim.rail_width.get()))
                 .h_full()
                 .px_3()
                 .pt_2()
