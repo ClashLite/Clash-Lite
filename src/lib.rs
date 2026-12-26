@@ -14,7 +14,7 @@ pub const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
 
 /// True only for binaries built by the official release workflow
 /// (`CLASHLITE_OFFICIAL_RELEASE=1`). Local builds, `cargo dev`, and standalone
-/// binaries default to `false` and display only [`BUILD_TIME`].
+/// binaries default to `false` and display [`BUILD_TIME`] with a `dev` suffix.
 pub const IS_RELEASE: bool = matches!(env!("CLASHLITE_IS_RELEASE").as_bytes(), b"1");
 pub const BUILD_TIME: &str = env!("CLASHLITE_BUILD_TIME");
 pub const DISPLAY_VERSION: &str = env!("CLASHLITE_DISPLAY_VERSION");

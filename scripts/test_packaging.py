@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -762,6 +763,41 @@ class InstallerBuilderTests(unittest.TestCase):
             with self.subTest(version):
                 self.assertEqual(installer.package_version(version), package_version)
                 self.assertEqual(installer.file_version(version), file_version)
+        self.assertEqual(installer.file_version("2026-12-26 13:42 dev"), "0.0.0.0")
+        self.assertEqual(installer.file_version("2026-12-26-1342-dev"), "0.0.0.0")
+        now = time.struct_time((2026, 12, 26, 13, 42, 0, 5, 360, -1))
+        self.assertEqual(
+            package.artifact_version(env={}, official_version="0.6.0-rc.5", now=now),
+            "2026-12-26 13:42 dev",
+        )
+        self.assertEqual(
+            package.artifact_version(
+                env={"CLASHLITE_OFFICIAL_RELEASE": "1"},
+                official_version="0.6.0-rc.5",
+                now=now,
+            ),
+            "0.6.0-rc.5",
+        )
+        self.assertEqual(
+            package.artifact_stem(
+                "windows",
+                "arm64",
+                env={},
+                official_version="0.6.0-rc.5",
+                now=now,
+            ),
+            "ClashLite-2026-12-26-1342-dev-windows-arm64",
+        )
+        self.assertEqual(
+            package.artifact_stem(
+                "windows",
+                "arm64",
+                env={"CLASHLITE_OFFICIAL_RELEASE": "1"},
+                official_version="0.6.0-rc.5",
+                now=now,
+            ),
+            "ClashLite-0.6.0-rc.5-windows-arm64",
+        )
         control = installer.render_deb_control("0.5.0-alpha.1", "amd64", 1)
         self.assertIn("Version: 0.5.0~alpha.1\n", control)
         spec = installer.render_rpm_spec("0.5.0-alpha.1", "x86_64", Path("."))

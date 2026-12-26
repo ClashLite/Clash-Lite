@@ -15,7 +15,7 @@ fn main() {
     let display_version = if is_release {
         pkg_version
     } else {
-        build_time.clone()
+        format!("{build_time} dev")
     };
     println!(
         "cargo:rustc-env=CLASHLITE_IS_RELEASE={}",

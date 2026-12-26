@@ -48,6 +48,32 @@ APP_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text
 OS_NAME = "macos" if SYSTEM == "darwin" else SYSTEM
 ARCH_NAME = "x64" if ARCH == "amd64-v1" else ARCH
 
+
+def is_official_release(env=None):
+    """True only when CI explicitly marks an official release build."""
+    source = os.environ if env is None else env
+    return source.get("CLASHLITE_OFFICIAL_RELEASE") == "1"
+
+
+def local_build_time(now=None):
+    """Local build timestamp formatted like build.rs (`YYYY-MM-DD HH:MM`)."""
+    return time.strftime("%Y-%m-%d %H:%M", now) if now is not None else time.strftime("%Y-%m-%d %H:%M")
+
+
+def artifact_version(env=None, *, official_version=APP_VERSION, now=None):
+    """Display version for installers and bundles: semver for releases, `<time> dev` otherwise."""
+    if is_official_release(env):
+        return official_version
+    return f"{local_build_time(now)} dev"
+
+
+def artifact_stem(os_name=OS_NAME, arch_name=ARCH_NAME, env=None, *, official_version=APP_VERSION, now=None):
+    """Filename stem without colons or spaces: `<ver>` for releases, `<YYYY-MM-DD-HHMM>-dev` otherwise."""
+    if is_official_release(env):
+        return f"ClashLite-{official_version}-{os_name}-{arch_name}"
+    stamp = time.strftime("%Y-%m-%d-%H%M", now) if now is not None else time.strftime("%Y-%m-%d-%H%M")
+    return f"ClashLite-{stamp}-dev-{os_name}-{arch_name}"
+
 # (source path relative to ROOT, archive filename)
 LICENSE_FILES = [
     ("LICENSE", "LICENSE"),
@@ -289,6 +315,7 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
         shutil.copy2(ROOT / rel, licenses_dir / dest_name)
     for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
         (licenses_dir / name).write_text(text, encoding="utf-8")
+    bundle_version = artifact_version()
     info = dict(
         CFBundleExecutable="clashlite",
         CFBundleIdentifier="app.clashlite.desktop",
@@ -296,8 +323,8 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
         CFBundleDisplayName="Clash Lite",
         CFBundleIconFile="AppIcon",
         CFBundlePackageType="APPL",
-        CFBundleShortVersionString=APP_VERSION,
-        CFBundleVersion=APP_VERSION,
+        CFBundleShortVersionString=bundle_version,
+        CFBundleVersion=bundle_version,
         LSMinimumSystemVersion="13.0",
         LSApplicationCategoryType="public.app-category.utilities",
         NSHumanReadableCopyright="PolyForm Noncommercial 1.0.0",
@@ -465,7 +492,7 @@ def package(output_dir=None, skip_build=False):
         verify_mac_bundle(output, check_codesign=True)
         print(output)
         return output
-    output = out_dir / f"ClashLite-{APP_VERSION}-{OS_NAME}-{ARCH_NAME}.zip"
+    output = out_dir / f"{artifact_stem()}.zip"
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, dest_name in LICENSE_FILES:
             z.write(ROOT / rel, dest_name)
