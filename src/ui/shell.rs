@@ -665,7 +665,7 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
     let toast_content_motion = motion();
     let last_toast_seq = signal(0u64);
     let last_anim_kind = signal(0u8);
-    let card_size = signal((180.0_f32, toast::TOAST_HEIGHT));
+    let card_size = signal((0.0_f32, 0.0_f32));
     root.child(dynamic(move || {
         let _ = inputs.update_overlay_rev.get();
         let _ = inputs.locale_rev.get();
@@ -733,7 +733,7 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
         let border_canvas = canvas(move || {
             let (w, h) = card_size.get();
             if w <= 4. || h <= 4. || level == toast::ToastLevel::Working {
-                return view_box_drawing(1., 1., false);
+                return nsh_core::canvas::Drawing::default();
             }
             let is_dark = inputs.toast_dark.get();
             let progress = inputs.toast_progress.get();
@@ -749,7 +749,17 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
         })
         .absolute()
         .inset_0()
-        .pointer_events(PointerEvents::None);
+        .pointer_events(PointerEvents::None)
+        .on_layout(move |bounds: &nsh_core::Bounds<nsh_core::Points>| {
+            let w = bounds.size.width.0;
+            let h = bounds.size.height.0;
+            if w > 0. && h > 0. {
+                let prev = card_size.get_untracked();
+                if (w - prev.0).abs() >= 0.25 || (h - prev.1).abs() >= 0.25 {
+                    card_size.set((w, h));
+                }
+            }
+        });
 
         let card_bg = tone(0x1f2228, 0xffffff);
         let card_edge = tone(0x363b45, 0xe2e6ed);
@@ -771,22 +781,19 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
                     .py(px(8.))
                     .rounded(px(toast::TOAST_RADIUS))
                     .bg(card_bg)
-                    .border_1()
-                    .border_color(card_edge)
                     .shadow_sm()
                     .pointer_events(PointerEvents::None)
                     .accessibility_live_region(move || live_region)
-                    .on_layout(move |bounds: &nsh_core::Bounds<nsh_core::Points>| {
-                        let w = bounds.size.width.0;
-                        let h = bounds.size.height.0;
-                        if w > 0. && h > 0. {
-                            let prev = card_size.get_untracked();
-                            if (w - prev.0).abs() >= 0.5 || (h - prev.1).abs() >= 0.5 {
-                                card_size.set((w, h));
-                            }
-                        }
-                    })
                     .bind_motion(&toast_motion)
+                    .child(
+                        view()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(toast::TOAST_RADIUS))
+                            .border_1()
+                            .border_color(card_edge)
+                            .pointer_events(PointerEvents::None),
+                    )
                     .child(
                         view()
                             .flex_row()

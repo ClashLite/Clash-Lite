@@ -465,7 +465,9 @@ pub(super) fn countdown_border_drawing(
     color_rgb: u32,
     reduce_motion: bool,
 ) -> Drawing {
-    let mut drawing = super::view_box_drawing(w, h, false);
+    // Draw directly in the canvas's own logical point space so the stroke hugs
+    // the card perimeter 1:1 with no ViewBoxFit aspect scaling.
+    let mut drawing = Drawing::default();
     let u = if reduce_motion {
         0.
     } else {
@@ -556,6 +558,12 @@ mod tests {
                 (start_50.1 - h * 0.5).abs() < 0.05,
                 "50% y should be vertical midpoint for w={w}, h={h}: got {}",
                 start_50.1
+            );
+            // Must draw directly in logical point space (no ViewBoxFit scaling).
+            let full = countdown_border_drawing(w, h, r, sw, 0., 0xF2B617, false);
+            assert!(
+                full.view_paints.is_empty(),
+                "countdown border must not apply ViewBoxFit scaling"
             );
             // At 100%, zero colored stroke ops must be emitted.
             let done = countdown_border_drawing(w, h, r, sw, 1., 0xF2B617, false);
