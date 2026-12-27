@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest import mock
 import urllib.error
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -710,6 +711,13 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn("Icon=clashlite", desktop)
             self.assertIn("Comment[zh_CN]=", desktop)
 
+            metainfo = root / "usr/share/metainfo/clashlite.appdata.xml"
+            self.assertTrue(metainfo.is_file())
+            component = ET.fromstring(metainfo.read_text(encoding="utf-8"))
+            self.assertEqual(component.tag, "component")
+            self.assertEqual(component.findtext("id"), "clashlite.desktop")
+            self.assertEqual(component.findtext("launchable"), "clashlite.desktop")
+
             control = installer.render_deb_control("0.2.5", "amd64", installer.directory_size_kib(root))
             self.assertIn("Package: clashlite", control)
             self.assertIn("libgtk-4-1", control)
@@ -725,6 +733,7 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertNotIn("/opt/clashlite/concord", spec)
             self.assertIn("/usr/bin/clashlite", spec)
             self.assertIn("/usr/share/icons/hicolor/*/apps/clashlite.png", spec)
+            self.assertIn("/usr/share/metainfo/clashlite.appdata.xml", spec)
 
             concord_bytes = b"\x7fELFcore"
             (stage / "concord").write_bytes(concord_bytes)
@@ -844,6 +853,12 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertTrue(os.access(appdir / "AppRun", os.X_OK))
             self.assertTrue((appdir / "usr/bin/concord").is_file())
             self.assertTrue((appdir / "clashlite.png").is_file())
+            metainfo = appdir / "usr/share/metainfo/clashlite.appdata.xml"
+            self.assertTrue(metainfo.is_file())
+            self.assertEqual(
+                ET.fromstring(metainfo.read_text(encoding="utf-8")).findtext("id"),
+                "clashlite.desktop",
+            )
 
     def test_macos_dmg_layout_and_distribution_xml(self):
         with tempfile.TemporaryDirectory() as tmp:

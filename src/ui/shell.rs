@@ -670,7 +670,7 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
                 },
             )
             .when(status.update_prompt || status.update_confirm, |v| {
-                v.child(pages::update_dialog())
+                v.child(pages::update_dialog(inputs.expanded_update_note))
             })
     }))
     .child(dynamic(move || {

@@ -17,12 +17,26 @@ ROOT = Path(__file__).resolve().parent.parent
 # scripts/<module>.py -> offline test file that covers it.
 SCRIPT_TEST_MAP = {
     "changelog": "test_changelog.py",
+    "change_fragments": "test_change_fragments.py",
+    "file_ownership": "test_file_ownership.py",
+    "task_report": "test_task_report.py",
+    "verify_integration": "test_verify_integration.py",
     "check": "test_check.py",
     "check_changes": "test_check.py",
-    "packaging": "test_packaging.py",
+    "doctor": "test_tooling.py",
+    "install_nsh_skills": "test_tooling.py",
+    "task_tree": "test_task_tree.py",
+    "package": "test_packaging.py",
     "site_notes": "test_site_notes.py",
     "update_manifest": "test_update_manifest.py",
 }
+
+# Module prefixes whose regression suites live outside implementation files.
+MODULE_SUITES = ("ui", "features/network", "subscriptions", "network", "service")
+MEMBER_SUITES = frozenset({
+    "clashlite-common", "clashlite-compat", "clashlite-enhance", "clashlite-js",
+    "clashlite-migration", "clashlite-nodes", "clashlite-regions", "clashlite-yaml",
+})
 
 _UNSAFE_STATUSES = {"D", "R", "C", "T"}
 
@@ -172,6 +186,15 @@ def _classify(path, script_tests, has_rust_tests):
     if not path or path.startswith(("/", "~")) or ".." in Path(path).parts:
         return "unknown", f"unsafe path {path!r}"
     parts = Path(path).parts
+    if path == "ChangeLog.md" and "test_changelog.py" in script_tests:
+        return "script", "test_changelog.py"
+    if len(parts) == 2 and parts[0] == "locales" and path.endswith(".json"):
+        return "cargo", CargoTarget(filter="i18n::")
+    if path == "scripts/bench/screenshots.py" and "test_tooling.py" in script_tests:
+        return "script", "test_tooling.py"
+    if path == "scripts/bench/screenshot_compare.py" \
+            and "test_screenshot_compare.py" in script_tests:
+        return "script", "test_screenshot_compare.py"
     if parts[0] == "scripts" and len(parts) == 2:
         name = parts[1]
         if name.startswith("test_") and name.endswith(".py"):
@@ -190,20 +213,18 @@ def _classify(path, script_tests, has_rust_tests):
         # would miss callers elsewhere. mod.rs files declare siblings.
         if len(parts) < 3 or parts[-1] == "mod.rs":
             return "shared", path
+        # These suites keep regression tests in sibling files. Run the
+        # owning module, including its inline tests, once per change set.
+        for module in MODULE_SUITES:
+            if path.startswith(f"src/{module}/"):
+                return "cargo", CargoTarget(filter=module.replace("/", "::") + "::")
         if not has_rust_tests(path):
             return "unknown", f"no tests in {path}"
         return "cargo", CargoTarget(filter=_module_filter(path))
-    if parts[:2] == ("crates", "clashlite-common"):
-        # clashlite-common carries the shared feature contracts its own unit
-        # tests cover (like clashlite-yaml / clashlite-js are wired as
-        # workspace members with path dependencies in the root crate), so
-        # route its changes to its own package test target instead of the
-        # root crate's targeted filters, which cannot see member tests.
-        return "cargo", CargoTarget(package="clashlite-common")
     if parts[:1] == ("crates",):
-        # Other workspace members (e.g. crates/clashlite-regions) sit outside
-        # the root crate's targeted filters. Route them to the full gate,
-        # whose clippy/test steps run with --workspace.
+        if len(parts) >= 3 and parts[1] in MEMBER_SUITES:
+            if parts[1] == "clashlite-common" or (parts[2] == "src" and path.endswith(".rs")):
+                return "cargo", CargoTarget(package=parts[1])
         return "shared", path
     return "unknown", path
 

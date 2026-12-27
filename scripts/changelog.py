@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.([1-9]\d*))?")
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.([1-9]\d*)|-(fix))?")
 ENTRY = re.compile(r"(?:-|\d+\.) \*\*(撤销·)?([^*]+)\*\*：(\S.*)")
 COMMIT_TYPE = re.compile(r"^([a-z]+)(?:\([^)]*\))?: ")
 LOG = Path("ChangeLog.md")
@@ -26,12 +26,20 @@ RUNTIME_FILES = frozenset(
 EXEMPT_COMMIT_TYPES = frozenset({"ci", "test", "docs", "style", "chore", "build", "release"})
 
 
+def is_preview(version):
+    match = VERSION.fullmatch(version)
+    if not match:
+        raise ValueError(f"Invalid release version: {version}")
+    return match.group(4) is not None
+
+
 def version_key(version):
     match = VERSION.fullmatch(version)
     if not match:
         raise ValueError(f"Invalid release version: {version}")
-    major, minor, patch, channel, number = match.groups()
-    return (int(major), int(minor), int(patch), ("alpha", "beta", "rc", None).index(channel), int(number or 0))
+    major, minor, patch, channel, number, fix = match.groups()
+    rank = ("alpha", "beta", "rc", "fix", None).index("fix" if fix else channel)
+    return (int(major), int(minor), int(patch), rank, int(number or 0))
 
 
 def read_log(path=LOG):
@@ -80,7 +88,7 @@ def changes(sections, stable):
     # Only history present in this checkout counts, even when other branches own newer tags.
     result = {}
     for tag in sorted(set(sections) - {"Unreleased"}, key=lambda t: version_key(t[1:])):
-        if "-" not in tag:
+        if not is_preview(tag[1:]):
             result.clear()
         else:
             result.update(sections[tag])
@@ -99,7 +107,7 @@ def archive(tag, day, path=LOG):
     sections = read_log(path)
     version_key(tag.removeprefix("v"))
     date.fromisoformat(day)
-    items = changes(sections, "-" not in tag)
+    items = changes(sections, not is_preview(tag.removeprefix("v")))
     if not tag.startswith("v") or tag in sections or not items:
         raise ValueError(f"Invalid, duplicate or empty release: {tag}")
     original = path.read_text(encoding="utf-8")
@@ -191,6 +199,17 @@ def audit_warnings(sections, base):
         warnings.append("Check for missing user-facing changes in ChangeLog.md")
     candidates = candidate_commits(base)
     unreleased_count = len(sections["Unreleased"])
+    try:
+        import change_fragments
+
+        pending = {
+            title
+            for fragment in change_fragments.collect()
+            for _, title, _ in fragment.entries
+        }
+        unreleased_count += len(pending - set(sections["Unreleased"]))
+    except Exception as exc:  # 片段损坏时就地提示，不让审计崩溃
+        warnings.append(f"Invalid .changes/ fragments: {exc}")
     if candidates and unreleased_count < len(candidates):
         warnings.append(
             f"Found {len(candidates)} runtime commit(s) since {base} but only {unreleased_count} "
@@ -224,6 +243,8 @@ if __name__ == "__main__":
     else:
         print(render(changes(log, args.stable)))
     if args.command == "check":
+        import change_fragments
+        change_fragments.aggregate(dry_run=True)
         for warning in unreleased_warnings(log):
             print(f"::warning::{warning}")
         if args.base and args.base.strip("0"):

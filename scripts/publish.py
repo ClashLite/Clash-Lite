@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from changelog import VERSION, version_key
+from changelog import VERSION, is_preview, version_key
 from release import git
 from release_matrix import filenames
 
@@ -17,7 +17,7 @@ def publish(ref, sha, tag, mode, resume):
     if mode not in ("draft", "publish") or not ref.startswith("refs/heads/"):
         raise ValueError("Manual branch publication required")
     version = tag.removeprefix("v")
-    preview = "-" in version
+    preview = is_preview(version)
     if not preview and ref != "refs/heads/main":
         raise ValueError("Stable releases require main")
     if git("rev-parse", "HEAD") != sha or (not resume and git("ls-remote", "origin", ref).split()[0] != sha):
@@ -25,7 +25,7 @@ def publish(ref, sha, tag, mode, resume):
     git("fetch", "origin", "--tags")
     versions = [t[1:] for t in git("tag", "-l", "v*").splitlines() if VERSION.fullmatch(t[1:])]
     # Stable patches on main advance independently from newer preview lines (e.g. 0.5.x while 0.6.0-alpha.x exists).
-    line_versions = versions if preview else [v for v in versions if "-" not in v]
+    line_versions = versions if preview else [v for v in versions if not is_preview(v)]
     latest = max(line_versions, key=version_key, default=None)
     if resume:
         if resume != tag or latest != version or git("rev-parse", f"{tag}^{{commit}}") != sha:

@@ -16,6 +16,10 @@ cargo dev
 
 首次运行会准备固定版本的 Concord 和地理数据。界面和后台在同一个进程里，保存源码会重启开发实例。请先阅读[架构说明](docs/ARCHITECTURE.md)，并使用独立测试配置。避免依赖本次开发实例维持日常网络。
 
+开发前运行 `python3 scripts/doctor.py`，加 `--json` 可供工具读取。它检查 Git、固定工具链、仓库资源、本地 NSH 技能和当前目标目录下的默认 debug 监听锁。缺少关键依赖时报告 `BLOCKED` 并退出 2，提示项为 `WARN`，与 `OK` 一样退出 0。锁检查只反映采样时刻，其他目标目录或自定义构建配置中的实例需另行确认。它不启动客户端、不验证图形会话，也不授权系统测试。
+
+新工作树运行 `cargo fetch --locked` 后，用 `python3 scripts/install_nsh_skills.py` 将 Cargo.lock 固定的 NSH 两份技能安装到 .agents/skills。安装只读本地 Git 对象，可离线重复执行。已有内容不一致会停止，可用 `--dest` 指定其他技能目录。
+
 ## 2. 设计与代码规范
 
 ### 界面
@@ -83,9 +87,10 @@ cargo dev
 
 - **逐条记录，不做大段汇总**：一次提交或一个大改版包含多个具体变更点时，应拆成多条独立条目，不要用「XX优化」「XX改版」把多件事揉成一整段。单条标题不超过 24 字（适配客户端更新弹窗标题解析），整行不超过 512 字（避免客户端截断），说明保持简明单点。
 - **新增独立条目优先，仅修订同一条时沿用原题**：同一模块下新增另一项修复或子功能时，直接新增一行独立条目。只有修正或覆盖同一条具体变更本身时，才在待发布区内直接修改或删除原行；若该条已经预发布，则沿用原题写出最新结果。撤销仅在本周期预发布过的条目时写 `- **撤销·原标题**：说明`，预发布会展示撤销，正式版会排除该项。移除上个正式版已有的功能应单独写明移除行为。不要手动改写已归档版本。
-- `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并对疑似多条合并的长汇总条目发出提醒；Desktop checks 还会结合提交差异检查是否遗漏更新日志。
+- `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并对疑似多条合并的长汇总条目发出提醒；Desktop checks（仅 `main`/`Dev` push 与手动触发，见[发起 Pull Request](#4-发起-pull-request)）还会结合提交差异检查是否遗漏更新日志。
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
+- 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
 - Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
 
 ### 手动发布
@@ -103,9 +108,13 @@ cargo dev
 
 ### 并行任务
 
-运行 `python3 scripts/task_tree.py --branch task/example --root ../task-example -- --list` 从 HEAD 创建新分支和独立目录。进入输出的 worktree 修改文件，用输出的 target 和 data 路径分别设置 `CARGO_TARGET_DIR` 和 `CLASH_LITE_DATA_DIR`。临时目录使用同级 tmp。入口只调用离线检查，不启动客户端。任务标识用于区分检查进程，不保证桌面实例隔离。未指定 root 时用 `--keep` 保留临时工作树。分支不会自动删除。公共接口、锁文件、路线图和日志由集成人串行合并。
+运行 `python3 scripts/task_tree.py --branch task/example --root ../task-example -- --list` 从 HEAD 创建新分支和独立目录。进入输出的 worktree 修改文件，用输出的 target 和 data 路径分别设置 `CARGO_TARGET_DIR` 和 `CLASH_LITE_DATA_DIR`。临时目录使用同级 tmp。入口只调用离线检查，不启动客户端。任务标识用于区分检查进程，不保证桌面实例隔离。未指定 root 时用 `--keep` 保留临时工作树。分支不会自动删除。公共接口、锁文件、路线图和日志由集成人串行合并。只建/复核工作树不跑检查用 `--ensure-only`：已有 worktree 仅当登记分支、`<root>/worktree` 路径、target/data/tmp 布局与实例标识全匹配才复用，验证只读且保留未提交修改；分支已存在但无工作树时直接使用该分支，root 放在仓库内会被拒绝。
+
+共享文件开工前先声明所有权（状态存于 git 公共目录、不进仓库）：`python3 scripts/file_ownership.py claim --owner <任务> <路径或目录或glob>...`，集成或换人时 `release` 释放自己的声明，`check` 在改动前只查冲突，`list` 查看全部登记。目录前缀覆盖其下文件、glob 按路径匹配；与他人重叠默认拒绝写入，`claim --force` 才接管并从原所有者摘除冲突声明。声明只防并行重复改同一文件，不替代集成人合并与复核。每个任务收尾生成脱敏验收报告：`python3 scripts/task_report.py --base <基线> --check <名>:pass --out <报告>.json`（有 `check.py --json` 输出时用 `--from-check-json <文件>` 转换步骤结果）。报告含分支、完整提交、范围与逐项结果，状态分 `complete`（全部通过）/ `partial`（含跳过或无检查）/ `failed`（任一失败）；`--verify <报告>` 复核结构与状态自洽。报告不含原始日志与凭据。集成阶段统一汇集三端报告：`python3 scripts/verify_integration.py --reports-dir <目录> --commit <完整SHA>`（也可在任意环境直接传三份报告文件路径）。它要求 Linux/Windows/macOS 各一份且无重复、同一提交/分支/基线/范围、均为 `complete` 且覆盖完整门禁核心步骤（fmt、ui-layer、unsafe-safety、clippy、cargo-test、doc-commands、changelog/diff），任一缺失、重复、失败或不一致退出码 1。新工作流 `integration-acceptance.yml`（手动触发、填完整提交 SHA 与所属分支、不改 desktop.yml）即按此接线：三端以同一提交完整历史检出（detached HEAD，分支经环境变量传给报告生成），跑 `check.py --json` 并用 `task_report.py --from-check-json` 生成报告上传，collect 任务下载汇集后运行上述命令；门禁失败时报告仍上传，由严格校验判失败。手工收集报告时须用相同 `--base` 生成以保证范围一致。
 
 ## 3. 提交前检查
+
+运行 `python3 scripts/check_docs.py` 检查开发文档引用的 Python 脚本、桌面启动目标和忽略测试名称。完整检查已包含此项。它仅列出测试，Windows 专属测试在 Windows 上核对。
 
 迭代时可用 `python3 scripts/check.py --changed --json`，加 `--base HEAD~1` 同时比较指定提交与 HEAD。先加 `--list` 可查看计划。无法定位测试、出现未知文件或定向匹配为零时回退完整检查。`TARGETED-OK` 仅表示定向测试通过。临时日志会遮盖常见凭据及主目录，分享前仍须核查。
 
@@ -129,8 +138,10 @@ git diff --check
 2. 将 `CLASHLITE_TEST_EXE` 设为本平台可信内核副本的绝对路径。先验证锁文件，再用临时订阅跑端口冲突、连接和 UDP/IPv6 回环测试。确认每条命令实际执行了对应测试。
 
    ```sh
-   cargo test --locked --bin clashlite -- --ignored --exact service::tests::packaged_core_matches_pin
-   cargo test --locked --bin clashlite -- --ignored --exact --test-threads=1 core::tests::live core::tests::live_connections core::tests::live_udp_and_ipv6_loopback
+   cargo test --locked --lib -- --ignored --exact service::tests::packaged_core_matches_pin
+   cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live
+   cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_connections
+   cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_udp_and_ipv6_loopback
    ```
 
 3. 在可恢复的独立系统中记录代理、网卡、路由和 DNS。用合成配置分别开启系统代理、TUN、两者同时开启，逐项测试单杀内核、托盘退出和强制结束测试进程树。单杀内核时核对自动重启及接管模式。退出后核对原代理、路由和 DNS，确认测试网卡消失、端口释放。每轮恢复快照，不用承担开发连接的客户端测试。
@@ -150,6 +161,8 @@ git push -u origin HEAD
 ```
 
 在 GitHub 点击 **Compare & pull request**，目标选择 `ClashLite/Clash-Lite` 的 `main`。按模板填写问题、改动、验证结果和已知限制。根据评审意见向同一分支追加提交即可。涉及桌面构建的检查配置见 [Desktop checks](.github/workflows/desktop.yml)。
+
+PR 不自动触发检查工作流：`.github/workflows/` 下任何工作流均不得用 `pull_request`、`pull_request_target` 等 PR 事件触发（规则见根 [AGENTS.md](AGENTS.md#pr-自动检查)）。发起 PR 前请先在本地运行 `python3 scripts/check.py`；需要三端桌面构建时，由维护者在 Actions 中对目标分支手动触发 Desktop checks（`workflow_dispatch`），或将提交推送到 `main`/`Dev` 后由 push 触发。Agent 不得为 PR 自动调用检查工作流。
 
 ## 许可
 

@@ -229,6 +229,10 @@ fn changelog(body: &str) -> String {
     }
 }
 
+fn is_preview_version(version: &Version) -> bool {
+    !version.pre.is_empty() && version.pre.as_str() != "fix"
+}
+
 fn select(body: &[u8], current: &str) -> Result<State> {
     let release: Release = serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
     let tag = release.tag_name.clone();
@@ -236,7 +240,7 @@ fn select(body: &[u8], current: &str) -> Result<State> {
         Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|_| t().updater.invalid_version)
     };
     let version = parse(&tag)?;
-    if release.draft || release.prerelease || !version.pre.is_empty() {
+    if release.draft || release.prerelease || is_preview_version(&version) {
         return Ok(State::Empty);
     }
     if !version.cmp_precedence(&parse(current)?).is_gt() {
@@ -377,7 +381,7 @@ fn list_candidate<'a>(
                 &r.tag_name
             };
             let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
-            if !v.cmp_precedence(current).is_gt() || (!beta && !v.pre.is_empty()) {
+            if !v.cmp_precedence(current).is_gt() || (!beta && is_preview_version(&v)) {
                 return None;
             }
             Some((r, v))

@@ -162,6 +162,8 @@ fn case_with_port(
             port,
             extra,
             exceptions: None,
+            #[cfg(windows)]
+            env_proxy: None,
         },
     )
 }

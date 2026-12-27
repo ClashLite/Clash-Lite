@@ -92,8 +92,8 @@ cargo dev
 
 ```sh
 python scripts/package.py
-cargo run --locked --release -- --tray
-cargo run --locked --release
+cargo run --locked --bin clashlite --release -- --tray
+cargo run --locked --bin clashlite --release
 ```
 
 打包命令输出到 target 目录，macOS 和 Linux 使用 python3。普通 cargo build 只构建客户端。Windows 请完整解压便携包，确保 clashlite.exe、concord.exe、GeoSite.dat 和 Country.mmdb 在同一目录。源码打包后也可直接运行 `target\release\clashlite.exe`。macOS 和 Linux 的构建输出为 `target/release/clashlite`。配色默认随系统切换。Linux 运行需要 GTK 4.14。
@@ -183,7 +183,9 @@ Windows x64 随包的 Concord v0.1.0+3 支持在出口节点 B 上指定 `dialer
 
 ## 界面截图核对
 
-每次改动界面时，对修改前后的受影响页面检查浅色与深色、640 / 860 / 1100 逻辑宽度和 1× / 2× 输出。重点核对文字是否被截断、相邻数字是否重叠、主操作是否可见，以及布局切换后控件是否仍然对齐。640 比主窗口当前的最小宽度 680 更窄，用来检查布局边界。
+每次改动界面时，对修改前后的受影响页面检查浅色与深色、640 / 860 / 1100 逻辑宽度和 1× / 2× 输出。重点核对文字是否被截断、相邻数字是否重叠、主操作是否可见，以及布局切换后控件是否仍然对齐。640 比主窗口当前的最小宽度 740 更窄，用来检查布局边界。
+
+合成数据统一由 [preview.rs](../src/ui/preview.rs) 提供（示例订阅、流量样本、示例 IP），三端均可原生预览：在图形会话中运行 `cargo run --locked --bin clashlite --features ui-preview -- --preview --page Home --width 1100 --theme light --language zh-CN`（`--fixture` 可选 `normal`/`large`/`empty`/`long-text`/`loading`/`error`/`dialog`，`--duration-ms` 到期自动退出）。预览不挂载真实应用、不启动服务或内核、命令通道断开且输入禁用，不访问真实订阅与网络。未启用该特征时 `--preview` 会被当作未知参数拒绝。
 
 Windows 交互式图形会话下，准备好 Git、Python 3.9+、Rust 和 Cargo 依赖缓存后，在仓库根目录运行以下命令。可仅保留受影响页面，省略页面时只生成首页。英文使用 `--language en`。
 
@@ -191,9 +193,11 @@ Windows 交互式图形会话下，准备好 Git、Python 3.9+、Rust 和 Cargo 
 python scripts/bench/screenshots.py --page Home Proxy Files Links Rules Logs Test Settings
 ```
 
-[截图脚本](../scripts/bench/screenshots.py) 复制当前 Git 跟踪文件到临时目录。新增的界面源码或资源需先让 Git 能识别。脚本在副本内用合成订阅、示例 IP 和本机 UDP 回环样本填充界面，调用 NSH 的离屏渲染器，不采集桌面，不启动内核或更改代理。页面显示的是演示状态。隐藏窗口缺少常规刷新，脚本保留客户端的宽度判断并跳过侧栏缩放动画，仅检查静态布局。侧栏动画和拖动窗口时的响应仍需在实际窗口检查。临时副本退出后清理，截图与对照页留在 `.local/screenshots/zh-CN/` 或 `.local/screenshots/en/`。打开 `index.html` 查看本次结果，重复运行前另存所需的旧图。
+[截图脚本](../scripts/bench/screenshots.py) 不再向副本注入业务状态：Windows 仅在隔离副本的窗口层保留隐藏窗口的离屏快照钩子（按绘制倍率输出 1×/2×），演示数据全部来自同一 `--preview` 路径；macOS 则启动原生预览，按 PID 过滤窗口编号后用 `screencapture -l<窗口编号>` 只截预览窗口（禁止全屏截图），仅记录显示器实际倍率，另一倍率需换显示环境复验。新增源码或资源需先让 Git 能识别，隔离副本才会包含它们。页面显示的是演示状态。隐藏窗口缺少常规刷新，脚本保留客户端的宽度判断并跳过侧栏缩放动画，仅检查静态布局。侧栏动画和拖动窗口时的响应仍需在实际窗口检查。临时副本退出后清理，截图与对照页留在 `.local/screenshots/zh-CN/` 或 `.local/screenshots/en/`。打开 `index.html` 查看本次结果，重复运行前另存所需的旧图。
 
-脚本核对输出尺寸，布局需人工确认。倍率为绘制倍率，不覆盖物理显示器切换、系统字体缩放或鼠标键盘操作。Windows 仍需要图形会话，无显示服务的 Linux 测试待补。
+脚本核对输出尺寸，布局需人工确认。倍率为绘制倍率，不覆盖物理显示器切换、系统字体缩放或鼠标键盘操作。Windows 与 macOS 仍需要图形会话；Linux 仅支持原生预览手动截图，自动捕获待无头合成器方案。
+
+基线比对用 [screenshot_compare.py](../scripts/bench/screenshot_compare.py)（纯标准库 PNG 解码）：`python scripts/bench/screenshot_compare.py <基线目录> <当前目录>` 逐图检查缺失/多余、尺寸、解码错误及像素差，任一通道差超过 `--tolerance`（默认 8）的像素占比超过 `--max-diff-ratio`（默认 0.001）即失败退出 1；确认新图正确后加 `--update` 把当前目录写入基线。基线只能在同平台、同倍率、同捕获方式下比较（字体与抗锯齿差异会改变像素），须分平台在图形会话中捕获保存；CI 无头环境只以合成图片回归比对逻辑本身（`test_screenshot_compare.py`，已接入 `scripts/check.py --scripts-only` 与桌面 CI），不截真实屏幕。
 
 ## 测试
 
@@ -206,11 +210,11 @@ cargo clippy --locked --all-targets -- -D warnings
 在隔离环境中将 CLASHLITE_TEST_EXE 指向可信的独立 Concord 副本，再单独运行回环测试。其他被忽略的测试可能涉及真实系统设置，运行前请逐项检查。
 
 ```sh
-cargo test --locked core::tests::live -- --exact --ignored --test-threads=1
-cargo test --locked core::tests::live_chain_loopback -- --exact --ignored --test-threads=1
+cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live
+cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_chain_loopback
 ```
 
-在 Windows 上，确认已运行的本地系统代理允许访问 Google 检测地址后，将 `CLASHLITE_TEST_PROXY_PORT` 设为该代理端口，再运行 `cargo test --locked --bin clashlite live_windows_diagnostic -- --ignored`。该测试读取 WinINet、探测回环端口、解析域名并通过指定代理发起 HTTPS 请求，不切换代理。内核运行状态和错误计数由测试提供。
+在 Windows 上，确认已运行的本地系统代理允许访问 Google 检测地址后，将 `CLASHLITE_TEST_PROXY_PORT` 设为该代理端口，再运行 `cargo test --locked --bin clashlite -- --ignored --exact ui::pages::probes::live_windows_diagnostic`。该测试读取 WinINet、探测回环端口、解析域名并通过指定代理发起 HTTPS 请求，不切换代理。内核运行状态和错误计数由测试提供。
 
 Windows 冷启动与首帧复测见[启动性能基线](benchmarks/2026-12-22-startup.md)。
 
