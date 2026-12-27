@@ -717,6 +717,17 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertEqual(component.tag, "component")
             self.assertEqual(component.findtext("id"), "clashlite.desktop")
             self.assertEqual(component.findtext("launchable"), "clashlite.desktop")
+            # AppStream: only <p> may carry xml:lang inside <description>
+            # (a localized <description> fails appstreamcli with
+            # metainfo-localized-description-tag and blocks the AppImage).
+            xml_lang = "{http://www.w3.org/XML/1998/namespace}lang"
+            descriptions = component.findall("description")
+            self.assertEqual(len(descriptions), 1)
+            self.assertIsNone(descriptions[0].get(xml_lang))
+            paragraphs = descriptions[0].findall("p")
+            self.assertEqual(len(paragraphs), 2)
+            self.assertIsNone(paragraphs[0].get(xml_lang))
+            self.assertEqual(paragraphs[1].get(xml_lang), "zh_CN")
 
             control = installer.render_deb_control("0.2.5", "amd64", installer.directory_size_kib(root))
             self.assertIn("Package: clashlite", control)

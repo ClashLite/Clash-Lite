@@ -74,9 +74,7 @@ APPSTREAM_XML = """<?xml version="1.0" encoding="UTF-8"?>
   <summary xml:lang="zh_CN">轻量桌面代理客户端（内置 Concord）</summary>
   <description>
     <p>Clash Lite is a lightweight desktop proxy client with bundled Concord. Closing the window hides the interface; the tray and Concord keep forwarding until you quit.</p>
-  </description>
-  <description xml:lang="zh_CN">
-    <p>Clash Lite 是轻量桌面代理客户端，内置 Concord。关闭窗口只隐藏界面，托盘与 Concord 继续转发，退出后才停止。</p>
+    <p xml:lang="zh_CN">Clash Lite 是轻量桌面代理客户端，内置 Concord。关闭窗口只隐藏界面，托盘与 Concord 继续转发，退出后才停止。</p>
   </description>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-PolyForm-Noncommercial-1.0.0</project_license>

@@ -7,6 +7,7 @@
 - **系统代理·同步 Windows 环境变量代理**：Windows 开启系统代理时备份 `HKCU\Environment` 中的 `HTTP_PROXY`、`HTTPS_PROXY`，同步为当前核心实际端口并广播变更通知，退出或关闭时仅在仍归本实例所有时恢复并自动清理已关闭的本地死端口；其他平台不变。
 - **诊断·检测环境变量代理冲突与死端口**：网络诊断新增环境变量代理检查，区分未设置、指向本软件、指向其他监听端口与指向不可达本地端口（提示 TUN 无法拦截回环流量），脱敏报告不输出原始地址。适用于 Windows，其他平台暂不检查。
 - **Linux·内置 AppStream 元数据**：Linux 的 DEB、RPM 与 AppImage 现在在 `usr/share/metainfo/clashlite.appdata.xml` 内置应用元数据，软件中心可直接识别 Clash Lite；其他平台不变。
+- **Linux·修复 AppStream 校验失败**：描述译文改为段落在 `<p xml:lang>` 上标记语言（不再在 `<description>` 上），AppImage 打包的 `appstreamcli` 校验不再报 `metainfo-localized-description-tag` 而中断；仅 Linux。
 - **开发工具·三端合成预览窗口**：Windows、macOS 和 Linux 以 `--features ui-preview` 构建后可用 `--preview` 打开合成数据原生预览，不挂载真实应用、不启服务与内核。
 - **开发工具·原生预览截图**：Windows 离屏截图复用预览数据，macOS 按预览进程和窗口编号截取原生倍率图像。Linux 仅支持手动预览。
 - **更新·新版弹窗标题**：Windows、macOS 和 Linux 的更新弹窗顶部显示应用图标、目标版本、当前版本和安装包大小，流线背景随主题切换。
