@@ -47,6 +47,7 @@ fn ensure_service_started() {
             return;
         };
         let _ = std::fs::create_dir_all(&paths.data_dir);
+        platform::android::set_data_dir(&paths.data_dir);
         let _ = platform::android::extract_bundled_geo(&paths.bundled_geo_dir);
         let exe = paths.native_lib_dir.join("libconcord.so");
         delay_cache::init(&paths.data_dir);
@@ -136,6 +137,19 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeToggleVpnFr
     }
 }
 
+/// Called from `app.clashlite.android.NativeBridge.nativeOnFilePickerResult`.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    ok: jboolean,
+    path: JString<'_>,
+) {
+    let resolved = env.get_string(&path).map(String::from).unwrap_or_default();
+    platform::android::on_file_picker_result(ok != 0, resolved);
+}
+
 // Keep JNI symbols rooted against dead-code stripping when linked into
 // `nsh-cli`'s generated cdylib wrapper.
 #[cfg(target_os = "android")]
@@ -154,3 +168,7 @@ static JNI_KEEP_PERM: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean) =
 #[used]
 static JNI_KEEP_TILE: extern "system" fn(JNIEnv<'_>, JClass<'_>) =
     Java_app_clashlite_android_NativeBridge_nativeToggleVpnFromTile;
+#[cfg(target_os = "android")]
+#[used]
+static JNI_KEEP_PICKER: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean, JString<'_>) =
+    Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult;

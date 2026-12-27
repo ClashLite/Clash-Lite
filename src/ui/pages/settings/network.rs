@@ -145,7 +145,7 @@ pub(super) fn network_tab(
             },
         ));
 
-    view()
+    let out = view()
         .child(split_section(
             ICON_GLOBE,
             st.network.takeover,
@@ -161,8 +161,10 @@ pub(super) fn network_tab(
             false,
             narrow,
             ports_body.into_element(),
-        ))
-        .into_element()
+        ));
+    #[cfg(target_os = "android")]
+    let out = out.child(super::android_vpn::android_vpn_section(i, narrow));
+    out.into_element()
 }
 
 /// Hosts that skip the system proxy; saving re-applies a system proxy that is on.

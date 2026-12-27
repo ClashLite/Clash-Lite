@@ -58,6 +58,7 @@ REQUIRED_JNI_SYMBOLS = (
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult",
     "Java_app_clashlite_android_NativeBridge_nativeToggleVpnFromTile",
+    "Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult",
 )
 
 ABI_TARGETS = {
@@ -459,6 +460,7 @@ def inspect_apk(
     )
     for token in (
         "app.clashlite.android.VpnPermissionActivity",
+        "app.clashlite.android.FilePickerActivity",
         "app.clashlite.android.ClashLiteVpnService",
         "app.clashlite.android.ClashLiteTileService",
         "android.permission.BIND_VPN_SERVICE",

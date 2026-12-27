@@ -2,6 +2,8 @@ use super::*;
 use crate::ui::features::Tab;
 pub(super) use crate::ui::icons::{ICON_ARROW_UP_RIGHT, ICON_CHEVRON, ICON_EXPORT as ICON_BACKUP};
 
+#[cfg(target_os = "android")]
+mod android_vpn;
 mod network;
 mod system;
 

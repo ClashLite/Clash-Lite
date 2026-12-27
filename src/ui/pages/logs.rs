@@ -808,21 +808,18 @@ fn export(i: Inputs, core: bool) {
     let count = text.lines().count();
     let l = &t().logs;
     run_task(i.owner, async move {
-        let Ok(Some(mut path)) = crate::ui::platform_io::save_file(
+        match crate::ui::platform_io::save_text_file(
             l.export_title,
             "clash-lite-logs.txt",
             "Text",
             &["txt", "log"],
+            "txt",
+            text,
         )
         .await
-        else {
-            return;
-        };
-        if path.extension().is_none() {
-            path.set_extension("txt");
-        }
-        match std::fs::write(&path, text) {
-            Ok(()) => i.notify_success(&l.exported(count)),
+        {
+            Ok(true) => i.notify_success(&l.exported(count)),
+            Ok(false) => {}
             Err(_) => i.notify_error(l.export_failed),
         }
     });

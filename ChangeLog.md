@@ -1,6 +1,9 @@
 # 更新日志
 
 ## Unreleased
+- **安卓·MTU 与分应用代理设置**：在网络设置新增 Android VPN 分区，支持 1280–9000 MTU 配置、黑白名单分应用代理及已安装应用搜索勾选，保存至私有 `android_vpn.json` 并在 VPN 运行时自动重连生效。仅适用于 Android（实验性，待真机验证）。
+- **安卓·SAF 文件选择与日志导出**：新增 `FilePickerActivity` 接入系统 `ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`，打通订阅/备份/二维码图片导入与日志导出，并移除未使用的开机广播权限。仅适用于 Android（实验性，待真机验证）。
+- **安卓·快捷开关磁贴未授权引导**：点击快捷开关磁贴且尚未授予 VPN 权限时直接打开主界面引导授权，避免无响应。仅适用于 Android（实验性，待真机验证）。
 - **安卓·核心库交叉编译与密钥存储**：适配 aarch64/x86_64 Android 目标，新增应用私有目录文件密钥存储、独立 Geo 数据目录与子进程退出保护。仅适用于 Android（实验性，待真机验证）。
 - **安卓·共享 NSH 界面与底部导航**：新增 `crates/clashlite-android` 复用共享 NSH 界面与安全区底部四标签导航，隐藏桌面端托盘、系统代理与快捷键设置。仅适用于 Android（实验性，待真机验证）。
 - **安卓·VpnService 接管与磁贴**：新增 `ClashLiteVpnService`、`VpnPermissionActivity` 与快捷开关磁贴，经 `hev-socks5-tunnel` 转发 TUN 流量至 Concord 本地混合端口并支持分应用代理。仅适用于 Android（实验性，待真机验证）。

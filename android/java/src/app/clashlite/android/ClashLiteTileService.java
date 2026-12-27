@@ -16,6 +16,16 @@ public final class ClashLiteTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
+        if (!ClashLiteVpnService.isRunning()
+                && android.net.VpnService.prepare(this) != null) {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                launchActivity(launch);
+            }
+            syncTile();
+            return;
+        }
         if (!NativeBridge.toggleVpnFromTile()) {
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
             if (launch != null) {

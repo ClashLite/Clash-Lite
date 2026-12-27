@@ -144,12 +144,15 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
         return Err(crate::i18n::t().network.unsupported);
     }
     let port = mixed_port(core).ok_or(crate::i18n::t().network.not_running)?;
+    let saved = android::data_dir()
+        .map(android::load_vpn_settings)
+        .unwrap_or_default();
     let cfg = VpnConfig {
         mixed_port: port,
-        mtu: 1500,
-        per_app_enable: false,
-        per_app_whitelist: false,
-        per_app_packages: Vec::new(),
+        mtu: saved.clamped_mtu(),
+        per_app_enable: saved.per_app_enable,
+        per_app_whitelist: saved.per_app_whitelist,
+        per_app_packages: saved.per_app_packages,
     };
     let generation = waiter().begin();
     if android::start_vpn_service(&cfg).is_err() {

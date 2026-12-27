@@ -745,6 +745,26 @@
       "save": "保存 DNS",
       "flush": "清除 DNS 缓存"
     },
+    "android_vpn": {
+      "title": "Android VPN",
+      "mtu": "隧道 MTU",
+      "mtu_hint": "范围 1280–9000，默认 1500。保存后若 VPN 正在运行将自动重连。",
+      "mtu_invalid": "MTU 必须是 1280 到 9000 之间的整数",
+      "per_app": "分应用代理",
+      "per_app_hint": "按包名控制哪些应用走 VPN 隧道。修改后若 VPN 正在运行将自动重连。",
+      "mode": "分流模式",
+      "blacklist": "绕过所选应用",
+      "whitelist": "仅代理所选应用",
+      "apps": "应用列表",
+      "load_apps": "加载已安装应用",
+      "loading": "正在读取应用列表…",
+      "search": "搜索应用名或包名",
+      "show_system": "显示系统应用",
+      "selected": "已选 {n} 个应用",
+      "empty_apps": "未找到匹配的应用",
+      "saved": "VPN 设置已保存",
+      "save_failed": "保存 VPN 设置失败：{err}"
+    },
     "advanced": {
       "title": "高级",
       "keywords": "日志 级别 测速 地址 超时 log 重置 默认 uwp 回环 loopback",

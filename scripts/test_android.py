@@ -121,7 +121,7 @@ class AndroidHelperTests(unittest.TestCase):
         missing_one = "\n".join(ok_dynsym.splitlines()[:-1])
         with self.assertRaises(SystemExit) as ctx:
             android.validate_libnsh_jni_symbols(missing_one)
-        self.assertIn("nativeToggleVpnFromTile", str(ctx.exception))
+        self.assertIn("nativeOnFilePickerResult", str(ctx.exception))
 
 
 if __name__ == "__main__":

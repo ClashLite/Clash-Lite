@@ -745,6 +745,26 @@
       "save": "Save DNS",
       "flush": "Clear DNS cache"
     },
+    "android_vpn": {
+      "title": "Android VPN",
+      "mtu": "Tunnel MTU",
+      "mtu_hint": "Range 1280–9000, default 1500. Reconnects automatically if VPN is active.",
+      "mtu_invalid": "MTU must be an integer between 1280 and 9000",
+      "per_app": "Per-app proxy",
+      "per_app_hint": "Choose which apps use the VPN tunnel. Reconnects automatically if VPN is active.",
+      "mode": "Routing mode",
+      "blacklist": "Bypass selected",
+      "whitelist": "Proxy only selected",
+      "apps": "Applications",
+      "load_apps": "Load installed apps",
+      "loading": "Loading installed apps…",
+      "search": "Search app name or package",
+      "show_system": "Show system apps",
+      "selected": "{n} selected",
+      "empty_apps": "No matching applications",
+      "saved": "VPN settings saved",
+      "save_failed": "Failed to save VPN settings: {err}"
+    },
     "advanced": {
       "title": "Advanced",
       "keywords": "log level probe url timeout reset default uwp loopback",

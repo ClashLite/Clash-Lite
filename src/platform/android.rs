@@ -6,7 +6,178 @@
 //! `ClassLoader` so background Rust threads never hit `FindClass` failures.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const VPN_SETTINGS_FILE: &str = "android_vpn.json";
+
+/// Persisted Android VPN parameters (MTU and per-app routing).
+/// Stored separately in `android_vpn.json` so desktop `Preferences` stays `Copy`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AndroidVpnSettings {
+    pub mtu: u16,
+    pub per_app_enable: bool,
+    pub per_app_whitelist: bool,
+    pub per_app_packages: Vec<String>,
+}
+
+impl Default for AndroidVpnSettings {
+    fn default() -> Self {
+        Self {
+            mtu: 1500,
+            per_app_enable: false,
+            per_app_whitelist: false,
+            per_app_packages: Vec::new(),
+        }
+    }
+}
+
+impl AndroidVpnSettings {
+    /// Clamps MTU into Android VPN safe bounds (`1280..=9000`).
+    pub fn clamped_mtu(&self) -> u16 {
+        self.mtu.clamp(1280, 9000)
+    }
+
+    /// Returns a canonical copy with clamped MTU and sorted, deduplicated non-empty package names.
+    pub fn normalized(&self) -> Self {
+        let mut pkgs: Vec<String> = self
+            .per_app_packages
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        pkgs.sort();
+        pkgs.dedup();
+        Self {
+            mtu: self.clamped_mtu(),
+            per_app_enable: self.per_app_enable,
+            per_app_whitelist: self.per_app_whitelist,
+            per_app_packages: pkgs,
+        }
+    }
+}
+
+static ANDROID_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Records the Android application private `filesDir` once per process.
+pub fn set_data_dir(dir: &Path) {
+    let _ = ANDROID_DATA_DIR.set(dir.to_path_buf());
+}
+
+/// Returns the recorded Android application private `filesDir`, if initialized.
+pub fn data_dir() -> Option<&'static Path> {
+    ANDROID_DATA_DIR.get().map(PathBuf::as_path)
+}
+
+/// Loads persisted Android VPN settings from `dir/android_vpn.json`.
+pub fn load_vpn_settings(dir: &Path) -> AndroidVpnSettings {
+    let path = dir.join(VPN_SETTINGS_FILE);
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AndroidVpnSettings>(&bytes).ok())
+        .map(|s| s.normalized())
+        .unwrap_or_default()
+}
+
+/// Atomically persists normalized Android VPN settings to `dir/android_vpn.json`.
+pub fn save_vpn_settings(dir: &Path, settings: &AndroidVpnSettings) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let normalized = settings.normalized();
+    let bytes = serde_json::to_vec_pretty(&normalized).map_err(|e| e.to_string())?;
+    let dest = dir.join(VPN_SETTINGS_FILE);
+    let tmp = dir.join(format!("{VPN_SETTINGS_FILE}.tmp"));
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+#[derive(Default)]
+struct PickerState {
+    generation: u64,
+    result: Option<Result<Option<String>, String>>,
+}
+
+struct FilePickerWaiter {
+    state: Mutex<PickerState>,
+    changed: Condvar,
+}
+
+impl FilePickerWaiter {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PickerState::default()),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn begin(&self) -> u64 {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.generation = st.generation.wrapping_add(1);
+        st.result = None;
+        st.generation
+    }
+
+    fn complete(&self, result: Result<Option<String>, String>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.result = Some(result);
+        self.changed.notify_all();
+    }
+
+    fn wait(&self, generation: u64, timeout: Duration) -> Result<Option<String>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if st.generation != generation {
+                return Err("File picker cancelled".into());
+            }
+            if let Some(res) = st.result.take() {
+                return res;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("File picker timed out".into());
+            }
+            let (guard, timed_out) = self
+                .changed
+                .wait_timeout(st, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            st = guard;
+            if timed_out.timed_out() && st.result.is_none() {
+                return Err("File picker timed out".into());
+            }
+        }
+    }
+}
+
+static PICKER_WAITER: OnceLock<FilePickerWaiter> = OnceLock::new();
+
+fn picker_waiter() -> &'static FilePickerWaiter {
+    PICKER_WAITER.get_or_init(FilePickerWaiter::new)
+}
+
+/// Begins waiting for the Android SAF `FilePickerActivity` callback.
+pub fn begin_file_picker() -> u64 {
+    picker_waiter().begin()
+}
+
+/// Waits up to `timeout` for `FilePickerActivity` to finish.
+pub fn wait_file_picker(generation: u64, timeout: Duration) -> Result<Option<String>, String> {
+    picker_waiter().wait(generation, timeout)
+}
+
+/// Invoked from JNI when `FilePickerActivity` returns a picked path or completes a save.
+pub fn on_file_picker_result(ok: bool, path: String) {
+    picker_waiter().complete(if ok {
+        let trimmed = path.trim().to_owned();
+        Ok((!trimmed.is_empty()).then_some(trimmed))
+    } else {
+        Ok(None)
+    });
+}
 
 /// Paths supplied by the Android `Application` context at startup.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,13 +563,54 @@ mod jni_bridge {
             .map(|json| parse_installed_apps(&json))
             .unwrap_or_default()
     }
+
+    pub fn open_document(mime_type: &str) -> Result<(), String> {
+        with_bridge(|env, cls, ctx| {
+            let mime = env.new_string(mime_type).map_err(|e| e.to_string())?;
+            env.call_static_method(
+                cls,
+                "openDocument",
+                "(Landroid/content/Context;Ljava/lang/String;)V",
+                &[JValue::Object(ctx), JValue::Object(&mime)],
+            )
+            .map_err(|e| clear_err(env, e))?;
+            Ok(())
+        })
+    }
+
+    pub fn create_document(
+        default_name: &str,
+        mime_type: &str,
+        src_path: &Path,
+    ) -> Result<(), String> {
+        with_bridge(|env, cls, ctx| {
+            let name = env.new_string(default_name).map_err(|e| e.to_string())?;
+            let mime = env.new_string(mime_type).map_err(|e| e.to_string())?;
+            let src = env
+                .new_string(src_path.to_string_lossy().as_ref())
+                .map_err(|e| e.to_string())?;
+            env.call_static_method(
+                cls,
+                "createDocument",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Object(ctx),
+                    JValue::Object(&name),
+                    JValue::Object(&mime),
+                    JValue::Object(&src),
+                ],
+            )
+            .map_err(|e| clear_err(env, e))?;
+            Ok(())
+        })
+    }
 }
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    extract_bundled_geo, init as init_bridge, list_installed_apps, open_url, paths,
-    prepare_vpn_intent, read_clipboard_text, request_vpn_permission, start_vpn_service,
-    stop_vpn_service, update_notification, vpn_prepared,
+    create_document, extract_bundled_geo, init as init_bridge, list_installed_apps, open_document,
+    open_url, paths, prepare_vpn_intent, read_clipboard_text, request_vpn_permission,
+    start_vpn_service, stop_vpn_service, update_notification, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]
@@ -436,9 +648,59 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
     Vec::new()
 }
 
+#[cfg(not(target_os = "android"))]
+pub fn open_document(_mime_type: &str) -> Result<(), String> {
+    Err("File picker is unavailable on this platform".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn create_document(
+    _default_name: &str,
+    _mime_type: &str,
+    _src_path: &Path,
+) -> Result<(), String> {
+    Err("Save dialog is unavailable on this platform".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vpn_settings_normalize_and_roundtrip_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = AndroidVpnSettings {
+            mtu: 500,
+            per_app_enable: true,
+            per_app_whitelist: true,
+            per_app_packages: vec![
+                " com.b.app ".into(),
+                "".into(),
+                "com.a.app".into(),
+                "com.b.app".into(),
+            ],
+        };
+        save_vpn_settings(dir.path(), &raw).unwrap();
+        let loaded = load_vpn_settings(dir.path());
+        assert_eq!(loaded.mtu, 1280);
+        assert!(loaded.per_app_enable);
+        assert!(loaded.per_app_whitelist);
+        assert_eq!(loaded.per_app_packages, vec!["com.a.app", "com.b.app"]);
+    }
+
+    #[test]
+    fn file_picker_waiter_handles_ok_and_cancel() {
+        let w = FilePickerWaiter::new();
+        let g1 = w.begin();
+        w.complete(Ok(Some("/data/cache/picked/a.yaml".into())));
+        assert_eq!(
+            w.wait(g1, Duration::from_secs(1)).unwrap(),
+            Some("/data/cache/picked/a.yaml".into())
+        );
+        let g2 = w.begin();
+        w.complete(Ok(None));
+        assert_eq!(w.wait(g2, Duration::from_secs(1)).unwrap(), None);
+    }
 
     #[test]
     fn vpn_config_clamps_mtu_and_formats_tproxy_yaml() {

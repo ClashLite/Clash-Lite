@@ -14,6 +14,7 @@ public final class NativeBridge {
     public static native void nativeOnVpnStopped(String reason);
     public static native void nativeOnVpnPermissionResult(boolean granted);
     public static native void nativeToggleVpnFromTile();
+    public static native void nativeOnFilePickerResult(boolean ok, String path);
 
     public static void notifyVpnPermissionResult(boolean granted) {
         try {
@@ -45,6 +46,14 @@ public final class NativeBridge {
             return true;
         } catch (UnsatisfiedLinkError ignored) {
             return false;
+        }
+    }
+
+    public static void notifyFilePickerResult(boolean ok, String path) {
+        try {
+            nativeOnFilePickerResult(ok, path == null ? "" : path);
+        } catch (UnsatisfiedLinkError ignored) {
+            // Runtime not yet loaded.
         }
     }
 }

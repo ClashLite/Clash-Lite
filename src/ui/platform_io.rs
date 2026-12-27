@@ -1,8 +1,8 @@
 //! File picker helpers shared across desktop and Android shells.
 //!
 //! Desktop builds delegate directly to `nsh_core::file_dialog()`. Android
-//! does not expose desktop file dialogs, so callers receive `Err("unsupported")`
-//! cleanly until SAF document picking is wired in.
+//! delegates document import/export to `FilePickerActivity` (Storage Access
+//! Framework `ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`).
 
 use std::path::PathBuf;
 
@@ -57,18 +57,82 @@ pub(super) async fn save_file(
         .map_err(|e| e.to_string())
 }
 
+/// Saves UTF-8 text to a user-selected file (desktop save dialog or Android SAF).
+/// Returns `Ok(true)` when written, `Ok(false)` when cancelled.
+#[cfg(not(target_os = "android"))]
+pub(super) async fn save_text_file(
+    title: &str,
+    default_name: &str,
+    filter_name: &str,
+    exts: &'static [&'static str],
+    default_ext: &str,
+    text: String,
+) -> Result<bool, String> {
+    let Some(mut path) = save_file(title, default_name, filter_name, exts).await? else {
+        return Ok(false);
+    };
+    if path.extension().is_none() {
+        path.set_extension(default_ext);
+    }
+    std::fs::write(&path, text)
+        .map(|()| true)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+fn mime_for_exts(exts: &[&str]) -> &'static str {
+    if exts.len() == 1 && exts[0].eq_ignore_ascii_case("json") {
+        "application/json"
+    } else if exts
+        .iter()
+        .all(|e| matches!(e.to_ascii_lowercase().as_str(), "txt" | "log"))
+    {
+        "text/plain"
+    } else if exts.iter().all(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "bmp"
+        )
+    }) {
+        "image/*"
+    } else {
+        "*/*"
+    }
+}
+
+#[cfg(target_os = "android")]
+async fn android_open_mime(mime: &'static str) -> Result<Option<PathBuf>, String> {
+    let generation = clashlite::platform::android::begin_file_picker();
+    if let Err(err) = clashlite::platform::android::open_document(mime) {
+        clashlite::platform::android::on_file_picker_result(false, String::new());
+        return Err(err);
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let res = clashlite::platform::android::wait_file_picker(
+            generation,
+            std::time::Duration::from_secs(120),
+        );
+        let _ = tx.send_blocking(res);
+    });
+    match rx.recv().await.map_err(|e| e.to_string())?? {
+        Some(path) => Ok(Some(PathBuf::from(path))),
+        None => Ok(None),
+    }
+}
+
 #[cfg(target_os = "android")]
 pub(super) async fn open_file(_title: Option<&str>) -> Result<Option<PathBuf>, String> {
-    Err("File picker is not yet supported on Android".into())
+    android_open_mime("*/*").await
 }
 
 #[cfg(target_os = "android")]
 pub(super) async fn open_file_filtered(
     _title: &str,
     _filter_name: &str,
-    _exts: &'static [&'static str],
+    exts: &'static [&'static str],
 ) -> Result<Option<PathBuf>, String> {
-    Err("File picker is not yet supported on Android".into())
+    android_open_mime(mime_for_exts(exts)).await
 }
 
 #[cfg(target_os = "android")]
@@ -83,5 +147,43 @@ pub(super) async fn save_file(
     _filter_name: &str,
     _exts: &'static [&'static str],
 ) -> Result<Option<PathBuf>, String> {
-    Err("Save dialog is not yet supported on Android".into())
+    Err("Use save_text_file or SAF export on Android".into())
+}
+
+#[cfg(target_os = "android")]
+pub(super) async fn save_text_file(
+    _title: &str,
+    default_name: &str,
+    _filter_name: &str,
+    exts: &'static [&'static str],
+    _default_ext: &str,
+    text: String,
+) -> Result<bool, String> {
+    let base_dir = clashlite::platform::android::data_dir()
+        .map(|d| d.join("exports"))
+        .ok_or_else(|| "Android data directory unavailable".to_owned())?;
+    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+    let staging = base_dir.join(format!("{}-{default_name}", std::process::id()));
+    std::fs::write(&staging, text).map_err(|e| e.to_string())?;
+    let generation = clashlite::platform::android::begin_file_picker();
+    if let Err(err) =
+        clashlite::platform::android::create_document(default_name, mime_for_exts(exts), &staging)
+    {
+        let _ = std::fs::remove_file(&staging);
+        clashlite::platform::android::on_file_picker_result(false, String::new());
+        return Err(err);
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let res = clashlite::platform::android::wait_file_picker(
+            generation,
+            std::time::Duration::from_secs(120),
+        );
+        let _ = std::fs::remove_file(&staging);
+        let _ = tx.send_blocking(res);
+    });
+    match rx.recv().await.map_err(|e| e.to_string())?? {
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
 }
