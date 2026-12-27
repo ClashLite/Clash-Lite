@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # scripts/<module>.py -> offline test file that covers it.
 SCRIPT_TEST_MAP = {
     "changelog": "test_changelog.py",
+    "change_fragments": "test_change_fragments.py",
     "check": "test_check.py",
     "check_changes": "test_check.py",
     "doctor": "test_tooling.py",

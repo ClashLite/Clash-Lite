@@ -127,6 +127,7 @@ def parse_test_counts(output):
 # The Linux recovery/egress scripts need system isolation and stay out.
 OFFLINE_SCRIPT_TESTS = (
     "test_changelog.py",
+    "test_change_fragments.py",
     "test_check.py",
     "test_packaging.py",
     "test_site_notes.py",

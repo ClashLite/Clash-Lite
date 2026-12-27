@@ -90,6 +90,7 @@ cargo dev
 - `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并对疑似多条合并的长汇总条目发出提醒；Desktop checks 还会结合提交差异检查是否遗漏更新日志。
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
+- 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
 - Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
 
 ### 手动发布

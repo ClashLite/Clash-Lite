@@ -191,6 +191,17 @@ def audit_warnings(sections, base):
         warnings.append("Check for missing user-facing changes in ChangeLog.md")
     candidates = candidate_commits(base)
     unreleased_count = len(sections["Unreleased"])
+    try:
+        import change_fragments
+
+        pending = {
+            title
+            for fragment in change_fragments.collect()
+            for _, title, _ in fragment.entries
+        }
+        unreleased_count += len(pending - set(sections["Unreleased"]))
+    except Exception as exc:  # 片段损坏时就地提示，不让审计崩溃
+        warnings.append(f"Invalid .changes/ fragments: {exc}")
     if candidates and unreleased_count < len(candidates):
         warnings.append(
             f"Found {len(candidates)} runtime commit(s) since {base} but only {unreleased_count} "
@@ -224,6 +235,8 @@ if __name__ == "__main__":
     else:
         print(render(changes(log, args.stable)))
     if args.command == "check":
+        import change_fragments
+        change_fragments.aggregate(dry_run=True)
         for warning in unreleased_warnings(log):
             print(f"::warning::{warning}")
         if args.base and args.base.strip("0"):
