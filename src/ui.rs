@@ -175,6 +175,7 @@ struct Inputs {
     sidebar_status_rev: Signal<u64>,
     /// Incremented only when the update modal visibility or visible state changes.
     update_overlay_rev: Signal<u64>,
+    expanded_update_note: Signal<Option<usize>>,
     /// Incremented only when structural proxy-page state (groups, providers,
     /// error, phase, mode, favorites, active custom lists) changes, so
     /// unrelated service updates and delay-progress ticks never rebuild the
@@ -738,6 +739,9 @@ pub fn App() -> impl IntoElement {
             }
             let update_overlay = UpdateOverlaySnapshot::from(&status);
             if update_overlay != last_update_overlay {
+                if !update_overlay.prompt {
+                    inputs.expanded_update_note.set(None);
+                }
                 last_update_overlay = update_overlay;
                 inputs
                     .update_overlay_rev
@@ -1532,6 +1536,7 @@ impl Inputs {
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),
+            expanded_update_note: signal(None),
             proxy_rev: signal(0),
             proxy_delay_rev: signal(0),
             save_failed: signal(session::status().save_failed),

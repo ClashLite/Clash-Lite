@@ -1683,7 +1683,7 @@ fn local_editor_save_and_update_dialogs() {
     assert_eq!(id, 1);
     use clashlite::updater::{Action, State};
     let pkg: clashlite::updater::Package = serde_json::from_value(serde_json::json!({
-      "version":"9.0.0","size":1024,"notes":"测试版本\n".repeat(80),"installer":true,"tag":"v9.0.0","sha256":""
+      "version":"9.0.0","size":1024,"notes":format!("订阅扩展·测试版本：{}\n{}", "测试更新说明".repeat(30), "测试版本\n".repeat(79)),"installer":true,"tag":"v9.0.0","sha256":""
     }))
     .unwrap();
     let mut state = session::status().as_ref().clone();
@@ -1778,8 +1778,8 @@ fn local_editor_save_and_update_dialogs() {
     ))
     .unwrap();
     app.wait_for(tr.update.download).unwrap();
-    app.wait_for("1. 测试版本").unwrap();
-    app.wait_for("80. 测试版本").unwrap();
+    app.wait_for("id:update-note-0").unwrap();
+    app.wait_for("id:update-note-79").unwrap();
     let details = app
         .screen()
         .layout("id:update-details")
@@ -1790,16 +1790,16 @@ fn local_editor_save_and_update_dialogs() {
     let download = button(&app, tr.update.download);
     app.scroll("id:update-details", px(100_000.)).unwrap();
     assert_eq!(download, button(&app, tr.update.download));
-    let last = app.screen().layout("80. 测试版本").unwrap().unwrap();
+    let last = app.screen().layout("id:update-note-79").unwrap().unwrap();
     assert!(!last.clipped && !last.hidden, "{last:?}");
     assert!(last.bounds.origin.y.0 + last.bounds.size.height.0 <= MIN_WINDOW_HEIGHT);
     drop(app);
-    // On a tall window the list stays about five notes tall instead of stretching to the modal cap.
+    // On a tall window the list stays about four notes tall instead of stretching to the modal cap.
     let mut app = preview();
     app.set_viewport(nsh_core::Size::new(px(1200.), px(900.)))
         .unwrap();
     app.wait_for(tr.update.download).unwrap();
-    let first = app.screen().layout("1. 测试版本").unwrap().unwrap();
+    let first = app.screen().layout("id:update-note-0").unwrap().unwrap();
     assert!(!first.clipped && !first.hidden, "{first:?}");
     let tall = app
         .screen()
@@ -1807,7 +1807,7 @@ fn local_editor_save_and_update_dialogs() {
         .unwrap()
         .unwrap()
         .bounds;
-    assert!(tall.size.height.0 <= 405., "{tall:?}");
+    assert!(tall.size.height.0 <= 296., "{tall:?}");
     let download = app
         .screen()
         .layout(tr.update.download)
@@ -1815,7 +1815,7 @@ fn local_editor_save_and_update_dialogs() {
         .unwrap()
         .bounds;
     app.scroll("id:update-details", px(100_000.)).unwrap();
-    let last = app.screen().layout("80. 测试版本").unwrap().unwrap();
+    let last = app.screen().layout("id:update-note-79").unwrap().unwrap();
     assert!(!last.clipped && !last.hidden, "{last:?}");
     let after = app.screen().layout(tr.update.download).unwrap().unwrap();
     assert!(!after.clipped && !after.hidden, "{after:?}");
@@ -1831,6 +1831,22 @@ fn local_editor_save_and_update_dialogs() {
     app.wait_for(tr.update.background).unwrap();
     let cancel = button(&app, tr.update.cancel_download);
     let background = button(&app, tr.update.background);
+    let note_height = |app: &nsh_testing::Headless| {
+        app.screen()
+            .layout("id:update-note-0")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .height
+            .0
+    };
+    let collapsed = note_height(&app);
+    app.press("id:update-note-0").unwrap();
+    assert!(note_height(&app) > collapsed);
+    assert_eq!(background, button(&app, tr.update.background));
+    app.press("id:update-note-0").unwrap();
+    assert_eq!(note_height(&app), collapsed);
     app.scroll("id:update-details", px(820.)).unwrap();
     assert_eq!(cancel, button(&app, tr.update.cancel_download));
     assert_eq!(background, button(&app, tr.update.background));

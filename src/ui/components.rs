@@ -260,6 +260,7 @@ pub(super) fn animate_next(moves: bool) {
     });
 }
 
+pub(super) const UPDATE_WAVE: &str = include_str!("../../assets/ui/update-wave.svg");
 pub(super) const LOGO: &str = include_str!("../../icons/icon.svg");
 pub(super) const ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 pub(super) const ARROW_DOWN: &str = CHEVRON_DOWN;
@@ -1999,6 +2000,25 @@ pub(super) fn modal_shell(
     on_close: impl Fn() + Copy + 'static,
     panel_content: impl IntoElement,
 ) -> impl IntoElement {
+    modal_frame(
+        max_width,
+        height,
+        escape_close,
+        on_close,
+        true,
+        panel_content,
+    )
+}
+
+/// Edge-to-edge headers and footers own their insets and clip to the panel corners.
+pub(super) fn modal_frame(
+    max_width: f32,
+    height: Option<f32>,
+    escape_close: bool,
+    on_close: impl Fn() + Copy + 'static,
+    padded: bool,
+    panel_content: impl IntoElement,
+) -> impl IntoElement {
     nsh_core::element::modal()
         .animation(nsh_core::ModalAnimation::None)
         .on_close(on_close)
@@ -2028,8 +2048,8 @@ pub(super) fn modal_shell(
                         .border_color(edge())
                         .text_color(ink())
                         .rounded(px(CARD_RADIUS))
-                        .p_5()
-                        .gap_3()
+                        .when(padded, |v| v.p_5().gap_3())
+                        .when(!padded, |v| v.overflow_hidden())
                         .child(panel_content),
                 ),
         )
@@ -2126,6 +2146,7 @@ mod tests {
         check_svg("down", CHEVRON_DOWN);
         check_svg("right", CHEVRON_RIGHT);
         check_svg("logo", LOGO);
+        check_svg("update-wave", UPDATE_WAVE);
         let logo = nsh_core::svg::rasterize(LOGO.as_bytes(), 128).unwrap();
         assert_eq!(logo.pixels[3], 0, "logo corner must be transparent");
         check_svg("upload", ARROW_UP);
