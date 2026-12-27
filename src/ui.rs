@@ -1538,10 +1538,16 @@ impl Inputs {
             node_detail: signal(None),
             proxy_modal: signal(None),
             traffic_window: signal(60),
-            dns_main: signal(String::new()),
-            dns_fallback: signal(String::new()),
-            dns_policy: signal(String::new()),
-            dns_filter: signal(String::new()),
+            dns_main: signal(clashlite::dns::format_servers(
+                &session::status().dns.nameserver,
+            )),
+            dns_fallback: signal(clashlite::dns::format_servers(
+                &session::status().dns.fallback,
+            )),
+            dns_policy: signal(clashlite::dns::format_policy(&session::status().dns.policy)),
+            dns_filter: signal(clashlite::dns::format_filter(
+                &session::status().dns.fake_ip_filter,
+            )),
             dns_error: signal(String::new()),
             dns_mode_draft: signal(None),
             dns_fake_ip: signal(session::status().dns.fake_ip),

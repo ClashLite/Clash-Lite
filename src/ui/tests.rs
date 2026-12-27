@@ -3973,3 +3973,50 @@ fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
     app2.press("id:group-edit-1").unwrap();
     app2.wait_for("id:groups-editor-view").unwrap();
 }
+
+#[test]
+fn settings_dns_mode_and_editors_open_and_close() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(760.)))
+        .unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.press(tr.settings.tab_security).unwrap();
+    app.wait_for("id:settings-dns-mode-custom").unwrap();
+    app.press("id:settings-dns-mode-custom").unwrap();
+    app.wait_for("id:settings-dns-policy-open").unwrap();
+    app.press("id:settings-dns-policy-open").unwrap();
+    app.wait_for("id:dns-policy-add").unwrap();
+    app.press("id:dns-policy-add").unwrap();
+    app.wait_for("id:dns-policy-pattern").unwrap();
+    app.type_text("id:dns-policy-pattern", "+.corp.example")
+        .unwrap();
+    app.type_text("id:dns-policy-servers", "192.0.2.1").unwrap();
+    app.press(tr.settings.dns.policy_batch).unwrap();
+    app.wait_for(tr.settings.dns.policy_structured).unwrap();
+    app.press(tr.settings.dns.policy_structured).unwrap();
+    app.wait_for("id:dns-policy-pattern").unwrap();
+    app.press(tr.settings.dns.policy_complete).unwrap();
+    app.wait_until(
+        "policy modal closes",
+        std::time::Duration::from_secs(2),
+        |s| s.count("id:dns-policy-add").unwrap_or(1) == 0,
+    )
+    .unwrap();
+    app.press("id:settings-dns-filter-open").unwrap();
+    app.wait_for(tr.settings.dns.filter_restore).unwrap();
+    app.press(tr.settings.dns.filter_restore).unwrap();
+    app.press(tr.settings.dns.policy_complete).unwrap();
+    app.wait_until(
+        "filter modal closes",
+        std::time::Duration::from_secs(2),
+        |s| s.count("id:settings-dns-filter-open").unwrap_or(0) == 1,
+    )
+    .unwrap();
+    session::note_status(initial.as_ref().clone());
+}
