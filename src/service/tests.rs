@@ -1268,6 +1268,24 @@ fn reset_clears_choices_and_custom_dns() {
     service.send(Message::Quit).unwrap();
 }
 #[test]
+fn dns_mode_applies_secure_flag_and_payload_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let service = start(
+        dir.path().into(),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        || {},
+    );
+    let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    next();
+    let payload = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["192.0.2.53".into()],
+        ..Default::default()
+    };
     service
         .send(Message::DnsMode(false, payload.clone()))
         .unwrap();

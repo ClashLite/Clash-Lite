@@ -1905,11 +1905,30 @@ pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoEleme
         .px_3()
 }
 
+/// Full-width multi-line text field for list editors (bypass hosts, DNS servers).
+/// Grows from `min_h` and scrolls internally once content exceeds it.
 pub(super) fn multiline_field(
     value: Signal<String>,
     hint: &'static str,
     min_h: f32,
 ) -> impl IntoElement {
+    nsh_base::input()
+        .multiline(true)
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .placeholder(hint)
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(min_h))
+        .max_h(px(min_h * 3.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3()
+        .py_2()
+}
+
 pub(super) fn field_submit(
     value: Signal<String>,
     hint: &'static str,

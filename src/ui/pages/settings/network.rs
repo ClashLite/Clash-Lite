@@ -177,6 +177,21 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                                         return;
                                     }
                                     match clashlite::network::parse_bypass(&value.get_untracked()) {
+                                        Ok(list) => {
+                                            i.bypass_error.set(false);
+                                            i.clear_field_warn("settings-bypass");
+                                            session::send(Message::Bypass(list));
+                                            i.feedback.mark_saved("settings-bypass");
+                                        }
+                                        Err(_) => {
+                                            i.bypass_error.set(true);
+                                            i.notify_field_warn(
+                                                "settings-bypass",
+                                                n.bypass_invalid,
+                                                true,
+                                            );
+                                        }
+                                    }
                                 },
                             ))
                     },
@@ -413,7 +428,6 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                 },
             )
         }))
-        .when(i.bypass_error.get(), |v| v.child(warning(n.bypass_invalid)))
         .when(i.port_error.get(), |v| v.child(warning(n.port_invalid)))
         .into_element()
 }
