@@ -573,6 +573,20 @@ class CheckChangesTests(unittest.TestCase):
         plan = self._plan([check_changes.Change("M", "scripts/test_changelog.py")])
         self.assertEqual(plan.script_tests, ("test_changelog.py",))
 
+    def test_companion_files_select_owning_suites_once(self):
+        plan = self._plan([check_changes.Change("M", path) for path in (
+            "ChangeLog.md", "locales/en.json", "locales/zh-CN.json",
+            "src/ui/pages/groups.rs", "src/ui/tests.rs",
+            "src/features/network/actions.rs", "src/subscriptions/links.rs",
+            "scripts/package.py", "scripts/task_tree.py", "scripts/bench/screenshots.py",
+        )])
+        self.assertEqual(plan.mode, "targeted")
+        self.assertEqual([t.filter for t in plan.cargo_targets],
+                         ["i18n::", "ui::", "features::network::", "subscriptions::"])
+        self.assertEqual(plan.script_tests, ("test_changelog.py", "test_packaging.py",
+                                             "test_task_tree.py", "test_tooling.py"))
+        self.assertIn("changelog-check", dict(check._targeted_steps(plan, "cargo-test")))
+
     def test_plan_targets_rust_leaf_with_tests_and_integration_file(self):
         plan = self._plan([check_changes.Change("M", "src/features/nodes/regions.rs")])
         self.assertEqual(plan.mode, "targeted")
@@ -784,6 +798,19 @@ class ChangedMainTests(unittest.TestCase):
         self.assertEqual(payload["result"], "PASS")
         self.assertTrue(payload["overall_pass"])
         self.assertEqual(len(payload["steps"]), len(check.build_steps()))
+
+    def test_nextest_exit_four_retries_only_confirmed_empty_selection(self):
+        for summary, expected in (("Summary [ 0.1s] 0 tests run: 0 passed", 0),
+                                  ("runner error", 4)):
+            def run(cmd, **kwargs):
+                if "ui::" in cmd:
+                    return _result(returncode=4, stderr=summary)
+                return _ok_runner()(cmd)
+
+            changes = [check_changes.Change("M", "src/ui/pages/groups.rs")]
+            code, out, _ = self._run_changed(["--changed"], changes, run, True)
+            self.assertEqual(code, expected)
+            self.assertEqual("ALL CHECKS PASSED." in out, expected == 0)
 
     def test_changed_zero_tests_falls_back_once_to_full_gate(self):
         ok = _ok_runner()

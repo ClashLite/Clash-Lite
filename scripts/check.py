@@ -517,6 +517,8 @@ def _targeted_steps(plan, test_runner="auto"):
     effective = resolve_test_runner(test_runner)
     py = sys.executable or "python3"
     steps = _script_steps(py, plan.script_tests) if plan.script_tests else []
+    if any(change.path == "ChangeLog.md" for change in plan.changes):
+        steps.append(("changelog-check", [py, str(ROOT / "scripts" / "changelog.py"), "check"]))
     for target in plan.cargo_targets:
         if target.package:
             steps.append(
@@ -771,7 +773,14 @@ def main(argv=None):
                 print(stderr, end="", file=sys.stderr)
             if args.changed:
                 print(f"step {name}: duration={duration:.3f}s tests={tests} log={log_path}")
-        if result.returncode != 0:
+        # nextest exits 4 on an empty selection. Only a parsed empty
+        # summary may trigger the same full retry as cargo test.
+        empty_selection = (
+            mode == "targeted" and cmd[:2] == ["cargo", "nextest"]
+            and result.returncode == 4 and tests == 0
+            and (parse_nextest_summary(combined) or {}).get("tests_run") == 0
+        )
+        if result.returncode != 0 and not empty_selection:
             records.append(
                 _step_record(
                     name, cmd, duration, tests, result.returncode,

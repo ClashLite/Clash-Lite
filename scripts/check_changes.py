@@ -19,7 +19,8 @@ SCRIPT_TEST_MAP = {
     "changelog": "test_changelog.py",
     "check": "test_check.py",
     "check_changes": "test_check.py",
-    "packaging": "test_packaging.py",
+    "task_tree": "test_task_tree.py",
+    "package": "test_packaging.py",
     "site_notes": "test_site_notes.py",
     "update_manifest": "test_update_manifest.py",
 }
@@ -172,6 +173,12 @@ def _classify(path, script_tests, has_rust_tests):
     if not path or path.startswith(("/", "~")) or ".." in Path(path).parts:
         return "unknown", f"unsafe path {path!r}"
     parts = Path(path).parts
+    if path == "ChangeLog.md" and "test_changelog.py" in script_tests:
+        return "script", "test_changelog.py"
+    if len(parts) == 2 and parts[0] == "locales" and path.endswith(".json"):
+        return "cargo", CargoTarget(filter="i18n::")
+    if path == "scripts/bench/screenshots.py" and "test_tooling.py" in script_tests:
+        return "script", "test_tooling.py"
     if parts[0] == "scripts" and len(parts) == 2:
         name = parts[1]
         if name.startswith("test_") and name.endswith(".py"):
@@ -190,6 +197,11 @@ def _classify(path, script_tests, has_rust_tests):
         # would miss callers elsewhere. mod.rs files declare siblings.
         if len(parts) < 3 or parts[-1] == "mod.rs":
             return "shared", path
+        # These suites keep regression tests in sibling files. Run the
+        # owning module, including its inline tests, once per change set.
+        for prefix in ("src/ui/", "src/features/network/", "src/subscriptions/"):
+            if path.startswith(prefix):
+                return "cargo", CargoTarget(filter=prefix[4:].replace("/", "::"))
         if not has_rust_tests(path):
             return "unknown", f"no tests in {path}"
         return "cargo", CargoTarget(filter=_module_filter(path))
