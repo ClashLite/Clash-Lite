@@ -10,18 +10,45 @@ import screenshots
 
 
 class ScreenshotTests(unittest.TestCase):
-    def test_prepare_current_checkout_without_starting_service(self):
+    def test_prepare_keeps_preview_data_without_business_injection(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
             marker = screenshots.prepare(tree)
-            desktop = (tree / "src/main.rs").read_text(encoding="utf-8").split(
-                "fn run_agent_process(", 1
-            )[0]
-            self.assertIn(marker, desktop)
-            self.assertNotIn("service::start(", desktop)
-            self.assertIn('read_profile(&dir.join("demo.yaml"), false)', desktop)
+            main = (tree / "src/main.rs").read_text(encoding="utf-8")
+            # The preview branch (synthetic data in preview.rs) must survive
+            # the isolated copy; no service/FIXTURE replacement may remain.
+            self.assertIn('OsStr::new("--preview")', main)
+            self.assertIn("ui::preview::run()", main)
+            self.assertNotIn("SHOT_THEME", main)
+            self.assertIn(marker, main)  # isolate() still scopes instance ids
+            preview = (tree / "src/ui/preview.rs").read_text(encoding="utf-8")
+            self.assertIn("203.0.113.4", preview)
+            self.assertIn('"server":"127.0.0.1"', preview)
             dashboard = (tree / "src/ui/dashboard.rs").read_text(encoding="utf-8")
-            self.assertNotIn("fetch: clashlite::ipinfo::lookup", dashboard)
+            self.assertIn("fetch: clashlite::ipinfo::lookup", dashboard)
+            window = (tree / "vendor/nsh-platform-windows/src/app_window.rs").read_text(
+                encoding="utf-8")
+            self.assertIn("0x7210", window)  # capture hook only, no data
+
+    def test_preview_args_are_the_only_screenshot_inputs(self):
+        self.assertEqual(
+            screenshots.preview_args("Proxy", 860, "dark", "en"),
+            ["--preview", "--page", "Proxy", "--width", "860", "--theme", "dark",
+             "--language", "en", "--duration-ms", "30000"])
+        source = Path(screenshots.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("service::start(", source.split("def capture_windows")[0])
+        self.assertNotIn("demo.yaml", source)  # fixture lives in preview.rs
+        self.assertIn('f"-l{window_id}"', source)  # macOS: this window only
+
+    def test_png_dimension_check_rejects_wrong_size(self):
+        import struct as _struct
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "x.png"
+            png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 8
+                            + _struct.pack(">II", 10, 10) + b"\0" * 8)
+            screenshots.check_png(png, 10, 10)
+            with self.assertRaises(ValueError):
+                screenshots.check_png(png, 20, 10)
 
 
 class CommandTests(unittest.TestCase):

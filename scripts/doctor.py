@@ -106,7 +106,9 @@ def diagnose():
         "toolchain": {"required": channel, **tools},
         "python": platform.python_version(), "pillow": pillow, "skills": skills,
         "test_runner": "nextest" if shutil.which("cargo-nextest") else "cargo-test",
-        "screenshots": "requires graphics session" if os.name == "nt" else "Windows only",
+        "screenshots": ("Windows offscreen / macOS window capture (graphics session)"
+                        if sys.platform == "darwin" or os.name == "nt"
+                        else "preview only; automated capture unsupported"),
         "system_tests": "require separate isolation review",
         "missing_files": missing, "problems": problems, "warnings": warnings,
     }

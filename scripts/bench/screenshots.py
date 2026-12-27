@@ -1,45 +1,23 @@
-"""Render the Windows NSH shell into offscreen bitmaps with synthetic state."""
+"""Capture UI screenshots from the synthetic ``--preview`` native window.
+
+All demo data (subscription, rates, traffic, example IP) is produced by
+``src/ui/preview.rs``; this script never injects business state into a copy
+of the client.  Windows still needs the vendor offscreen snapshot hook
+below because its window is kept hidden and rendered at a chosen scale;
+that hook only captures pixels.  macOS captures the real preview window by
+PID (`screencapture -l<window-id>`, never a fullscreen grab).  Linux can
+run the preview but has no automated capture here.
+"""
 import argparse
-import json
 import os
 import struct
-from pathlib import Path
-import socket
 import subprocess
+import sys
 import tempfile
+import time
+from pathlib import Path
 
-from startup import ROOT, compile_client, isolate, replace
-
-FIXTURE = r'''
-    let tx = {
-        use clashlite::{core, i18n, proxy, subscriptions, traffic};
-        let mut state = service::Status::default();
-        state.phase = service::Phase::Running;
-        state.available = true;
-        state.started_at = subscriptions::now() - 180;
-        state.yaml = "demo.yaml".into();
-        state.network = network::Mode::System;
-        state.http_port = Some(17890);
-        state.endpoint = "HTTP 127.0.0.1:17890".into();
-        state.version = env!("CONCORD_VERSION").into();
-        state.prefs.dark = Some(std::env::var("SHOT_THEME").unwrap() == "dark");
-        state.prefs.page = serde_json::from_str(&std::env::var("SHOT_PAGE").unwrap()).unwrap();
-        state.prefs.language = i18n::Language::fixed(&std::env::var("SHOT_LANGUAGE").unwrap());
-        state.library.cards.push(serde_json::from_value(serde_json::json!({
-            "id":1,"name":"demo.yaml","origin":"demo.yaml","remote":false,
-            "active":true,"updated":state.started_at,"nodes":5,"local":dir.join("demo.yaml")
-        })).unwrap());
-        state.samples = std::sync::Arc::new(serde_json::from_slice(&std::fs::read(dir.join("rates.json")).unwrap()).unwrap());
-        let &(down, up) = state.samples.back().unwrap();
-        state.rate = Some(core::Rate { down, up });
-        state.traffic = std::sync::Arc::new(traffic::Summary {
-            today: (4_000_000_000, 1_720_000_000),
-            month: (12_700_000_000, 4_060_000_000), days: vec![],
-        });
-        session::note_status(state);
-        session::note_groups(proxy::read_profile(&dir.join("demo.yaml"), false));
-        std::sync::mpsc::channel().0
-    };'''
+from startup import ROOT, isolate, replace
 
 CAPTURE = r'''
                     0x7210 => {
@@ -65,29 +43,54 @@ CAPTURE = r'''
                     }
                     SHOW_TIMER => first_show(surface, window),'''
 
+# Only address a layer-zero window owned by the spawned preview process.
+WINDOW_SWIFT = r'''
+import CoreGraphics
+import Foundation
+let pid = Int(CommandLine.arguments[1])!
+let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+for w in windows where w[kCGWindowOwnerPID as String] as? Int == pid && w[kCGWindowLayer as String] as? Int == 0 {
+    if let b = w[kCGWindowBounds as String] as? [String:Any], let width = b["Width"] as? Int, width >= 600 {
+        print(w[kCGWindowNumber as String] as! Int); break
+    }
+}
+'''
+
+PAGES = {"Home": "首页", "Proxy": "节点", "Files": "订阅", "Links": "连接",
+         "Rules": "规则", "Logs": "日志", "Test": "测试", "Settings": "设置"}
+WIDTHS = (640, 860, 1100)
+HEIGHT = 720
+
+
+def preview_args(page, width, theme, language):
+    return ["--preview", "--page", page, "--width", str(width),
+            "--theme", theme, "--language", language,
+            "--duration-ms", "30000"]
+
+
+def exe_name():
+    return "clashlite.exe" if os.name == "nt" else "clashlite"
+
+
+def build_preview(tree):
+    """Build the ui-preview binary in ``tree``; returns the executable path."""
+    target = tree / "target"
+    subprocess.run(["cargo", "build", "--frozen", "--features", "ui-preview",
+                    "--bin", "clashlite"],
+                   cwd=tree, env=dict(os.environ, CARGO_TARGET_DIR=str(target)),
+                   check=True)
+    return target / "debug" / exe_name()
+
 
 def prepare(tree):
+    """Windows-only: isolated copy with the offscreen snapshot hook.
+
+    No business-data injection: the copied tree keeps the real
+    ``--preview`` path, so ``src/ui/preview.rs`` alone supplies the demo
+    state.  Only pixel capture (vendor window layer) and the hidden-window
+    sidebar-animation skip are patched.
+    """
     marker = isolate(tree)
-    main = tree / "src/main.rs"
-    # Match the desktop service only. The macOS agent passes dir.clone().
-    replace(main, """    let tx = service::start(
-        dir,
-        session::note_status,
-        session::note_groups,
-        session::note_flows,
-        session::note_core_logs,
-        session::note_quit,
-    );""", FIXTURE)
-    replace(tree / "src/ui.rs", ".restore_bounds(true)", ".restore_bounds(false)")
-    # A hidden window has no regular vsync. Apply the real layout breakpoint
-    # immediately, without waiting for the resize animation to finish.
-    replace(tree / "src/ui/shell.rs", "|| narrow, !first);",
-            '|| narrow, !first && std::env::var_os("SHOT_DIR").is_none());')
-    replace(tree / "src/ui/dashboard.rs", "fetch: clashlite::ipinfo::lookup,",
-            '''fetch: |_| Ok(clashlite::ipinfo::IpInfo {
-                ip: "203.0.113.4".parse().unwrap(), city: "Shanghai".into(), country: "CN".into(),
-                hosting: None, mobile: false, risk: None,
-            }),''')
     window = tree / "vendor/nsh-platform-windows/src/app_window.rs"
     replace(window, "    crate::window::show(window.hwnd);",
             """    // Never show the test window or transfer focus to it.
@@ -101,29 +104,95 @@ def prepare(tree):
     let scale = 1.0;
     let pixels = (width, 720);
     window.pixels.set(pixels);""")
+    # A hidden window has no regular vsync. Apply the real layout breakpoint
+    # immediately, without waiting for the resize animation to finish.
+    replace(tree / "src/ui/shell.rs", "|| narrow, !first);",
+            '|| narrow, !first && std::env::var_os("SHOT_DIR").is_none());')
     return marker
 
 
-def traffic():
-    # Deterministic payload bytes per sample, independent of network speed.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx, socket.socket(
-        socket.AF_INET, socket.SOCK_DGRAM
-    ) as rx:
-        rx.bind(("127.0.0.1", 0))
-        rx.settimeout(2)
-        def transfer(n):
-            tx.sendto(bytes(n), rx.getsockname())
-            return len(rx.recv(8192))
-        return [(transfer(200 + (i * 377) % 6200), transfer(80 + (i * 113) % 2200))
-                for i in range(61)]
+def check_png(path, width, height):
+    png = path.read_bytes()
+    if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n" \
+            or struct.unpack(">II", png[16:24]) != (width, height):
+        raise ValueError(f"Unexpected snapshot dimensions in {path.name}")
 
 
-PAGES = {"Home": "首页", "Proxy": "节点", "Files": "订阅", "Links": "连接",
-         "Rules": "规则", "Logs": "日志", "Test": "测试", "Settings": "设置"}
-WIDTHS = (640, 860, 1100)
+def capture_windows(exe, tree, pages, language, folder):
+    for page in pages:
+        output = folder / page
+        output.mkdir(parents=True, exist_ok=True)
+        for theme in ("light", "dark"):
+            for width in WIDTHS:
+                dest = tree / f"{page}-{theme}-{width}"
+                dest.mkdir(exist_ok=True)
+                env = dict(os.environ, SHOT_DIR=str(dest), SHOT_WIDTH=str(width),
+                           TMP=str(dest), TEMP=str(dest))
+                subprocess.run([exe, *preview_args(page, width, theme, language)],
+                               cwd=tree, env=env, check=True, timeout=30)
+                for scale in (1, 2):
+                    check_png(dest / f"{scale}x.png", width * scale, HEIGHT * scale)
+                    path = output / f"{theme}-{width}-{scale}x.png"
+                    path.write_bytes((dest / f"{scale}x.png").read_bytes())
+                    print(path.relative_to(ROOT), flush=True)
 
 
-def gallery(folder, pages):
+def macos_window_id(proc, swift_path):
+    pid = proc.pid
+    deadline = time.monotonic() + 15
+    while proc.poll() is None and time.monotonic() < deadline:
+        result = subprocess.run([str(swift_path), str(pid)],
+                                capture_output=True, text=True, timeout=15)
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if result.returncode == 0 and lines and lines[-1].isdigit() and int(lines[-1]) > 0:
+            return int(lines[-1])
+        time.sleep(0.2)
+    raise RuntimeError(f"preview window for pid {pid} not found")
+
+
+def capture_macos(exe, pages, language, folder):
+    with tempfile.TemporaryDirectory() as tmp:
+        swift_path = Path(tmp) / "window.swift"
+        swift_path.write_text(WINDOW_SWIFT, encoding="utf-8")
+        lookup = Path(tmp) / "window-id"
+        subprocess.run(["swiftc", str(swift_path), "-o", str(lookup)], check=True)
+        for page in pages:
+            output = folder / page
+            output.mkdir(parents=True, exist_ok=True)
+            for theme in ("light", "dark"):
+                for width in WIDTHS:
+                    with tempfile.TemporaryDirectory() as data:
+                        env = dict(os.environ, CLASH_LITE_DATA_DIR=data, TMPDIR=data)
+                        proc = subprocess.Popen(
+                            [exe, *preview_args(page, width, theme, language)],
+                            cwd=ROOT, env=env)
+                        try:
+                            window_id = macos_window_id(proc, lookup)
+                            time.sleep(1.2)  # let the first frame lay out
+                            if proc.poll() is not None or macos_window_id(proc, lookup) != window_id:
+                                raise RuntimeError("preview window changed before capture")
+                            raw = Path(tmp) / f"{page}-{theme}-{width}.png"
+                            # Capture only this window (-l); never the full screen.
+                            subprocess.run(["screencapture", "-x", "-o",
+                                            f"-l{window_id}", str(raw)],
+                                           check=True, timeout=15)
+                        finally:
+                            proc.terminate()
+                            proc.wait(timeout=10)
+                    # Preserve the display's native density. Resizing an image
+                    # cannot verify a second layout or a second rasterization.
+                    captured_h = struct.unpack(">I", raw.read_bytes()[20:24])[0]
+                    scale = captured_h // HEIGHT
+                    if scale not in (1, 2):
+                        raise ValueError("Unsupported display density")
+                    check_png(raw, width * scale, HEIGHT * scale)
+                    path = output / f"{theme}-{width}-{scale}x.png"
+                    path.write_bytes(raw.read_bytes())
+                    print(path.relative_to(ROOT), flush=True)
+                    yield page, theme, width, scale
+
+
+def gallery(folder, pages, captured=None):
     # Keep the index local and scoped to the current run, excluding stale captures.
     html = ['''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -135,7 +204,7 @@ nav a{color:#9cbfff;text-decoration:none}h2{scroll-margin-top:90px}p{color:#aab3
 section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr));gap:22px}
 figure{margin:0}img{display:block;width:100%;border-radius:10px;margin-top:8px}
 </style><h1>Clash Lite · 界面核对</h1>
-<p>合成数据 · 高度 720 · 同排对照 1× 和 2×，点击查看原图</p><nav>''']
+<p>合成数据 · 高度 720 · 仅展示本次实际绘制倍率，点击查看原图</p><nav>''']
     html.extend(f'<a href="#{page}">{PAGES[page]}</a>' for page in pages)
     html.append('</nav>')
     for page in pages:
@@ -143,6 +212,8 @@ figure{margin:0}img{display:block;width:100%;border-radius:10px;margin-top:8px}
         for theme, label in [('light', '浅色'), ('dark', '深色')]:
             for width in WIDTHS:
                 for scale in (1, 2):
+                    if captured is not None and (page, theme, width, scale) not in captured:
+                        continue
                     src = f'{page}/{theme}-{width}-{scale}x.png'
                     caption = f'{PAGES[page]} · {label} · {width} · {scale}×'
                     html.append(f'<figure>{caption}<a href="{src}"><img loading="lazy" '
@@ -158,45 +229,25 @@ def main():
     parser.add_argument("--page", nargs="+", choices=PAGES, default=["Home"])
     parser.add_argument("--language", choices=["zh-CN", "en"], default="zh-CN")
     args = parser.parse_args()
-    if os.name != "nt":
-        parser.error("Requires Windows and a graphics session")
-    with tempfile.TemporaryDirectory() as tmp:
-        tree = Path(tmp)
-        marker = prepare(tree)
-        exe = compile_client(tree)
-        data = tree / marker / "core"
-        data.mkdir(parents=True)
-        names = ["Hong Kong 01", "Tokyo 02", "Singapore 03", "Los Angeles 04", "London 05"]
-        profile = {
-            "proxies": [dict(name=name, type="socks5", server="127.0.0.1", port=9) for name in names],
-            "proxy-groups": [dict(name="PROXY", type="select", proxies=names)],
-            "rules": ["DOMAIN,example.org,DIRECT", "MATCH,PROXY"],
-        }
-        (data / "demo.yaml").write_text(json.dumps(profile), encoding="utf-8")
-        (data / "rates.json").write_text(json.dumps(traffic()), encoding="utf-8")
-        folder = ROOT / ".local" / "screenshots" / args.language
-        pages = dict.fromkeys(args.page)
-        for page in pages:
-            output = folder / page
-            output.mkdir(parents=True, exist_ok=True)
-            for theme in ("light", "dark"):
-                for width in WIDTHS:
-                    dest = tree / f"{page}-{theme}-{width}"
-                    dest.mkdir()
-                    env = dict(os.environ, PROBE_ROOT=str(tree), CLASH_LITE_DATA_DIR=str(data),
-                               SHOT_DIR=str(dest),
-                               SHOT_THEME=theme, SHOT_WIDTH=str(width), SHOT_PAGE=json.dumps(page),
-                               SHOT_LANGUAGE=args.language)
-                    subprocess.run([exe, "--dev-host", "--local-once"], cwd=tree, env=env,
-                                   check=True, timeout=15)
-                    for scale in (1, 2):
-                        png = (dest / f"{scale}x.png").read_bytes()
-                        if struct.unpack(">II", png[16:24]) != (width * scale, 720 * scale):
-                            raise ValueError("Unexpected snapshot dimensions")
-                        path = output / f"{theme}-{width}-{scale}x.png"
-                        path.write_bytes(png)
-                        print(path.relative_to(ROOT), flush=True)
-        gallery(folder, pages)
+    folder = ROOT / ".local" / "screenshots" / args.language
+    pages = dict.fromkeys(args.page)
+    captured = None
+    if sys.platform == "darwin":
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+        exe = target / "debug" / exe_name()
+        subprocess.run(["cargo", "build", "--locked", "--features", "ui-preview",
+                        "--bin", "clashlite"], cwd=ROOT, check=True)
+        captured = set(capture_macos(exe, pages, args.language, folder))
+    elif os.name == "nt":
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            prepare(tree)
+            exe = build_preview(tree)
+            capture_windows(exe, tree, pages, args.language, folder)
+    else:
+        parser.error("automated capture needs Windows or macOS; on Linux run "
+                     "`cargo run --bin clashlite --features ui-preview -- --preview` manually")
+    gallery(folder, pages, captured)
 
 
 if __name__ == "__main__":

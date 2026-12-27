@@ -183,7 +183,9 @@ Windows x64 随包的 Concord v0.1.0+3 支持在出口节点 B 上指定 `dialer
 
 ## 界面截图核对
 
-每次改动界面时，对修改前后的受影响页面检查浅色与深色、640 / 860 / 1100 逻辑宽度和 1× / 2× 输出。重点核对文字是否被截断、相邻数字是否重叠、主操作是否可见，以及布局切换后控件是否仍然对齐。640 比主窗口当前的最小宽度 680 更窄，用来检查布局边界。
+每次改动界面时，对修改前后的受影响页面检查浅色与深色、640 / 860 / 1100 逻辑宽度和 1× / 2× 输出。重点核对文字是否被截断、相邻数字是否重叠、主操作是否可见，以及布局切换后控件是否仍然对齐。640 比主窗口当前的最小宽度 740 更窄，用来检查布局边界。
+
+合成数据统一由 [preview.rs](../src/ui/preview.rs) 提供（示例订阅、流量样本、示例 IP），三端均可原生预览：在图形会话中运行 `cargo run --locked --bin clashlite --features ui-preview -- --preview --page Home --width 1100 --theme light --language zh-CN`（`--fixture` 可选 `normal`/`large`/`empty`/`long-text`/`loading`/`error`/`dialog`，`--duration-ms` 到期自动退出）。预览不挂载真实应用、不启动服务或内核、命令通道断开且输入禁用，不访问真实订阅与网络。未启用该特征时 `--preview` 会被当作未知参数拒绝。
 
 Windows 交互式图形会话下，准备好 Git、Python 3.9+、Rust 和 Cargo 依赖缓存后，在仓库根目录运行以下命令。可仅保留受影响页面，省略页面时只生成首页。英文使用 `--language en`。
 
@@ -191,9 +193,9 @@ Windows 交互式图形会话下，准备好 Git、Python 3.9+、Rust 和 Cargo 
 python scripts/bench/screenshots.py --page Home Proxy Files Links Rules Logs Test Settings
 ```
 
-[截图脚本](../scripts/bench/screenshots.py) 复制当前 Git 跟踪文件到临时目录。新增的界面源码或资源需先让 Git 能识别。脚本在副本内用合成订阅、示例 IP 和本机 UDP 回环样本填充界面，调用 NSH 的离屏渲染器，不采集桌面，不启动内核或更改代理。页面显示的是演示状态。隐藏窗口缺少常规刷新，脚本保留客户端的宽度判断并跳过侧栏缩放动画，仅检查静态布局。侧栏动画和拖动窗口时的响应仍需在实际窗口检查。临时副本退出后清理，截图与对照页留在 `.local/screenshots/zh-CN/` 或 `.local/screenshots/en/`。打开 `index.html` 查看本次结果，重复运行前另存所需的旧图。
+[截图脚本](../scripts/bench/screenshots.py) 不再向副本注入业务状态：Windows 仅在隔离副本的窗口层保留隐藏窗口的离屏快照钩子（按绘制倍率输出 1×/2×），演示数据全部来自同一 `--preview` 路径；macOS 则启动原生预览，按 PID 过滤窗口编号后用 `screencapture -l<窗口编号>` 只截预览窗口（禁止全屏截图），仅记录显示器实际倍率，另一倍率需换显示环境复验。新增源码或资源需先让 Git 能识别，隔离副本才会包含它们。页面显示的是演示状态。隐藏窗口缺少常规刷新，脚本保留客户端的宽度判断并跳过侧栏缩放动画，仅检查静态布局。侧栏动画和拖动窗口时的响应仍需在实际窗口检查。临时副本退出后清理，截图与对照页留在 `.local/screenshots/zh-CN/` 或 `.local/screenshots/en/`。打开 `index.html` 查看本次结果，重复运行前另存所需的旧图。
 
-脚本核对输出尺寸，布局需人工确认。倍率为绘制倍率，不覆盖物理显示器切换、系统字体缩放或鼠标键盘操作。Windows 仍需要图形会话，无显示服务的 Linux 测试待补。
+脚本核对输出尺寸，布局需人工确认。倍率为绘制倍率，不覆盖物理显示器切换、系统字体缩放或鼠标键盘操作。Windows 与 macOS 仍需要图形会话；Linux 仅支持原生预览手动截图，自动捕获待无头合成器方案。
 
 ## 测试
 

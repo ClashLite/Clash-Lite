@@ -17,6 +17,8 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
+#[cfg(feature = "ui-preview")]
+pub(crate) mod preview;
 #[cfg(windows)]
 mod windows_icons;
 #[cfg(target_os = "macos")]

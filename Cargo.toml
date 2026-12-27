@@ -76,6 +76,7 @@ path = "src/agent_main.rs"
 
 [features]
 default = ["ui"]
+ui-preview = ["ui"]
 ui = [
     "dep:image",
     "dep:arboard",
