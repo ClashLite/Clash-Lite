@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **安卓·补充国产 ROM 应用列表与自动化广播权限**：经 AAR Manifest 合并补充 `GET_INSTALLED_APPS`（兼容小米/澎湃分应用列表）与自定义 `AUTOMATION` 权限，新增 `AutomationCommandReceiver` 支持外部广播 `CONNECT` / `DISCONNECT` / `RECONNECT`。仅适用于 Android（实验性，待真机验证）。
 - **安卓·补齐权限、电池优化与开机提醒**：参考 Wmimo 补齐网络状态、应用列表查询、忽略电池优化与开机广播权限，新增 `BootCompletedReceiver`（重启后推送恢复连接通知）及设置页电池优化白名单申请入口。仅适用于 Android（实验性，待真机验证）。
 - **安卓·打通备份 SAF 导出**：在配置库备份导出中接入 `export_staged_file` 与系统 `ACTION_CREATE_DOCUMENT`，与日志导出统一走 SAF 流程。仅适用于 Android（实验性，待真机验证）。
 - **安卓·移动端导航与 CI 打包优化**：底部导航与「更多」抽屉复用桌面图标并加入选中胶囊与遮罩关闭，顶栏新增一键 VPN 开关胶囊；GitHub Actions 支持按 `abi` 参数打包并生成 `SHA256SUMS.txt`。仅适用于 Android（实验性，待真机验证）。

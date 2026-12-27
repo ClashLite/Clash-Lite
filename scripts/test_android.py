@@ -57,6 +57,9 @@ class AndroidHelperTests(unittest.TestCase):
                 self.assertIn("classes.jar", names)
                 self.assertIn("jni/arm64-v8a/libconcord.so", names)
                 self.assertEqual(zf.read("jni/arm64-v8a/libconcord.so"), b"\x7fELFfake")
+                manifest_xml = zf.read("AndroidManifest.xml").decode("utf-8")
+                self.assertIn("com.android.permission.GET_INSTALLED_APPS", manifest_xml)
+                self.assertIn("app.clashlite.android.permission.AUTOMATION", manifest_xml)
 
     def test_verify_hev_aar_rejects_incomplete_archive(self):
         with tempfile.TemporaryDirectory() as tmp:

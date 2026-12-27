@@ -7,7 +7,10 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import java.util.Arrays;
+import java.util.HashSet;
 import android.net.ProxyInfo;
 import android.net.VpnService;
 import android.os.Build;
@@ -203,6 +206,7 @@ public final class ClashLiteVpnService extends VpnService {
             }
 
             startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
+            saveLastConfig(port, mtu, perAppEnable, perAppWhitelist, packages);
 
             ParcelFileDescriptor oldIface = vpnInterface;
             ParcelFileDescriptor newIface = builder.establish();
@@ -260,6 +264,31 @@ public final class ClashLiteVpnService extends VpnService {
             builder.addDisallowedApplication(pkg);
         } catch (Exception ignored) {
             // Skip unavailable package.
+        }
+    }
+
+    private void saveLastConfig(
+            int port,
+            int mtu,
+            boolean perAppEnable,
+            boolean perAppWhitelist,
+            String[] packages) {
+        try {
+            SharedPreferences prefs = getSharedPreferences(
+                    BootCompletedReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+            HashSet<String> pkgSet = new HashSet<>();
+            if (packages != null) {
+                pkgSet.addAll(Arrays.asList(packages));
+            }
+            prefs.edit()
+                    .putInt(AutomationCommandReceiver.KEY_LAST_PORT, port)
+                    .putInt(AutomationCommandReceiver.KEY_LAST_MTU, mtu)
+                    .putBoolean(AutomationCommandReceiver.KEY_LAST_PER_APP_ENABLE, perAppEnable)
+                    .putBoolean(AutomationCommandReceiver.KEY_LAST_PER_APP_WHITELIST, perAppWhitelist)
+                    .putStringSet(AutomationCommandReceiver.KEY_LAST_PER_APP_PACKAGES, pkgSet)
+                    .apply();
+        } catch (Exception ignored) {
+            // Best-effort cache for automation reconnects.
         }
     }
 

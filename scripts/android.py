@@ -204,6 +204,9 @@ def package_concord_aar(binary: Path, abi: str, out_aar: Path) -> None:
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
         '    package="app.clashlite.concord">\n'
         '    <uses-sdk android:minSdkVersion="26" />\n'
+        '    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />\n'
+        '    <permission android:name="app.clashlite.android.permission.AUTOMATION" android:protectionLevel="normal" />\n'
+        '    <uses-permission android:name="app.clashlite.android.permission.AUTOMATION" />\n'
         "</manifest>\n"
     )
     tmp = out_aar.with_suffix(".aar.tmp")
@@ -464,11 +467,14 @@ def inspect_apk(
         "app.clashlite.android.ClashLiteVpnService",
         "app.clashlite.android.ClashLiteTileService",
         "app.clashlite.android.BootCompletedReceiver",
+        "app.clashlite.android.AutomationCommandReceiver",
         "android.permission.BIND_VPN_SERVICE",
         "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "android.permission.QUERY_ALL_PACKAGES",
+        "com.android.permission.GET_INSTALLED_APPS",
+        "app.clashlite.android.permission.AUTOMATION",
         "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
     ):
         if token not in xmltree:
