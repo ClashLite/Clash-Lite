@@ -454,6 +454,7 @@ def build_steps(
         steps.append(
             ("cargo-test", _rust_test_command(resolve_test_runner(test_runner)))
         )
+        steps.append(("doc-commands", [py, str(ROOT / "scripts" / "check_docs.py")]))
     if not skip_scripts:
         steps.extend(_script_steps(py))
     steps.extend(

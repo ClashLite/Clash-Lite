@@ -92,8 +92,8 @@ cargo dev
 
 ```sh
 python scripts/package.py
-cargo run --locked --release -- --tray
-cargo run --locked --release
+cargo run --locked --bin clashlite --release -- --tray
+cargo run --locked --bin clashlite --release
 ```
 
 打包命令输出到 target 目录，macOS 和 Linux 使用 python3。普通 cargo build 只构建客户端。Windows 请完整解压便携包，确保 clashlite.exe、concord.exe、GeoSite.dat 和 Country.mmdb 在同一目录。源码打包后也可直接运行 `target\release\clashlite.exe`。macOS 和 Linux 的构建输出为 `target/release/clashlite`。配色默认随系统切换。Linux 运行需要 GTK 4.14。
@@ -210,7 +210,7 @@ cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::liv
 cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_chain_loopback
 ```
 
-在 Windows 上，确认已运行的本地系统代理允许访问 Google 检测地址后，将 `CLASHLITE_TEST_PROXY_PORT` 设为该代理端口，再运行 `cargo test --locked --bin clashlite live_windows_diagnostic -- --ignored`。该测试读取 WinINet、探测回环端口、解析域名并通过指定代理发起 HTTPS 请求，不切换代理。内核运行状态和错误计数由测试提供。
+在 Windows 上，确认已运行的本地系统代理允许访问 Google 检测地址后，将 `CLASHLITE_TEST_PROXY_PORT` 设为该代理端口，再运行 `cargo test --locked --bin clashlite -- --ignored --exact ui::pages::probes::live_windows_diagnostic`。该测试读取 WinINet、探测回环端口、解析域名并通过指定代理发起 HTTPS 请求，不切换代理。内核运行状态和错误计数由测试提供。
 
 Windows 冷启动与首帧复测见[启动性能基线](benchmarks/2026-12-22-startup.md)。
 
