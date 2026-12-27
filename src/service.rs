@@ -2125,7 +2125,15 @@ pub(crate) fn serve(
                 Message::Dns(ref settings) if net::dns_validation_error(settings).is_some() => {
                     view.error = net::dns_validation_error(settings);
                 }
-                Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
+                Message::DnsMode(_, ref settings)
+                    if net::dns_validation_error(settings).is_some() =>
+                {
+                    view.error = net::dns_validation_error(settings);
+                }
+                Message::Prepared(Ok(_))
+                | Message::Set(_)
+                | Message::Dns(_)
+                | Message::DnsMode(_, _) => {
                     let sets_startup =
                         matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
@@ -2200,6 +2208,10 @@ pub(crate) fn serve(
                         }
                         Message::Set(change) => next.prefs.apply(change),
                         Message::Dns(settings) => {
+                            next.dns = net::dns_change(settings);
+                        }
+                        Message::DnsMode(secure, settings) => {
+                            next.prefs.secure_dns = secure;
                             next.dns = net::dns_change(settings);
                         }
                         _ => unreachable!(),

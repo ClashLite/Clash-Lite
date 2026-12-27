@@ -9,97 +9,16 @@ pub(super) fn network_tab(
 ) -> AnyElement {
     let st = &t().settings;
 
-    // System proxy and TUN switches live on Home and Tray; Settings only keeps
-    // bypass rules and the advanced DNS & TUN editor.
+    // System proxy and TUN switches live on Home and Tray; Settings keeps the
+    // bypass list, ports and traffic handling.
     let mut takeover = view().gap(px(2.));
     if clashlite::network::supported() {
         takeover = takeover.child(bypass_row(i, s));
     }
-    takeover = takeover.child(b4_nav(t().studio.network, move || {
-        selected.set(Some(Tab::Network))
-    }));
-
-    let port = i.port;
-    let saved = s
-        .prefs
-        .mixed_port
-        .map(|p| p.to_string())
-        .unwrap_or_default();
-    let settled = s.phase != Phase::Starting;
-    let listening = (s.phase == Phase::Running)
-        .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
-    let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
-    let port_row = view()
-        .child(b4_row(
-            st.network.port,
-            listening,
-            view()
-                .w(px(140.))
-                .relative()
-                .bind_motion(&port_shake)
-                .flex_row()
-                .child(field(port, st.network.follow_profile)),
-        ))
-        .child(dynamic(move || {
-            view().gap_2().when(
-                port.get() != saved || i.feedback.is_saved("settings-port"),
-                |v| {
-                    v.pb_2()
-                        .child(subtle(t().settings.network.port_hint))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap_2()
-                                .justify_end()
-                                .child(action(t().common.cancel, true, {
-                                    let original = saved.clone();
-                                    move || {
-                                        port.set(original.clone());
-                                        i.port_error.set(false);
-                                        i.clear_field_warn("settings-port");
-                                        i.feedback.clear_saved("settings-port");
-                                    }
-                                }))
-                                .child(feedback::save_feedback_button(
-                                    t().settings.network.save_port,
-                                    t().common.saved,
-                                    settled,
-                                    false,
-                                    i.feedback.is_saved("settings-port"),
-                                    88.,
-                                    move || {
-                                        let raw = port.get_untracked();
-                                        let raw = raw.trim();
-                                        let parsed = (raw.len() <= 5
-                                            && raw.bytes().all(|c| c.is_ascii_digit()))
-                                        .then(|| raw.parse().ok())
-                                        .flatten();
-                                        let err = !raw.is_empty() && parsed.is_none();
-                                        i.port_error.set(err);
-                                        if err {
-                                            i.notify_field_warn(
-                                                "settings-port",
-                                                st.network.port_invalid,
-                                                true,
-                                            );
-                                        } else {
-                                            i.clear_field_warn("settings-port");
-                                            session::send(Message::Set(Change::MixedPort(parsed)));
-                                            i.feedback.mark_saved("settings-port");
-                                        }
-                                    },
-                                )),
-                        )
-                },
-            )
-        }))
-        .when(i.port_error.get(), |v| {
-            v.child(warning(st.network.port_invalid))
-        });
 
     let ports_body = view()
         .gap(px(2.))
-        .child(port_row)
+        .child(port_row(i, s))
         .child(b4_toggle(
             st.network.fallback,
             Some(st.network.fallback_hint.to_owned()),
@@ -111,24 +30,13 @@ pub(super) fn network_tab(
                 )))
             },
         ))
-        .child(b4_toggle(
-            st.network.allow_lan,
-            Some(if s.prefs.allow_lan {
-                lan_hint(s)
-            } else {
-                st.lan.off.to_owned()
-            }),
-            s.prefs.allow_lan,
-            !s.library.busy && s.phase != Phase::Starting,
-            || {
-                session::send(Message::Set(Change::AllowLan(
-                    !session::status().prefs.allow_lan,
-                )))
-            },
-        ))
+        .child(lan_row(i, s));
+
+    let traffic_body = view()
+        .gap(px(2.))
         .child(b4_toggle(
             st.network.ipv6,
-            None,
+            Some(st.network.ipv6_hint.to_owned()),
             s.prefs.ipv6,
             !s.library.busy && s.phase != Phase::Starting,
             || session::send(Message::Set(Change::Ipv6(!session::status().prefs.ipv6))),
@@ -162,39 +70,83 @@ pub(super) fn network_tab(
             narrow,
             ports_body.into_element(),
         ))
+        .child(split_section(
+            SLIDERS,
+            st.network.traffic,
+            false,
+            false,
+            narrow,
+            traffic_body.into_element(),
+        ))
         .into_element()
+}
+
+/// Number of distinct bypass entries in typed text (parse failure still counts
+/// tokens so the counter stays useful while correcting a bad entry).
+fn bypass_entry_count(text: &str) -> usize {
+    if let Ok(list) = clashlite::network::parse_bypass(text) {
+        return list.len();
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for host in text.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace()) {
+        if !host.is_empty() && !seen.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            seen.push(host.to_owned());
+        }
+    }
+    seen.len()
 }
 
 /// Hosts that skip the system proxy; saving re-applies a system proxy that is on.
 fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     let n = &t().settings.network;
     let value = i.bypass;
-    let saved = s.bypass.join(", ");
+    let saved = s.bypass.join("\n");
     let active = s.network.system();
     let ready =
         s.phase != Phase::Starting && !s.proxy_authorizing && !s.tun_authorizing && !s.recovery;
     let bypass_shake = feedback::field_shake_motion(i.feedback, "settings-bypass");
     view()
-        .child(b4_row(
-            n.bypass,
-            None,
+        .gap(px(2.))
+        .child(
             view()
-                .w(px(230.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    text(n.bypass)
+                        .text_size(px(TEXT_BODY))
+                        .text_color(ink())
+                        .number_of_lines(1),
+                )
+                .child(dynamic(move || {
+                    text(format!("{} / 64", bypass_entry_count(&value.get())))
+                        .test_id("settings-bypass-count")
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1)
+                })),
+        )
+        .child(subtle(n.bypass_tun_hint))
+        .child(
+            view()
+                .w_full()
                 .relative()
                 .bind_motion(&bypass_shake)
-                .flex_row()
-                .child(field(value, n.bypass_placeholder)),
-        ))
+                .child(multiline_field(value, n.bypass_placeholder, 72.)),
+        )
         .child(dynamic(move || {
-            view().when(
-                value.get() != saved || i.feedback.is_saved("settings-bypass"),
-                |v| {
-                    let v = v.when(active, |v| v.child(subtle(n.bypass_apply)));
-                    v.pb_2().child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .justify_end()
+            let too_many = bypass_entry_count(&value.get_untracked()) > 64;
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .when(
+                    value.get() != saved || i.feedback.is_saved("settings-bypass"),
+                    |v| {
+                        let v = v;
+                        let v = v.when(active, |v| v.child(subtle(n.bypass_apply)));
+                        v.child(view().flex_1())
                             .child(action(t().common.cancel, true, {
                                 let original = saved.clone();
                                 move || {
@@ -205,28 +157,21 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                                 }
                             }))
                             .child(feedback::save_feedback_button(
-                                t().common.save,
+                                n.bypass_save,
                                 t().common.saved,
                                 ready,
                                 false,
                                 i.feedback.is_saved("settings-bypass"),
-                                80.,
-                                move || match clashlite::network::parse_bypass(
-                                    &value.get_untracked(),
-                                ) {
-                                    Ok(list) => {
-                                        i.bypass_error.set(false);
-                                        i.clear_field_warn("settings-bypass");
-                                        session::send(Message::Bypass(list));
-                                        i.feedback.mark_saved("settings-bypass");
-                                    }
-                                    Err(_) => {
+                                96.,
+                                move || {
+                                    if too_many {
                                         i.bypass_error.set(true);
                                         i.notify_field_warn(
                                             "settings-bypass",
-                                            n.bypass_invalid,
+                                            n.bypass_too_many,
                                             true,
                                         );
+                                        return;
                                     }
                                 },
                             )),
@@ -251,6 +196,36 @@ fn lan_hint(s: &clashlite::service::Status) -> String {
     format!("{state}{}", lan.private_only)
 }
 
+/// Effective resolution mode: 0 follow profile, 1 encrypted, 2 custom.
+/// Custom wins when both legacy flags are on, matching `core::prepare`.
+fn dns_mode_of(custom: bool, secure: bool) -> u8 {
+    if custom {
+        2
+    } else if secure {
+        1
+    } else {
+        0
+    }
+}
+
+fn server_count(text: &str) -> usize {
+    if let Ok(list) = clashlite::dns::parse_servers(text) {
+        return list.len();
+    }
+    text.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .count()
+}
+
+fn policy_entry_count(text: &str) -> usize {
+    if let Ok(list) = clashlite::dns::parse_policy(text) {
+        return list.len();
+    }
+    text.split([';', '\n'])
+        .filter(|e| !e.trim().is_empty())
+        .count()
+}
+
 impl Inputs {
     pub(in crate::ui) fn reset_dns(self, dns: &clashlite::dns::Settings) {
         self.dns_main
@@ -262,7 +237,13 @@ impl Inputs {
         self.dns_filter
             .set(clashlite::dns::format_filter(&dns.fake_ip_filter));
         self.dns_error.set(String::new());
+        self.dns_fake_ip.set(dns.fake_ip);
+        self.dns_mode_draft.set(None);
+        self.dns_saving.set(false);
+        self.dns_policy_modal.set(false);
+        self.dns_filter_modal.set(false);
     }
+
     fn edited_dns(
         self,
         base: &clashlite::dns::Settings,
@@ -272,37 +253,60 @@ impl Inputs {
             nameserver: clashlite::dns::parse_servers(&self.dns_main.get_untracked())?,
             fallback: clashlite::dns::parse_servers(&self.dns_fallback.get_untracked())?,
             policy: clashlite::dns::parse_policy(&self.dns_policy.get_untracked())?,
-            fake_ip: base.fake_ip,
+            fake_ip: self.dns_fake_ip.get_untracked(),
             fake_ip_filter: clashlite::dns::parse_filter(&self.dns_filter.get_untracked())?,
             advanced: base.advanced.clone(),
         };
         next.validate()?;
         Ok(next)
     }
+
+    /// Builds the atomic (secure flag, settings) pair for a draft mode while
+    /// keeping the saved custom payload intact in follow/secure modes.
+    fn edited_dns_mode(
+        self,
+        mode: u8,
+        base: &clashlite::dns::Settings,
+    ) -> Result<(bool, clashlite::dns::Settings), &'static str> {
+        match mode {
+            1 => Ok((
+                true,
+                clashlite::dns::Settings {
+                    custom: false,
+                    ..base.clone()
+                },
+            )),
+            2 => {
+                let mut next = self.edited_dns(base)?;
+                next.custom = true;
+                next.validate()?;
+                Ok((false, next))
+            }
+            _ => Ok((
+                false,
+                clashlite::dns::Settings {
+                    custom: false,
+                    ..base.clone()
+                },
+            )),
+        }
+    }
 }
 
 pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: bool) -> AnyElement {
     let saved = s.dns.clone();
+    let saved_mode = dns_mode_of(saved.custom, s.prefs.secure_dns);
+    let draft_mode = i.dns_mode_draft.get().unwrap_or(saved_mode);
     let running = s.phase == Phase::Running;
-    let ready = !s.library.busy && s.phase != Phase::Starting;
+    let saving = i.dns_saving.get();
+    let ready = !s.library.busy && s.phase != Phase::Starting && !saving;
     let d = &t().settings.dns;
     let sys = &t().settings.system;
 
-    let secure_dns_sub = if saved.custom {
-        d.custom_priority.to_owned()
-    } else {
-        sys.secure_dns_hint.to_owned()
-    };
-    let custom_sub = if saved.custom {
-        d.custom_on.to_owned()
-    } else if i.dns_main.get().trim().is_empty() {
-        if running {
-            d.main_restart.to_owned()
-        } else {
-            d.main_needed.to_owned()
-        }
-    } else {
-        d.custom_off.to_owned()
+    let mode_hint = match draft_mode {
+        1 => d.secure_detail.to_owned(),
+        2 => d.custom_hint.to_owned(),
+        _ => d.follow_hint.to_owned(),
     };
 
     let mut body = view()
@@ -371,64 +375,92 @@ pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
             )),
         ));
 
-    if clashlite::dns::FAKE_IP_SUPPORTED {
-        let fake = saved.fake_ip;
-        let base = saved.clone();
-        body = body.child(b4_toggle(
-            d.fake_ip,
-            Some(if !saved.custom {
-                d.custom_needed.to_owned()
-            } else {
-                d.fake_ip_hint.to_owned()
-            }),
-            fake,
-            ready && saved.custom,
-            move || {
-                session::send(Message::Dns(clashlite::dns::Settings {
-                    fake_ip: !fake,
-                    ..base.clone()
-                }))
-            },
-        ));
+        let filter = i.dns_filter;
+        body = body.child(
+            button()
+                .test_id("settings-dns-filter-open")
+                .accessibility_label(d.fake_ip_filter)
+                .w_full()
+                .min_h(px(44.))
+                .rounded(px(CONTROL_RADIUS))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .cursor_pointer()
+                .hover(|s| s.bg(hover_fill()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || {
+                    let current = filter.get_untracked();
+                    i.dns_filter_draft.set(if current.trim().is_empty() {
+                        clashlite::dns::FAKE_IP_FILTER.join("\n")
+                    } else {
+                        current
+                    });
+                    i.dns_filter_error.set(String::new());
+                    i.dns_filter_modal.set(true);
+                })
+                .child(
+                    text(d.fake_ip_filter)
+                        .text_size(px(TEXT_BODY))
+                        .text_color(ink())
+                        .number_of_lines(1),
+                )
+                .child(dynamic(move || {
+                    let current = filter.get();
+                    let label = if current.trim().is_empty() {
+                        d.filter_builtin(clashlite::dns::FAKE_IP_FILTER.len())
+                    } else {
+                        let count = clashlite::dns::parse_filter(&current)
+                            .map(|l| l.len())
+                            .unwrap_or_else(|_| server_count(&current));
+                        d.filter_custom(count)
+                    };
+                    text(format!("{label}  ›"))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1)
+                })),
+        );
     }
 
-    body = body.child(b4_row(
-        d.fake_ip_filter,
-        None,
-        view()
-            .w(px(230.))
-            .flex_row()
-            .child(field(i.dns_filter, "*.lan, +.local, time.*.com")),
-    ));
+    body = body.child(b4_nav_sub(t().studio.network, None, move || {
+        selected.set(Some(Tab::Network))
+    }));
 
-    let edited = i.dns_main.get() != clashlite::dns::format_servers(&saved.nameserver)
-        || i.dns_fallback.get() != clashlite::dns::format_servers(&saved.fallback)
-        || i.dns_policy.get() != clashlite::dns::format_policy(&saved.policy)
-        || i.dns_filter.get() != clashlite::dns::format_filter(&saved.fake_ip_filter);
+    let fields_edited = draft_mode == 2
+        && (i.dns_main.get() != clashlite::dns::format_servers(&saved.nameserver)
+            || i.dns_fallback.get() != clashlite::dns::format_servers(&saved.fallback)
+            || i.dns_policy.get() != clashlite::dns::format_policy(&saved.policy)
+            || i.dns_filter.get() != clashlite::dns::format_filter(&saved.fake_ip_filter)
+            || i.dns_fake_ip.get() != saved.fake_ip);
+    let edited = draft_mode != saved_mode || fields_edited;
     let error = i.dns_error.get();
     let content = body
         .when(!error.is_empty(), |v| v.child(warning(error)))
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .pt_2()
-                .child(action(d.flush, running, || {
+                .child(action(d.flush, running && !saving, || {
                     session::send(Message::FlushDns)
                 }))
                 .child(view().flex_1())
                 .when(edited, |v| {
                     let original = saved.clone();
                     let base = saved.clone();
-                    v.child(action(t().common.cancel, true, move || {
+                    v.child(action(t().common.cancel, !saving, move || {
                         i.reset_dns(&original)
                     }))
                     .child(primary_action(d.save, ready, move || {
                         match i.edited_dns(&base) {
                             Ok(next) => {
                                 i.dns_error.set(String::new());
-                                session::send(Message::Dns(next));
+                                i.dns_saving.set(true);
+                                session::send(Message::DnsMode(secure, settings));
                             }
                             Err(e) => i.dns_error.set(e.into()),
                         }
@@ -436,15 +468,18 @@ pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
                 }),
         );
 
-    split_section(
-        ICON_DNS,
-        t().settings.dns.title,
-        false,
-        false,
-        narrow,
-        content.into_element(),
-    )
-    .into_element()
+    view()
+        .child(split_section(
+            ICON_DNS,
+            t().settings.dns.title,
+            false,
+            false,
+            narrow,
+            content.into_element(),
+        ))
+        .child(policy_modal(i))
+        .child(filter_modal(i))
+        .into_element()
 }
 
 pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: bool) -> AnyElement {
@@ -563,7 +598,9 @@ fn dns_draft_round_trips_through_reset_and_edit() {
     assert_eq!(i.dns_policy.get_untracked(), "+.corp.example=192.0.2.1");
     assert_eq!(i.dns_filter.get_untracked(), "*.lan");
     assert_eq!(i.dns_error.get_untracked(), "");
-    assert_eq!(i.edited_dns(&saved), Ok(saved));
+    assert!(i.dns_fake_ip.get_untracked());
+    assert_eq!(i.edited_dns(&saved), Ok(saved.clone()));
+    assert_eq!(i.edited_dns_mode(2, &saved), Ok((false, saved.clone())));
     owner.dispose();
 }
 
@@ -580,6 +617,30 @@ fn dns_draft_rejects_an_invalid_server() {
     i.reset_dns(&saved);
     i.dns_main.set("not a server".into());
     assert!(i.edited_dns(&saved).is_err());
+    owner.dispose();
+}
+
+#[test]
+fn dns_mode_precedence_and_payload_retention() {
+    assert_eq!(dns_mode_of(true, true), 2);
+    assert_eq!(dns_mode_of(true, false), 2);
+    assert_eq!(dns_mode_of(false, true), 1);
+    assert_eq!(dns_mode_of(false, false), 0);
+    let runtime = nsh_core::element::Runtime::default();
+    let _entered = runtime.enter();
+    let (owner, i) = nsh_core::element::create_root(Inputs::new);
+    let saved = clashlite::dns::Settings {
+        custom: true,
+        nameserver: vec!["223.5.5.5".into()],
+        ..Default::default()
+    };
+    i.reset_dns(&saved);
+    let (secure, follow) = i.edited_dns_mode(0, &saved).unwrap();
+    assert!(!secure && !follow.custom);
+    assert_eq!(follow.nameserver, saved.nameserver);
+    let (secure, encrypted) = i.edited_dns_mode(1, &saved).unwrap();
+    assert!(secure && !encrypted.custom);
+    assert_eq!(encrypted.nameserver, saved.nameserver);
     owner.dispose();
 }
 

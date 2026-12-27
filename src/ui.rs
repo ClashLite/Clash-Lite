@@ -154,6 +154,19 @@ struct Inputs {
     dns_policy: Signal<String>,
     dns_filter: Signal<String>,
     dns_error: Signal<String>,
+    /// Draft resolution mode (0 follow, 1 secure, 2 custom); None = saved mode.
+    dns_mode_draft: Signal<Option<u8>>,
+    dns_fake_ip: Signal<bool>,
+    dns_policy_modal: Signal<bool>,
+    dns_policy_batch: Signal<bool>,
+    dns_policy_rows: Signal<std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>>,
+    dns_policy_rev: Signal<u64>,
+    dns_policy_error: Signal<String>,
+    dns_filter_modal: Signal<bool>,
+    dns_filter_draft: Signal<String>,
+    dns_filter_error: Signal<String>,
+    dns_saving: Signal<bool>,
+    port_custom_draft: Signal<Option<bool>>,
     geo_site: Signal<String>,
     geo_mmdb: Signal<String>,
     more: Signal<std::collections::HashSet<String>>,
@@ -465,6 +478,7 @@ pub fn App() -> impl IntoElement {
         let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
         let mut last_dns = clashlite::dns::Settings::default();
+        let mut last_secure = session::status().prefs.secure_dns;
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
@@ -576,11 +590,12 @@ pub fn App() -> impl IntoElement {
                         .map(|v| v.to_string())
                         .unwrap_or_default(),
                 );
+                inputs.port_custom_draft.set(None);
                 inputs.port_error.set(false);
             }
             if started && last_bypass.as_ref() != Some(&status.bypass) {
                 last_bypass = Some(status.bypass.clone());
-                inputs.bypass.set(status.bypass.join(", "));
+                inputs.bypass.set(status.bypass.join("\n"));
                 inputs.bypass_error.set(false);
             }
             if started && last_dark != Some(status.prefs.dark) {
@@ -628,6 +643,11 @@ pub fn App() -> impl IntoElement {
             if started && status.dns != last_dns {
                 inputs.reset_dns(&status.dns);
                 last_dns = status.dns.clone();
+            }
+            if started && status.prefs.secure_dns != last_secure {
+                last_secure = status.prefs.secure_dns;
+                inputs.dns_saving.set(false);
+                inputs.dns_mode_draft.set(None);
             }
             if status.save_failed != inputs.save_failed.get_untracked() {
                 inputs.save_failed.set(status.save_failed);
@@ -1521,6 +1541,18 @@ impl Inputs {
             dns_policy: signal(String::new()),
             dns_filter: signal(String::new()),
             dns_error: signal(String::new()),
+            dns_mode_draft: signal(None),
+            dns_fake_ip: signal(false),
+            dns_policy_modal: signal(false),
+            dns_policy_batch: signal(false),
+            dns_policy_rows: signal(std::rc::Rc::new(std::cell::RefCell::new(Vec::new()))),
+            dns_policy_rev: signal(0),
+            dns_policy_error: signal(String::new()),
+            dns_filter_modal: signal(false),
+            dns_filter_draft: signal(String::new()),
+            dns_filter_error: signal(String::new()),
+            dns_saving: signal(false),
+            port_custom_draft: signal(None),
             geo_site: signal(String::new()),
             geo_mmdb: signal(String::new()),
             more: signal(Default::default()),

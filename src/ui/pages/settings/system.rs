@@ -4,6 +4,8 @@ use crate::ui::features::Tab;
 const THEME_LIGHT_SVG: &str = include_str!("../../../../assets/settings/theme-light.svg");
 const THEME_DARK_SVG: &str = include_str!("../../../../assets/settings/theme-dark.svg");
 const THEME_SYSTEM_SVG: &str = include_str!("../../../../assets/settings/theme-system.svg");
+const ABOUT_SCENE_LIGHT: &str = include_str!("../../../../assets/settings/about-scene-light.svg");
+const ABOUT_SCENE_DARK: &str = include_str!("../../../../assets/settings/about-scene-dark.svg");
 
 const ICON_CHECK: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>"#;
 const ICON_FOLDER_COLORED: &str = r##"<svg viewBox="0 0 24 24" fill="none"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" fill="#4895df"/><rect x="3" y="8" width="18" height="9" rx="1" fill="#dcf3ff"/><rect x="1.5" y="9" width="21" height="11.4" rx="2" fill="#78c4fa"/></svg>"##;
@@ -1119,14 +1121,13 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
 
     let logo = view()
         .bind_motion(&logo_motion)
-        .child(svg(cached_svg(LOGO)).w(px(62.)).h(px(62.)));
+        .child(svg(cached_svg(LOGO)).w(px(54.)).h(px(54.)));
 
     let app_name = text("Clash Lite")
-        .mt(px(9.))
         .text_size(px(22.))
         .font_weight(crate::ui::components::weight_bold())
         .text_color(ink())
-        .text_center()
+        .number_of_lines(1)
         .bind_motion(&name_motion);
 
     let version_line = dynamic(move || {
@@ -1140,13 +1141,11 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
         text(format!("{ver_str}  ·  {}", a.tagline))
             .text_size(px(TEXT_SMALL))
             .text_color(muted())
-            .text_center()
     });
 
     let action_slot = view()
         .when(clashlite::IS_RELEASE, |v| v.mt(px(15.)))
-        .items_center()
-        .justify_center()
+        .items_start()
         .bind_motion(&btn_motion)
         .child(dynamic(move || {
             let _ = i.locale_rev.get();
@@ -1357,22 +1356,55 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 .into_element()
         }));
 
+    let scene_dark = session::status().prefs.dark == Some(true);
+    let scene = view()
+        .test_id("about-scene")
+        .w(px(320.))
+        .max_w_full()
+        .h(px(150.))
+        .rounded(px(CONTROL_RADIUS))
+        .overflow_hidden()
+        .flex_shrink(0.)
+        .child(
+            svg(cached_svg(if scene_dark {
+                ABOUT_SCENE_DARK
+            } else {
+                ABOUT_SCENE_LIGHT
+            }))
+            .w(px(320.))
+            .h(px(150.)),
+        );
+
     view()
         .w_full()
+        .flex_row()
+        .flex_wrap()
         .items_center()
+        .gap(px(20.))
         .pt(px(6.))
         .pb(px(18.))
-        .child(logo)
-        .child(app_name)
         .child(
             view()
-                .mt(px(4.))
-                .px_4()
-                .items_center()
-                .bind_motion(&ver_motion)
-                .child(version_line),
+                .flex_1()
+                .min_w(px(230.))
+                .gap(px(4.))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(logo)
+                        .child(app_name),
+                )
+                .child(
+                    view()
+                        .mt(px(2.))
+                        .bind_motion(&ver_motion)
+                        .child(version_line),
+                )
+                .child(action_slot),
         )
-        .child(action_slot)
+        .child(scene)
         .into_element()
 }
 
@@ -1624,6 +1656,20 @@ fn settings_illustrations_load_and_rasterize() {
         sys_right < 300,
         "system right half should be dark: {sys_right}"
     );
+    for scene in [ABOUT_SCENE_LIGHT, ABOUT_SCENE_DARK] {
+        let drawing = nsh_core::svg::drawing(scene).expect("about scene must parse");
+        assert!(!drawing.ops.is_empty(), "about scene must draw");
+        let raster = nsh_core::svg::rasterize(scene.as_bytes(), 256).expect("rasterize scene");
+        assert!(
+            raster
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 0),
+            "about scene must be visible"
+        );
+    }
 }
 
 #[test]
