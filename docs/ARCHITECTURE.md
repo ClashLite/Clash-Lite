@@ -124,3 +124,19 @@ flowchart TD
 | `crates/clashlite-migration/src/zip.rs` | ~303 行 | 只读 ZIP 解析器 | `zip` | **保留**：直接复用已有 `flate2` + `crc32fast`，比引入 `zip` 及其传递依赖更轻量。 |
 | `src/features/migration/webdav.rs` | ~466 行 | WebDAV XML 与轻量 HTTP 客户端 | `reqwest` + `quick-xml` | **保留**：避免拉入 `reqwest`/`hyper` 重型 HTTP 生态。 |
 | `src/cli.rs` / `src/i18n.rs` | ~152 / 339 行 | 参数解析与编译期强类型 i18n | `clap` / `rust-i18n` | **保留**：零运行时开销且体积最小。 |
+
+## 模块与测试映射
+
+先运行 `python3 scripts/check.py --changed --list --json` 查看实际计划。映射由 [check_changes.py](../scripts/check_changes.py) 维护。多处改动取并集，相同目标只跑一次。
+
+| 变更范围 | 定向验证 | 回归入口 |
+| --- | --- | --- |
+| src/ui 下的页面、组件和测试 | ui:: | [页面交互](../src/ui/tests.rs)及控件内联测试 |
+| src/service、src/network | service::、network:: | [服务](../src/service/tests.rs)、[接管恢复](../src/network/recovery_tests.rs) |
+| src/features/network、src/subscriptions | features::network::、subscriptions:: | [业务校验](../src/features/network/tests.rs)及订阅子模块 |
+| locales 下的 JSON | i18n:: | 编译期键和占位符校验及 [语言测试](../src/i18n.rs) |
+| 已登记工作区成员的 src 下 Rust 源码 | cargo test --locked -p 包名 | 对应 crate 的单测与集成测试 |
+| ChangeLog.md | 格式检查与脚本单测 | [日志测试](../scripts/test_changelog.py) |
+| scripts 下的工具 | SCRIPT_TEST_MAP 对应的离线套件 | [检查入口](../scripts/check.py) |
+
+顶层 Rust 入口、src 下的 mod.rs、未知路径、删除、重命名或零匹配回退完整检查。定向结果只用于迭代，不覆盖跨模块调用方和系统测试。

@@ -610,11 +610,16 @@ class CheckChangesTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(self._plan(changes).mode, "full")
 
-    def test_plan_routes_crates_changes_to_full_workspace_gate(self):
-        # Root-crate targeted filters cannot see workspace-member tests, so
-        # any crates/** change must fall back to the full (--workspace) gate.
+    def test_member_sources_and_service_siblings_use_their_own_suites(self):
+        for package in check_changes.MEMBER_SUITES:
+            plan = self._plan([check_changes.Change("M", f"crates/{package}/src/lib.rs")])
+            self.assertEqual(plan.cargo_targets, (check_changes.CargoTarget(package=package),))
+        for module in ("service", "network"):
+            plan = self._plan([check_changes.Change("M", f"src/{module}/tests.rs")])
+            self.assertEqual(plan.cargo_targets[0].filter, module + "::")
+
+    def test_unmapped_members_and_shared_manifests_use_full_gate(self):
         for path in (
-            "crates/clashlite-regions/src/lib.rs",
             "crates/clashlite-regions/Cargo.toml",
             "crates/other/src/nodes/regions.rs",
         ):
@@ -718,8 +723,8 @@ class ChangedMainTests(unittest.TestCase):
         self.assertEqual(run.call_count, len(check.build_steps()))
         self.assertIn("ALL CHECKS PASSED.", out)
 
-    def test_changed_crates_path_falls_back_to_full_workspace_gate(self):
-        changes = [check_changes.Change("M", "crates/clashlite-regions/src/lib.rs")]
+    def test_changed_member_manifest_falls_back_to_full_workspace_gate(self):
+        changes = [check_changes.Change("M", "crates/clashlite-regions/Cargo.toml")]
         code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
         self.assertEqual(code, 0)
         self.assertEqual(run.call_count, len(check.build_steps()))

@@ -27,6 +27,13 @@ SCRIPT_TEST_MAP = {
     "update_manifest": "test_update_manifest.py",
 }
 
+# Module prefixes whose regression suites live outside implementation files.
+MODULE_SUITES = ("ui", "features/network", "subscriptions", "network", "service")
+MEMBER_SUITES = frozenset({
+    "clashlite-common", "clashlite-compat", "clashlite-enhance", "clashlite-js",
+    "clashlite-migration", "clashlite-nodes", "clashlite-regions", "clashlite-yaml",
+})
+
 _UNSAFE_STATUSES = {"D", "R", "C", "T"}
 
 
@@ -201,23 +208,16 @@ def _classify(path, script_tests, has_rust_tests):
             return "shared", path
         # These suites keep regression tests in sibling files. Run the
         # owning module, including its inline tests, once per change set.
-        for prefix in ("src/ui/", "src/features/network/", "src/subscriptions/"):
-            if path.startswith(prefix):
-                return "cargo", CargoTarget(filter=prefix[4:].replace("/", "::"))
+        for module in MODULE_SUITES:
+            if path.startswith(f"src/{module}/"):
+                return "cargo", CargoTarget(filter=module.replace("/", "::") + "::")
         if not has_rust_tests(path):
             return "unknown", f"no tests in {path}"
         return "cargo", CargoTarget(filter=_module_filter(path))
-    if parts[:2] == ("crates", "clashlite-common"):
-        # clashlite-common carries the shared feature contracts its own unit
-        # tests cover (like clashlite-yaml / clashlite-js are wired as
-        # workspace members with path dependencies in the root crate), so
-        # route its changes to its own package test target instead of the
-        # root crate's targeted filters, which cannot see member tests.
-        return "cargo", CargoTarget(package="clashlite-common")
     if parts[:1] == ("crates",):
-        # Other workspace members (e.g. crates/clashlite-regions) sit outside
-        # the root crate's targeted filters. Route them to the full gate,
-        # whose clippy/test steps run with --workspace.
+        if len(parts) >= 3 and parts[1] in MEMBER_SUITES:
+            if parts[1] == "clashlite-common" or (parts[2] == "src" and path.endswith(".rs")):
+                return "cargo", CargoTarget(package=parts[1])
         return "shared", path
     return "unknown", path
 
