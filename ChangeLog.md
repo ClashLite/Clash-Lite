@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **Linux·内置 AppStream 元数据**：Linux 的 DEB、RPM 与 AppImage 现在在 `usr/share/metainfo/clashlite.appdata.xml` 内置应用元数据，软件中心可直接识别 Clash Lite；其他平台不变。
 - **开发工具·三端合成预览窗口**：Windows、macOS 和 Linux 以 `--features ui-preview` 构建后可用 `--preview` 打开合成数据原生预览，不挂载真实应用、不启服务与内核。
 - **开发工具·原生预览截图**：Windows 离屏截图复用预览数据，macOS 按预览进程和窗口编号截取原生倍率图像。Linux 仅支持手动预览。
 - **更新·新版弹窗标题**：Windows、macOS 和 Linux 的更新弹窗顶部显示应用图标、目标版本、当前版本和安装包大小，流线背景随主题切换。

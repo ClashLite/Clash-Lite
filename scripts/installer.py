@@ -66,6 +66,51 @@ StartupNotify=false
 Terminal=false
 """
 
+APPSTREAM_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>clashlite.desktop</id>
+  <name>Clash Lite</name>
+  <summary>Lightweight desktop proxy client with bundled Concord</summary>
+  <summary xml:lang="zh_CN">轻量桌面代理客户端（内置 Concord）</summary>
+  <description>
+    <p>Clash Lite is a lightweight desktop proxy client with bundled Concord. Closing the window hides the interface; the tray and Concord keep forwarding until you quit.</p>
+  </description>
+  <description xml:lang="zh_CN">
+    <p>Clash Lite 是轻量桌面代理客户端，内置 Concord。关闭窗口只隐藏界面，托盘与 Concord 继续转发，退出后才停止。</p>
+  </description>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-PolyForm-Noncommercial-1.0.0</project_license>
+  <developer>
+    <name>Clash Lite contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/ClashLite/Clash-Lite</url>
+  <launchable type="desktop-id">clashlite.desktop</launchable>
+  <provides>
+    <binary>clashlite</binary>
+  </provides>
+  <icon type="stock">clashlite</icon>
+  <categories>
+    <category>Network</category>
+  </categories>
+  <keywords>
+    <keyword>proxy</keyword>
+    <keyword>clash</keyword>
+    <keyword>network</keyword>
+    <keyword>concord</keyword>
+  </keywords>
+</component>
+"""
+
+
+def write_appstream_metainfo(base):
+    """Write AppStream metadata under usr/share/metainfo (FHS root or AppDir root)."""
+    metainfo = Path(base) / "usr/share/metainfo/clashlite.appdata.xml"
+    metainfo.parent.mkdir(parents=True, exist_ok=True)
+    metainfo.write_text(APPSTREAM_XML, encoding="utf-8")
+    metainfo.chmod(0o644)
+    return metainfo
+
+
 LINUX_WRAPPER = """#!/bin/sh
 exec /opt/clashlite/clashlite "$@"
 """
@@ -547,6 +592,7 @@ def prepare_linux_tree(stage, root):
         encoding="utf-8",
     )
     desktop.chmod(0o644)
+    write_appstream_metainfo(root)
 
     doc_dir = root / "usr/share/doc/clashlite"
     doc_dir.mkdir(parents=True, exist_ok=True)
@@ -627,6 +673,7 @@ def linux_deb(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
         "./opt/clashlite/clashlite",
         "./opt/clashlite/concord",
         "./usr/share/applications/clashlite.desktop",
+        "./usr/share/metainfo/clashlite.appdata.xml",
         "./usr/share/icons/hicolor/512x512/apps/clashlite.png",
     ):
         if required not in contents:
@@ -666,6 +713,7 @@ cp -a "{stage_root}/." %{{buildroot}}/
 /opt/clashlite
 %attr(0755,root,root) /usr/bin/clashlite
 /usr/share/applications/clashlite.desktop
+/usr/share/metainfo/clashlite.appdata.xml
 /usr/share/icons/hicolor/*/apps/clashlite.png
 /usr/share/doc/clashlite
 
@@ -749,6 +797,7 @@ def linux_rpm(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
         "/opt/clashlite/clashlite",
         "/opt/clashlite/concord",
         "/usr/share/applications/clashlite.desktop",
+        "/usr/share/metainfo/clashlite.appdata.xml",
         "/usr/share/icons/hicolor/512x512/apps/clashlite.png",
     ):
         if required not in contents:
@@ -857,6 +906,7 @@ def stage_linux_appdir(stage, appdir):
             dest.chmod(0o755)
     shutil.copyfile(ROOT / "icons/icon-512.png", appdir / "clashlite.png")
     (appdir / "clashlite.desktop").write_text(APPIMAGE_DESKTOP, encoding="utf-8")
+    write_appstream_metainfo(appdir)
     (appdir / "AppRun").write_text(APPIMAGE_RUN, encoding="utf-8")
     (appdir / "AppRun").chmod(0o755)
     return appdir

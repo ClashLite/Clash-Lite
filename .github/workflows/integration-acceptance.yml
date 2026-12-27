@@ -39,12 +39,12 @@ jobs:
       # 按完整 SHA 检出为 detached HEAD、完整历史：报告的分支由 inputs.branch
       # 经环境变量传入（不拼进 shell 脚本），提交以实际 HEAD 为准并由
       # collect 任务与 inputs.commit 严格核对。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Install Linux build & test dependencies
@@ -73,7 +73,7 @@ jobs:
         run: |
           python scripts/check.py --json > check.json || true
           python scripts/task_report.py --from-check-json check.json --branch "$ACCEPTANCE_BRANCH" --platform "$PLATFORM" --out "report-$PLATFORM.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: report-${{ matrix.platform }}
@@ -86,15 +86,15 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: reports
           merge-multiple: true
