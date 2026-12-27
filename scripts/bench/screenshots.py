@@ -11,7 +11,8 @@ import tempfile
 from startup import ROOT, compile_client, isolate, replace
 
 FIXTURE = r'''
-    let tx = if std::env::var_os("SHOT_DIR").is_some() {
+    let tx = {
+        use clashlite::{core, i18n, proxy, subscriptions, traffic};
         let mut state = service::Status::default();
         state.phase = service::Phase::Running;
         state.available = true;
@@ -28,7 +29,7 @@ FIXTURE = r'''
             "id":1,"name":"demo.yaml","origin":"demo.yaml","remote":false,
             "active":true,"updated":state.started_at,"nodes":5,"local":dir.join("demo.yaml")
         })).unwrap());
-        state.samples = serde_json::from_slice(&std::fs::read(dir.join("rates.json")).unwrap()).unwrap();
+        state.samples = std::sync::Arc::new(serde_json::from_slice(&std::fs::read(dir.join("rates.json")).unwrap()).unwrap());
         let &(down, up) = state.samples.back().unwrap();
         state.rate = Some(core::Rate { down, up });
         state.traffic = std::sync::Arc::new(traffic::Summary {
@@ -36,9 +37,9 @@ FIXTURE = r'''
             month: (12_700_000_000, 4_060_000_000), days: vec![],
         });
         session::note_status(state);
-        session::note_groups(proxy::read_profile(&dir.join("demo.yaml"), true));
+        session::note_groups(proxy::read_profile(&dir.join("demo.yaml"), false));
         std::sync::mpsc::channel().0
-    } else { service::start('''
+    };'''
 
 CAPTURE = r'''
                     0x7210 => {
@@ -68,18 +69,25 @@ CAPTURE = r'''
 def prepare(tree):
     marker = isolate(tree)
     main = tree / "src/main.rs"
-    replace(main, "    let tx = service::start(", FIXTURE)
-    replace(main, "        session::note_quit,\n    );", "        session::note_quit,\n    ) };")
+    # Match the desktop service only. The macOS agent passes dir.clone().
+    replace(main, """    let tx = service::start(
+        dir,
+        session::note_status,
+        session::note_groups,
+        session::note_flows,
+        session::note_core_logs,
+        session::note_quit,
+    );""", FIXTURE)
     replace(tree / "src/ui.rs", ".restore_bounds(true)", ".restore_bounds(false)")
     # A hidden window has no regular vsync. Apply the real layout breakpoint
     # immediately, without waiting for the resize animation to finish.
     replace(tree / "src/ui/shell.rs", "|| narrow, !first);",
             '|| narrow, !first && std::env::var_os("SHOT_DIR").is_none());')
-    replace(tree / "src/ui/dashboard.rs", "fetch: crate::ipinfo::lookup,",
-            '''fetch: if std::env::var_os("SHOT_DIR").is_none() { crate::ipinfo::lookup } else { |_| Ok(crate::ipinfo::IpInfo {
+    replace(tree / "src/ui/dashboard.rs", "fetch: clashlite::ipinfo::lookup,",
+            '''fetch: |_| Ok(clashlite::ipinfo::IpInfo {
                 ip: "203.0.113.4".parse().unwrap(), city: "Shanghai".into(), country: "CN".into(),
                 hosting: None, mobile: false, risk: None,
-            }) },''')
+            }),''')
     window = tree / "vendor/nsh-platform-windows/src/app_window.rs"
     replace(window, "    crate::window::show(window.hwnd);",
             """    // Never show the test window or transfer focus to it.
@@ -175,7 +183,8 @@ def main():
                 for width in WIDTHS:
                     dest = tree / f"{page}-{theme}-{width}"
                     dest.mkdir()
-                    env = dict(os.environ, PROBE_ROOT=str(tree), SHOT_DIR=str(dest),
+                    env = dict(os.environ, PROBE_ROOT=str(tree), CLASH_LITE_DATA_DIR=str(data),
+                               SHOT_DIR=str(dest),
                                SHOT_THEME=theme, SHOT_WIDTH=str(width), SHOT_PAGE=json.dumps(page),
                                SHOT_LANGUAGE=args.language)
                     subprocess.run([exe, "--dev-host", "--local-once"], cwd=tree, env=env,
