@@ -88,7 +88,7 @@ jobs:
       - name: Validate documented test targets
         run: python scripts/check_docs.py
       - name: Test native preview fixtures
-        run: cargo test --locked --features ui-preview --bin clashlite ui::preview::
+        run: "cargo test --locked --features ui-preview --bin clashlite ui::preview::"
       - name: Type-check the isolated NSH preview screenshot hook
         if: runner.os == 'Windows'
         shell: python
