@@ -20,6 +20,7 @@ SCRIPT_TEST_MAP = {
     "check": "test_check.py",
     "check_changes": "test_check.py",
     "doctor": "test_tooling.py",
+    "install_nsh_skills": "test_tooling.py",
     "task_tree": "test_task_tree.py",
     "package": "test_packaging.py",
     "site_notes": "test_site_notes.py",

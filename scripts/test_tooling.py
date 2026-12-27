@@ -77,3 +77,34 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(report["git"]["clean"])
         self.assertNotIn("/private/example", str(report))
         self.assertEqual(report["development"]["watch_lock"], "unknown")
+
+
+class SkillTests(unittest.TestCase):
+    def test_pinned_blobs_are_repeatable_and_preserve_local_edits(self):
+        import subprocess
+        from scripts import install_nsh_skills as skills
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "dest"
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tmp, *args]).decode().strip()
+
+            git("init", "-q")
+            for name in skills.NAMES:
+                path = root / "skills" / name / "SKILL.md"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"pinned")
+            git("add", "skills")
+            git("-c", "user.name=test", "-c", "user.email=test@example.org",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+            rev = git("rev-parse", "HEAD")
+            path.write_bytes(b"uncommitted")
+            for _ in range(2):
+                skills.install(root, rev, dest)
+            local = dest / "nsh" / "SKILL.md"
+            self.assertEqual(local.read_bytes(), b"pinned")
+            local.write_bytes(b"mine")
+            with self.assertRaises(ValueError):
+                skills.install(root, rev, dest)
+            self.assertEqual(local.read_bytes(), b"mine")

@@ -18,6 +18,8 @@ cargo dev
 
 开发前运行 `python3 scripts/doctor.py`，加 `--json` 可供工具读取。它检查 Git、固定工具链、仓库资源、本地 NSH 技能和当前目标目录下的默认 debug 监听锁。缺少关键依赖时报告 `BLOCKED` 并退出 2，提示项为 `WARN`，与 `OK` 一样退出 0。锁检查只反映采样时刻，其他目标目录或自定义构建配置中的实例需另行确认。它不启动客户端、不验证图形会话，也不授权系统测试。
 
+新工作树运行 `cargo fetch --locked` 后，用 `python3 scripts/install_nsh_skills.py` 将 Cargo.lock 固定的 NSH 两份技能安装到 .agents/skills。安装只读本地 Git 对象，可离线重复执行。已有内容不一致会停止，可用 `--dest` 指定其他技能目录。
+
 ## 2. 设计与代码规范
 
 ### 界面
