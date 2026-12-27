@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_TEST_MAP = {
     "changelog": "test_changelog.py",
     "change_fragments": "test_change_fragments.py",
+    "file_ownership": "test_file_ownership.py",
     "check": "test_check.py",
     "check_changes": "test_check.py",
     "doctor": "test_tooling.py",
