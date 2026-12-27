@@ -1095,6 +1095,18 @@ class NextestRunnerTests(unittest.TestCase):
 
 
 class WorkflowGuardTests(unittest.TestCase):
+    def test_pr_checks_use_read_only_checkout_and_no_release_trigger(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
+        self.assertRegex(desktop, r"(?m)^  pull_request:$")
+        self.assertNotIn("pull_request_target:", desktop)
+        self.assertIn("contents: read", desktop)
+        self.assertIn("persist-credentials: false", desktop)
+        self.assertIn("python scripts/check_docs.py", desktop)
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(release, r"(?m)^  pull_request(_target)?:")
+
+
     def test_workflows_avoid_falsy_ternary_and_keep_linux_full_history(self):
         workflows_dir = Path(__file__).resolve().parent.parent / ".github/workflows"
         for wf in sorted(workflows_dir.glob("*.yml")):
