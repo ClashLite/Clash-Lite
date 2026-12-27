@@ -1287,8 +1287,34 @@ fn dns_mode_applies_secure_flag_and_payload_atomically() {
         ..Default::default()
     };
     service
+        .send(Message::DnsMode(true, {
+            let mut kept = payload.clone();
+            kept.custom = false;
+            kept
+        }))
+        .unwrap();
+    let encrypted = next();
+    assert!(encrypted.prefs.secure_dns);
+    assert!(!encrypted.dns.custom);
+    assert_eq!(encrypted.dns.nameserver, payload.nameserver);
+    service
         .send(Message::DnsMode(false, payload.clone()))
         .unwrap();
+    let custom = next();
+    assert!(!custom.prefs.secure_dns);
+    assert_eq!(custom.dns, payload);
+    let invalid = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["not a server".into()],
+        ..Default::default()
+    };
+    service.send(Message::DnsMode(true, invalid)).unwrap();
+    let rejected = next();
+    assert_eq!(rejected.dns, payload);
+    assert!(!rejected.prefs.secure_dns);
+    service.send(Message::Quit).unwrap();
+}
+#[test]
 fn bypass_list_is_validated_and_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let launch = || {
