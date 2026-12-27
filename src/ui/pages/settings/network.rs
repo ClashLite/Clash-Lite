@@ -51,7 +51,10 @@ pub(super) fn network_tab(
                     !session::status().prefs.sniffer,
                 )))
             },
-        ));
+        ))
+        .child(b4_nav_sub(t().studio.network, None, move || {
+            selected.set(Some(Tab::Network))
+        }));
 
     view()
         .child(split_section(
@@ -173,6 +176,237 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                                         );
                                         return;
                                     }
+                                    match clashlite::network::parse_bypass(&value.get_untracked()) {
+                                },
+                            ))
+                    },
+                )
+                .when(
+                    value.get() == saved && !i.feedback.is_saved("settings-bypass"),
+                    |v| v.child(subtle(n.bypass_format_hint)),
+                )
+        }))
+        .when(i.bypass_error.get(), |v| {
+            let msg = if bypass_entry_count(&value.get()) > 64 {
+                n.bypass_too_many
+            } else {
+                n.bypass_invalid
+            };
+            v.child(warning(msg))
+        })
+        .into_element()
+}
+
+fn copy_button(i: Inputs, key: &'static str, text: String, label: &'static str) -> AnyElement {
+    let hover = hover_fill();
+    button()
+        .test_id(key)
+        .accessibility_label(label)
+        .tooltip(icon_tooltip(label))
+        .w(px(28.))
+        .h(px(28.))
+        .flex_shrink(0.)
+        .rounded(px(CONTROL_RADIUS))
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .transition()
+        .duration(MOTION_FAST)
+        .hover(move |s| s.bg(hover))
+        .active(|s| s.opacity(PRESSED_OPACITY))
+        .on_press(move || {
+            let text = text.clone();
+            run_task(i.owner, async move {
+                let result = nsh_core::element::set_clipboard_text(text).await;
+                if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+                    i.notify_error(t().files.copy_failed);
+                } else {
+                    i.feedback.mark_copied(key);
+                    i.notify_info(t().common.copy);
+                }
+            });
+        })
+        .child(dynamic(move || {
+            feedback::copy_glyph(COPY, 14., muted(), i.feedback.is_copied(key))
+        }))
+        .into_element()
+}
+
+fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
+    let st = &t().settings;
+    let n = &st.network;
+    let port = i.port;
+    let saved_text = s
+        .prefs
+        .mixed_port
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let saved_custom = s.prefs.mixed_port.is_some();
+    let custom = i.port_custom_draft.get().unwrap_or(saved_custom);
+    let settled = s.phase != Phase::Starting;
+    let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
+
+    let mode_label = if custom {
+        n.port_custom
+    } else {
+        n.follow_profile
+    };
+    let seed = s
+        .http_port
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| saved_text.clone());
+    let mode_dropdown = dropdown(move || mode_label.to_owned())
+        .test_id("settings-port-mode")
+        .items(vec![
+            nsh_base::SelectItem::new(n.follow_profile, "follow"),
+            nsh_base::SelectItem::new(n.port_custom, "custom"),
+        ])
+        .value(Some(SharedString::from(if custom {
+            "custom"
+        } else {
+            "follow"
+        })))
+        .on_change(move |value: &Option<SharedString>| {
+            let next_custom = value.as_deref() == Some("custom");
+            if next_custom && port.get_untracked().trim().is_empty() {
+                port.set(seed.clone());
+            }
+            i.port_custom_draft.set(Some(next_custom));
+        })
+        .w(px(150.))
+        .flex_shrink(0.);
+
+    let mut controls = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(mode_dropdown);
+    if custom {
+        controls = controls.child(
+            view()
+                .w(px(96.))
+                .flex_shrink(0.)
+                .relative()
+                .bind_motion(&port_shake)
+                .flex_row()
+                .child(field(port, "7890")),
+        );
+    }
+
+    let listening_line: AnyElement = if s.phase == Phase::Running && !s.endpoint.is_empty() {
+        let endpoint = s.endpoint.clone();
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                view()
+                    .w(px(8.))
+                    .h(px(8.))
+                    .flex_shrink(0.)
+                    .rounded(px(PILL_RADIUS))
+                    .bg(mint()),
+            )
+            .child(
+                text(n.listening(&endpoint))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(muted())
+                    .number_of_lines(1),
+            )
+            .child(copy_button(
+                i,
+                "settings-port-copy",
+                endpoint,
+                t().common.copy,
+            ))
+            .into_element()
+    } else {
+        subtle(n.port_pending).into_element()
+    };
+
+    let configured_line = s.prefs.mixed_port.and_then(|p| {
+        let actual = s.http_port?;
+        (p.get() != actual && s.phase == Phase::Running).then(|| n.port_configured(&p.to_string()))
+    });
+
+    let target_edited = if custom {
+        saved_text.is_empty() || port.get().trim() != saved_text
+    } else {
+        saved_custom
+    };
+    let mode_edited = custom != saved_custom;
+
+    view()
+        .child(b4_row(n.port, None, controls))
+        .child(
+            view()
+                .flex_col()
+                .gap(px(4.))
+                .pb_2()
+                .child(listening_line)
+                .when_some(configured_line, |v, line| v.child(subtle(line))),
+        )
+        .child(dynamic(move || {
+            view().gap_2().when(
+                target_edited || mode_edited || i.feedback.is_saved("settings-port"),
+                |v| {
+                    v.child(subtle(n.port_change_hint)).child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .justify_end()
+                            .child(action(t().common.cancel, true, {
+                                let original = saved_text.clone();
+                                move || {
+                                    port.set(original.clone());
+                                    i.port_custom_draft.set(None);
+                                    i.port_error.set(false);
+                                    i.clear_field_warn("settings-port");
+                                    i.feedback.clear_saved("settings-port");
+                                }
+                            }))
+                            .child(feedback::save_feedback_button(
+                                n.save_port,
+                                t().common.saved,
+                                settled,
+                                false,
+                                i.feedback.is_saved("settings-port"),
+                                88.,
+                                move || {
+                                    let parsed =
+                                        if i.port_custom_draft.get_untracked().unwrap_or(false) {
+                                            let raw = port.get_untracked();
+                                            let raw = raw.trim();
+                                            let ok = !raw.is_empty()
+                                                && raw.len() <= 5
+                                                && raw.bytes().all(|c| c.is_ascii_digit());
+                                            if !ok {
+                                                None
+                                            } else {
+                                                match raw.parse::<std::num::NonZeroU16>() {
+                                                    Ok(v) => Some(Some(v)),
+                                                    Err(_) => None,
+                                                }
+                                            }
+                                        } else {
+                                            Some(None)
+                                        };
+                                    match parsed {
+                                        Some(value) => {
+                                            i.port_error.set(false);
+                                            i.clear_field_warn("settings-port");
+                                            session::send(Message::Set(Change::MixedPort(value)));
+                                            i.feedback.mark_saved("settings-port");
+                                        }
+                                        None => {
+                                            i.port_error.set(true);
+                                            i.notify_field_warn(
+                                                "settings-port",
+                                                n.port_invalid,
+                                                true,
+                                            );
+                                        }
+                                    }
                                 },
                             )),
                     )
@@ -180,6 +414,52 @@ fn bypass_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
             )
         }))
         .when(i.bypass_error.get(), |v| v.child(warning(n.bypass_invalid)))
+        .when(i.port_error.get(), |v| v.child(warning(n.port_invalid)))
+        .into_element()
+}
+
+fn lan_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
+    let lan = &t().settings.lan;
+    let on = s.prefs.allow_lan;
+    let address = match (
+        s.phase == Phase::Running,
+        clashlite::core::lan_address(),
+        s.http_port,
+    ) {
+        (true, Some(ip), Some(port)) => Some(format!("{ip}:{port}")),
+        _ => None,
+    };
+    let subtitle = if on { lan_hint(s) } else { lan.off.to_owned() };
+    view()
+        .child(b4_toggle(
+            t().settings.network.allow_lan,
+            Some(subtitle),
+            on,
+            !s.library.busy && s.phase != Phase::Starting,
+            || {
+                session::send(Message::Set(Change::AllowLan(
+                    !session::status().prefs.allow_lan,
+                )))
+            },
+        ))
+        .when(on, |v| {
+            v.when_some(address, |v, addr| {
+                v.child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .pb_2()
+                        .child(
+                            text(addr.clone())
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(ink())
+                                .number_of_lines(1),
+                        )
+                        .child(copy_button(i, "settings-lan-copy", addr, t().common.copy)),
+                )
+            })
+        })
         .into_element()
 }
 
@@ -293,7 +573,492 @@ impl Inputs {
     }
 }
 
-pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: bool) -> AnyElement {
+fn dns_field_header(label: &'static str, right: String) -> AnyElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .pt_2()
+        .child(
+            text(label)
+                .text_size(px(TEXT_BODY))
+                .text_color(ink())
+                .number_of_lines(1),
+        )
+        .child(
+            text(right)
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted())
+                .number_of_lines(1),
+        )
+        .into_element()
+}
+
+fn policy_row(i: Inputs) -> AnyElement {
+    let d = &t().settings.dns;
+    button()
+        .test_id("settings-dns-policy-open")
+        .accessibility_label(d.policy)
+        .w_full()
+        .min_h(px(44.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .cursor_pointer()
+        .hover(|s| s.bg(hover_fill()))
+        .active(|s| s.opacity(PRESSED_OPACITY))
+        .on_press(move || {
+            let parsed = clashlite::dns::parse_policy(&i.dns_policy.get_untracked())
+                .map(|list| {
+                    list.into_iter()
+                        .map(|(p, srv)| (p, srv.join(", ")))
+                        .collect()
+                })
+                .unwrap_or_else(|_| {
+                    i.dns_policy
+                        .get_untracked()
+                        .split([';', '\n'])
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .filter_map(|e| {
+                            e.split_once('=')
+                                .map(|(p, srv)| (p.trim().to_owned(), srv.trim().to_owned()))
+                        })
+                        .collect()
+                });
+            *i.dns_policy_rows.get_untracked().borrow_mut() = parsed;
+            i.dns_policy_batch.set(false);
+            i.dns_policy_error.set(String::new());
+            i.dns_policy_rev
+                .set(i.dns_policy_rev.get_untracked().wrapping_add(1));
+            i.dns_policy_modal.set(true);
+        })
+        .child(
+            text(d.policy)
+                .text_size(px(TEXT_BODY))
+                .text_color(ink())
+                .number_of_lines(1),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .child(dynamic(move || {
+                    text(format!(
+                        "{}  ›",
+                        d.policy_count(policy_entry_count(&i.dns_policy.get()))
+                    ))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(muted())
+                    .number_of_lines(1)
+                })),
+        )
+        .into_element()
+}
+
+fn policy_modal(i: Inputs) -> AnyElement {
+    dynamic(move || {
+        if !i.dns_policy_modal.get() {
+            return view().into_element();
+        }
+        let d = &t().settings.dns;
+        let batch = i.dns_policy_batch.get();
+        let _ = i.dns_policy_rev.get();
+        let rows_rc = i.dns_policy_rows.get();
+        let row_count = rows_rc.borrow().len();
+        let close = move || i.dns_policy_modal.set(false);
+
+        let body_area: AnyElement = if batch {
+            view()
+                .w_full()
+                .gap_2()
+                .child(multiline_field(
+                    i.dns_policy,
+                    "+.corp.example=192.0.2.1",
+                    160.,
+                ))
+                .child(subtle(d.policy_batch_hint))
+                .into_element()
+        } else {
+            let mut col = view().w_full().gap_2();
+            col = col.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        text(d.policy_domain)
+                            .flex_1()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted())
+                            .number_of_lines(1),
+                    )
+                    .child(
+                        text(d.policy_server)
+                            .flex_1()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted())
+                            .number_of_lines(1),
+                    )
+                    .child(view().w(px(32.))),
+            );
+            let mut list = view().w_full().gap_2();
+            for idx in 0..row_count {
+                let pattern_rc = rows_rc.clone();
+                let pattern_change_rc = rows_rc.clone();
+                let server_rc = rows_rc.clone();
+                let server_change_rc = rows_rc.clone();
+                let delete_rc = rows_rc.clone();
+                list = list.child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            nsh_base::input()
+                                .test_id("dns-policy-pattern")
+                                .value(move || {
+                                    pattern_rc
+                                        .borrow()
+                                        .get(idx)
+                                        .map(|r| r.0.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(move |v: &str| {
+                                    let mut rows = pattern_change_rc.borrow_mut();
+                                    if let Some(row) = rows.get_mut(idx) {
+                                        row.0 = v.to_owned();
+                                    }
+                                })
+                                .placeholder("+.corp.example")
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(BTN_H))
+                                .rounded(px(CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(edge())
+                                .bg(control())
+                                .px_3(),
+                        )
+                        .child(
+                            nsh_base::input()
+                                .test_id("dns-policy-servers")
+                                .value(move || {
+                                    server_rc
+                                        .borrow()
+                                        .get(idx)
+                                        .map(|r| r.1.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(move |v: &str| {
+                                    let mut rows = server_change_rc.borrow_mut();
+                                    if let Some(row) = rows.get_mut(idx) {
+                                        row.1 = v.to_owned();
+                                    }
+                                })
+                                .placeholder("192.0.2.1")
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(BTN_H))
+                                .rounded(px(CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(edge())
+                                .bg(control())
+                                .px_3(),
+                        )
+                        .child(
+                            icon_button(
+                                MINUS,
+                                32.,
+                                16.,
+                                true,
+                                false,
+                                false,
+                                d.policy_remove,
+                                move || {
+                                    delete_rc.borrow_mut().remove(
+                                        idx.min(delete_rc.borrow().len().saturating_sub(1)),
+                                    );
+                                    i.dns_policy_rev
+                                        .set(i.dns_policy_rev.get_untracked().wrapping_add(1));
+                                },
+                            )
+                            .test_id("dns-policy-remove"),
+                        ),
+                );
+            }
+            col = col
+                .child(scroll().max_h(px(280.)).child(list))
+                .child(
+                    button()
+                        .test_id("dns-policy-add")
+                        .h(px(32.))
+                        .px_2()
+                        .rounded(px(CONTROL_RADIUS))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover_fill()))
+                        .on_press({
+                            let add_rc = rows_rc.clone();
+                            move || {
+                                add_rc.borrow_mut().push((String::new(), String::new()));
+                                i.dns_policy_error.set(String::new());
+                                i.dns_policy_rev
+                                    .set(i.dns_policy_rev.get_untracked().wrapping_add(1));
+                            }
+                        })
+                        .child(symbol(PLUS, 14., muted()))
+                        .child(
+                            text(d.policy_add)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(ink())
+                                .number_of_lines(1),
+                        ),
+                )
+                .child(subtle(d.policy_servers_hint));
+            col.into_element()
+        };
+
+        let error = i.dns_policy_error.get();
+        let footer_left: AnyElement = if batch {
+            let structured_rc = rows_rc.clone();
+            action(
+                d.policy_structured,
+                true,
+                move || match clashlite::dns::parse_policy(&i.dns_policy.get_untracked()) {
+                    Ok(parsed) => {
+                        *structured_rc.borrow_mut() = parsed
+                            .into_iter()
+                            .map(|(p, srv)| (p, srv.join(", ")))
+                            .collect();
+                        i.dns_policy_batch.set(false);
+                        i.dns_policy_error.set(String::new());
+                        i.dns_policy_rev
+                            .set(i.dns_policy_rev.get_untracked().wrapping_add(1));
+                    }
+                    Err(e) => i.dns_policy_error.set(e.to_owned()),
+                },
+            )
+            .into_element()
+        } else {
+            let batch_rc = rows_rc.clone();
+            action(d.policy_batch, true, move || {
+                let rows = batch_rc.borrow().clone();
+                let text = rows
+                    .iter()
+                    .filter(|(p, s)| !p.trim().is_empty() || !s.trim().is_empty())
+                    .map(|(p, s)| format!("{}={}", p.trim(), s.trim()))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                i.dns_policy.set(text);
+                i.dns_policy_batch.set(true);
+                i.dns_policy_error.set(String::new());
+            })
+            .into_element()
+        };
+
+        modal_shell(
+            580.,
+            None,
+            true,
+            close,
+            view()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            text(d.policy)
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(crate::ui::components::weight_semibold())
+                                .text_color(ink())
+                                .number_of_lines(1),
+                        )
+                        .child(dynamic({
+                            let count_rc = rows_rc.clone();
+                            move || {
+                                let _ = i.dns_policy_rev.get();
+                                text(format!(
+                                    "{} / {}",
+                                    count_rc.borrow().len(),
+                                    clashlite::dns::MAX_POLICIES
+                                ))
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted())
+                                .number_of_lines(1)
+                            }
+                        })),
+                )
+                .child(subtle(d.policy_hint))
+                .child(body_area)
+                .when(!error.is_empty(), |v| v.child(warning(error.clone())))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(footer_left)
+                        .child(view().flex_1())
+                        .child(action(t().common.cancel, true, close))
+                        .child(primary_action(d.policy_complete, true, {
+                            let complete_rc = rows_rc.clone();
+                            move || {
+                                if i.dns_policy_batch.get_untracked() {
+                                    match clashlite::dns::parse_policy(
+                                        &i.dns_policy.get_untracked(),
+                                    ) {
+                                        Ok(parsed) => {
+                                            i.dns_policy
+                                                .set(clashlite::dns::format_policy(&parsed));
+                                            i.dns_policy_error.set(String::new());
+                                            close();
+                                        }
+                                        Err(e) => i.dns_policy_error.set(e.to_owned()),
+                                    }
+                                } else {
+                                    let rows = complete_rc.borrow().clone();
+                                    let mut text = String::new();
+                                    let mut failure: Option<String> = None;
+                                    for (idx, (pattern, servers)) in rows.iter().enumerate() {
+                                        if pattern.trim().is_empty() && servers.trim().is_empty() {
+                                            continue;
+                                        }
+                                        let line = format!("{}={}", pattern.trim(), servers.trim());
+                                        match clashlite::dns::parse_policy(&line) {
+                                            Ok(_) => {
+                                                if !text.is_empty() {
+                                                    text.push_str("; ");
+                                                }
+                                                text.push_str(&line);
+                                            }
+                                            Err(e) => {
+                                                failure = Some(format!("{} · {}", idx + 1, e));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    match failure {
+                                        Some(msg) => i.dns_policy_error.set(msg),
+                                        None => match clashlite::dns::parse_policy(&text) {
+                                            Ok(parsed) => {
+                                                i.dns_policy
+                                                    .set(clashlite::dns::format_policy(&parsed));
+                                                i.dns_policy_error.set(String::new());
+                                                close();
+                                            }
+                                            Err(e) => i.dns_policy_error.set(e.to_owned()),
+                                        },
+                                    }
+                                }
+                            }
+                        })),
+                ),
+        )
+        .into_element()
+    })
+    .into_element()
+}
+
+fn filter_modal(i: Inputs) -> AnyElement {
+    dynamic(move || {
+        if !i.dns_filter_modal.get() {
+            return view().into_element();
+        }
+        let d = &t().settings.dns;
+        let close = move || i.dns_filter_modal.set(false);
+        let draft = i.dns_filter_draft.get();
+        let count = clashlite::dns::parse_filter(&draft)
+            .map(|l| l.len())
+            .unwrap_or_else(|_| server_count(&draft));
+        let error = i.dns_filter_error.get();
+        let builtin_text = clashlite::dns::FAKE_IP_FILTER.join(", ");
+        modal_shell(
+            580.,
+            None,
+            true,
+            close,
+            view()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            text(d.fake_ip_filter)
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(crate::ui::components::weight_semibold())
+                                .text_color(ink())
+                                .number_of_lines(1),
+                        )
+                        .child(
+                            text(format!("{count} / {}", clashlite::dns::MAX_POLICIES))
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted())
+                                .number_of_lines(1),
+                        ),
+                )
+                .child(subtle(d.filter_hint))
+                .child(multiline_field(i.dns_filter_draft, "*.lan", 150.))
+                .child(
+                    view()
+                        .gap_1()
+                        .child(
+                            text(d.filter_builtin_list(clashlite::dns::FAKE_IP_FILTER.len()))
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted())
+                                .number_of_lines(1),
+                        )
+                        .child(scroll().max_h(px(110.)).child(subtle(builtin_text))),
+                )
+                .when(!error.is_empty(), |v| v.child(warning(error.clone())))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(action(d.filter_restore, true, move || {
+                            i.dns_filter_draft
+                                .set(clashlite::dns::FAKE_IP_FILTER.join("\n"));
+                            i.dns_filter_error.set(String::new());
+                        }))
+                        .child(view().flex_1())
+                        .child(action(t().common.cancel, true, close))
+                        .child(primary_action(d.policy_complete, true, move || {
+                            match clashlite::dns::parse_filter(&i.dns_filter_draft.get_untracked())
+                            {
+                                Ok(parsed) => {
+                                    i.dns_filter.set(clashlite::dns::format_filter(&parsed));
+                                    i.dns_filter_error.set(String::new());
+                                    close();
+                                }
+                                Err(e) => i.dns_filter_error.set(e.to_owned()),
+                            }
+                        })),
+                ),
+        )
+        .into_element()
+    })
+    .into_element()
+}
+
+pub(super) fn dns_section(
+    i: Inputs,
+    s: &clashlite::service::Status,
+    narrow: bool,
+    selected: Signal<Option<Tab>>,
+) -> AnyElement {
     let saved = s.dns.clone();
     let saved_mode = dns_mode_of(saved.custom, s.prefs.secure_dns);
     let draft_mode = i.dns_mode_draft.get().unwrap_or(saved_mode);
@@ -309,71 +1074,84 @@ pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
         _ => d.follow_hint.to_owned(),
     };
 
-    let mut body = view()
-        .gap(px(2.))
-        .child(b4_toggle(
-            sys.secure_dns,
-            Some(secure_dns_sub),
-            s.prefs.secure_dns,
-            ready && !saved.custom,
-            || {
-                session::send(Message::Set(Change::SecureDns(
-                    !session::status().prefs.secure_dns,
-                )))
-            },
-        ))
-        .child(b4_row(
-            d.main,
-            None,
-            view().w(px(230.)).flex_row().child(field(
-                i.dns_main,
-                "223.5.5.5, https://dns.example/dns-query",
-            )),
-        ))
-        .child(b4_row(
-            d.fallback,
-            None,
-            view()
-                .w(px(230.))
-                .flex_row()
-                .child(field(i.dns_fallback, d.optional)),
-        ))
-        .child(b4_toggle(
-            d.custom,
-            Some(custom_sub),
-            saved.custom,
-            ready,
-            {
-                let saved = saved.clone();
-                move || {
-                    if saved.custom {
-                        session::send(Message::Dns(clashlite::dns::Settings {
-                            custom: false,
-                            ..saved.clone()
-                        }));
-                        return;
-                    }
-                    match i.edited_dns(&clashlite::dns::Settings {
-                        custom: true,
-                        ..saved.clone()
-                    }) {
-                        Ok(next) => {
-                            i.dns_error.set(String::new());
-                            session::send(Message::Dns(next));
-                        }
-                        Err(e) => i.dns_error.set(e.into()),
-                    }
-                }
-            },
-        ))
-        .child(b4_row(
-            d.policy,
-            None,
-            view().w(px(230.)).flex_row().child(field(
-                i.dns_policy,
-                "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5",
-            )),
+    let mode_row = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            text(d.mode)
+                .text_size(px(TEXT_BODY))
+                .text_color(ink())
+                .number_of_lines(1),
+        )
+        .child(sliding_segmented(
+            "settings-dns-mode",
+            [
+                (0u8, d.mode_follow),
+                (1u8, sys.secure_dns),
+                (2u8, d.mode_custom),
+            ]
+            .into_iter()
+            .map(|(mode, label)| {
+                SegmentSpec::new(label, draft_mode == mode, ready, move || {
+                    i.dns_mode_draft.set(Some(mode));
+                    i.dns_error.set(String::new());
+                })
+                .test_id(match mode {
+                    1 => "settings-dns-mode-secure",
+                    2 => "settings-dns-mode-custom",
+                    _ => "settings-dns-mode-follow",
+                })
+            })
+            .collect(),
         ));
+
+    let mut body = view().gap(px(2.)).child(mode_row).child(subtle(mode_hint));
+
+    if draft_mode == 0 {
+        let status_text = if saved.nameserver.is_empty() {
+            d.custom_unset.to_owned()
+        } else {
+            d.custom_configured(saved.nameserver.len())
+        };
+        body = body.child(b4_nav_sub(d.edit_custom, Some(status_text), move || {
+            i.dns_mode_draft.set(Some(2));
+            i.dns_error.set(String::new());
+        }));
+    }
+
+    if draft_mode == 2 {
+        let main = i.dns_main;
+        let fallback = i.dns_fallback;
+        body = body
+            .child(dynamic(move || {
+                dns_field_header(
+                    d.main,
+                    format!("{}  {} / 8", d.required, server_count(&main.get())),
+                )
+            }))
+            .child(multiline_field(i.dns_main, "223.5.5.5", 56.))
+            .child(dynamic(move || {
+                dns_field_header(
+                    d.fallback,
+                    format!("{}  {} / 8", d.optional, server_count(&fallback.get())),
+                )
+            }))
+            .child(multiline_field(i.dns_fallback, d.optional, 36.))
+            .child(policy_row(i));
+
+        if clashlite::dns::FAKE_IP_SUPPORTED {
+            body = body.child(b4_toggle(
+                d.fake_ip,
+                Some(d.fake_ip_hint.to_owned()),
+                i.dns_fake_ip.get(),
+                ready,
+                move || {
+                    i.dns_fake_ip.set(!i.dns_fake_ip.get_untracked());
+                },
+            ));
+        }
 
         let filter = i.dns_filter;
         body = body.child(
@@ -456,8 +1234,14 @@ pub(super) fn dns_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
                         i.reset_dns(&original)
                     }))
                     .child(primary_action(d.save, ready, move || {
-                        match i.edited_dns(&base) {
-                            Ok(next) => {
+                        if i.dns_saving.get_untracked() {
+                            return;
+                        }
+                        let mode = i.dns_mode_draft.get_untracked().unwrap_or_else(|| {
+                            dns_mode_of(base.custom, session::status().prefs.secure_dns)
+                        });
+                        match i.edited_dns_mode(mode, &base) {
+                            Ok((secure, settings)) => {
                                 i.dns_error.set(String::new());
                                 i.dns_saving.set(true);
                                 session::send(Message::DnsMode(secure, settings));

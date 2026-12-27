@@ -1268,6 +1268,9 @@ fn reset_clears_choices_and_custom_dns() {
     service.send(Message::Quit).unwrap();
 }
 #[test]
+    service
+        .send(Message::DnsMode(false, payload.clone()))
+        .unwrap();
 fn bypass_list_is_validated_and_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let launch = || {

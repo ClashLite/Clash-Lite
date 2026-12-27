@@ -1905,6 +1905,11 @@ pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoEleme
         .px_3()
 }
 
+pub(super) fn multiline_field(
+    value: Signal<String>,
+    hint: &'static str,
+    min_h: f32,
+) -> impl IntoElement {
 pub(super) fn field_submit(
     value: Signal<String>,
     hint: &'static str,
