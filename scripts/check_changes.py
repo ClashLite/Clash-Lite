@@ -191,6 +191,9 @@ def _classify(path, script_tests, has_rust_tests):
         return "cargo", CargoTarget(filter="i18n::")
     if path == "scripts/bench/screenshots.py" and "test_tooling.py" in script_tests:
         return "script", "test_tooling.py"
+    if path == "scripts/bench/screenshot_compare.py" \
+            and "test_screenshot_compare.py" in script_tests:
+        return "script", "test_screenshot_compare.py"
     if parts[0] == "scripts" and len(parts) == 2:
         name = parts[1]
         if name.startswith("test_") and name.endswith(".py"):

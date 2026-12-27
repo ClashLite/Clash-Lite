@@ -197,6 +197,8 @@ python scripts/bench/screenshots.py --page Home Proxy Files Links Rules Logs Tes
 
 脚本核对输出尺寸，布局需人工确认。倍率为绘制倍率，不覆盖物理显示器切换、系统字体缩放或鼠标键盘操作。Windows 与 macOS 仍需要图形会话；Linux 仅支持原生预览手动截图，自动捕获待无头合成器方案。
 
+基线比对用 [screenshot_compare.py](../scripts/bench/screenshot_compare.py)（纯标准库 PNG 解码）：`python scripts/bench/screenshot_compare.py <基线目录> <当前目录>` 逐图检查缺失/多余、尺寸、解码错误及像素差，任一通道差超过 `--tolerance`（默认 8）的像素占比超过 `--max-diff-ratio`（默认 0.001）即失败退出 1；确认新图正确后加 `--update` 把当前目录写入基线。基线只能在同平台、同倍率、同捕获方式下比较（字体与抗锯齿差异会改变像素），须分平台在图形会话中捕获保存；CI 无头环境只以合成图片回归比对逻辑本身（`test_screenshot_compare.py`，已接入 `scripts/check.py --scripts-only` 与桌面 CI），不截真实屏幕。
+
 ## 测试
 
 ```sh
