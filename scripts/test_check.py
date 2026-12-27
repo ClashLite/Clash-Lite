@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -1104,17 +1105,208 @@ class NextestRunnerTests(unittest.TestCase):
         self.assertEqual(step["ignored"], 49)
 
 
+_PR_TRIGGER_NAMES = frozenset({"pull_request", "pull_request_target"})
+_WORKFLOW_ON_RE = re.compile(r"^(?:on|\"on\"|'on')\s*:\s*(.*?)\s*$")
+
+
+def _strip_yaml_comment(value):
+    """Drop a YAML trailing comment, ignoring `#` inside quotes."""
+    in_single = in_double = False
+    for idx, ch in enumerate(value):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or value[idx - 1] in " \t":
+                return value[:idx].rstrip()
+    return value
+
+
+def _unquote_yaml(token):
+    token = token.strip().strip(",")
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+        return token[1:-1].strip()
+    return token.split()[0] if token.split() else token
+
+
+def _split_flow_top_level(inner):
+    """Split a flow collection body on commas not nested in [] or {}."""
+    parts, depth, current = [], 0, []
+    for ch in inner:
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    if current:
+        parts.append("".join(current))
+    return parts
+
+
+def _extract_flow_body(text):
+    """Body of a balanced flow collection at the start of `text`, or None."""
+    depth = 0
+    for idx, ch in enumerate(text):
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                return text[1:idx]
+    return None
+
+
+def _flow_trigger_names(text):
+    """Trigger names from a flow sequence/mapping body (brackets stripped)."""
+    names = set()
+    for part in _split_flow_top_level(text):
+        part = _strip_yaml_comment(part).strip()
+        if not part:
+            continue
+        # Mapping entries are keyed (`pull_request: {...}`); sequence
+        # entries are bare scalars. Only the key/first token is a trigger.
+        if ":" in part:
+            part = part.split(":", 1)[0]
+        name = _unquote_yaml(part)
+        if name:
+            names.add(name)
+    return names
+
+
+def _workflow_trigger_names(text):
+    """Parse the top-level `on:` value of a workflow without a YAML parser.
+
+    Covers the shapes GitHub Actions accepts: a single-line scalar, a
+    single- or multi-line flow sequence/mapping, a block mapping (keys at
+    the shallowest indent) and a block sequence. Only the `on:` block is
+    considered, so later job/run text mentioning an event name is ignored.
+    """
+    lines = text.splitlines()
+    start = inline = None
+    for idx, line in enumerate(lines):
+        match = _WORKFLOW_ON_RE.match(line)
+        if match:
+            start, inline = idx, _strip_yaml_comment(match.group(1)).strip()
+            break
+    if start is None:
+        return set()
+    if inline:
+        if inline[0] in "[{":
+            body, idx = inline, start
+            while _extract_flow_body(body) is None and idx + 1 < len(lines):
+                idx += 1
+                body += " " + _strip_yaml_comment(lines[idx]).strip()
+            extracted = _extract_flow_body(body)
+            return _flow_trigger_names(extracted if extracted is not None else body[1:])
+        return {_unquote_yaml(inline)}
+    block = []
+    for line in lines[start + 1:]:
+        stripped = _strip_yaml_comment(line)
+        if not stripped.strip():
+            continue
+        if stripped[0] not in " \t":
+            break
+        block.append(stripped)
+    if not block:
+        return set()
+    joined = " ".join(line.strip() for line in block)
+    if joined[0] in "[{":
+        extracted = _extract_flow_body(joined)
+        return _flow_trigger_names(extracted if extracted is not None else joined[1:])
+    min_indent = min(len(line) - len(line.lstrip()) for line in block)
+    names = set()
+    for line in block:
+        if len(line) - len(line.lstrip()) != min_indent:
+            continue
+        item = line.strip()
+        if item.startswith("-"):
+            item = item[1:].strip()
+            if ":" in item:
+                item = item.split(":", 1)[0]
+        elif ":" in item:
+            item = item.split(":", 1)[0]
+        name = _unquote_yaml(item)
+        if name:
+            names.add(name)
+    return names
+
+
 class WorkflowGuardTests(unittest.TestCase):
+    def test_trigger_parser_covers_single_line_array_and_block_forms(self):
+        positives = {
+            "scalar": "on: pull_request\njobs: {}\n",
+            "scalar-target": "on: pull_request_target\n",
+            "quoted-scalar": "on: 'pull_request'\n",
+            "array-single-line": "on: [push, pull_request]\n",
+            "array-quoted": 'on: ["pull_request_target", push]\n',
+            "array-multi-line": "on: [\n  push,\n  pull_request,\n]\njobs: {}\n",
+            "flow-mapping": "on: {push: {branches: [main]}, pull_request: {branches: [main]}}\n",
+            "block-mapping": "on:\n  pull_request:\n    branches: [main]\n  push:\n    branches: [main, Dev]\n",
+            "block-mapping-target": "on:\n  workflow_dispatch:\n  pull_request_target:\n",
+            "block-sequence": "on:\n  - push\n  - pull_request\njobs: {}\n",
+            "block-flow": "on:\n  [push, pull_request]\n",
+            "quoted-key": "'on':\n  \"pull_request\":\n",
+            "block-mistyped-indent": "on:\n    pull_request:\n    push:\n",
+        }
+        for label, text in positives.items():
+            with self.subTest(label=label):
+                self.assertTrue(
+                    _PR_TRIGGER_NAMES & _workflow_trigger_names(text),
+                    msg=f"parser missed PR trigger in {label!r} form",
+                )
+        negatives = {
+            "push-only": "on:\n  push:\n    branches: [main, Dev]\n  workflow_dispatch:\njobs: {}\n",
+            "branch-named-like-event": "on:\n  push:\n    branches: [pull_request]\njobs: {}\n",
+            "comment": "on: push  # pull_request mentioned in a comment\n",
+            "later-job-text": "on: push\njobs:\n  run: echo pull_request\n",
+            "flow-branch-named-like-event": "on: {push: {branches: [pull_request]}}\n",
+        }
+        for label, text in negatives.items():
+            with self.subTest(label=label):
+                self.assertFalse(
+                    _PR_TRIGGER_NAMES & _workflow_trigger_names(text),
+                    msg=f"parser false-positive on {label!r} form",
+                )
+
+    def test_no_workflow_uses_pull_request_triggers_or_event_logic(self):
+        workflows_dir = Path(__file__).resolve().parents[1] / ".github/workflows"
+        files = sorted(workflows_dir.glob("*.yml")) + sorted(workflows_dir.glob("*.yaml"))
+        self.assertTrue(files, msg="expected at least one workflow file")
+        for wf in files:
+            text = wf.read_text(encoding="utf-8")
+            with self.subTest(workflow=wf.name):
+                self.assertFalse(
+                    _PR_TRIGGER_NAMES & _workflow_trigger_names(text),
+                    msg=f"{wf.name} must not trigger checks on a PR event",
+                )
+                self.assertNotIn(
+                    "github.event.pull_request",
+                    text,
+                    msg=f"{wf.name} must not use PR-event-specific logic",
+                )
+        root_agents = Path(__file__).resolve().parents[1] / "AGENTS.md"
+        agents_text = root_agents.read_text(encoding="utf-8")
+        self.assertIn("禁止恢复或新增 PR 自动检查", agents_text)
+        self.assertIn("禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流", agents_text)
+
     def test_pr_checks_use_read_only_checkout_and_no_release_trigger(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
         desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
-        self.assertRegex(desktop, r"(?m)^  pull_request:$")
-        self.assertNotIn("pull_request_target:", desktop)
+        # Desktop checks stay available via push to main/Dev and manual
+        # dispatch only; there is no PR trigger (see AGENTS.md).
+        self.assertIn("workflow_dispatch:", desktop)
+        self.assertRegex(desktop, r"(?m)^\s+branches:\s*\[main,\s*Dev\]")
         self.assertIn("contents: read", desktop)
         self.assertIn("persist-credentials: false", desktop)
         self.assertIn("python scripts/check_docs.py", desktop)
         release = (workflows / "release.yml").read_text(encoding="utf-8")
-        self.assertNotRegex(release, r"(?m)^  pull_request(_target)?:")
+        self.assertIn("workflow_dispatch:", release)
+        self.assertIn("contents: write", release)
 
 
     def test_workflows_avoid_falsy_ternary_and_keep_linux_full_history(self):

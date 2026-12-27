@@ -1,7 +1,6 @@
 name: Desktop checks
 on:
   workflow_dispatch:
-  pull_request:
   push:
     branches: [main, Dev]
     paths: ['src/**', 'tests/**', 'crates/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', 'CONTRIBUTING.md', 'AGENTS.md', 'docs/GUIDE.md', 'docs/AGENT_TASKS.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
@@ -42,7 +41,7 @@ jobs:
       - name: Check release entries
         if: runner.os == 'Linux'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          BASE: ${{ github.event.before || '' }}
         run: python scripts/changelog.py check --base "$BASE"
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest

@@ -16,6 +16,12 @@
 - README、截图、平台表和内存图查[任务手册](docs/AGENT_TASKS.md)与对应 README。资源移动前查引用，归档后逐文件比对，不整体忽略 icons 或 docs。
 - macOS 打包时 `.app` 签名不覆盖子组件。签应用前逐个按需 ad-hoc 签署 Contents/MacOS 下的辅助程序（含 concord、clashlite-agent），在 scripts/test_packaging.py 覆盖 Intel 等平台未签名输入。
 
+## PR 自动检查
+
+- 禁止恢复或新增 PR 自动检查：任何 `.github/workflows/*.yml` 或 `*.yaml` 不得用 `pull_request`、`pull_request_target` 等 PR 事件触发检查、构建或发布，不得借单行、数组（流式序列）或多行块映射等 YAML 写法绕过此规则。保留 `main`、`Dev` 的 push 触发、`workflow_dispatch` 手动验证、原有发布权限与本地门禁 `scripts/check.py`。
+- 禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流：不得为 PR 分支自动触发 Desktop checks，不得在创建或更新 PR 后以等待自动检查结果代替本地门禁，也不得调用 `github.event.pull_request` 等 PR 专属逻辑。
+- 除非用户在当前任务中显式授权改变本规则，否则不得恢复、新增或绕过上述禁止；授权不推定到其他 PR、分支或工作流。
+
 ## 验证与交付
 
 - 遵循[代码与注释](CONTRIBUTING.md#代码与注释)和[单元测试与回归](CONTRIBUTING.md#单元测试与回归)。先复现再修复。按贡献指南运行 `python3 scripts/check.py`，含格式、测试、Clippy、差异检查和更新日志 check、audit、preview、preview --stable。逐项核对发布以来的提交与日志。
