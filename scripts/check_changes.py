@@ -20,6 +20,7 @@ SCRIPT_TEST_MAP = {
     "change_fragments": "test_change_fragments.py",
     "file_ownership": "test_file_ownership.py",
     "task_report": "test_task_report.py",
+    "verify_integration": "test_verify_integration.py",
     "check": "test_check.py",
     "check_changes": "test_check.py",
     "doctor": "test_tooling.py",
