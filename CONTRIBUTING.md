@@ -129,8 +129,10 @@ git diff --check
 2. 将 `CLASHLITE_TEST_EXE` 设为本平台可信内核副本的绝对路径。先验证锁文件，再用临时订阅跑端口冲突、连接和 UDP/IPv6 回环测试。确认每条命令实际执行了对应测试。
 
    ```sh
-   cargo test --locked --bin clashlite -- --ignored --exact service::tests::packaged_core_matches_pin
-   cargo test --locked --bin clashlite -- --ignored --exact --test-threads=1 core::tests::live core::tests::live_connections core::tests::live_udp_and_ipv6_loopback
+   cargo test --locked --lib -- --ignored --exact service::tests::packaged_core_matches_pin
+   cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live
+   cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_connections
+   cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_udp_and_ipv6_loopback
    ```
 
 3. 在可恢复的独立系统中记录代理、网卡、路由和 DNS。用合成配置分别开启系统代理、TUN、两者同时开启，逐项测试单杀内核、托盘退出和强制结束测试进程树。单杀内核时核对自动重启及接管模式。退出后核对原代理、路由和 DNS，确认测试网卡消失、端口释放。每轮恢复快照，不用承担开发连接的客户端测试。

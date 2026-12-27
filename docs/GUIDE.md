@@ -206,8 +206,8 @@ cargo clippy --locked --all-targets -- -D warnings
 在隔离环境中将 CLASHLITE_TEST_EXE 指向可信的独立 Concord 副本，再单独运行回环测试。其他被忽略的测试可能涉及真实系统设置，运行前请逐项检查。
 
 ```sh
-cargo test --locked core::tests::live -- --exact --ignored --test-threads=1
-cargo test --locked core::tests::live_chain_loopback -- --exact --ignored --test-threads=1
+cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live
+cargo test --locked --lib -- --ignored --exact --test-threads=1 core::tests::live_chain_loopback
 ```
 
 在 Windows 上，确认已运行的本地系统代理允许访问 Google 检测地址后，将 `CLASHLITE_TEST_PROXY_PORT` 设为该代理端口，再运行 `cargo test --locked --bin clashlite live_windows_diagnostic -- --ignored`。该测试读取 WinINet、探测回环端口、解析域名并通过指定代理发起 HTTPS 请求，不切换代理。内核运行状态和错误计数由测试提供。
