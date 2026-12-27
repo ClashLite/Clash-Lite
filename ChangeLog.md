@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **构建·升级 NSH 至最新版**：NSH 锁定提交由 `a0fceced` 升级至 `e89cf5ff`（0.11.1 后），vendored Windows 后端同步变基并保留空闲设备释放补丁，编辑器变更回调改为读取新版载荷的整段文本。适用于 Windows、macOS 和 Linux。
 - **发布·正式版可直接出 -fix 修复版**：`Desktop release` 选择 `continue` + `stable` + `fix` 可从当前正式版发布同版本修复版（如 `0.6.1-fix`），更新器正式通道将同核心 `-fix` 视为新于正式版并提供更新。适用于 Windows、macOS 和 Linux。
 - **发布·支持正式修复版 -fix 后缀**：`Desktop release` 新增可选 `suffix=fix`（仅限 `stable`，如 `0.6.1-fix`），发布时标记为正式版与 `latest`；更新器正式通道同步识别 `-fix` 版本（旧版本客户端需升级后才可识别）。
 - **系统代理·同步 Windows 环境变量代理**：Windows 开启系统代理时备份 `HKCU\Environment` 中的 `HTTP_PROXY`、`HTTPS_PROXY`，同步为当前核心实际端口并广播变更通知，退出或关闭时仅在仍归本实例所有时恢复并自动清理已关闭的本地死端口；其他平台不变。

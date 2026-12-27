@@ -1977,8 +1977,8 @@ pub(super) fn script_editor(state: EnhanceState) -> impl IntoElement {
                         .indent_guides(true)
                         .diagnostics(move || diag_marks.clone())
                         .default_value(state.script_source.get_untracked())
-                        .on_change(move |v: &SharedString| {
-                            state.script_source.set(v.to_string());
+                        .on_change(move |v: &nsh_base::editor::EditorChange| {
+                            state.script_source.set(v.value.to_string());
                             state.draft_error.set(String::new());
                         })
                         .on_selection_change(move |all: &Vec<nsh_base::editor::EditorSelection>| {

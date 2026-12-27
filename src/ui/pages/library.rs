@@ -1111,7 +1111,9 @@ pub(in crate::ui) fn files(
                                     .tab_size(2u32)
                                     .line_numbers(true)
                                     .default_value(e.patch.get_untracked())
-                                    .on_change(move |v: &SharedString| e.patch.set(v.clone()))
+                                    .on_change(move |v: &nsh_base::editor::EditorChange| {
+                                        e.patch.set(v.value.clone())
+                                    })
                                     .size_full(),
                             ),
                     )
