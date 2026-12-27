@@ -309,7 +309,12 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
     }
 
     let listening_line: AnyElement = if s.phase == Phase::Running && !s.endpoint.is_empty() {
-        let endpoint = s.endpoint.clone();
+        let endpoint = s
+            .endpoint
+            .split(" · ")
+            .map(|seg| seg.rsplit(' ').next().unwrap_or(seg).to_owned())
+            .collect::<Vec<_>>()
+            .join(" · ");
         view()
             .flex_row()
             .items_center()
@@ -341,7 +346,7 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
 
     let configured_line = s.prefs.mixed_port.and_then(|p| {
         let actual = s.http_port?;
-        (p.get() != actual && s.phase == Phase::Running).then(|| n.port_configured(&p.to_string()))
+        (p.get() != actual && s.phase == Phase::Running).then(|| n.port_configured(p.to_string()))
     });
 
     let target_edited = if custom {

@@ -1361,7 +1361,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
         .test_id("about-scene")
         .w(px(320.))
         .max_w_full()
-        .h(px(150.))
+        .h(px(112.))
         .rounded(px(CONTROL_RADIUS))
         .overflow_hidden()
         .flex_shrink(0.)
@@ -1372,7 +1372,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 ABOUT_SCENE_LIGHT
             }))
             .w(px(320.))
-            .h(px(150.)),
+            .h(px(112.)),
         );
 
     view()

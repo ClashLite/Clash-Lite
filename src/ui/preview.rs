@@ -14,6 +14,7 @@ struct Options {
     language: String,
     fixture: String,
     duration: u64,
+    settings_tab: usize,
 }
 
 impl Options {
@@ -25,6 +26,7 @@ impl Options {
             language: "zh-CN".into(),
             fixture: "normal".into(),
             duration: 15000,
+            settings_tab: 0,
         };
         while let Some(key) = args.next() {
             let value = args
@@ -55,6 +57,13 @@ impl Options {
                     ) =>
                 {
                     options.fixture = value
+                }
+                "--settings-tab" => {
+                    options.settings_tab = value
+                        .parse()
+                        .ok()
+                        .filter(|v| (0..=5).contains(v))
+                        .ok_or("settings tab must be 0..5")?;
                 }
                 "--duration-ms" => {
                     options.duration = value
@@ -146,6 +155,31 @@ fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
         .samples
         .back()
         .map(|&(down, up)| core::Rate { down, up });
+    if options.page == Page::Settings {
+        state.bypass = vec![
+            "*.corp.example".into(),
+            "192.168.*".into(),
+            "printer.local".into(),
+        ];
+        state.dns = clashlite::dns::Settings {
+            custom: true,
+            nameserver: vec![
+                "https://1.1.1.1/dns-query".into(),
+                "tls://1.0.0.1:853".into(),
+            ],
+            fallback: vec!["223.5.5.5".into()],
+            policy: vec![
+                ("+.corp.example".into(), vec!["192.0.2.1".into()]),
+                (
+                    "geosite:cn".into(),
+                    vec!["223.5.5.5".into(), "119.29.29.29".into()],
+                ),
+            ],
+            fake_ip: true,
+            fake_ip_filter: Vec::new(),
+            advanced: None,
+        };
+    }
     state.traffic = std::sync::Arc::new(traffic::Summary {
         today: (4_000_000_000, 1_720_000_000),
         month: (12_700_000_000, 4_060_000_000),
@@ -176,6 +210,7 @@ fn PreviewWindow() -> impl IntoElement {
                 desktop::quit,
             );
             let mut inputs = Inputs::new();
+            inputs.settings_tab.set(options.settings_tab);
             inputs.ip.fetch = |_| {
                 Ok(clashlite::ipinfo::IpInfo {
                     ip: "203.0.113.4".parse().unwrap(),

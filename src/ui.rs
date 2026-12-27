@@ -99,6 +99,8 @@ pub(crate) fn desktop_widget_registry(
 use pages::*;
 use shell::shell;
 use tray::menu;
+type PolicyRows = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
+
 #[derive(Clone, Copy)]
 struct Inputs {
     owner: Owner,
@@ -159,7 +161,7 @@ struct Inputs {
     dns_fake_ip: Signal<bool>,
     dns_policy_modal: Signal<bool>,
     dns_policy_batch: Signal<bool>,
-    dns_policy_rows: Signal<std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>>,
+    dns_policy_rows: Signal<PolicyRows>,
     dns_policy_rev: Signal<u64>,
     dns_policy_error: Signal<String>,
     dns_filter_modal: Signal<bool>,
@@ -1542,7 +1544,7 @@ impl Inputs {
             dns_filter: signal(String::new()),
             dns_error: signal(String::new()),
             dns_mode_draft: signal(None),
-            dns_fake_ip: signal(false),
+            dns_fake_ip: signal(session::status().dns.fake_ip),
             dns_policy_modal: signal(false),
             dns_policy_batch: signal(false),
             dns_policy_rows: signal(std::rc::Rc::new(std::cell::RefCell::new(Vec::new()))),
@@ -1618,7 +1620,7 @@ impl Inputs {
             accent_error: signal(false),
             shortcut_recording: signal(None),
             shortcut_failed: signal([false; 4]),
-            bypass: signal(String::new()),
+            bypass: signal(session::status().bypass.join("\n")),
             bypass_error: signal(false),
             process: signal(String::new()),
             target: signal(String::new()),
