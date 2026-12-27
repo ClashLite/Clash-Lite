@@ -97,6 +97,8 @@ class ManifestTests(unittest.TestCase):
                            update_manifest.version_key({"version": "1.0.0-beta.10"}))
         self.assertGreater(update_manifest.version_key({"version": "1.0.0"}),
                            update_manifest.version_key({"version": "1.0.0-rc.1"}))
+        self.assertGreater(update_manifest.version_key({"version": "1.0.0-fix"}),
+                           update_manifest.version_key({"version": "1.0.0"}))
 
     def test_missing_checksum_is_an_error(self):
         self.release("v1.2.0")

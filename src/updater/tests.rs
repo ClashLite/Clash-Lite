@@ -251,8 +251,12 @@ fn stable_channel_accepts_fix_hotfix_release() {
         panic!("expected v0.6.1-fix update for 0.6.0")
     };
     assert_eq!(pkg.version, "0.6.1-fix");
+    let State::Available(pkg) = select(body.as_bytes(), "0.6.1").unwrap() else {
+        panic!("expected v0.6.1-fix update for 0.6.1")
+    };
+    assert_eq!(pkg.version, "0.6.1-fix");
     assert!(matches!(
-        select(body.as_bytes(), "0.6.1"),
+        select(body.as_bytes(), "0.6.1-fix"),
         Ok(State::Current)
     ));
 

@@ -38,7 +38,7 @@ def version_key(version):
     if not match:
         raise ValueError(f"Invalid release version: {version}")
     major, minor, patch, channel, number, fix = match.groups()
-    rank = ("alpha", "beta", "rc", "fix", None).index("fix" if fix else channel)
+    rank = ("alpha", "beta", "rc", None, "fix").index("fix" if fix else channel)
     return (int(major), int(minor), int(patch), rank, int(number or 0))
 
 

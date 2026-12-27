@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: 版本递增（continue 延续当前预发布周期）
+        description: 版本递增（continue 延续当前预发布周期；正式版出 -fix 修复版时选 continue+stable+fix）
         type: choice
         options: [continue, patch, minor, major]
         default: continue

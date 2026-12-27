@@ -83,10 +83,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(next_version(old, bump, channel), expected)
         self.assertEqual(next_version("0.6.0", "patch", "stable", "fix"), "0.6.1-fix")
         self.assertEqual(next_version("0.6.1-rc.5", "continue", "stable", "fix"), "0.6.1-fix")
+        self.assertEqual(next_version("0.6.1", "continue", "stable", "fix"), "0.6.1-fix")
         self.assertFalse(changelog.is_preview("0.6.1-fix"))
         self.assertTrue(changelog.is_preview("0.6.1-rc.5"))
         self.assertLess(changelog.version_key("0.6.1-rc.9"), changelog.version_key("0.6.1-fix"))
-        self.assertLess(changelog.version_key("0.6.1-fix"), changelog.version_key("0.6.1"))
+        self.assertLess(changelog.version_key("0.6.1"), changelog.version_key("0.6.1-fix"))
         with self.assertRaises(ValueError):
             next_version("0.6.0", "patch", "rc", "fix")
         for old, channel in [
@@ -98,6 +99,8 @@ class ReleaseTests(unittest.TestCase):
                 next_version(old, "continue", channel)
         with self.assertRaises(ValueError):
             next_version("1.2.3", "continue", "stable")
+        with self.assertRaises(ValueError):
+            next_version("0.6.1-fix", "continue", "stable", "fix")
 
     def test_incremental_previews_and_stable_reset(self):
         with repository():

@@ -91,7 +91,8 @@ def validate_platforms(items, *, tag=None):
 
 def version_key(entry):
     core, _, pre = entry["version"].partition("-")
-    return tuple(int(part) for part in core.split(".")), pre == "", tuple((0, int(x)) if x.isdigit() else (1, x) for x in pre.split("."))
+    rank = {"alpha": 0, "beta": 1, "rc": 2, "fix": 4}.get(pre.split(".", 1)[0], 3)
+    return tuple(int(part) for part in core.split(".")), rank, tuple((0, int(x)) if x.isdigit() else (1, x) for x in pre.split("."))
 
 
 def url_exists(url, *, timeout=15, retries=2):

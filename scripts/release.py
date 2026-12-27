@@ -28,7 +28,10 @@ def next_version(current, bump, channel, suffix=""):
     key = version_key(current)
     core = list(key[:3])
     if bump == "continue":
+        # A -fix build continues the stable line itself; plain stable has no preview to continue.
         if key[3] == 4:
+            raise ValueError("Already a fix release; bump patch for the next fix")
+        if key[3] == 3 and suffix != "fix":
             raise ValueError("Continue requires an existing preview")
     else:
         index = ("major", "minor", "patch").index(bump)
