@@ -234,6 +234,38 @@ fn mac_preview_tag_is_platform_and_channel_specific() {
     }
 }
 
+#[test]
+fn stable_channel_accepts_fix_hotfix_release() {
+    let body = serde_json::json!({
+        "tag_name": "v0.6.1-fix",
+        "draft": false,
+        "prerelease": false,
+        "assets": [{
+            "name": filename("0.6.1-fix", false).unwrap(),
+            "size": 64,
+            "digest": format!("sha256:{}", "ab".repeat(32)),
+        }]
+    })
+    .to_string();
+    let State::Available(pkg) = select(body.as_bytes(), "0.6.0").unwrap() else {
+        panic!("expected v0.6.1-fix update for 0.6.0")
+    };
+    assert_eq!(pkg.version, "0.6.1-fix");
+    assert!(matches!(
+        select(body.as_bytes(), "0.6.1"),
+        Ok(State::Current)
+    ));
+
+    let list = serde_json::to_vec(&serde_json::json!([
+        {"tag_name":"v0.6.1-fix","draft":false,"prerelease":false,"assets":[]}
+    ]))
+    .unwrap();
+    assert!(matches!(
+        select_list(&list, "0.6.0", false),
+        Ok(State::Missing(v)) if v == "0.6.1-fix"
+    ));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn mac_preview_uses_selected_tags_checksums() {

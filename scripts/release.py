@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from changelog import VERSION, archive, changes, read_log, render, version_key
+from changelog import VERSION, archive, changes, is_preview, read_log, render, version_key
 from release_matrix import matrix
 from verify_release import (
     check_workspace_versions,
@@ -20,11 +20,15 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
-def next_version(current, bump, channel):
+def next_version(current, bump, channel, suffix=""):
+    if suffix not in ("", "fix"):
+        raise ValueError(f"Unsupported suffix: {suffix}")
+    if suffix == "fix" and channel != "stable":
+        raise ValueError("The -fix suffix is only supported for stable releases")
     key = version_key(current)
     core = list(key[:3])
     if bump == "continue":
-        if key[3] == 3:
+        if key[3] == 4:
             raise ValueError("Continue requires an existing preview")
     else:
         index = ("major", "minor", "patch").index(bump)
@@ -35,12 +39,14 @@ def next_version(current, bump, channel):
     if channel != "stable":
         number = key[4] + 1 if bump == "continue" and rank == key[3] else 1
         version += f"-{channel}.{number}"
+    elif suffix == "fix":
+        version += "-fix"
     if version_key(version) <= key:
         raise ValueError("Cannot move backwards to an earlier release channel")
     return version
 
 
-def plan(ref, platform, mode, bump, channel, resume=""):
+def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
     if not ref.startswith("refs/heads/"):
         raise ValueError("Select a branch, not a tag")
     publishing = mode in ("draft", "publish")
@@ -54,7 +60,7 @@ def plan(ref, platform, mode, bump, channel, resume=""):
     source = git("rev-parse", "HEAD")
     if resume:
         resume_version = resume.removeprefix("v")
-        resume_tags = tags if "-" in resume_version else [t for t in tags if "-" not in t]
+        resume_tags = tags if is_preview(resume_version) else [t for t in tags if not is_preview(t)]
         resume_latest = max([local, *resume_tags], key=version_key)
         if (not publishing or resume != f"v{resume_latest}" or local != resume_latest or resume_latest not in tags
                 or git("log", "-1", "--format=%B", f"refs/tags/{resume}") != f"Release {resume}\n\nRelease-Ref: {ref}"):
@@ -68,13 +74,13 @@ def plan(ref, platform, mode, bump, channel, resume=""):
         # Allow main to keep cutting 0.5.x stable patches while a newer 0.6.0-alpha.x
         # preview line already exists on another branch.
         if channel == "stable" and bump != "continue":
-            stable_tags = [t for t in tags if "-" not in t]
+            stable_tags = [t for t in tags if not is_preview(t)]
             base = max([local, *stable_tags], key=version_key)
-        version = next_version(base, bump, channel)
-        items = changes(sections, "-" not in version)
+        version = next_version(base, bump, channel, suffix)
+        items = changes(sections, not is_preview(version))
         if publishing and (not items or f"v{version}" in sections or version in tags):
             raise ValueError("Empty or duplicate release")
-    if publishing and "-" not in version and ref != "refs/heads/main":
+    if publishing and not is_preview(version) and ref != "refs/heads/main":
         raise ValueError("Stable releases require main")
     return {
         "version": version, "tag": f"v{version}", "previous": base, "source": source,
@@ -114,7 +120,8 @@ if __name__ == "__main__":
     env = os.environ
     if args.command == "plan":
         data, notes = plan(env["GITHUB_REF"], env["PLATFORM"], env["MODE"],
-                           env["BUMP"], env["CHANNEL"], env["RESUME"])
+                           env["BUMP"], env["CHANNEL"], env["RESUME"],
+                           env.get("SUFFIX", ""))
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for key, value in data.items():
                 print(f"{key}={json.dumps(value) if isinstance(value, dict) else value}", file=output)

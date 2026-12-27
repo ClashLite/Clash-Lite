@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **发布·支持正式修复版 -fix 后缀**：`Desktop release` 新增可选 `suffix=fix`（仅限 `stable`，如 `0.6.1-fix`），发布时标记为正式版与 `latest`；更新器正式通道同步识别 `-fix` 版本（旧版本客户端需升级后才可识别）。
 - **系统代理·同步 Windows 环境变量代理**：Windows 开启系统代理时备份 `HKCU\Environment` 中的 `HTTP_PROXY`、`HTTPS_PROXY`，同步为当前核心实际端口并广播变更通知，退出或关闭时仅在仍归本实例所有时恢复并自动清理已关闭的本地死端口；其他平台不变。
 - **诊断·检测环境变量代理冲突与死端口**：网络诊断新增环境变量代理检查，区分未设置、指向本软件、指向其他监听端口与指向不可达本地端口（提示 TUN 无法拦截回环流量），脱敏报告不输出原始地址。适用于 Windows，其他平台暂不检查。
 - **Linux·内置 AppStream 元数据**：Linux 的 DEB、RPM 与 AppImage 现在在 `usr/share/metainfo/clashlite.appdata.xml` 内置应用元数据，软件中心可直接识别 Clash Lite；其他平台不变。
