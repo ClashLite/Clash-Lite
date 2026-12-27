@@ -129,6 +129,7 @@ OFFLINE_SCRIPT_TESTS = (
     "test_changelog.py",
     "test_change_fragments.py",
     "test_file_ownership.py",
+    "test_task_report.py",
     "test_check.py",
     "test_packaging.py",
     "test_site_notes.py",
