@@ -17,6 +17,15 @@ pub struct Check {
     pub detail: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EnvProxyState {
+    #[default]
+    None,
+    Ours,
+    OtherListening,
+    OtherDead,
+}
+
 /// A snapshot of service state; probes are passed in so tests need no network.
 pub struct Input {
     pub running: bool,
@@ -24,6 +33,7 @@ pub struct Input {
     pub port: Option<u16>,
     pub mode: Mode,
     pub system_proxy: Option<SystemProxy>,
+    pub env_proxy: EnvProxyState,
     pub app_error: bool,
     /// Core log entries at error level from the last ten minutes.
     pub core_errors: usize,
@@ -78,6 +88,12 @@ pub fn run(
         (true, _) => check(d.takeover, Level::Warn, d.proxy_mismatch.into()),
         (false, _) if other => check(d.takeover, Level::Warn, d.proxy_other.into()),
         _ => check(d.takeover, Level::Warn, d.takeover_off.into()),
+    });
+    out.push(match input.env_proxy {
+        EnvProxyState::None => check(d.env_proxy, Level::Pass, d.env_proxy_none.into()),
+        EnvProxyState::Ours => check(d.env_proxy, Level::Pass, d.env_proxy_ours.into()),
+        EnvProxyState::OtherListening => check(d.env_proxy, Level::Warn, d.env_proxy_other.into()),
+        EnvProxyState::OtherDead => check(d.env_proxy, Level::Fail, d.env_proxy_dead.into()),
     });
     out.push(match resolve("www.gstatic.com") {
         Some(ip) if fake_ip(ip) => check(d.dns, Level::Pass, d.dns_fake.into()),
@@ -160,6 +176,7 @@ mod tests {
                 endpoints: vec!["127.0.0.1:7890".into()],
                 ..Default::default()
             }),
+            env_proxy: EnvProxyState::None,
             app_error: false,
             core_errors: 0,
         }
@@ -213,11 +230,52 @@ mod tests {
                 Level::Fail,
                 Level::Fail,
                 Level::Warn,
+                Level::Pass,
                 Level::Fail,
                 Level::Fail,
                 Level::Warn
             ]
         );
         assert_eq!(checks[2].detail, t().diagnose.proxy_other);
+    }
+
+    #[test]
+    fn env_proxy_states_are_reported_without_addresses() {
+        let cases = [
+            (
+                EnvProxyState::None,
+                Level::Pass,
+                t().diagnose.env_proxy_none,
+            ),
+            (
+                EnvProxyState::Ours,
+                Level::Pass,
+                t().diagnose.env_proxy_ours,
+            ),
+            (
+                EnvProxyState::OtherListening,
+                Level::Warn,
+                t().diagnose.env_proxy_other,
+            ),
+            (
+                EnvProxyState::OtherDead,
+                Level::Fail,
+                t().diagnose.env_proxy_dead,
+            ),
+        ];
+        for (state, expected_level, expected_detail) in cases {
+            let mut i = input();
+            i.env_proxy = state;
+            let checks = run(
+                &i,
+                |_| true,
+                |_| Some("198.18.0.5".parse().unwrap()),
+                |_, _| Ok((204, 1)),
+            );
+            assert_eq!(checks[3].name, t().diagnose.env_proxy);
+            assert_eq!(checks[3].level, expected_level);
+            assert_eq!(checks[3].detail, expected_detail);
+            assert!(!checks[3].detail.contains("127.0.0.1"));
+        }
     }
 }
