@@ -763,7 +763,13 @@
       "selected": "{n} selected",
       "empty_apps": "No matching applications",
       "saved": "VPN settings saved",
-      "save_failed": "Failed to save VPN settings: {err}"
+      "save_failed": "Failed to save VPN settings: {err}",
+      "boot_remind": "Remind to reconnect after boot",
+      "boot_remind_hint": "Posts a notification after reboot to reopen the app and restore VPN without black-holing traffic.",
+      "battery": "Battery optimization",
+      "battery_hint": "Exclude Clash Lite from battery optimizations to keep the background VPN alive.",
+      "battery_ok": "Ignored",
+      "battery_request": "Exempt"
     },
     "advanced": {
       "title": "Advanced",

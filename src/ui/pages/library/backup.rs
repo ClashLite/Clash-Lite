@@ -19,6 +19,7 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                 .gap_2()
                 .child(action(b.export, ready, move || {
                     let links = links.get_untracked();
+                    #[cfg(not(target_os = "android"))]
                     run_task(i.owner, async move {
                         if let Ok(Some(mut path)) = crate::ui::platform_io::save_file(
                             b.export_title,
@@ -34,6 +35,57 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                             session::send(Message::Backup { path, links });
                         }
                     });
+                    #[cfg(target_os = "android")]
+                    {
+                        let Some(base_dir) =
+                            clashlite::platform::android::data_dir().map(|d| d.join("exports"))
+                        else {
+                            i.notify_error(&t().settings.android_vpn.save_failed("data_dir"));
+                            return;
+                        };
+                        if std::fs::create_dir_all(&base_dir).is_err() {
+                            i.notify_error(&t().settings.android_vpn.save_failed("exports"));
+                            return;
+                        }
+                        let staging =
+                            base_dir.join(format!("{}-clash-lite-backup.json", std::process::id()));
+                        let _ = std::fs::remove_file(&staging);
+                        session::send(Message::Backup {
+                            path: staging.clone(),
+                            links,
+                        });
+                        run_task(i.owner, async move {
+                            let (tx, rx) = async_channel::bounded(1);
+                            let wait_path = staging.clone();
+                            std::thread::spawn(move || {
+                                let deadline =
+                                    std::time::Instant::now() + std::time::Duration::from_secs(15);
+                                while std::time::Instant::now() < deadline {
+                                    if wait_path.is_file() && !session::status().library.busy {
+                                        let _ = tx.send_blocking(true);
+                                        return;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(80));
+                                }
+                                let _ = tx.send_blocking(false);
+                            });
+                            if matches!(rx.recv().await, Ok(true)) {
+                                match crate::ui::platform_io::export_staged_file(
+                                    "clash-lite-backup.json",
+                                    &["json"],
+                                    staging,
+                                )
+                                .await
+                                {
+                                    Ok(true) => i.notify_success(b.export),
+                                    Ok(false) => {}
+                                    Err(err) => i.notify_error(&err),
+                                }
+                            } else {
+                                let _ = std::fs::remove_file(&staging);
+                            }
+                        });
+                    }
                 }))
                 .child(action(b.restore, ready, move || {
                     run_task(i.owner, async move {

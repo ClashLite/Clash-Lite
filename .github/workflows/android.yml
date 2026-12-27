@@ -3,9 +3,17 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: Build arm64-v8a APK (cross-compiles Bionic Concord from source)
+        description: Build Android APK (cross-compiles Bionic Concord from source)
         type: boolean
         default: true
+      abi:
+        description: Target Android ABI
+        type: choice
+        options:
+          - arm64-v8a
+          - armeabi-v7a
+          - x86_64
+        default: arm64-v8a
       concord_ref:
         description: concord-net/concord git ref/tag matching scripts/concord-android.lock
         type: string
@@ -81,10 +89,12 @@ jobs:
           python3 scripts/android.py prepare --allow-missing-concord --skip-geodata
           python3 -m unittest scripts/test_android.py
   package-apk:
-    name: package arm64-v8a APK
+    name: package ${{ inputs.abi || 'arm64-v8a' }} APK
     if: ${{ github.event_name == 'push' || inputs.build_apk }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      ANDROID_ABI: ${{ inputs.abi || 'arm64-v8a' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -111,10 +121,20 @@ jobs:
           test -d "$ANDROID_HOME/ndk/28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+      - name: Resolve Rust target for ABI
+        id: abi
+        shell: bash
+        run: |
+          case "$ANDROID_ABI" in
+            arm64-v8a) echo "rust_target=aarch64-linux-android" >> "$GITHUB_OUTPUT" ;;
+            armeabi-v7a) echo "rust_target=armv7-linux-androideabi" >> "$GITHUB_OUTPUT" ;;
+            x86_64) echo "rust_target=x86_64-linux-android" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported ABI: $ANDROID_ABI" >&2; exit 1 ;;
+          esac
       - name: Add Android Rust target
         run: |
           rustup show active-toolchain
-          rustup target add aarch64-linux-android
+          rustup target add "${{ steps.abi.outputs.rust_target }}"
       - name: Checkout pinned longbridge/nsh
         run: |
           rm -rf /tmp/nsh
@@ -138,26 +158,30 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
             cargo build --release --locked -p nsh-cli
           cargo xtask android --release --dex-only
-      - name: Cache Bionic Concord (arm64-v8a)
+      - name: Cache Bionic Concord (${{ inputs.abi || 'arm64-v8a' }})
         id: concord-cache
         uses: actions/cache@v6
         with:
-          path: /tmp/concord/target/aarch64-linux-android/release/concord
-          key: concord-bionic-arm64-v8a-${{ inputs.concord_ref || 'v0.1.1+3' }}-ndk28-cxxabi
-      - name: Cross-compile Bionic Concord for arm64-v8a
+          path: /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord
+          key: concord-bionic-${{ inputs.abi || 'arm64-v8a' }}-${{ inputs.concord_ref || 'v0.1.1+3' }}-ndk28-cxxabi
+      - name: Cross-compile Bionic Concord for ${{ inputs.abi || 'arm64-v8a' }}
         if: steps.concord-cache.outputs.cache-hit != 'true'
         run: |
           rm -rf /tmp/concord
           git clone --depth 1 --branch "${{ inputs.concord_ref || 'v0.1.1+3' }}" https://github.com/concord-net/concord.git /tmp/concord
-          (cd /tmp/concord && rustup target add aarch64-linux-android)
-          python3 scripts/android.py build-concord --source /tmp/concord --abi arm64-v8a
+          (cd /tmp/concord && rustup target add "${{ steps.abi.outputs.rust_target }}")
+          python3 scripts/android.py build-concord --source /tmp/concord --abi "$ANDROID_ABI"
       - name: Prepare assets and package APK
         run: |
-          CONCORD_SHA="$(sha256sum /tmp/concord/target/aarch64-linux-android/release/concord | awk '{print $1}')"
-          python3 scripts/android.py prepare --abi arm64-v8a --concord /tmp/concord/target/aarch64-linux-android/release/concord
-          NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi arm64-v8a --concord-sha256 "$CONCORD_SHA"
+          CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
+          CONCORD_SHA="$(sha256sum "$CONCORD_BIN" | awk '{print $1}')"
+          python3 scripts/android.py prepare --abi "$ANDROID_ABI" --concord "$CONCORD_BIN"
+          NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi "$ANDROID_ABI" --concord-sha256 "$CONCORD_SHA"
+          (cd .nsh/out && sha256sum *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: clashlite-android-v0.6.0-arm64-v8a
-          path: .nsh/out/*.apk
+          name: clashlite-android-v0.6.0-${{ inputs.abi || 'arm64-v8a' }}
+          path: |
+            .nsh/out/*.apk
+            .nsh/out/SHA256SUMS.txt
           if-no-files-found: error

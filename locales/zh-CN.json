@@ -763,7 +763,13 @@
       "selected": "已选 {n} 个应用",
       "empty_apps": "未找到匹配的应用",
       "saved": "VPN 设置已保存",
-      "save_failed": "保存 VPN 设置失败：{err}"
+      "save_failed": "保存 VPN 设置失败：{err}",
+      "boot_remind": "开机后提醒恢复连接",
+      "boot_remind_hint": "设备重启后发送通知，点击即可回到应用恢复 VPN（避免在内核启动前黑洞流量）。",
+      "battery": "后台电池优化",
+      "battery_hint": "将 Clash Lite 加入电池优化白名单，可减少后台 VPN 被系统回收。",
+      "battery_ok": "已忽略优化",
+      "battery_request": "申请忽略"
     },
     "advanced": {
       "title": "高级",

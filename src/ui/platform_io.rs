@@ -151,20 +151,11 @@ pub(super) async fn save_file(
 }
 
 #[cfg(target_os = "android")]
-pub(super) async fn save_text_file(
-    _title: &str,
+pub(super) async fn export_staged_file(
     default_name: &str,
-    _filter_name: &str,
     exts: &'static [&'static str],
-    _default_ext: &str,
-    text: String,
+    staging: PathBuf,
 ) -> Result<bool, String> {
-    let base_dir = clashlite::platform::android::data_dir()
-        .map(|d| d.join("exports"))
-        .ok_or_else(|| "Android data directory unavailable".to_owned())?;
-    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
-    let staging = base_dir.join(format!("{}-{default_name}", std::process::id()));
-    std::fs::write(&staging, text).map_err(|e| e.to_string())?;
     let generation = clashlite::platform::android::begin_file_picker();
     if let Err(err) =
         clashlite::platform::android::create_document(default_name, mime_for_exts(exts), &staging)
@@ -186,4 +177,22 @@ pub(super) async fn save_text_file(
         Some(_) => Ok(true),
         None => Ok(false),
     }
+}
+
+#[cfg(target_os = "android")]
+pub(super) async fn save_text_file(
+    _title: &str,
+    default_name: &str,
+    _filter_name: &str,
+    exts: &'static [&'static str],
+    _default_ext: &str,
+    text: String,
+) -> Result<bool, String> {
+    let base_dir = clashlite::platform::android::data_dir()
+        .map(|d| d.join("exports"))
+        .ok_or_else(|| "Android data directory unavailable".to_owned())?;
+    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+    let staging = base_dir.join(format!("{}-{default_name}", std::process::id()));
+    std::fs::write(&staging, text).map_err(|e| e.to_string())?;
+    export_staged_file(default_name, exts, staging).await
 }

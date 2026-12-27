@@ -463,8 +463,12 @@ def inspect_apk(
         "app.clashlite.android.FilePickerActivity",
         "app.clashlite.android.ClashLiteVpnService",
         "app.clashlite.android.ClashLiteTileService",
+        "app.clashlite.android.BootCompletedReceiver",
         "android.permission.BIND_VPN_SERVICE",
         "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "android.permission.QUERY_ALL_PACKAGES",
         "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
     ):
         if token not in xmltree:

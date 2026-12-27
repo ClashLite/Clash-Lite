@@ -31,6 +31,7 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
     let cfg = signal(initial.clone());
     let mtu_text = signal(initial.mtu.to_string());
     let mtu_error = signal(false);
+    let battery_ignored = signal(android::is_ignoring_battery_optimizations());
     let apps = signal(Vec::<InstalledApp>::new());
     let apps_loaded = signal(false);
     let loading = signal(false);
@@ -233,6 +234,56 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
         col.into_element()
     });
 
+    let boot_row = dynamic(move || {
+        let state = cfg.get();
+        let a = &t().settings.android_vpn;
+        b4_toggle(
+            a.boot_remind,
+            Some(a.boot_remind_hint.to_owned()),
+            state.auto_connect_boot,
+            true,
+            move || {
+                let mut next = cfg.get_untracked();
+                next.auto_connect_boot = !next.auto_connect_boot;
+                cfg.set(next.clone());
+                let _ = android::set_auto_connect_on_boot(next.auto_connect_boot);
+                match android::data_dir() {
+                    Some(dir) => match android::save_vpn_settings(dir, &next) {
+                        Ok(()) => i.notify_success(t().settings.android_vpn.saved),
+                        Err(err) => i.notify_error(&t().settings.android_vpn.save_failed(err)),
+                    },
+                    None => i.notify_error(
+                        &t().settings.android_vpn.save_failed("data_dir unavailable"),
+                    ),
+                }
+            },
+        )
+    });
+
+    let battery_row = dynamic(move || {
+        let ignored = battery_ignored.get();
+        let a = &t().settings.android_vpn;
+        b4_row(
+            a.battery,
+            Some(a.battery_hint.to_owned()),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .when(ignored, |v| {
+                    v.child(
+                        text(a.battery_ok)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(mint()),
+                    )
+                })
+                .child(action(a.battery_request, true, move || {
+                    let _ = android::request_ignore_battery_optimizations();
+                    battery_ignored.set(android::is_ignoring_battery_optimizations());
+                })),
+        )
+    });
+
     split_section(
         ICON_GLOBE,
         a.title,
@@ -242,6 +293,8 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
         view()
             .gap(px(2.))
             .child(mtu_row)
+            .child(boot_row)
+            .child(battery_row)
             .child(per_app_body)
             .into_element(),
     )

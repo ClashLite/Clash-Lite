@@ -21,6 +21,7 @@ pub struct AndroidVpnSettings {
     pub per_app_enable: bool,
     pub per_app_whitelist: bool,
     pub per_app_packages: Vec<String>,
+    pub auto_connect_boot: bool,
 }
 
 impl Default for AndroidVpnSettings {
@@ -30,6 +31,7 @@ impl Default for AndroidVpnSettings {
             per_app_enable: false,
             per_app_whitelist: false,
             per_app_packages: Vec::new(),
+            auto_connect_boot: false,
         }
     }
 }
@@ -55,6 +57,7 @@ impl AndroidVpnSettings {
             per_app_enable: self.per_app_enable,
             per_app_whitelist: self.per_app_whitelist,
             per_app_packages: pkgs,
+            auto_connect_boot: self.auto_connect_boot,
         }
     }
 }
@@ -578,6 +581,49 @@ mod jni_bridge {
         })
     }
 
+    pub fn is_ignoring_battery_optimizations() -> bool {
+        with_bridge(|env, cls, ctx| {
+            let v = env
+                .call_static_method(
+                    cls,
+                    "isIgnoringBatteryOptimizations",
+                    "(Landroid/content/Context;)Z",
+                    &[JValue::Object(ctx)],
+                )
+                .map_err(|e| clear_err(env, e))?
+                .z()
+                .map_err(|e| e.to_string())?;
+            Ok(v)
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn request_ignore_battery_optimizations() -> Result<(), String> {
+        with_bridge(|env, cls, ctx| {
+            env.call_static_method(
+                cls,
+                "requestIgnoreBatteryOptimizations",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(ctx)],
+            )
+            .map_err(|e| clear_err(env, e))?;
+            Ok(())
+        })
+    }
+
+    pub fn set_auto_connect_on_boot(enabled: bool) -> Result<(), String> {
+        with_bridge(|env, cls, ctx| {
+            env.call_static_method(
+                cls,
+                "setAutoConnectOnBoot",
+                "(Landroid/content/Context;Z)V",
+                &[JValue::Object(ctx), JValue::Bool(enabled as u8)],
+            )
+            .map_err(|e| clear_err(env, e))?;
+            Ok(())
+        })
+    }
+
     pub fn create_document(
         default_name: &str,
         mime_type: &str,
@@ -608,8 +654,9 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    create_document, extract_bundled_geo, init as init_bridge, list_installed_apps, open_document,
-    open_url, paths, prepare_vpn_intent, read_clipboard_text, request_vpn_permission,
+    create_document, extract_bundled_geo, init as init_bridge, is_ignoring_battery_optimizations,
+    list_installed_apps, open_document, open_url, paths, prepare_vpn_intent, read_clipboard_text,
+    request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
     start_vpn_service, stop_vpn_service, update_notification, vpn_prepared,
 };
 
@@ -654,6 +701,21 @@ pub fn open_document(_mime_type: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "android"))]
+pub fn is_ignoring_battery_optimizations() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_ignore_battery_optimizations() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn set_auto_connect_on_boot(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn create_document(
     _default_name: &str,
     _mime_type: &str,
@@ -679,12 +741,14 @@ mod tests {
                 "com.a.app".into(),
                 "com.b.app".into(),
             ],
+            auto_connect_boot: true,
         };
         save_vpn_settings(dir.path(), &raw).unwrap();
         let loaded = load_vpn_settings(dir.path());
         assert_eq!(loaded.mtu, 1280);
         assert!(loaded.per_app_enable);
         assert!(loaded.per_app_whitelist);
+        assert!(loaded.auto_connect_boot);
         assert_eq!(loaded.per_app_packages, vec!["com.a.app", "com.b.app"]);
     }
 

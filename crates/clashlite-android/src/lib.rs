@@ -48,6 +48,8 @@ fn ensure_service_started() {
         };
         let _ = std::fs::create_dir_all(&paths.data_dir);
         platform::android::set_data_dir(&paths.data_dir);
+        let vpn_cfg = platform::android::load_vpn_settings(&paths.data_dir);
+        let _ = platform::android::set_auto_connect_on_boot(vpn_cfg.auto_connect_boot);
         let _ = platform::android::extract_bundled_geo(&paths.bundled_geo_dir);
         let exe = paths.native_lib_dir.join("libconcord.so");
         delay_cache::init(&paths.data_dir);

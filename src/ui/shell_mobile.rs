@@ -1,10 +1,10 @@
 //! Mobile navigation shell for Android.
 //!
-//! Reuses `Inputs`, `home`, `shell::page_body`, `shell::page_content`,
+//! Reuses `Inputs`, `home`, `glyph`, `shell::page_body`, `shell::page_content`,
 //! `shell::with_overlays`, and `shell::update_breakpoints` so all pages and
 //! components stay unified with desktop while replacing the desktop sidebar,
-//! window chrome, and tray with a safe-area-aware bottom tab bar and back-key
-//! handling.
+//! window chrome, and tray with a safe-area-aware bottom tab bar, header quick
+//! VPN toggle pill, icon-backed "More" sheet, and back-key handling.
 
 use super::*;
 
@@ -16,6 +16,8 @@ const MORE_PAGES: [Page; 5] = [
     Page::Logs,
     Page::Settings,
 ];
+
+const ICON_MORE_TAB: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>"#;
 
 fn page_label(id: Page) -> &'static str {
     let p = &t().pages;
@@ -73,7 +75,7 @@ pub(super) fn shell_mobile(
         .items_center()
         .justify_between()
         .px_4()
-        .pt(move || px(safe_area().top.0.max(8.)))
+        .pt(move || px(safe_area().top.0.max(10.)))
         .pb(px(10.))
         .bg(rail())
         .border_b_1()
@@ -82,8 +84,8 @@ pub(super) fn shell_mobile(
             view()
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .child(image(icons::app_icon()).w(px(24.)).h(px(24.)))
+                .gap(px(10.))
+                .child(image(icons::app_icon()).w(px(26.)).h(px(26.)))
                 .child(dynamic(move || {
                     let _ = inputs.locale_rev.get();
                     text(page_label(page.get()))
@@ -94,30 +96,63 @@ pub(super) fn shell_mobile(
         )
         .child(dynamic(move || {
             let _ = inputs.sidebar_status_rev.get();
+            let _ = inputs.locale_rev.get();
             let s = session::status();
             let active = s.phase == Phase::Running && s.network.tun();
-            view()
+            let has_err = s.error.is_some() || s.network_error.is_some();
+            let busy = s.phase == Phase::Starting;
+            let dot_color = if active {
+                mint()
+            } else if has_err {
+                danger_color()
+            } else {
+                muted()
+            };
+            let pill_bg = if active {
+                with_alpha(mint(), 28)
+            } else if has_err {
+                with_alpha(danger_color(), 24)
+            } else {
+                surface_alt()
+            };
+            let pill_border = if active {
+                with_alpha(mint(), 84)
+            } else if has_err {
+                with_alpha(danger_color(), 80)
+            } else {
+                edge()
+            };
+            let label = if active {
+                t().common.on
+            } else {
+                t().common.off
+            };
+            button()
+                .min_h(px(34.))
+                .px(px(12.))
+                .rounded_full()
+                .bg(pill_bg)
+                .border_1()
+                .border_color(pill_border)
                 .flex_row()
                 .items_center()
                 .gap(px(6.))
-                .child(status_dot(
-                    if active {
-                        mint()
-                    } else if s.error.is_some() || s.network_error.is_some() {
-                        danger_color()
-                    } else {
-                        muted()
-                    },
-                    8.,
-                ))
+                .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                .on_press(move || {
+                    if busy {
+                        return;
+                    }
+                    let status = session::status();
+                    if let Some(msg) = clashlite::commands::command("tun", &status) {
+                        session::send(msg);
+                    }
+                })
+                .child(status_dot(dot_color, 8.))
                 .child(
-                    text(if active {
-                        t().common.on
-                    } else {
-                        t().common.off
-                    })
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
+                    text(label)
+                        .text_size(px(TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if active { mint() } else { ink() }),
                 )
         }));
 
@@ -156,19 +191,40 @@ pub(super) fn shell_mobile(
             shell::page_content(current, content, save_failed, main_settings)
         }));
 
+    let more_scrim = dynamic(move || {
+        if !more_open.get() {
+            return view().into_element();
+        }
+        button()
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(tone(0x000000, 0x000000), 96))
+            .on_press(move || more_open.set(false))
+            .into_element()
+    });
+
     let more_sheet = dynamic(move || {
         let _ = inputs.locale_rev.get();
         if !more_open.get() {
             return view().into_element();
         }
-        let mut grid = view().flex_row().flex_wrap().gap_2().p_4();
+        let mut grid = view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(10.))
+            .px_4()
+            .pt_3()
+            .pb_4();
         for target in MORE_PAGES {
             let selected = page.get() == target;
             grid = grid.child(
                 button()
-                    .min_h(px(44.))
-                    .px_4()
-                    .rounded(px(CONTROL_RADIUS))
+                    .min_w(px(96.))
+                    .min_h(px(64.))
+                    .flex_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(SUBCARD_RADIUS))
                     .bg(if selected {
                         tone(0x1f3654, 0xd8e8ff)
                     } else {
@@ -176,21 +232,30 @@ pub(super) fn shell_mobile(
                     })
                     .border_1()
                     .border_color(if selected { accent() } else { edge() })
+                    .flex_col()
                     .items_center()
                     .justify_center()
+                    .gap(px(6.))
+                    .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                     .on_press(move || {
                         more_open.set(false);
                         navigate(page, target);
                     })
                     .child(
+                        view()
+                            .text_color(if selected { accent() } else { muted() })
+                            .child(glyph(target)),
+                    )
+                    .child(
                         text(page_label(target))
-                            .text_size(px(TEXT_SMALL))
+                            .text_size(px(TEXT_CAPTION))
                             .font_weight(if selected {
                                 FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(if selected { accent() } else { ink() }),
+                            .text_color(if selected { accent() } else { ink() })
+                            .number_of_lines(1),
                     ),
             );
         }
@@ -199,6 +264,17 @@ pub(super) fn shell_mobile(
             .bg(surface())
             .border_t_1()
             .border_color(edge())
+            .rounded_tl(px(CARD_RADIUS))
+            .rounded_tr(px(CARD_RADIUS))
+            .child(
+                view().w_full().items_center().pt(px(8.)).child(
+                    view()
+                        .w(px(36.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(with_alpha(muted(), 90)),
+                ),
+            )
             .child(grid)
             .into_element()
     });
@@ -222,23 +298,40 @@ pub(super) fn shell_mobile(
             row = row.child(
                 button()
                     .flex_1()
-                    .min_h(px(48.))
+                    .min_h(px(54.))
                     .items_center()
                     .justify_center()
-                    .gap(px(2.))
+                    .gap(px(3.))
+                    .active(|st| st.opacity(PRESSED_OPACITY))
                     .on_press(move || {
                         more_open.set(false);
                         navigate(page, target);
                     })
                     .child(
+                        view()
+                            .w(px(52.))
+                            .h(px(28.))
+                            .rounded_full()
+                            .items_center()
+                            .justify_center()
+                            .bg(if active {
+                                tone(0x1f3654, 0xd8e8ff)
+                            } else {
+                                with_alpha(tone(0x000000, 0x000000), 0)
+                            })
+                            .text_color(if active { accent() } else { muted() })
+                            .child(glyph(target)),
+                    )
+                    .child(
                         text(page_label(target))
-                            .text_size(px(TEXT_SMALL))
+                            .text_size(px(TEXT_CAPTION))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(if active { accent() } else { muted() }),
+                            .text_color(if active { accent() } else { muted() })
+                            .number_of_lines(1),
                     ),
             );
         }
@@ -247,20 +340,41 @@ pub(super) fn shell_mobile(
         row = row.child(
             button()
                 .flex_1()
-                .min_h(px(48.))
+                .min_h(px(54.))
                 .items_center()
                 .justify_center()
-                .gap(px(2.))
+                .gap(px(3.))
+                .active(|st| st.opacity(PRESSED_OPACITY))
                 .on_press(move || more_open.set(!more_open.get_untracked()))
                 .child(
+                    view()
+                        .w(px(52.))
+                        .h(px(28.))
+                        .rounded_full()
+                        .items_center()
+                        .justify_center()
+                        .bg(if more_active {
+                            tone(0x1f3654, 0xd8e8ff)
+                        } else {
+                            with_alpha(tone(0x000000, 0x000000), 0)
+                        })
+                        .text_color(if more_active { accent() } else { muted() })
+                        .child(symbol(
+                            ICON_MORE_TAB,
+                            18.,
+                            if more_active { accent() } else { muted() },
+                        )),
+                )
+                .child(
                     text(more_label)
-                        .text_size(px(TEXT_SMALL))
+                        .text_size(px(TEXT_CAPTION))
                         .font_weight(if more_active {
                             FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(if more_active { accent() } else { muted() }),
+                        .text_color(if more_active { accent() } else { muted() })
+                        .number_of_lines(1),
                 ),
         );
         row
@@ -271,7 +385,7 @@ pub(super) fn shell_mobile(
         .bg(backdrop())
         .flex_col()
         .child(header)
-        .child(body)
+        .child(view().flex_1().w_full().child(body).child(more_scrim))
         .child(more_sheet)
         .child(bottom_bar);
     shell::with_overlays(root, page, inputs, shell_width)
