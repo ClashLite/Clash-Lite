@@ -19,6 +19,7 @@ SCRIPT_TEST_MAP = {
     "changelog": "test_changelog.py",
     "check": "test_check.py",
     "check_changes": "test_check.py",
+    "doctor": "test_tooling.py",
     "task_tree": "test_task_tree.py",
     "package": "test_packaging.py",
     "site_notes": "test_site_notes.py",

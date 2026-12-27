@@ -43,3 +43,37 @@ class CommandTests(unittest.TestCase):
             )
             issues = list(check_docs.errors(root, {"core::tests::live"}, set()))
             self.assertEqual([issue.split(":")[1] for issue in issues], list("23456"))
+
+
+class DoctorTests(unittest.TestCase):
+    def test_probe_does_not_create_or_overwrite_lock(self):
+        from scripts import doctor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "watch.lock"
+            self.assertEqual(doctor.watcher(path), "absent")
+            self.assertFalse(path.exists())
+            path.write_bytes(b"keep")
+            self.assertEqual(doctor.watcher(path), "idle")
+            with path.open("r+b") as held:
+                if sys.platform == "win32":
+                    import msvcrt
+                    msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(doctor.watcher(path), "busy")
+            self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_missing_tools_block_without_disclosing_paths(self):
+        from scripts import doctor
+        from unittest.mock import patch
+
+        with patch.object(doctor.shutil, "which", return_value=None), \
+             patch.object(doctor, "probe", return_value="/private/example"), \
+             patch.object(doctor, "watcher", return_value="unknown"):
+            report = doctor.diagnose()
+        self.assertEqual(report["result"], "BLOCKED")
+        self.assertFalse(report["git"]["clean"])
+        self.assertNotIn("/private/example", str(report))
+        self.assertEqual(report["development"]["watch_lock"], "unknown")
