@@ -1,0 +1,54 @@
+# Read-only preflight. Never sign, install or export key material here.
+param(
+    [string]$SigningDir = "$env:LOCALAPPDATA\ClashLite-Signing",
+    [string]$BuildTools = "$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0",
+    [string]$BaselineApk,
+    [string]$CandidateApk
+)
+$ErrorActionPreference = 'Stop'
+# ClashLite Android v0.1.2 release certificate, also pinned by the old release workflow.
+$expected = 'FBE9E1E7CFF1F091AE1A73A02F5EC15FACDFBD474040C6DDDA58DE7E64502AC1'
+$password = $null
+$cert = $null
+try {
+    $password = ConvertTo-SecureString (Get-Content -LiteralPath "$SigningDir\password.dpapi" -Raw).Trim()
+    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        "$SigningDir\release.p12", $password,
+        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+    if (!$cert.HasPrivateKey -or $cert.GetCertHashString('SHA256') -ne $expected) {
+        throw 'Unexpected release certificate or missing private key.'
+    }
+    Write-Output 'Local signing identity matches Android v0.1.2.'
+} finally {
+    if ($cert) { $cert.Dispose() }
+    if ($password) { $password.Dispose() }
+}
+
+function Read-ClashLiteReleaseCode([string]$Path) {
+    $apk = (Resolve-Path -LiteralPath $Path).Path
+    $signers = & "$BuildTools\apksigner.bat" verify --print-certs $apk
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid APK signature.' }
+    $digests = @($signers | Where-Object { $_ -match '^Signer #\d+ certificate SHA-256 digest:' })
+    if ($digests.Count -ne 1 -or $digests[0] -ne "Signer #1 certificate SHA-256 digest: $expected") {
+        throw 'APK signer differs from Android v0.1.2.'
+    }
+    $info = & "$BuildTools\aapt.exe" dump badging $apk
+    if ($LASTEXITCODE -ne 0 -or $info -contains 'application-debuggable' -or
+        $info[0] -cnotmatch "^package: name='app\.clashlite' versionCode='(\d+)'") {
+        throw 'Expected a non-debuggable app.clashlite APK.'
+    }
+    return [long]$Matches[1]
+}
+
+$minimum = 7 # Android 0.1.4
+if ($BaselineApk) {
+    $oldCode = Read-ClashLiteReleaseCode $BaselineApk
+    $minimum = [Math]::Max([long]$minimum, $oldCode)
+    Write-Output "Verified Android baseline versionCode=$oldCode."
+}
+if ($CandidateApk) {
+    if (!$BaselineApk) { throw 'Provide the latest released APK as -BaselineApk.' }
+    $newCode = Read-ClashLiteReleaseCode $CandidateApk
+    if ($newCode -le $minimum) { throw "Candidate versionCode must exceed $minimum." }
+    Write-Output "Upgrade identity verified ($oldCode -> $newCode). Data migration still requires device testing."
+}

@@ -81,12 +81,13 @@ fn main() {
     println!("cargo:rustc-env=CONCORD_VERSION={version}");
     println!("cargo:rustc-env=CONCORD_SHA256={sha}");
     #[cfg(windows)]
-    println!("cargo:rerun-if-changed=icons/icon.ico");
-    #[cfg(windows)]
-    winresource::WindowsResource::new()
-        .set_icon("icons/icon.ico")
-        .compile()
-        .unwrap();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=icons/icon.ico");
+        winresource::WindowsResource::new()
+            .set_icon("icons/icon.ico")
+            .compile()
+            .unwrap();
+    }
 }
 
 /// Formats the current build time in the build host's local timezone (`YYYY-MM-DD HH:MM`),

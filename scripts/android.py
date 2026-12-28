@@ -54,6 +54,7 @@ FORBIDDEN_ANDROID_NEEDED = (
 )
 
 REQUIRED_JNI_SYMBOLS = (
+    "Java_com_longbridge_nsh_Native_runRust",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStarted",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult",
@@ -247,16 +248,19 @@ def package_geodata_aar(
         "</manifest>\n"
     )
     tmp = out_aar.with_suffix(".aar.tmp")
-    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("AndroidManifest.xml", manifest)
-        zf.writestr("classes.jar", _empty_jar_bytes())
-        for name in names:
-            src = geo_dir / name
-            if not src.is_file():
-                tmp.unlink(missing_ok=True)
-                raise SystemExit(f"Missing geodata file for AAR packaging: {src}")
-            zf.write(src, f"assets/geo/{name}")
-    tmp.replace(out_aar)
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("AndroidManifest.xml", manifest)
+            zf.writestr("classes.jar", _empty_jar_bytes())
+            for name in names:
+                src = geo_dir / name
+                if not src.is_file():
+                    raise SystemExit(f"Missing geodata file for AAR packaging: {src}")
+                zf.write(src, f"assets/geo/{name}")
+        tmp.replace(out_aar)
+    finally:
+        # Windows 要求先关闭压缩包，再清理未完成的文件。
+        tmp.unlink(missing_ok=True)
 
 
 def verify_hev_aar(path: Path) -> list[str]:

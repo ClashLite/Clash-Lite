@@ -84,8 +84,11 @@ class AndroidHelperTests(unittest.TestCase):
                 self.assertIn("classes.jar", names)
                 self.assertEqual(zf.read("assets/geo/GeoSite.dat"), b"geosite-data")
                 self.assertEqual(zf.read("assets/geo/Country.mmdb"), b"mmdb-data")
-            with self.assertRaises(SystemExit):
-                android.package_geodata_aar(geo_dir, out_aar, entries=["Missing.dat"])
+            previous = out_aar.read_bytes()
+            with self.assertRaisesRegex(SystemExit, "Missing geodata file.*Missing.dat"):
+                android.package_geodata_aar(geo_dir, out_aar, entries=["GeoSite.dat", "Missing.dat"])
+            self.assertEqual(out_aar.read_bytes(), previous)
+            self.assertFalse(out_aar.with_suffix(".aar.tmp").exists())
 
     def test_build_concord_env_sets_ndk_cmake_bindgen_and_boringssl_vars(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,12 +117,14 @@ class AndroidHelperTests(unittest.TestCase):
             self.assertIn('set(ANDROID_PLATFORM "android-26")', cmake_text)
             self.assertIn("android.toolchain.cmake", cmake_text)
 
-    def test_validate_libnsh_jni_symbols_accepts_all_four_and_rejects_missing(self):
+    def test_validate_libnsh_jni_symbols_requires_entry_and_callbacks(self):
         ok_dynsym = "\n".join(
             f"   {idx}: 000000000001000{idx}    16 FUNC    GLOBAL DEFAULT   14 {sym}"
             for idx, sym in enumerate(android.REQUIRED_JNI_SYMBOLS, 1)
         )
         android.validate_libnsh_jni_symbols(ok_dynsym)
+        with self.assertRaisesRegex(SystemExit, "Native_runRust"):
+            android.validate_libnsh_jni_symbols(ok_dynsym.replace("Native_runRust", "Native_missing"))
 
         missing_one = "\n".join(ok_dynsym.splitlines()[:-1])
         with self.assertRaises(SystemExit) as ctx:

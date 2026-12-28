@@ -35,6 +35,12 @@ Desktop.ini
 /assets/fonts/MiSansVF.ttf
 
 # Android generated artifacts
+*.p12
+*.jks
+*.keystore
+*.dpapi
+keystore.properties
+keystore-password.txt
 /.nsh/
 /.cache-android/
 /android/build/
