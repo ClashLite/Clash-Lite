@@ -332,6 +332,7 @@
     "task_ended": "The update task ended unexpectedly."
   },
   "subscription": {
+    "request_timeout": "Subscription request timed out. Check the network or change the timeout.",
     "certificate": "Subscription certificate verification failed. Check the system clock and subscription domain.",
     "network": "Cannot reach the subscription server. Check the network and DNS.",
     "unavailable": "The subscription server is temporarily unavailable. Try again later.",

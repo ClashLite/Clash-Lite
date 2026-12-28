@@ -10,6 +10,46 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "android")]
+pub(crate) struct HttpResponse {
+    pub status: i32,
+    pub body: tempfile::NamedTempFile,
+    pub headers: tempfile::NamedTempFile,
+}
+
+/// Use a fresh pair of app-private files for every request, including retries.
+#[cfg(target_os = "android")]
+pub(crate) fn request(
+    url: &str,
+    proxy_port: Option<u16>,
+    direct: bool,
+    user_agent: &str,
+    timeout: u32,
+    limit: usize,
+) -> Result<HttpResponse, &'static str> {
+    let dir = data_dir().ok_or(crate::i18n::t().subscription.io)?;
+    let temp =
+        || tempfile::NamedTempFile::new_in(&dir).map_err(|_| crate::i18n::t().subscription.io);
+    let body = temp()?;
+    let headers = temp()?;
+    let status = http_get(
+        url,
+        proxy_port,
+        direct,
+        user_agent,
+        timeout,
+        limit,
+        body.path(),
+        headers.path(),
+    )
+    .map_err(|_| crate::i18n::t().subscription.network)?;
+    Ok(HttpResponse {
+        status,
+        body,
+        headers,
+    })
+}
+
 const VPN_SETTINGS_FILE: &str = "android_vpn.json";
 
 /// Persisted Android VPN parameters (MTU and per-app routing).

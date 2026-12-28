@@ -332,6 +332,7 @@
     "task_ended": "更新任务意外结束。"
   },
   "subscription": {
+    "request_timeout": "订阅请求超时，请检查网络或调整超时时间。",
     "certificate": "订阅服务器证书校验失败，请检查系统时间和订阅域名。",
     "network": "无法连接订阅服务器，请检查网络和 DNS。",
     "unavailable": "订阅服务器暂时不可用，请稍后再试。",

@@ -247,6 +247,7 @@ public final class AndroidBridge {
             try {
                 URL url = new URL(current);
                 String proto = url.getProtocol();
+                if (url.getUserInfo() != null) return -4;
                 if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
                     return -4;
                 }
@@ -279,6 +280,7 @@ public final class AndroidBridge {
                         return -4;
                     }
                     URL next = new URL(url, loc);
+                    requireHttps |= "https".equalsIgnoreCase(next.getProtocol());
                     current = next.toString();
                     continue;
                 }
@@ -300,6 +302,8 @@ public final class AndroidBridge {
                     }
                 }
                 return code;
+            } catch (java.net.SocketTimeoutException e) {
+                return -5;
             } catch (SSLException e) {
                 return -2;
             } catch (Exception e) {

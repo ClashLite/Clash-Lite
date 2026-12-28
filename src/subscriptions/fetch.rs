@@ -467,34 +467,17 @@ fn download_once_android(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(default_ua);
-    let body_file = tempfile::NamedTempFile::new().map_err(|_| io())?;
-    let headers_file = tempfile::NamedTempFile::new().map_err(|_| io())?;
-    let code = crate::platform::android::http_get(
+    let response = crate::platform::android::request(
         url,
         proxy_port,
         via == FetchVia::Direct,
         ua,
         timeout,
         20 * 1024 * 1024,
-        body_file.path(),
-        headers_file.path(),
-    )
-    .map_err(|_| t().subscription.network)?;
-    let s = &t().subscription;
-    match code {
-        200..=299 => {}
-        -2 => return Err(s.certificate),
-        -1 => {
-            *retry = true;
-            return Err(s.network);
-        }
-        408 | 500 | 502 | 503 | 504 => {
-            *retry = true;
-            return Err(s.unavailable);
-        }
-        429 => return Err(s.rate_limited),
-        _ => return Err(s.fetch),
-    }
+    )?;
+    android_status(response.status, retry)?;
+    let body_file = response.body;
+    let headers_file = response.headers;
     let body = fs::File::open(body_file.path())
         .map_err(|_| io())
         .and_then(read)?;
@@ -503,4 +486,42 @@ fn download_once_android(
         .and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
     let (usage, title) = response_headers(&dump);
     Ok(Fetched { body, usage, title })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_status(code: i32, retry: &mut bool) -> Result<()> {
+    *retry = matches!(code, -1 | -5 | 408 | 500 | 502 | 503 | 504);
+    let s = &t().subscription;
+    match code {
+        200..=299 => Ok(()),
+        -1 => Err(s.network),
+        -2 => Err(s.certificate),
+        -3 => Err(s.too_large),
+        -4 => Err(s.invalid_link),
+        -5 | 408 | 504 => Err(s.request_timeout),
+        500 | 502 | 503 => Err(s.unavailable),
+        429 => Err(s.rate_limited),
+        _ => Err(s.fetch),
+    }
+}
+
+#[test]
+fn android_request_errors_are_distinct_and_retry_only_transient_failures() {
+    let s = &t().subscription;
+    for (code, msg, retry) in [
+        (-1, s.network, true),
+        (-2, s.certificate, false),
+        (-3, s.too_large, false),
+        (-4, s.invalid_link, false),
+        (-5, s.request_timeout, true),
+        (408, s.request_timeout, true),
+        (429, s.rate_limited, false),
+        (503, s.unavailable, true),
+        (404, s.fetch, false),
+    ] {
+        let mut actual = !retry;
+        assert_eq!(android_status(code, &mut actual), Err(msg));
+        assert_eq!(actual, retry);
+    }
+    assert!(android_status(200, &mut false).is_ok());
 }
