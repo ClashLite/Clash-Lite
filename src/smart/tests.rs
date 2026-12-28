@@ -590,6 +590,26 @@ fn android_refresh_keeps_last_valid_domains_for_both_presets() {
 
 #[test]
 fn smart_boundary_digest_and_rollback() {
+    check_smart_boundaries(|_, _| {});
+}
+
+#[test]
+#[ignore = "requires packaged Concord and Geo data"]
+fn live_smart_boundary_load() {
+    let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    check_smart_boundaries(|dir, active| {
+        let routes = Routes {
+            smart: Some(active.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::core::inspect(&exe, dir, PROFILE, &routes).unwrap(),
+            1
+        );
+    });
+}
+
+fn check_smart_boundaries(check: impl Fn(&Path, &Active)) {
     let dir = tempfile::tempdir().unwrap();
     for preset in [Preset::Mainland, Preset::Overseas] {
         let mut a = active(preset);
@@ -621,6 +641,7 @@ fn smart_boundary_digest_and_rollback() {
             } else {
                 result.unwrap();
                 assert_eq!(cached(dir.path(), &hash).unwrap(), raw);
+                check(dir.path(), &a);
             }
         }
     }

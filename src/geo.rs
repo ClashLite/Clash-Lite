@@ -88,6 +88,12 @@ impl Meta {
 pub fn stage(exe: &Path, dir: &Path) -> Result<()> {
     #[cfg(target_os = "android")]
     {
+        // Standalone ADB tests have no JVM. Use the APK assets staged next to
+        // the test core and still verify every digest against geodata.lock.
+        #[cfg(test)]
+        if crate::platform::android::data_dir().is_none() {
+            return stage_from_dir(exe.parent().unwrap_or(dir), dir);
+        }
         let _ = exe;
         let bundled = crate::platform::android::data_dir()
             .map(crate::platform::android::bundled_geo_dir)
@@ -128,6 +134,10 @@ fn stage_entries(bundled_dir: &Path, dir: &Path, entries: &[(&str, &str)]) -> Re
             Err(_) => {
                 #[cfg(target_os = "android")]
                 {
+                    #[cfg(test)]
+                    if crate::platform::android::data_dir().is_none() {
+                        return Err(crate::i18n::t().core.geodata_missing);
+                    }
                     let _ = crate::platform::android::extract_bundled_geo(bundled_dir);
                     fs::File::open(&src).map_err(|_| crate::i18n::t().core.geodata_missing)?
                 }

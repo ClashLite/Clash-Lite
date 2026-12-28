@@ -63,6 +63,14 @@ pub enum ProviderKind {
     Rule,
 }
 impl ProviderKind {
+    fn label(self) -> &'static str {
+        let groups = &crate::i18n::t().groups;
+        match self {
+            Self::Proxy => groups.proxy_provider,
+            Self::Rule => groups.rule_provider,
+        }
+    }
+
     fn path(self) -> &'static str {
         match self {
             ProviderKind::Proxy => "/providers/proxies",
@@ -538,6 +546,18 @@ impl Controller {
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse::<u16>().ok());
+        // Never propagate provider URLs, arbitrary names or raw Concord diagnostics.
+        if op == "provider_update" && !matches!(status, Some(200 | 204)) {
+            let message = serde_json::from_str::<Value>(payload).unwrap_or_default();
+            let msg = message["message"].as_str().unwrap_or_default();
+            return Err(match (status, msg) {
+                (Some(504), _) | (_, "context deadline exceeded") => "timeout",
+                (_, "file doesn't have any proxy") => "empty",
+                (_, text) if text.starts_with("length limit exceeded (limit ") => "limit",
+                _ => "failed",
+            }
+            .to_owned());
+        }
         match status {
             Some(200) => serde_json::from_str(payload).map_err(|_| {
                 format_diag(
@@ -711,8 +731,24 @@ impl Controller {
             Duration::from_secs(45),
             None,
         )
-        .map_err(|_| crate::i18n::t().proxy.provider_update_failed(name))?;
-        self.providers()
+        .map_err(|reason| {
+            let text = &crate::i18n::t().proxy;
+            match reason.as_str() {
+                "timeout" => text.provider_timeout(kind.label()),
+                "limit" => text.provider_limit(kind.label()),
+                "empty" => text.provider_empty(kind.label()),
+                _ => text.provider_update_failed(kind.label()),
+            }
+        })?;
+        let snapshot = self.providers()?;
+        let provider = snapshot
+            .providers
+            .as_ref()
+            .and_then(|items| items.iter().find(|p| p.kind == kind && p.name == name));
+        if provider.is_none_or(|p| p.count == 0) {
+            return Err(crate::i18n::t().proxy.provider_empty(kind.label()));
+        }
+        Ok(snapshot)
     }
     fn select(&self, group: &str, node: &str) -> Result<(), String> {
         self.call(

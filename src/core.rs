@@ -230,6 +230,54 @@ fn providers(v: &mut Value) -> Result<()> {
     Ok(())
 }
 
+// Resolve explicit references only. Concord handles compound expressions and filters.
+fn validate_provider_references(v: &Value) -> Result<()> {
+    let errors = &crate::i18n::t().core;
+    for group in v
+        .get("proxy-groups")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(names) = group.get("use").and_then(Value::as_sequence) {
+            for name in names.iter().filter_map(Value::as_str) {
+                if v.get("proxy-providers")
+                    .and_then(|providers| providers.get(name))
+                    .is_none()
+                {
+                    return Err(errors.missing_proxy_source);
+                }
+            }
+        }
+    }
+    let sub_rules = v
+        .get("sub-rules")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(|m| m.values());
+    for rules in v
+        .get("rules")
+        .into_iter()
+        .chain(sub_rules)
+        .filter_map(Value::as_sequence)
+    {
+        for line in rules.iter().filter_map(Value::as_str) {
+            let mut fields = line.split(',').map(str::trim);
+            if fields
+                .next()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("RULE-SET"))
+                && let Some(name) = fields.next()
+                && v.get("rule-providers")
+                    .and_then(|providers| providers.get(name))
+                    .is_none()
+            {
+                return Err(errors.missing_rule_source);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
     v.apply_merge().map_err(|_| invalid())?;
@@ -250,6 +298,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         }
     }
     providers(&mut v)?;
+    validate_provider_references(&v)?;
     // Keep split DNS for internal domains without publishing the profile's
     // DNS listener or changing resolution for unrelated hosts. The policy is
     // moved out here because the retain below drops the profile's whole
@@ -1725,6 +1774,144 @@ rules:
         drop(core);
         worker.join().unwrap();
     }
+    #[test]
+    fn provider_missing_references_do_not_echo_source() {
+        let errors = &crate::i18n::t().core;
+        for (raw, message) in [
+            (
+                "proxy-groups: [{name: Select, type: select, use: ['https://private.invalid/key']}]",
+                errors.missing_proxy_source,
+            ),
+            (
+                "rules: ['RULE-SET,https://private.invalid/key,DIRECT']",
+                errors.missing_rule_source,
+            ),
+            (
+                "rules: ['MATCH,DIRECT']\nsub-rules: {nested: ['RULE-SET,missing,DIRECT']}",
+                errors.missing_rule_source,
+            ),
+        ] {
+            assert_eq!(sanitized(raw, 1, "test").unwrap_err(), message);
+            assert!(!message.contains("private.invalid"));
+        }
+    }
+
+    // Serve one body at a time without allocating a 64 MiB buffer. A held socket
+    // exercises Concord's real deadline; the test never contacts a public server.
+    #[test]
+    #[ignore = "requires packaged Concord; transfers ~400 MiB on loopback and waits for two deadlines"]
+    fn live_provider_failure_matrix() {
+        use crate::proxy::ProviderKind;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        const LIMIT: usize = 64 * 1024 * 1024;
+        const STALL: usize = usize::MAX;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = free().unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let size = Arc::new(AtomicUsize::new(512));
+        let bytes = size.clone();
+        let (done, exit) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut stalled = Vec::new();
+            let pad = [b'x'; 65536];
+            while matches!(exit.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    sleep(Duration::from_millis(10));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket).lines();
+                let request = reader.next().unwrap().unwrap();
+                for line in reader {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let n = bytes.load(Ordering::Relaxed);
+                if n == STALL {
+                    stalled.push(socket);
+                    continue;
+                }
+                let body = match (request.contains("/nodes"), n == 0) {
+                    (true, true) => "proxies: []\n",
+                    (false, true) => "payload: []\n",
+                    (true, false) => {
+                        "proxies: [{name: Fixture, type: socks5, server: 127.0.0.1, port: 9}]\n#"
+                    }
+                    (false, false) => "payload: ['DOMAIN,local.invalid']\n#",
+                };
+                let len = n.max(body.len());
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+                let mut left = len - body.len();
+                while left > 0 {
+                    let part = left.min(pad.len());
+                    if socket.write_all(&pad[..part]).is_err() {
+                        break;
+                    }
+                    left -= part;
+                }
+            }
+        });
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let port = free().unwrap().local_addr().unwrap().port();
+        let raw = format!(
+            "mixed-port: {port}
+proxy-providers:
+  p: {{type: http, url: 'http://{addr}/nodes?private', interval: 3600}}
+rule-providers:
+  r: {{type: http, behavior: classical, url: 'http://{addr}/rules?private', interval: 3600}}
+proxy-groups: [{{name: Pick, type: select, use: [p]}}]
+rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
+"
+        );
+        let core = Core::start_raw(&files, dir.path(), None, &raw).unwrap();
+        let tr = crate::i18n::t();
+        for (kind, name, label) in [
+            (ProviderKind::Proxy, "p", tr.groups.proxy_provider),
+            (ProviderKind::Rule, "r", tr.groups.rule_provider),
+        ] {
+            for n in [LIMIT - 1, LIMIT, LIMIT + 1, 0, STALL, 512] {
+                size.store(n, Ordering::Relaxed);
+                let result = core.controller.update_provider(kind, name);
+                let expected = match n {
+                    0 => Some(tr.proxy.provider_empty(label)),
+                    STALL => Some(tr.proxy.provider_timeout(label)),
+                    n if n > LIMIT => Some(tr.proxy.provider_limit(label)),
+                    _ => None,
+                };
+                if let Some(error) = expected {
+                    assert_eq!(result.err(), Some(error), "{kind:?} {n}");
+                } else {
+                    let providers = result.unwrap().providers.unwrap();
+                    assert!(
+                        providers
+                            .iter()
+                            .any(|p| p.kind == kind && p.name == name && p.count == 1)
+                    );
+                }
+            }
+        }
+        drop(done);
+        server.join().unwrap();
+    }
+
     fn socks_request(core: &Core, request: &[u8]) -> (TcpStream, u16) {
         let timeout = Duration::from_secs(3);
         let mut socket = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
