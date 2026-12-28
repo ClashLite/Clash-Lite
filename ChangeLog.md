@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **安卓·全面优化移动端触控尺寸与首页连接卡**：Android 下放大 `BTN_H`（32→42）、字号与卡片圆角并收窄页边距、隐藏桌面滚动条；参考 Wmimo 在移动端首页顶部新增大号 VPN 启停与模式切换主卡片及实时上下行速率栏。仅适用于 Android。
 - **安卓·订阅拉取改用系统 HTTP 客户端**：Android 无系统 `curl`，改经 `AndroidBridge.httpGet`（`HttpURLConnection`）完成订阅下载，支持代理、超时与 HTTPS 重定向校验。仅适用于 Android。
 - **安卓·修复悬浮通知遮挡系统状态栏**：顶部悬浮通知增加 `safe_area().top` 安全区偏移，不再与时间、网速和 VPN 图标重叠。仅适用于 Android。
 - **安卓·补充国产 ROM 应用列表与自动化广播权限**：经 AAR Manifest 合并补充 `GET_INSTALLED_APPS`（兼容小米/澎湃分应用列表）与自定义 `AUTOMATION` 权限，新增 `AutomationCommandReceiver` 支持外部广播 `CONNECT` / `DISCONNECT` / `RECONNECT`。仅适用于 Android（实验性，待真机验证）。
