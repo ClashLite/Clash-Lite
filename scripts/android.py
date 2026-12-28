@@ -614,6 +614,8 @@ def cmd_build(args: argparse.Namespace) -> None:
     apks = sorted(out_dir.glob("*.apk"))
     if not apks:
         raise SystemExit(f"No APK produced in {out_dir}")
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print("::group::Inspect APK and verify native libraries", flush=True)
     report = inspect_apk(
         apks[-1],
         args.abi,
@@ -623,6 +625,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         require_geodata=has_geodata,
     )
     print(json.dumps(report, indent=2))
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print("::endgroup::")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -630,7 +634,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_prep = sub.add_parser("prepare", help="Compile Java glue, verify AARs, stage geodata")
-    p_prep.add_argument("--abi", default="arm64-v8a", choices=["arm64-v8a", "x86_64"])
+    p_prep.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
     p_prep.add_argument("--concord", help="Path to Bionic Android concord binary")
     p_prep.add_argument("--allow-missing-concord", action="store_true")
     p_prep.add_argument("--skip-geodata", action="store_true")
@@ -638,11 +642,11 @@ def main(argv: list[str] | None = None) -> None:
 
     p_concord = sub.add_parser("build-concord", help="Cross-compile Bionic Concord from source")
     p_concord.add_argument("--source", required=True, help="Path to concord-net/concord checkout")
-    p_concord.add_argument("--abi", default="arm64-v8a", choices=["arm64-v8a", "x86_64"])
+    p_concord.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
     p_concord.set_defaults(func=cmd_build_concord)
 
     p_build = sub.add_parser("build", help="Package and inspect Android APK via nsh")
-    p_build.add_argument("--abi", default="arm64-v8a", choices=["arm64-v8a", "x86_64"])
+    p_build.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
     p_build.add_argument("--out", help="Output directory (defaults to .nsh/out)")
     p_build.add_argument("--nsh", help="Path to nsh CLI executable (or set NSH_BIN)")
     p_build.add_argument("--concord-sha256", help="Override CLASHLITE_CONCORD_SHA256")

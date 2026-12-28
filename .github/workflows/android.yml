@@ -199,11 +199,14 @@ jobs:
           git clone --depth 1 --branch "$CONCORD_REF" https://github.com/concord-net/concord.git /tmp/concord
           (cd /tmp/concord && rustup target add "${{ steps.abi.outputs.rust_target }}")
           python3 scripts/android.py build-concord --source /tmp/concord --abi "$ANDROID_ABI"
-      - name: Prepare assets and package APK
+      - name: Prepare Android assets and verify Concord
+        run: |
+          CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
+          python3 scripts/android.py prepare --abi "$ANDROID_ABI" --concord "$CONCORD_BIN"
+      - name: Package APK and inspect native libraries
         run: |
           CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
           CONCORD_SHA="$(sha256sum "$CONCORD_BIN" | awk '{print $1}')"
-          python3 scripts/android.py prepare --abi "$ANDROID_ABI" --concord "$CONCORD_BIN"
           NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi "$ANDROID_ABI" --concord-sha256 "$CONCORD_SHA"
           (cd .nsh/out && sha256sum *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7

@@ -1,4 +1,7 @@
+import json
+import re
 import sys
+from unittest import mock
 import tempfile
 import unittest
 import zipfile
@@ -12,6 +15,22 @@ import android
 
 
 class AndroidHelperTests(unittest.TestCase):
+    def test_workflow_abis_match_every_command(self):
+        workflow = (SCRIPTS_DIR.parent / ".github/workflows/android.yml").read_text(encoding="utf-8")
+        matrix = json.loads(re.search(r"abis=(\[.*?\])", workflow).group(1))
+        self.assertCountEqual(matrix, android.ABI_TARGETS)
+        for abi in matrix:
+            target, _ = android.ABI_TARGETS[abi]
+            self.assertIn(f'{abi}) echo "rust_target={target}"', workflow)
+            for command in ("prepare", "build-concord", "build"):
+                with self.subTest(abi=abi, command=command):
+                    args = [command, "--abi", abi]
+                    if command == "build-concord":
+                        args.extend(["--source", "."])
+                    with mock.patch.object(android, "cmd_" + command.replace("-", "_")) as run:
+                        android.main(args)
+                        self.assertEqual(run.call_args.args[0].abi, abi)
+
     def test_validate_android_concord_elf_accepts_bionic_and_rejects_musl(self):
         bionic_out = (
             "ELF Header:\n"
