@@ -277,6 +277,7 @@
     "geodata_missing": "Geo rule data is missing. Extract the complete package again.",
     "geodata_corrupt": "Geo rule data is damaged. Extract the complete package again.",
     "check_timeout": "Checking the configuration took more than 30 seconds. Check the rules and geo data.",
+    "duplicate_target": "Configuration validation failed: duplicate node or group name.",
     "check_failed": "Concord rejected the configuration. Check the nodes and rules.",
     "glibc": "The bundled Concord needs glibc 2.38 or later. Check your Linux distribution.",
     "report_unreadable": "Unable to read the Concord check result.",

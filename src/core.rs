@@ -233,6 +233,22 @@ fn providers(v: &mut Value) -> Result<()> {
 fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
     v.apply_merge().map_err(|_| invalid())?;
+    // Nodes and selectors share Concord's target namespace after YAML merges.
+    let mut names = std::collections::HashSet::new();
+    for key in ["proxies", "proxy-groups"] {
+        for item in v
+            .get(key)
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = item.get("name").and_then(Value::as_str)
+                && !names.insert(name)
+            {
+                return Err(crate::i18n::t().core.duplicate_target);
+            }
+        }
+    }
     providers(&mut v)?;
     // Keep split DNS for internal domains without publishing the profile's
     // DNS listener or changing resolution for unrelated hosts. The policy is

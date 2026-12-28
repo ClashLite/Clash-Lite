@@ -277,6 +277,7 @@
     "geodata_missing": "缺少地理规则数据，请重新解压完整软件包。",
     "geodata_corrupt": "地理规则数据损坏，请重新解压完整软件包。",
     "check_timeout": "配置校验超过 30 秒，请检查规则与地理数据。",
+    "duplicate_target": "配置校验失败，节点或代理组名称重复。",
     "check_failed": "Concord 配置校验失败，请检查节点和规则。",
     "glibc": "当前内置 Concord 需要 glibc 2.38 或更高版本，请检查 Linux 发行版兼容性。",
     "report_unreadable": "无法读取 Concord 校验结果。",

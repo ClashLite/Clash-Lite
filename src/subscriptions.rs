@@ -1482,6 +1482,78 @@ mod tests {
     use std::{net::TcpListener, sync::mpsc, time::Duration};
     #[test]
     #[ignore = "requires packaged Concord and loopback curl"]
+    fn live_yaml_import_parity_and_rollback() {
+        use std::io::{BufRead, BufReader};
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let valid = r#"defaults: &base {type: socks5, server: 127.0.0.1, port: 9}
+proxies:
+  - {<<: *base, name: HK-01}
+  - {<<: *base, name: JP-01}
+proxy-groups:
+  - {name: Asia, type: select, proxies: [HK-01, JP-01], filter: '^(HK|JP)-'}
+  - {name: Pick, type: select, proxies: [Asia, DIRECT]}
+rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
+"#;
+        let duplicate = valid.replace("JP-01", "HK-01");
+        let broken = valid.replace("*base", "*unknown");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", listener.local_addr().unwrap());
+        let payloads = [valid.to_owned(), duplicate.clone(), broken.clone()];
+        let peer = std::thread::spawn(move || {
+            for body in payloads {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        for remote in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let path = root.join("input.yaml");
+            fs::write(&path, valid).unwrap();
+            let source = if remote {
+                Source::Remote(url.clone())
+            } else {
+                Source::Local(path.clone())
+            };
+            let catalog = Catalog::default()
+                .apply(Operation::Import(source), root, &exe)
+                .unwrap();
+            assert_eq!(catalog.items[0].nodes, Some(2));
+            let file = catalog.current();
+            assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+            for (body, expected) in [
+                (&duplicate, t().core.duplicate_target),
+                (&broken, t().core.invalid_yaml),
+            ] {
+                fs::write(&path, body).unwrap();
+                let error = catalog
+                    .clone()
+                    .apply_via(Operation::Update(1), root, &exe, None)
+                    .err()
+                    .unwrap();
+                assert_eq!(error.message, expected);
+                assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+                assert_eq!(
+                    crate::core::inspect(&exe, root, valid, &Routes::default()).unwrap(),
+                    2
+                );
+            }
+        }
+        peer.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord and loopback curl"]
     fn live_missing_targets_keep_last_good_profile_and_clear_after_refresh() {
         use std::io::{BufRead, BufReader};
         let dir = tempfile::tempdir().unwrap();
