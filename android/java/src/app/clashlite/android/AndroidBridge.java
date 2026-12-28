@@ -16,8 +16,15 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
+import java.util.Map;
+import javax.net.ssl.SSLException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -212,6 +219,129 @@ public final class AndroidBridge {
             // Return whatever was collected.
         }
         return array.toString();
+    }
+
+    public static int httpGet(
+            String urlString,
+            int proxyPort,
+            boolean directOnly,
+            String userAgent,
+            int timeoutSecs,
+            int maxBytes,
+            String outBodyPath,
+            String outHeadersPath) {
+        if (urlString == null || !(urlString.startsWith("http://") || urlString.startsWith("https://"))) {
+            return -4;
+        }
+        int clampedRead = Math.max(5, Math.min(120, timeoutSecs));
+        int clampedConnect = Math.max(5, Math.min(8, timeoutSecs));
+        boolean requireHttps = urlString.startsWith("https://");
+        String current = urlString;
+        Proxy proxy = Proxy.NO_PROXY;
+        if (!directOnly && proxyPort > 0 && proxyPort <= 65535) {
+            proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxyPort));
+        }
+
+        for (int hops = 0; hops <= 4; hops++) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(current);
+                String proto = url.getProtocol();
+                if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+                    return -4;
+                }
+                if (requireHttps && !"https".equalsIgnoreCase(proto)) {
+                    return -4;
+                }
+                conn = (HttpURLConnection) (directOnly || proxyPort > 0
+                        ? url.openConnection(proxy)
+                        : url.openConnection());
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(clampedConnect * 1000);
+                conn.setReadTimeout(clampedRead * 1000);
+                conn.setUseCaches(false);
+                if (userAgent != null && !userAgent.isEmpty()) {
+                    conn.setRequestProperty("User-Agent", userAgent);
+                }
+
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307
+                        || code == 308) {
+                    if (hops >= 4) {
+                        return -4;
+                    }
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty()) {
+                        return -4;
+                    }
+                    URL next = new URL(url, loc);
+                    current = next.toString();
+                    continue;
+                }
+
+                writeHeaders(conn, code, outHeadersPath);
+                if (code >= 200 && code < 300) {
+                    try (InputStream in = conn.getInputStream();
+                            FileOutputStream out = new FileOutputStream(outBodyPath, false)) {
+                        byte[] buf = new byte[16384];
+                        int total = 0;
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            total += n;
+                            if (maxBytes > 0 && total > maxBytes) {
+                                return -3;
+                            }
+                            out.write(buf, 0, n);
+                        }
+                    }
+                }
+                return code;
+            } catch (SSLException e) {
+                return -2;
+            } catch (Exception e) {
+                return -1;
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }
+        return -4;
+    }
+
+    private static void writeHeaders(HttpURLConnection conn, int statusCode, String outHeadersPath) {
+        if (outHeadersPath == null || outHeadersPath.isEmpty()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(statusCode).append("\r\n");
+        Map<String, List<String>> fields = conn.getHeaderFields();
+        if (fields != null) {
+            for (Map.Entry<String, List<String>> entry : fields.entrySet()) {
+                String key = entry.getKey();
+                if (key == null) {
+                    continue;
+                }
+                List<String> values = entry.getValue();
+                if (values == null) {
+                    continue;
+                }
+                for (String value : values) {
+                    if (value != null) {
+                        sb.append(key).append(": ").append(value).append("\r\n");
+                    }
+                }
+            }
+        }
+        try (FileOutputStream out = new FileOutputStream(outHeadersPath, false)) {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // Headers are optional metadata (usage/title).
+        }
     }
 
     private static String sha256(File file) {

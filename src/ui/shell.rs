@@ -778,7 +778,16 @@ pub(super) fn with_overlays(
             .absolute()
             .left(px(0.))
             .right(px(0.))
-            .top(px(TITLE_BAR_HEIGHT - 20.))
+            .top(move || {
+                #[cfg(target_os = "android")]
+                {
+                    px(safe_area().top.0.max(24.) + 8.)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    px(TITLE_BAR_HEIGHT - 20.)
+                }
+            })
             .items_center()
             .pointer_events(PointerEvents::None)
             .child(
