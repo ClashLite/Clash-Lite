@@ -397,6 +397,131 @@ pub(crate) fn migrate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_migrated_set_retries_after_outage_and_routes_to_the_saved_node() {
+        use crate::core::Core;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let node = TcpListener::bind("127.0.0.1:0").unwrap();
+        let rule_address = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let url = format!("https://{rule_address}/sample");
+        let mut value = snapshot();
+        let p = &mut value["profiles"][0];
+        p["url"] = serde_json::Value::Null;
+        p["preset"] = 0.into();
+        // The saved default is JP. Only the migrated rule sends traffic to US.
+        p["node"] = 0.into();
+        p["routes"] = serde_json::json!({"set:sample":-2});
+        p["ruleSets"] =
+            serde_json::json!([{"name":"sample","url":url,"behavior":"domain","format":"text"}]);
+        p["config"] = format!(
+            "{}rules:\n  - IP-CIDR,127.0.0.1/32,DIRECT,no-resolve\n  - MATCH,REJECT\n",
+            p["config"]
+                .as_str()
+                .unwrap()
+                .replace("19182", &node.local_addr().unwrap().port().to_string())
+        )
+        .into();
+        let saved = dir.join("files.json");
+        migrate(
+            dir,
+            &exe,
+            || Ok(value.to_string()),
+            true,
+            |files| std::fs::write(&saved, serde_json::to_vec(files).unwrap()).map_err(|_| ()),
+        )
+        .expect("offline migration");
+        let bytes = std::fs::read(&saved).unwrap();
+        let mut files: Files = serde_json::from_slice(&bytes).unwrap();
+        files.exe = exe.clone();
+        assert_eq!(files.profiles.routes().unwrap().rule_sets[0].url, url);
+        let offline = Core::start(&files, dir).unwrap();
+        let providers = offline.controller.providers().unwrap().providers.unwrap();
+        assert!(
+            providers
+                .iter()
+                .any(|item| item.name == "sample" && item.count == 0)
+        );
+        drop(offline);
+        migrate(
+            dir,
+            &exe,
+            || panic!("must not import twice"),
+            true,
+            |_| panic!(),
+        )
+        .unwrap();
+        assert_eq!(bytes, std::fs::read(&saved).unwrap());
+        // Only replace the transport in memory. The production importer requires HTTPS.
+        files.profiles.items[0].routes.rule_sets[0].url = format!("http://{rule_address}/sample");
+        let core = Core::start(&files, dir).unwrap();
+        let retry = || {
+            core.controller
+                .update_provider(crate::proxy::ProviderKind::Rule, "sample")
+        };
+        assert!(retry().is_err());
+        let rules = TcpListener::bind(rule_address).unwrap();
+        let serve = |listener: TcpListener, prefix: &'static str, body: &'static str| {
+            listener.set_nonblocking(true).unwrap();
+            std::thread::spawn(move || {
+                let end = std::time::Instant::now() + Duration::from_secs(15);
+                let mut s = loop {
+                    if let Ok((s, _)) = listener.accept() {
+                        break s;
+                    }
+                    assert!(std::time::Instant::now() < end, "timeout {prefix}");
+                    std::thread::sleep(Duration::from_millis(10));
+                };
+                s.set_nonblocking(false).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut headers = BufReader::new(&s).lines();
+                let request = headers.next().unwrap().unwrap();
+                assert!(request.starts_with(prefix), "{request}");
+                for line in headers {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            })
+        };
+        let download = serve(rules, "GET /sample ", "fixture.invalid\n");
+        let providers = retry().unwrap().providers.unwrap();
+        download.join().unwrap();
+        assert!(
+            providers
+                .iter()
+                .any(|item| item.name == "sample" && item.count == 1)
+        );
+        let reply = serve(node, "CONNECT fixture.invalid:443 ", "91");
+        let mut proxy = TcpStream::connect(("127.0.0.1", core.http_port.unwrap())).unwrap();
+        proxy
+            .set_read_timeout(Some(Duration::from_secs(6)))
+            .unwrap();
+        write!(
+            proxy,
+            "CONNECT fixture.invalid:443 HTTP/1.1\r\nHost: fixture.invalid:443\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        proxy.read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("91"), "{response}");
+        reply.join().unwrap();
+    }
 
     fn snapshot() -> serde_json::Value {
         serde_json::json!({"theme":2,"language":1,"mode":0,"current":3,"minimal":true,"accent":-65536,

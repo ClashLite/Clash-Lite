@@ -1443,6 +1443,7 @@
     "rule_provider": "Rule set",
     "node_count": "Nodes: {n}",
     "rule_count": "Rules: {n}",
+    "retry_provider": "Retry",
     "not_downloaded": "Not downloaded yet",
     "updated": "Updated {time}",
     "stale": "{error} Showing the last successful snapshot. Node delays may be out of date. Click Refresh to retry."

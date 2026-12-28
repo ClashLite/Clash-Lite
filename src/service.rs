@@ -87,6 +87,23 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
     })
 }
 
+// A provider reply contains counts, not the new members of the active groups.
+// Read membership on the service thread after accepting the current epoch.
+pub(crate) fn publish_provider_result(
+    core: Option<&mut Core>,
+    reply: crate::proxy::Reply,
+    mut publish: impl FnMut(crate::proxy::Reply),
+) {
+    let loaded = reply.is_ok();
+    publish(reply);
+    if loaded && let Some(c) = core {
+        publish(
+            c.controller
+                .apply(crate::proxy::Request::Refresh, &mut c.mode),
+        );
+    }
+}
+
 fn spawn_catalog(
     pending: &mut Option<mpsc::Receiver<crate::subscriptions::Prepared>>,
     job: impl FnOnce() -> crate::subscriptions::Prepared + Send + 'static,
@@ -915,7 +932,7 @@ fn serve_with_geo(
                 }
             }
             if let Some(Some(reply)) = take_current(&mut tasks.providers, tasks.epoch) {
-                groups(reply);
+                publish_provider_result(core.as_mut(), reply, &groups);
             }
             match poll_delay_task(&mut tasks.delay, tasks.epoch) {
                 Some(DelayPoll::Progress(snap)) => {

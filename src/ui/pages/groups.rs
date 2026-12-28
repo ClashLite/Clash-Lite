@@ -578,6 +578,22 @@ fn board_frame_for(mobile: bool) -> View {
     view().when(mobile, |v| v.flex_1().min_h(px(0.)).w_full())
 }
 
+fn empty_node_board(mobile: bool, running: bool) -> AnyElement {
+    let empty = card(subtle(t().groups.none));
+    if mobile {
+        scroll()
+            .flex_1()
+            .w_full()
+            .child(node_card::mobile_provider_list(
+                view().w_full().child(empty),
+                running,
+            ))
+            .into_element()
+    } else {
+        empty.into_element()
+    }
+}
+
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
@@ -704,7 +720,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                         delay_settle_rev,
                     )
                     .into_element(),
-                    None => card(subtle(gt.none)).into_element(),
+                    None => empty_node_board(mobile_grid.is_some(), running),
                 }),
             )
             .when_some(sources, |v, c| v.child(c))
@@ -730,7 +746,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
 
     out.child(board_frame().child(dynamic(move || {
         if group_sources.is_empty() {
-            return card(subtle(gt.none)).into_element();
+            return empty_node_board(mobile_grid.is_some(), running);
         }
         let mine = custom::group_names();
         let picked_name = i.selected_group.get();
@@ -1447,10 +1463,7 @@ fn group_board(
         }
 
         if mobile {
-            let grid_content = grid_content
-                .when_some(running.then(providers_card).flatten(), |v, card| {
-                    v.child(card)
-                });
+            let grid_content = node_card::mobile_provider_list(grid_content, running);
             // Reset scroll only for a new result set, never for a delay refresh.
             let list_key = format!(
                 "node-list:{:?}",

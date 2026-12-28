@@ -1808,6 +1808,7 @@ rules:
         let worker = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut rule_fetches = 0;
+            let mut refreshed_nodes = false;
             while Instant::now() < deadline && !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 let Ok((mut socket, _)) = server.accept() else {
                     sleep(Duration::from_millis(10));
@@ -1823,7 +1824,10 @@ rules:
                     "proxies:\n  - {name: Another, type: socks5, server: 127.0.0.1, port: 1081}\n"
                 } else if line.contains("/rules2") {
                     "payload:\n  - DOMAIN,other.invalid\n"
+                } else if line.contains("/nodes") && refreshed_nodes {
+                    "proxies:\n  - {name: Recovered, type: socks5, server: 127.0.0.1, port: 1080}\n"
                 } else if line.contains("/nodes") {
+                    refreshed_nodes = true;
                     "proxies:\n  - {name: Fixture, type: socks5, server: 127.0.0.1, port: 1080}\n"
                 } else {
                     assert!(line.contains("/rules"));
@@ -1848,7 +1852,7 @@ rules:
         });
         inspect(&files.exe, dir.path(), &raw, &Default::default()).unwrap();
         fs::write(&files.yaml, raw).unwrap();
-        let core = Core::start(&files, dir.path()).unwrap();
+        let mut core = Core::start(&files, dir.path()).unwrap();
         let first: Vec<bool> = (0..4)
             .map(|_| hits.recv_timeout(Duration::from_secs(15)).unwrap())
             .collect();
@@ -1894,6 +1898,20 @@ rules:
             .unwrap();
         assert!(!hits.recv_timeout(Duration::from_secs(5)).unwrap());
         assert_eq!(refreshed[2].count, 2);
+        let reply = core.controller.update_provider(ProviderKind::Proxy, "p");
+        let mut results = Vec::new();
+        crate::service::publish_provider_result(Some(&mut core), reply, |r| {
+            results.push(r.unwrap())
+        });
+        assert!(hits.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(results.len(), 2);
+        assert!(results[0].providers.is_some());
+        assert!(
+            results[1]
+                .groups
+                .iter()
+                .any(|g| g.name == "Select" && g.members.iter().any(|n| n == "Recovered"))
+        );
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(core);
         worker.join().unwrap();

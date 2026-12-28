@@ -324,9 +324,42 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
 }
 
 pub(super) fn providers_card() -> Option<AnyElement> {
+    provider_panel(&session::providers()?, false, session::update_provider)
+}
+
+fn unavailable(p: &clashlite::proxy::Provider) -> bool {
+    p.vehicle == "HTTP" && p.count == 0
+}
+
+pub(super) fn mobile_provider_list(content: View, running: bool) -> View {
+    let Some(list) = running.then(session::providers).flatten() else {
+        return content;
+    };
+    with_providers(content, &list, session::update_provider)
+}
+
+fn with_providers(
+    content: View,
+    list: &[clashlite::proxy::Provider],
+    update: impl Fn(clashlite::proxy::ProviderKind, String) + Copy + 'static,
+) -> View {
+    let Some(panel) = provider_panel(list, true, update) else {
+        return content;
+    };
+    if list.iter().any(unavailable) {
+        view().w_full().gap_2().child(panel).child(content)
+    } else {
+        content.child(panel)
+    }
+}
+
+fn provider_panel(
+    list: &[clashlite::proxy::Provider],
+    mobile: bool,
+    update: impl Fn(clashlite::proxy::ProviderKind, String) + Copy + 'static,
+) -> Option<AnyElement> {
     use clashlite::proxy::ProviderKind;
     let gt = &t().groups;
-    let list = session::providers()?;
     if list.is_empty() {
         return None;
     }
@@ -344,7 +377,12 @@ pub(super) fn providers_card() -> Option<AnyElement> {
                 session::reload_providers,
             )),
     );
-    for p in list.iter() {
+    // Keep empty remote sources reachable even when the node grid is long.
+    for p in list
+        .iter()
+        .filter(|p| mobile && unavailable(p))
+        .chain(list.iter().filter(|p| !mobile || !unavailable(p)))
+    {
         let kind = match p.kind {
             ProviderKind::Proxy => gt.proxy_provider,
             ProviderKind::Rule => gt.rule_provider,
@@ -361,8 +399,7 @@ pub(super) fn providers_card() -> Option<AnyElement> {
         let updating = busy.as_deref() == Some(p.name.as_str());
         let remote = p.vehicle == "HTTP";
         let (k, name) = (p.kind, p.name.clone());
-        #[cfg(target_os = "android")]
-        {
+        if mobile {
             let update_name = name.clone();
             body = body.child(divider()).child(
                 view()
@@ -378,19 +415,28 @@ pub(super) fn providers_card() -> Option<AnyElement> {
                             .child(text(name).number_of_lines(1).flex_1().min_w(px(0.)))
                             .when(remote, |v| {
                                 v.child(task_action(
-                                    t().common.update,
+                                    if unavailable(p) {
+                                        gt.retry_provider
+                                    } else {
+                                        t().common.update
+                                    },
                                     busy.is_none(),
                                     updating,
                                     false,
-                                    move || session::update_provider(k, update_name.clone()),
+                                    move || update(k, update_name.clone()),
                                 ))
                             }),
                     )
-                    .child(subtle(format!("{count}  /  {updated}"))),
+                    .child(if unavailable(p) {
+                        text(t().proxy.provider_empty(kind))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(warn_color())
+                            .into_element()
+                    } else {
+                        subtle(format!("{count}  /  {updated}")).into_element()
+                    }),
             );
-        }
-        #[cfg(not(target_os = "android"))]
-        {
+        } else {
             body = body.child(divider()).child(
                 view()
                     .flex_row()
@@ -406,13 +452,71 @@ pub(super) fn providers_card() -> Option<AnyElement> {
                             busy.is_none(),
                             updating,
                             false,
-                            move || session::update_provider(k, name.clone()),
+                            move || update(k, name.clone()),
                         ))
                     }),
             );
         }
     }
     Some(card(body).into_element())
+}
+
+#[test]
+fn mobile_empty_provider_can_retry_without_nodes_and_moves_below_after_recovery() {
+    use clashlite::proxy::{Provider, ProviderKind};
+    #[component]
+    fn ProviderPreview() -> impl IntoElement {
+        let ready = signal(false);
+        view().size_full().px(px(16.)).child(dynamic(move || {
+            let list = [Provider {
+                name: "sample".into(),
+                kind: ProviderKind::Rule,
+                vehicle: "HTTP".into(),
+                count: usize::from(ready.get()),
+                updated: String::new(),
+            }];
+            let grid = view()
+                .w_full()
+                .test_id("stub-grid")
+                .child(text(if ready.get() {
+                    "node list"
+                } else {
+                    t().groups.none
+                }));
+            with_providers(grid, &list, move |kind, name| {
+                assert_eq!(kind, ProviderKind::Rule);
+                assert_eq!(name, "sample");
+                ready.set(true);
+            })
+            .into_element()
+        }))
+    }
+    let _guard = crate::ui::tests::preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProviderPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(320.), px(640.)))
+        .unwrap();
+    let retry = t().groups.retry_provider;
+    app.wait_for(retry).unwrap();
+    app.wait_for(&t().proxy.provider_empty(t().groups.rule_provider))
+        .unwrap();
+    let bounds = app.screen().layout(retry).unwrap().unwrap().bounds;
+    let grid = app.screen().layout("id:stub-grid").unwrap().unwrap().bounds;
+    assert!(bounds.origin.x.0 + bounds.size.width.0 <= 304. && bounds.origin.y.0 < grid.origin.y.0);
+    app.press(retry).unwrap();
+    app.wait_for("node list").unwrap();
+    let update = app
+        .screen()
+        .layout(t().common.update)
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let grid = app.screen().layout("id:stub-grid").unwrap().unwrap().bounds;
+    assert!(update.origin.y.0 > grid.origin.y.0);
+    assert!(app.screen().layout(retry).unwrap().is_none());
 }
 
 /// Show the spinner while a single-node probe is active, or while a group

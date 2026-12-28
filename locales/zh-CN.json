@@ -1443,6 +1443,7 @@
     "rule_provider": "规则集",
     "node_count": "{n} 个节点",
     "rule_count": "{n} 条规则",
+    "retry_provider": "重试",
     "not_downloaded": "尚未下载",
     "updated": "更新于 {time}",
     "stale": "{error} 当前显示上次成功读取的旧快照，节点延迟可能已过期，请点击「刷新」重试。"
