@@ -30,19 +30,6 @@ on:
         description: concord-net/concord git ref/tag matching scripts/concord-android.lock
         type: string
         default: v0.1.1+3
-  push:
-    branches: [android, feat/android-test]
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'android/**'
-      - 'nsh.json'
-      - 'Cargo.*'
-      - 'build.rs'
-      - 'scripts/android.py'
-      - 'scripts/test_android.py'
-      - 'scripts/concord-android.lock'
-      - '.github/workflows/android.yml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

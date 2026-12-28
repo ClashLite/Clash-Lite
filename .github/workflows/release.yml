@@ -83,7 +83,7 @@ jobs:
   android:
     name: Build Android APKs
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && inputs.mode != 'preview' && inputs.include_android
+    if: github.event_name == 'push' || (inputs.mode != 'preview' && inputs.include_android)
     uses: ./.github/workflows/android.yml
     with:
       build_apk: true
