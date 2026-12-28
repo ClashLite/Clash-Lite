@@ -311,6 +311,24 @@ pub struct AndroidPaths {
     pub bundled_geo_dir: PathBuf,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PackageIdentity {
+    Unique,
+    Shared,
+    Unknown,
+}
+
+impl PackageIdentity {
+    fn from_status(status: i32) -> Option<Self> {
+        match status {
+            1 => Some(Self::Unique),
+            2 => Some(Self::Shared),
+            3 => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
 /// Installed application entry returned for per-app VPN routing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledApp {
@@ -318,6 +336,8 @@ pub struct InstalledApp {
     pub label: String,
     #[serde(default)]
     pub system: bool,
+    #[serde(default)]
+    pub shared_uid: bool,
 }
 
 /// Parameters forwarded to `ClashLiteVpnService`.
@@ -817,29 +837,23 @@ mod jni_bridge {
     }
 
     pub fn installed_package(package: &str) -> bool {
-        with_bridge(|env, _, ctx| {
-            let pm = env
-                .call_method(
-                    ctx,
-                    "getPackageManager",
-                    "()Landroid/content/pm/PackageManager;",
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| clear_err(env, e))?;
+        package_identity(package).is_some()
+    }
+
+    pub fn package_identity(package: &str) -> Option<PackageIdentity> {
+        let status = with_bridge(|env, cls, ctx| {
             let name = env.new_string(package).map_err(|e| clear_err(env, e))?;
-            let info = env
-                .call_method(
-                    pm,
-                    "getApplicationInfo",
-                    "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
-                    &[JValue::Object(&name), JValue::Int(0)],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| clear_err(env, e))?;
-            Ok(!info.is_null())
+            env.call_static_method(
+                cls,
+                "packageStatus",
+                "(Landroid/content/Context;Ljava/lang/String;)I",
+                &[JValue::Object(ctx), JValue::Object(&name)],
+            )
+            .and_then(|v| v.i())
+            .map_err(|e| clear_err(env, e))
         })
-        .unwrap_or(false)
+        .ok()?;
+        PackageIdentity::from_status(status)
     }
 
     pub fn list_installed_apps() -> Vec<InstalledApp> {
@@ -985,8 +999,8 @@ mod jni_bridge {
 pub use jni_bridge::{
     EmbeddedCore, clipboard_image, create_document, extract_bundled_geo, http_get,
     init as init_bridge, installed_package, is_ignoring_battery_optimizations, legacy_snapshot,
-    list_installed_apps, open_document, open_url, paths, prepare_vpn_intent, probe_http,
-    read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
+    list_installed_apps, open_document, open_url, package_identity, paths, prepare_vpn_intent,
+    probe_http, read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
     set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
     verify_update, vpn_prepared,
 };
@@ -1177,12 +1191,28 @@ mod tests {
 
     #[test]
     fn parses_installed_apps_json_safely() {
+        assert_eq!(PackageIdentity::from_status(0), None);
+        assert_eq!(
+            PackageIdentity::from_status(1),
+            Some(PackageIdentity::Unique)
+        );
+        assert_eq!(
+            PackageIdentity::from_status(2),
+            Some(PackageIdentity::Shared)
+        );
+        assert_eq!(
+            PackageIdentity::from_status(3),
+            Some(PackageIdentity::Unknown)
+        );
+        assert_eq!(PackageIdentity::from_status(4), None);
         let apps = parse_installed_apps(
-            r#"[{"package":"com.example.a","label":"App A","system":false},{"package":"com.android.sys","label":"Sys"}]"#,
+            r#"[{"package":"com.example.a","label":"App A","system":false},{"package":"com.android.sys","label":"Sys","shared_uid":true}]"#,
         );
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].package, "com.example.a");
         assert!(!apps[0].system);
+        assert!(!apps[0].shared_uid);
+        assert!(apps[1].shared_uid);
         assert!(parse_installed_apps("not-json").is_empty());
     }
 }

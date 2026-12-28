@@ -243,6 +243,27 @@ public final class AndroidBridge {
         }
     }
 
+    // Exact lookup also covers packages hidden from bulk enumeration.
+    // 0 absent/self, 1 unique, 2 shared, 3 installed with unknown ownership.
+    public static int packageStatus(Context context, String name) {
+        PackageManager pm = context.getPackageManager();
+        final ApplicationInfo info;
+        try {
+            info = pm.getApplicationInfo(name, 0);
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return 0;
+        }
+        if (info.uid == android.os.Process.myUid() || !name.equals(info.packageName)) return 0;
+        try {
+            String[] names = pm.getPackagesForUid(info.uid);
+            if (names != null && names.length > 1) return 2;
+            if (names != null && names.length == 1 && name.equals(names[0])) return 1;
+        } catch (RuntimeException ignored) {
+            // Some OEMs only allow getApplicationInfo for a known package.
+        }
+        return 3;
+    }
+
     public static String listInstalledApps(Context context) {
         JSONArray array = new JSONArray();
         PackageManager pm = context.getPackageManager();
@@ -263,7 +284,14 @@ public final class AndroidBridge {
         } catch (RuntimeException ignored) {
             // Keep the packages already reported by the system.
         }
+        // Count distinct packages after merging launcher and installed entries.
+        // Only expose ambiguity, never a UID. Do not issue a Binder call per row.
+        Map<Integer, Integer> uidCounts = new java.util.HashMap<>();
         for (ApplicationInfo info : visible.values()) {
+            uidCounts.merge(info.uid, 1, Integer::sum);
+        }
+        for (ApplicationInfo info : visible.values()) {
+            if (info.uid == android.os.Process.myUid()) continue;
             CharSequence label = null;
             try {
                 label = pm.getApplicationLabel(info);
@@ -273,6 +301,7 @@ public final class AndroidBridge {
             try {
                 JSONObject item = new JSONObject();
                 item.put("package", info.packageName);
+                item.put("shared_uid", uidCounts.get(info.uid) > 1);
                 item.put("label", label == null ? info.packageName : label.toString());
                 item.put("system", (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
                 array.put(item);

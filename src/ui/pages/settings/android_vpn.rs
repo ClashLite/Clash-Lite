@@ -14,6 +14,7 @@ fn persist_and_maybe_reconnect(i: Inputs, next: &AndroidVpnSettings) {
     };
     match android::save_vpn_settings(dir, next) {
         Ok(()) => {
+            i.android_vpn.set(next.clone());
             i.notify_success(t().settings.android_vpn.saved);
             if session::status().network.tun() {
                 session::send(Message::Network(clashlite::network::Mode::Local));
@@ -25,11 +26,8 @@ fn persist_and_maybe_reconnect(i: Inputs, next: &AndroidVpnSettings) {
 }
 
 pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
-    let initial = android::data_dir()
-        .map(android::load_vpn_settings)
-        .unwrap_or_default();
-    let cfg = signal(initial.clone());
-    let mtu_text = signal(initial.mtu.to_string());
+    let cfg = i.android_vpn;
+    let mtu_text = signal(cfg.get_untracked().mtu.to_string());
     let mtu_error = signal(false);
     let battery_ignored = signal(android::is_ignoring_battery_optimizations());
     let apps = signal(Vec::<InstalledApp>::new());
@@ -74,7 +72,6 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                             mtu_error.set(false);
                             let mut next = cfg.get_untracked();
                             next.mtu = mtu;
-                            cfg.set(next.clone());
                             persist_and_maybe_reconnect(i, &next);
                         })),
                 )
@@ -94,7 +91,6 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
             move || {
                 let mut next = cfg.get_untracked();
                 next.per_app_enable = !next.per_app_enable;
-                cfg.set(next.clone());
                 persist_and_maybe_reconnect(i, &next);
             },
         ));
@@ -109,7 +105,6 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                     let mut next = cfg.get_untracked();
                     if next.per_app_whitelist {
                         next.per_app_whitelist = false;
-                        cfg.set(next.clone());
                         persist_and_maybe_reconnect(i, &next);
                     }
                 }),
@@ -117,7 +112,6 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                     let mut next = cfg.get_untracked();
                     if !next.per_app_whitelist {
                         next.per_app_whitelist = true;
-                        cfg.set(next.clone());
                         persist_and_maybe_reconnect(i, &next);
                     }
                 }),
@@ -182,6 +176,7 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                         package: pkg.clone(),
                         label: pkg.clone(),
                         system: false,
+                        shared_uid: false,
                     });
                 }
             }
@@ -196,11 +191,14 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                 .collect();
             let raw = search.get_untracked();
             let name = raw.trim();
-            if filtered.is_empty() && crate::ui::apps::exact_package(name) {
+            if filtered.is_empty()
+                && let Some(identity) = crate::ui::apps::package_identity(name)
+            {
                 filtered.push(InstalledApp {
                     package: name.to_owned(),
                     label: name.to_owned(),
                     system: true,
+                    shared_uid: identity == android::PackageIdentity::Shared,
                 });
             }
             if filtered.is_empty() {
@@ -214,7 +212,11 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                     } else {
                         app.label
                     };
-                    let sub = app.package;
+                    let sub = if app.shared_uid {
+                        format!("{} · {}", app.package, t().rules.shared_uid)
+                    } else {
+                        app.package
+                    };
                     let checked = state.per_app_packages.contains(&pkg);
                     rows = rows.child(b4_toggle(label, Some(sub), checked, true, move || {
                         let mut next = cfg.get_untracked();
@@ -224,7 +226,6 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                             next.per_app_packages.push(pkg.clone());
                         }
                         next = next.normalized();
-                        cfg.set(next.clone());
                         persist_and_maybe_reconnect(i, &next);
                     }));
                 }

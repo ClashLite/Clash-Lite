@@ -8,6 +8,8 @@ pub(super) struct Application {
     pub shortcut: String,
     pub label: String,
     pub running: bool,
+    #[cfg(any(target_os = "android", test))]
+    pub shared_uid: Option<bool>,
     pub search: String,
 }
 fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, running: bool) {
@@ -62,6 +64,8 @@ fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, runnin
         search: format!("{key} {}", alias.to_lowercase()),
         exe,
         running,
+        #[cfg(any(target_os = "android", test))]
+        shared_uid: None,
     });
     item.running |= running;
     if !title.is_empty() {
@@ -103,11 +107,14 @@ fn linux_rows(ps: &str) -> Vec<(u32, u32, String)> {
         .collect()
 }
 #[cfg(any(target_os = "android", test))]
-fn package_catalog(packages: impl IntoIterator<Item = (String, String)>) -> Vec<Application> {
+fn package_catalog(
+    packages: impl IntoIterator<Item = (String, String, Option<bool>)>,
+) -> Vec<Application> {
     let mut items: Vec<_> = packages
         .into_iter()
-        .filter(|(package, _)| validate_process(package).is_ok())
-        .map(|(exe, label)| Application {
+        .filter(|(package, _, _)| validate_process(package).is_ok())
+        .map(|(exe, label, shared_uid)| Application {
+            shared_uid,
             search: format!("{label} {exe}").to_lowercase(),
             parents: vec![],
             shortcut: String::new(),
@@ -134,7 +141,17 @@ fn package_candidate(name: &str) -> bool {
 
 #[cfg(target_os = "android")]
 pub(super) fn exact_package(name: &str) -> bool {
-    package_candidate(name) && clashlite::platform::android::installed_package(name)
+    package_identity(name).is_some()
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn package_identity(
+    name: &str,
+) -> Option<clashlite::platform::android::PackageIdentity> {
+    if !package_candidate(name) {
+        return None;
+    }
+    clashlite::platform::android::package_identity(name)
 }
 
 #[cfg(target_os = "android")]
@@ -142,12 +159,22 @@ pub(super) fn with_exact_package(
     catalog: std::rc::Rc<Vec<Application>>,
     name: &str,
 ) -> std::rc::Rc<Vec<Application>> {
-    if catalog.iter().any(|a| a.exe.eq_ignore_ascii_case(name)) || !exact_package(name) {
+    use clashlite::platform::android::PackageIdentity;
+    if catalog.iter().any(|a| a.exe == name) {
         return catalog;
     }
+    let shared = match package_identity(name) {
+        Some(PackageIdentity::Unique) => Some(false),
+        Some(PackageIdentity::Shared) => Some(true),
+        Some(PackageIdentity::Unknown) => None,
+        None => return catalog,
+    };
     let mut result = catalog;
-    std::rc::Rc::make_mut(&mut result)
-        .extend(package_catalog([(name.to_owned(), name.to_owned())]));
+    std::rc::Rc::make_mut(&mut result).extend(package_catalog([(
+        name.to_owned(),
+        name.to_owned(),
+        shared,
+    )]));
     result
 }
 
@@ -173,7 +200,7 @@ pub(super) fn discover() -> Vec<Application> {
     package_catalog(
         clashlite::platform::android::list_installed_apps()
             .into_iter()
-            .map(|app| (app.package, app.label)),
+            .map(|app| (app.package, app.label, Some(app.shared_uid))),
     )
 }
 
@@ -336,7 +363,7 @@ mod tests {
     use super::*;
     #[test]
     fn android_catalog_rebuilds_by_package_without_running_processes() {
-        let app = |id: &str| (id.to_owned(), "测试应用".to_owned());
+        let app = |id: &str| (id.to_owned(), "测试应用".to_owned(), Some(false));
         let items = package_catalog([app("org.demo.b"), app("org.demo.a")]);
         assert_eq!(
             items.iter().filter(|a| a.search.contains("测试")).count(),

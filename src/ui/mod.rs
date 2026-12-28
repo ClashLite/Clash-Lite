@@ -114,6 +114,8 @@ struct Inputs {
     owner: Owner,
     #[cfg(any(windows, target_os = "macos"))]
     icon_rev: Signal<u64>,
+    #[cfg(target_os = "android")]
+    android_vpn: Signal<clashlite::platform::android::AndroidVpnSettings>,
     catalog: Signal<std::rc::Rc<Vec<apps::Application>>>,
     scanning: Signal<bool>,
     route_open: Signal<bool>,
@@ -1512,6 +1514,12 @@ impl Inputs {
             owner: Owner::current(),
             #[cfg(any(windows, target_os = "macos"))]
             icon_rev: signal(0),
+            #[cfg(target_os = "android")]
+            android_vpn: signal(
+                clashlite::platform::android::data_dir()
+                    .map(clashlite::platform::android::load_vpn_settings)
+                    .unwrap_or_default(),
+            ),
             catalog: signal(Default::default()),
             scanning: signal(false),
             route_open: signal(false),

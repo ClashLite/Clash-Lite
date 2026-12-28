@@ -47,7 +47,7 @@ python -B android/tests/verify_routes.py .local/p0-core/concord.exe
 ### 真机操作
 
 1. 只在获授权的测试手机安装上述两个 QA 包及 Dev。先确认系统没有其他 VPN。若安装较早的 QA 包时包含界面自动化工具，覆盖前应结束其操作并保留测试所需的构建副本。
-2. 在电脑启动 `python android/tests/route_fixture.py`，15 分钟后自动退出。用 `adb -s SERIAL reverse --list` 确认 19280–19282 未被占用，用 `adb -s SERIAL reverse --no-rebind tcp:19280 tcp:19280` 设置回环映射，对另外两个端口分别重复。不要移除已有映射。
+2. 在电脑启动 `python android/tests/route_fixture.py`，15 分钟后自动退出。用 `adb -s SERIAL reverse --list` 确认 19280–19283 未被占用，用 `adb -s SERIAL reverse --no-rebind tcp:19280 tcp:19280` 设置回环映射，对另外三个端口分别重复。不要移除已有映射。
 3. 在 Dev 界面导入 `http://127.0.0.1:19280/a.yaml` 和同目录的 `b.yaml`。选择原订阅规则，关闭会覆盖 DNS 的自定义设置，先确认 VPN 仅包含上述两个 QA 包。切勿将默认拒绝的 QA 配置用于整机。
 4. 从界面选 A，启用临时 VPN。分别执行下列两条指令。再从界面切换 B 并重复，记录命中规则、两条出口日志及返回标记。每步截图，避免截入个人数据。
 
@@ -62,6 +62,8 @@ adb -s SERIAL logcat -d -s ClashRouteQA:I
 | A | PROCESS-NAME，均为 90 | DOMAIN，均为 91 |
 | B | PROCESS-NAME，均为 91 | DOMAIN，均为 90 |
 
-只包含 alpha 时，beta 应报告 bypass 且不发起请求。没有合成地址、DNS 失败、超时、收到错误标记或 VPN 中途变更都不能算通过。若系统拒绝包名枚举，使用完整包名搜索，不修改手机安全设置。
+另有独立对照 `direct.test:19283`，两份配置均应返回 92。合成地址进入 VPN 后由首条域名规则命中 DIRECT，内核按静态 hosts 解析至回环监听器。必须保留 `use-hosts: false`，否则 DNS 会提前返回回环地址，探针将拒绝测试。验收时同时检查客户端回包、内核 DIRECT 记录与本地监听日志。
 
-结束后先从 Dev 停止临时 VPN 并检查系统状态，清理 QA 订阅及测试选择，仅移除本轮建立的三个映射和本轮安装的测试包。退出电脑回环服务。不要操作正式应用。
+只包含 alpha 时，beta 应报告 bypass 且不发起请求。无活跃网络或无法读取网络能力时应报告 unavailable，不能视作绕过 VPN。没有合成地址、DNS 失败、超时、收到错误标记或 VPN 中途变更都不能算通过。若系统拒绝包名枚举，使用完整包名搜索，不修改手机安全设置。
+
+结束后先从 Dev 停止临时 VPN 并检查系统状态，清理 QA 订阅及测试选择，仅移除本轮建立的四个映射和本轮安装的测试包。退出电脑回环服务。不要操作正式应用。

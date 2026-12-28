@@ -52,10 +52,11 @@ def verify(exe, which, use_app):
                     break
                 except OSError:
                     time.sleep(0.05)
-            for name in ("one.test", "two.test"):
+            for name in ("one.test", "two.test", "direct.test"):
+                port = 19283 if name == "direct.test" else 443
                 ip = lookup(dns, name)
                 with socket.create_connection(("127.0.0.1", mixed), 5) as sock:
-                    sock.sendall(f"CONNECT {ip}:443 HTTP/1.1\r\nHost: {ip}:443\r\n\r\n".encode())
+                    sock.sendall(f"CONNECT {ip}:{port} HTTP/1.1\r\nHost: {ip}:{port}\r\n\r\n".encode())
                     with sock.makefile("rb") as stream:
                         if b"200" not in stream.readline(256):
                             raise RuntimeError("Connection refused")
@@ -64,9 +65,12 @@ def verify(exe, which, use_app):
                         sock.sendall(b"A")
                         reply = stream.read(1)
                         expected = 90 if use_app == (which == "a") else 91
+                        if name == "direct.test":
+                            expected = 92
                         if reply != bytes([expected]):
                             raise AssertionError((which, name, use_app, reply))
-                        print(which, name, "app" if use_app else "site", expected, flush=True)
+                        route = "app" if use_app else "site"
+                        print(which, name, "direct" if name == "direct.test" else route, expected, flush=True)
         finally:
             proc.terminate()
             proc.wait(timeout=10)

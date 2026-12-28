@@ -56,20 +56,62 @@ fn app_mark(i: Inputs, exe: &str, path: &str) -> impl IntoElement {
         .justify_center()
         .child(icons::mark(i, exe, path, "", 20.))
 }
+// The target is an assignment, not evidence of a routed connection.
+// Android maps sockets to UIDs, which cannot distinguish sibling packages.
+#[cfg(any(target_os = "android", test))]
+fn route_warning(
+    shared_uid: Option<bool>,
+    enabled: bool,
+    allowlist: bool,
+    listed: bool,
+) -> Option<&'static str> {
+    let r = &t().rules;
+    match shared_uid {
+        Some(true) => Some(r.shared_uid),
+        None => Some(r.package_unknown),
+        Some(false) if enabled && allowlist != listed => Some(r.vpn_bypass),
+        Some(false) => None,
+    }
+}
+
+#[test]
+fn android_assignment_cannot_claim_a_missing_shared_or_excluded_package() {
+    let r = &t().rules;
+    for allowlist in [false, true] {
+        for listed in [false, true] {
+            assert_eq!(
+                route_warning(None, true, allowlist, listed),
+                Some(r.package_unknown)
+            );
+            assert_eq!(
+                route_warning(Some(true), true, allowlist, listed),
+                Some(r.shared_uid)
+            );
+            assert_eq!(
+                route_warning(Some(false), true, allowlist, listed),
+                (allowlist != listed).then_some(r.vpn_bypass)
+            );
+            assert_eq!(route_warning(Some(false), false, allowlist, listed), None);
+        }
+    }
+}
+
 fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
     let exe = app.exe.clone();
+    let label = app_name(app);
+    #[cfg(target_os = "android")]
+    let label = if app.shared_uid == Some(true) {
+        format!("{} · {label}", t().rules.shared_uid)
+    } else {
+        label
+    };
     view()
         .flex_row()
         .gap_2()
         .py(px(6.))
         .items_center()
         .child(app_mark(i, &exe, &app.shortcut))
-        .child(
-            text(app_name(app))
-                .min_w(px(0.))
-                .flex_1()
-                .number_of_lines(2),
-        )
+        .child(text(label).min_w(px(0.)).flex_1().number_of_lines(2))
         .when(!cfg!(target_os = "android"), |v| {
             v.child(status_badge(
                 if app.running {
@@ -841,7 +883,27 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         if !list_empty {
             list = list.child(subtle(r.assigned));
         }
+        #[cfg(target_os = "android")]
+        let vpn = i.android_vpn.get();
         for (website, key, dest, rule) in rows {
+            #[cfg(target_os = "android")]
+            let warning = if website || key.is_empty() {
+                None
+            } else {
+                let shared = lookup(key)
+                    .filter(|app| app.exe == key)
+                    .and_then(|app| app.shared_uid);
+                route_warning(
+                    shared,
+                    vpn.per_app_enable,
+                    vpn.per_app_whitelist,
+                    vpn.per_app_packages
+                        .binary_search_by(|name| name.as_str().cmp(key))
+                        .is_ok(),
+                )
+            };
+            #[cfg(not(target_os = "android"))]
+            let warning: Option<&str> = None;
             let exe = key.rsplit(['/', '\\']).next().unwrap_or(key);
             let path = if key != exe {
                 key
@@ -883,6 +945,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 dest.clone(),
                 if missing.contains(dest) {
                     danger_color()
+                } else if warning.is_some() {
+                    muted()
                 } else {
                     accent()
                 },
@@ -947,6 +1011,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     v.flex_row().items_center()
                 })
                 .child(content)
+                .when_some(warning, |v, reason| v.child(subtle(reason)))
                 .child(actions);
             list = list.child(divider()).child(row);
         }
@@ -1068,6 +1133,7 @@ mod tests {
                 parents: vec![],
                 shortcut: String::new(),
                 running: false,
+                shared_uid: None,
                 search: String::new(),
             }],
         )
@@ -1157,6 +1223,7 @@ mod tests {
             shortcut: String::new(),
             parents: vec![],
             running: false,
+            shared_uid: None,
         };
         let catalog = [app("Player.exe"), app("player.exe"), app("Mail.exe")];
         assert_eq!(app_name(&catalog[0]), "Player.exe");
