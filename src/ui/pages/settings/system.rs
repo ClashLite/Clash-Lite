@@ -1533,7 +1533,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
         .into_element()
 }
 
-pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElement {
+pub(super) fn about_info_sections(i: Inputs, core_version: &str, narrow: bool) -> AnyElement {
     let a = &t().settings.about;
     let core = if core_version.is_empty() {
         "—".to_owned()
@@ -1558,23 +1558,57 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
             rows.into_element()
         }));
 
+    let links_row = project_links(
+        cfg!(target_os = "android"),
+        [a.website, a.source, t().update.releases, a.community],
+        move |url| {
+            if !commands::try_open_url(url) {
+                i.notify_warn(a.link_failed);
+            }
+        },
+    );
+    view()
+        .child(split_section(
+            ICON_INFO,
+            t().settings.section_info,
+            false,
+            false,
+            narrow,
+            info_body.into_element(),
+        ))
+        .child(split_section(
+            ICON_LINK,
+            t().settings.section_links,
+            false,
+            false,
+            narrow,
+            links_row,
+        ))
+        .into_element()
+}
+
+fn project_links(
+    mobile: bool,
+    labels: [&'static str; 4],
+    open: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
     let link_color = tone(0xb8c1cf, 0x4b5563);
     let arrow_idle = tone(0x858d9a, 0x7b8391);
-    let mut links_row = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(26.))
-        .gap_y(px(8.))
-        .py(px(6.));
-    for (idx, (label, url)) in [
-        (a.website, WEBSITE_URL),
-        (a.source, SOURCE_URL),
-        (t().update.releases, RELEASES_URL),
-        (a.community, COMMUNITY_URL),
-    ]
-    .into_iter()
-    .enumerate()
+    let mut links_row = if mobile {
+        view().w_full()
+    } else {
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(26.))
+            .gap_y(px(8.))
+            .py(px(6.))
+    };
+    for (idx, (label, url)) in labels
+        .into_iter()
+        .zip([WEBSITE_URL, SOURCE_URL, RELEASES_URL, COMMUNITY_URL])
+        .enumerate()
     {
         let hov = signal(false);
         let icon_el: AnyElement = match idx {
@@ -1599,81 +1633,197 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
                 .text_color(move || if hov.get() { accent() } else { link_color })
                 .into_element(),
         };
-        links_row = links_row.child(
-            button()
-                .h(px(32.))
-                .flex_row()
-                .items_center()
-                .gap(px(5.))
-                .cursor_pointer()
-                .accessibility_label(label)
-                .on_mouse_enter(move |_: &MouseEvent| hov.set(true))
-                .on_mouse_leave(move |_: &MouseEvent| hov.set(false))
-                .on_press(move || commands::open_url(url))
-                .child(icon_el)
-                .child(
-                    text(label)
-                        .number_of_lines(1)
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .transition()
-                        .duration(150.)
-                        .ease_out()
-                        .text_color(move || if hov.get() { accent() } else { link_color }),
-                )
-                .child(
-                    view()
-                        .transition()
-                        .duration(160.)
-                        .ease_out()
-                        .translate_x(move || {
-                            if hov.get() && !reduce_motion() {
-                                px(1.5)
-                            } else {
-                                px(0.)
-                            }
-                        })
-                        .translate_y(move || {
-                            if hov.get() && !reduce_motion() {
-                                px(-1.5)
-                            } else {
-                                px(0.)
-                            }
-                        })
-                        .child(
-                            svg(cached_svg(ICON_ARROW_UP_RIGHT))
-                                .w(px(12.))
-                                .h(px(12.))
-                                .text_color(move || if hov.get() { accent() } else { arrow_idle }),
-                        ),
-                ),
-        );
+        let link = button()
+            .when(mobile, |b| {
+                b.w_full()
+                    .min_h(px(48.))
+                    .px(px(4.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .hover(|st| st.bg(hover_fill()))
+                    .active(|st| st.opacity(PRESSED_OPACITY))
+            })
+            .when(!mobile, |b| b.h(px(32.)))
+            .flex_row()
+            .items_center()
+            .gap(px(if mobile { 10. } else { 5. }))
+            .cursor_pointer()
+            .accessibility_label(label)
+            .on_mouse_enter(move |_: &MouseEvent| hov.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| hov.set(false))
+            .on_press(move || open(url))
+            .child(icon_el)
+            .child(
+                text(label)
+                    .when(mobile, |v| v.flex_1().min_w(px(0.)))
+                    .when(!mobile, |v| v.number_of_lines(1))
+                    .text_size(px(if mobile { TEXT_BODY } else { 13. }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .transition()
+                    .duration(150.)
+                    .ease_out()
+                    .text_color(move || if hov.get() { accent() } else { link_color }),
+            )
+            .child(
+                view()
+                    .transition()
+                    .duration(160.)
+                    .ease_out()
+                    .translate_x(move || {
+                        if hov.get() && !reduce_motion() {
+                            px(1.5)
+                        } else {
+                            px(0.)
+                        }
+                    })
+                    .translate_y(move || {
+                        if hov.get() && !reduce_motion() {
+                            px(-1.5)
+                        } else {
+                            px(0.)
+                        }
+                    })
+                    .child(
+                        svg(cached_svg(ICON_ARROW_UP_RIGHT))
+                            .w(px(12.))
+                            .h(px(12.))
+                            .text_color(move || if hov.get() { accent() } else { arrow_idle }),
+                    ),
+            );
+        links_row = links_row.child(setting_item(link));
     }
 
-    view()
-        .child(split_section(
-            ICON_INFO,
-            t().settings.section_info,
-            false,
-            false,
-            narrow,
-            info_body.into_element(),
-        ))
-        .child(split_section(
-            ICON_LINK,
-            t().settings.section_links,
-            false,
-            false,
-            narrow,
-            links_row.into_element(),
-        ))
-        .into_element()
+    links_row.into_element()
 }
 
 #[cfg(test)]
 mod about_tests {
     use super::*;
     use clashlite::updater::State;
+
+    #[test]
+    fn mobile_links_fit_and_open_the_corresponding_destination() {
+        #[component]
+        fn LinkPreview() -> impl IntoElement {
+            let dest = signal("");
+            view()
+                .size_full()
+                .px(px(30.))
+                .child(project_links(
+                    true,
+                    ["Website", "Source repository", "Release page", "Community"],
+                    move |url| dest.set(url),
+                ))
+                .child(project_links(
+                    true,
+                    ["官网", "源码仓库", "发布页面", "交流群"],
+                    move |url| dest.set(url),
+                ))
+                .child(dynamic(move || text(dest.get()).into_element()))
+        }
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LinkPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(320.), px(700.)))
+            .unwrap();
+        use nsh_core::platform::ColorScheme;
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            app.set_environment("settings scheme", |env| env.color_scheme = scheme)
+                .unwrap();
+            app.wait_for("Website").unwrap();
+            let mut bottom = 0.;
+            for (label, url) in [
+                "Website",
+                "Source repository",
+                "Release page",
+                "Community",
+                "官网",
+                "源码仓库",
+                "发布页面",
+                "交流群",
+            ]
+            .into_iter()
+            .zip(
+                [WEBSITE_URL, SOURCE_URL, RELEASES_URL, COMMUNITY_URL]
+                    .into_iter()
+                    .cycle(),
+            ) {
+                let rect = app.screen().layout(label).unwrap().unwrap().bounds;
+                assert!(
+                    rect.origin.x.0 >= 29. && rect.origin.x.0 + rect.size.width.0 <= 291.,
+                    "{label}: {rect:?}"
+                );
+                assert!(
+                    rect.origin.y.0 >= bottom && rect.size.height.0 >= 48.,
+                    "{label}: {rect:?}"
+                );
+                bottom = rect.origin.y.0 + rect.size.height.0;
+                app.press(label).unwrap();
+                app.wait_for(&format!("text:{url}")).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn about_values_wrap_and_keep_a_common_right_edge() {
+        #[component]
+        fn InfoPreview() -> impl IntoElement {
+            view()
+                .size_full()
+                .px(px(30.))
+                .child(b4_info_row("License", "PolyForm Noncommercial 1.0.0"))
+                .child(b4_info_row("界面框架", "NSH 0.1.0"))
+                .child(b4_info_row("Core", "Concord v0.6.2 (arm64-v8a)"))
+                .child(
+                    view()
+                        .pl(px(12.))
+                        .child(b4_info_row("Concord", "GPL-3.0-or-later")),
+                )
+        }
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<InfoPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        for width in [280., 320., 390.] {
+            app.set_viewport(nsh_core::Size::new(px(width), px(600.)))
+                .unwrap();
+            app.wait_for("License").unwrap();
+            for (label, value) in [
+                ("License", "PolyForm Noncommercial 1.0.0"),
+                ("界面框架", "NSH 0.1.0"),
+                ("Core", "Concord v0.6.2 (arm64-v8a)"),
+                ("Concord", "GPL-3.0-or-later"),
+            ] {
+                let label = app
+                    .screen()
+                    .layout(&format!("text:{label}"))
+                    .unwrap()
+                    .unwrap()
+                    .bounds;
+                let rect = app
+                    .screen()
+                    .layout(&format!("text:{value}"))
+                    .unwrap()
+                    .unwrap()
+                    .bounds;
+                assert!(
+                    (rect.origin.x.0 + rect.size.width.0 - (width - 30.)).abs() <= 1.,
+                    "{value}: {rect:?}"
+                );
+                assert!(
+                    rect.origin.x.0 >= label.origin.x.0 + label.size.width.0 + 6.,
+                    "{value}: {rect:?}"
+                );
+                if width == 280. && value.starts_with("PolyForm") {
+                    assert!(rect.size.height.0 > 22., "{value}: {rect:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn check_button_visual_maps_every_updater_state() {

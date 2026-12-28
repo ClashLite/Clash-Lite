@@ -829,6 +829,7 @@
       "license": "License",
       "license_note": "Personal use, study and changes are welcome; don't use the original code for profit without separate permission. The Concord core is a separate program under GPL-3.0-or-later.",
       "source": "Source code",
+      "link_failed": "Could not open the link. Check that a browser is available.",
       "website": "Website",
       "community": "Community",
       "notices": "Third-party notices"

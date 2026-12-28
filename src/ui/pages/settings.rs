@@ -525,7 +525,7 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
                 }))
             })
             .child(section_region(i, 9, move |_| {
-                system::about_info_sections(&session::status().version, narrow)
+                system::about_info_sections(i, &session::status().version, narrow)
             }))
             .into_element(),
     }
@@ -1115,9 +1115,11 @@ pub(super) fn b4_info_row(label: impl Into<String>, value: impl Into<String>) ->
             )
             .child(
                 text(value.into())
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_right()
                     .text_size(px(TEXT_SMALL))
-                    .text_color(muted())
-                    .number_of_lines(1),
+                    .text_color(muted()),
             ),
     )
     .into_element()

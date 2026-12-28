@@ -322,20 +322,25 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.set_viewport(nsh_core::Size::new(px(320.), px(800.)))
             .unwrap();
-        app.wait_for("id:mobile-category-5").unwrap();
-        let mut bottom = 0.;
-        for tab in 0..6 {
-            let id = format!("id:mobile-category-{tab}");
-            let rect = app.screen().layout(&id).unwrap().unwrap().bounds;
-            assert!(rect.origin.x.0 >= 8. && rect.origin.x.0 + rect.size.width.0 <= 312.);
-            assert!(rect.origin.y.0 >= bottom - 1. && rect.size.height.0 >= 48.);
-            bottom = rect.origin.y.0 + rect.size.height.0;
+        use nsh_core::platform::ColorScheme;
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            app.set_environment("settings scheme", |env| env.color_scheme = scheme)
+                .unwrap();
+            app.wait_for("id:mobile-category-5").unwrap();
+            let mut bottom = 0.;
+            for tab in 0..6 {
+                let id = format!("id:mobile-category-{tab}");
+                let rect = app.screen().layout(&id).unwrap().unwrap().bounds;
+                assert!(rect.origin.x.0 >= 8. && rect.origin.x.0 + rect.size.width.0 <= 312.);
+                assert!(rect.origin.y.0 >= bottom - 1. && rect.size.height.0 >= 48.);
+                bottom = rect.origin.y.0 + rect.size.height.0;
+            }
+            assert!(bottom <= 714.);
+            app.press("id:mobile-category-0").unwrap();
+            app.wait_for("id:mobile-category-back").unwrap();
+            app.press("id:mobile-category-back").unwrap();
+            app.wait_for("id:mobile-category-5").unwrap();
         }
-        assert!(bottom <= 714.);
-        app.press("id:mobile-category-0").unwrap();
-        app.wait_for("id:mobile-category-back").unwrap();
-        app.press("id:mobile-category-back").unwrap();
-        app.wait_for("id:mobile-category-5").unwrap();
     }
 
     #[component]

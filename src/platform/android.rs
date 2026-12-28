@@ -862,14 +862,18 @@ mod jni_bridge {
     pub fn open_url(url: &str) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             let u = env.new_string(url).map_err(|e| e.to_string())?;
-            env.call_static_method(
-                cls,
-                "openUrl",
-                "(Landroid/content/Context;Ljava/lang/String;)V",
-                &[JValue::Object(ctx), JValue::Object(&u)],
-            )
-            .map_err(|e| clear_err(env, e))?;
-            Ok(())
+            let opened = env
+                .call_static_method(
+                    cls,
+                    "openUrl",
+                    "(Landroid/content/Context;Ljava/lang/String;)Z",
+                    &[JValue::Object(ctx), JValue::Object(&u)],
+                )
+                .and_then(|v| v.z())
+                .map_err(|e| clear_err(env, e))?;
+            opened
+                .then_some(())
+                .ok_or_else(|| "openUrl failed".to_owned())
         })
     }
 

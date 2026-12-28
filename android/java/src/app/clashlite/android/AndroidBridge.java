@@ -234,16 +234,17 @@ public final class AndroidBridge {
         return text == null ? null : text.toString();
     }
 
-    public static void openUrl(Context context, String url) {
+    public static boolean openUrl(Context context, String url) {
         if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
-            return;
+            return false;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             context.startActivity(intent);
-        } catch (Exception ignored) {
-            // No browser available.
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 

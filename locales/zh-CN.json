@@ -829,6 +829,7 @@
       "license": "许可",
       "license_note": "个人使用、学习和修改都可以；未经另行授权，不要把原创代码用于盈利。Concord 内核是独立程序，以 GPL-3.0-or-later 分发。",
       "source": "源码仓库",
+      "link_failed": "无法打开链接，请检查是否有可用的浏览器。",
       "website": "官网",
       "community": "交流群",
       "notices": "第三方声明"
