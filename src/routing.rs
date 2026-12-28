@@ -359,7 +359,10 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
         rules.extend(original);
     }
     v["rules"] = Value::Sequence(rules);
-    if !routes.apps.is_empty() || routes.smart.as_ref().is_some_and(|s| s.settings.apps) {
+    if !routes.apps.is_empty()
+        || (crate::smart::APP_RULES_SUPPORTED
+            && routes.smart.as_ref().is_some_and(|s| s.settings.apps))
+    {
         v["find-process-mode"] = "always".into();
     }
     if let Some(patch) = &routes.patch {

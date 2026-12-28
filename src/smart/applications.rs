@@ -82,9 +82,6 @@ fn parse(raw: &str, platform: &str) -> Result<Names> {
 }
 
 pub(super) fn append(active: &Active, dir: &Path, rules: &mut Vec<Value>) -> Result<()> {
-    if cfg!(target_os = "android") {
-        return Ok(());
-    }
     let names = cached(dir, &active.app_revision)
         .and_then(|raw| parse(&raw, OS).ok())
         .map_or_else(|| parse(BUILTIN, OS), Ok)?;

@@ -119,6 +119,7 @@
     "auto": "Update rules automatically",
     "auto_hint": "Check GitHub daily. Keep using local rules if an update fails.",
     "apps": "Use application rules",
+    "apps_unavailable": "This VPN cannot identify the source app. Only domain and IP rules apply.",
     "apps_hint": "Match common apps by process name on this system. Identical names share a rule. Unidentified processes use other rules.",
     "prefer": "Prefer preset rules",
     "prefer_hint": "Rule mode only. Manual routes and explicit subscription blocks come first, then preset domains, enabled app rules and remaining subscription rules. Applying may restart the service.",

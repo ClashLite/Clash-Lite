@@ -506,3 +506,36 @@ fn unix_application_lists_omit_ambiguous_et_binary() {
     assert!(!macos.lines().any(|l| l.trim() == "- et"));
     assert!(windows.lines().any(|l| l.trim() == "- et.exe"));
 }
+
+#[test]
+fn android_domain_refresh_is_independent_of_application_lists() {
+    for apps in [
+        None,
+        Some(serde_json::json!({"linux":{},"windows":{},"macos":{}})),
+        Some(serde_json::json!({"android":{"path":"applications/android.yaml"}})),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = active(Preset::Mainland);
+        a.settings.apps = true;
+        a.app_revision = "stale".into();
+        let rules = a.settings.preset.builtin().replace("qq.com", "mobile.test");
+        let mut manifest = serde_json::json!({"schema":1,"presets":{"mainland":{
+            "path":"presets/mainland.yaml","sha256":digest(rules.as_bytes()),"count":rules.lines().count()-1
+        }}});
+        if let Some(apps) = apps {
+            manifest["applications"] = apps;
+        }
+        a.refresh_for_platform(
+            dir.path(),
+            &manifest,
+            |path| {
+                assert_eq!(path, "presets/mainland.yaml");
+                Ok(rules.as_bytes().to_vec())
+            },
+            false,
+        )
+        .unwrap();
+        assert!(a.app_revision.is_empty());
+        assert_eq!(a.cached(dir.path()).as_deref(), Some(rules.as_str()));
+    }
+}
