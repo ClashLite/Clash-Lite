@@ -408,12 +408,16 @@ public final class ClashLiteVpnService extends VpnService {
 
         Notification.Action stopAction = new Notification.Action.Builder(
                 (android.graphics.drawable.Icon) null, "Disconnect", stopIntent).build();
+        int smallIcon = getResources().getIdentifier("ic_qs_tile", "drawable", getPackageName());
+        if (smallIcon == 0) {
+            smallIcon = getApplicationInfo().icon != 0
+                    ? getApplicationInfo().icon
+                    : android.R.drawable.stat_sys_warning;
+        }
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(subtitle)
-                .setSmallIcon(getApplicationInfo().icon != 0
-                        ? getApplicationInfo().icon
-                        : android.R.drawable.stat_sys_warning)
+                .setSmallIcon(smallIcon)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .addAction(stopAction);

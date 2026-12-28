@@ -213,9 +213,12 @@ def package_concord_aar(binary: Path, abi: str, out_aar: Path) -> None:
         "</manifest>\n"
     )
     tmp = out_aar.with_suffix(".aar.tmp")
+    tile_icon = ROOT / "android" / "res" / "drawable" / "ic_qs_tile.xml"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("AndroidManifest.xml", manifest)
         zf.writestr("classes.jar", _empty_jar_bytes())
+        if tile_icon.is_file():
+            zf.write(tile_icon, "res/drawable/ic_qs_tile.xml")
         info = zipfile.ZipInfo(f"jni/{abi}/libconcord.so")
         info.external_attr = 0o755 << 16
         info.compress_type = zipfile.ZIP_DEFLATED

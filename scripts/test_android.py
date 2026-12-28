@@ -56,6 +56,7 @@ class AndroidHelperTests(unittest.TestCase):
                 self.assertIn("AndroidManifest.xml", names)
                 self.assertIn("classes.jar", names)
                 self.assertIn("jni/arm64-v8a/libconcord.so", names)
+                self.assertIn("res/drawable/ic_qs_tile.xml", names)
                 self.assertEqual(zf.read("jni/arm64-v8a/libconcord.so"), b"\x7fELFfake")
                 manifest_xml = zf.read("AndroidManifest.xml").decode("utf-8")
                 self.assertIn("com.android.permission.GET_INSTALLED_APPS", manifest_xml)

@@ -70,12 +70,16 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
                 2,
                 launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        int smallIcon = context.getResources().getIdentifier("ic_qs_tile", "drawable", context.getPackageName());
+        if (smallIcon == 0) {
+            smallIcon = context.getApplicationInfo().icon != 0
+                    ? context.getApplicationInfo().icon
+                    : android.R.drawable.stat_sys_warning;
+        }
         Notification n = new Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle("Clash Lite")
                 .setContentText("Tap to restore VPN connection")
-                .setSmallIcon(context.getApplicationInfo().icon != 0
-                        ? context.getApplicationInfo().icon
-                        : android.R.drawable.stat_sys_warning)
+                .setSmallIcon(smallIcon)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build();
