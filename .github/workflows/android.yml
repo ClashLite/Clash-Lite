@@ -178,7 +178,7 @@ jobs:
           (cd .nsh/out && sha256sum *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: clashlite-android-v0.6.0-${{ inputs.abi || 'arm64-v8a' }}
+          name: clashlite-android-v0.6.1-fix-${{ inputs.abi || 'arm64-v8a' }}
           path: |
             .nsh/out/*.apk
             .nsh/out/SHA256SUMS.txt
