@@ -84,8 +84,16 @@ impl Meta {
 }
 
 /// Puts the databases the core will load into its working directory, taking
-/// bundled copies from `exe`'s directory.
+/// bundled copies from `exe`'s directory (or `dir/geo_bundled` on Android).
 pub fn stage(exe: &Path, dir: &Path) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = exe;
+        let bundled = dir.join("geo_bundled");
+        let _ = crate::platform::android::extract_bundled_geo(&bundled);
+        stage_from_dir(&bundled, dir)
+    }
+    #[cfg(not(target_os = "android"))]
     stage_from_dir(exe.parent().unwrap_or(dir), dir)
 }
 
@@ -113,7 +121,20 @@ fn stage_entries(bundled_dir: &Path, dir: &Path, entries: &[(&str, &str)]) -> Re
         if crate::core::digest(&dest).is_ok_and(|sha| sha == expected) {
             continue;
         }
-        let mut file = fs::File::open(&src).map_err(|_| crate::i18n::t().core.geodata_missing)?;
+        let mut file = match fs::File::open(&src) {
+            Ok(f) => f,
+            Err(_) => {
+                #[cfg(target_os = "android")]
+                {
+                    let _ = crate::platform::android::extract_bundled_geo(bundled_dir);
+                    fs::File::open(&src).map_err(|_| crate::i18n::t().core.geodata_missing)?
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    return Err(crate::i18n::t().core.geodata_missing);
+                }
+            }
+        };
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| t().geo.io)?;
         std::io::copy(&mut file, &mut tmp).map_err(|_| t().geo.io)?;
         if crate::core::digest(tmp.path()).map_err(|_| t().geo.io)? != expected {

@@ -781,7 +781,7 @@ pub(super) fn with_overlays(
             .top(move || {
                 #[cfg(target_os = "android")]
                 {
-                    px(safe_area().top.0.max(24.) + 8.)
+                    px(safe_area().top.0.max(24.) + 56.)
                 }
                 #[cfg(not(target_os = "android"))]
                 {
