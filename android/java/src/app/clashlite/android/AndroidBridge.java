@@ -258,6 +258,10 @@ public final class AndroidBridge {
         } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
             return 0;
         }
+        return packageStatus(pm, info, name);
+    }
+
+    private static int packageStatus(PackageManager pm, ApplicationInfo info, String name) {
         if (info.uid == android.os.Process.myUid() || !name.equals(info.packageName)) return 0;
         try {
             String[] names = pm.getPackagesForUid(info.uid);
@@ -267,6 +271,34 @@ public final class AndroidBridge {
             // Some OEMs only allow getApplicationInfo for a known package.
         }
         return 3;
+    }
+
+    private static JSONObject appEntry(PackageManager pm, ApplicationInfo info, boolean shared)
+            throws org.json.JSONException {
+        String label = info.packageName;
+        try {
+            CharSequence display = pm.getApplicationLabel(info);
+            if (display != null && display.length() > 0) label = display.toString();
+        } catch (RuntimeException ignored) {
+            // Preserve the package if its resources disappear during the scan.
+        }
+        return new JSONObject().put("package", info.packageName).put("label", label)
+                .put("system", (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0)
+                .put("shared_uid", shared);
+    }
+
+    public static String lookupInstalledApp(Context context, String name) {
+        PackageManager pm = context.getPackageManager();
+        try {
+            ApplicationInfo info = pm.getApplicationInfo(name, 0);
+            int status = packageStatus(pm, info, name);
+            if (status != 0) {
+                return appEntry(pm, info, status == 2).put("identity", status).toString();
+            }
+        } catch (PackageManager.NameNotFoundException | RuntimeException | org.json.JSONException ignored) {
+            // Unavailable or removed between typing and querying.
+        }
+        return "";
     }
 
     public static String listInstalledApps(Context context) {
@@ -289,6 +321,20 @@ public final class AndroidBridge {
         } catch (RuntimeException ignored) {
             // Keep the packages already reported by the system.
         }
+        // Match the launcher's user-visible directory, restricted to our own profile.
+        try {
+            android.content.pm.LauncherApps launcher =
+                    context.getSystemService(android.content.pm.LauncherApps.class);
+            if (launcher != null) {
+                for (android.content.pm.LauncherActivityInfo entry :
+                        launcher.getActivityList(null, android.os.Process.myUserHandle())) {
+                    ApplicationInfo info = entry.getApplicationInfo();
+                    if (info != null) visible.putIfAbsent(info.packageName, info);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the PackageManager results when the launcher service is unavailable.
+        }
         // Count distinct packages after merging launcher and installed entries.
         // Only expose ambiguity, never a UID. Do not issue a Binder call per row.
         Map<Integer, Integer> uidCounts = new java.util.HashMap<>();
@@ -297,19 +343,8 @@ public final class AndroidBridge {
         }
         for (ApplicationInfo info : visible.values()) {
             if (info.uid == android.os.Process.myUid()) continue;
-            CharSequence label = null;
             try {
-                label = pm.getApplicationLabel(info);
-            } catch (RuntimeException ignored) {
-                // A removed package or broken label must not truncate the remaining list.
-            }
-            try {
-                JSONObject item = new JSONObject();
-                item.put("package", info.packageName);
-                item.put("shared_uid", uidCounts.get(info.uid) > 1);
-                item.put("label", label == null ? info.packageName : label.toString());
-                item.put("system", (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
-                array.put(item);
+                array.put(appEntry(pm, info, uidCounts.get(info.uid) > 1));
             } catch (org.json.JSONException ignored) {
                 // Skip only this entry.
             }

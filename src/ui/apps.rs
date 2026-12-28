@@ -130,7 +130,7 @@ fn package_catalog(
 // Some Android builds restrict bulk package enumeration. Only offer an
 // exact, user-entered package after PackageManager confirms it is installed.
 #[cfg(any(target_os = "android", test))]
-fn package_candidate(name: &str) -> bool {
+pub(super) fn package_candidate(name: &str) -> bool {
     name.len() <= 255
         && name.contains('.')
         && name.split('.').all(|part| {
@@ -183,21 +183,19 @@ pub(super) fn with_exact_package(
     name: &str,
 ) -> std::rc::Rc<Vec<Application>> {
     use clashlite::platform::android::PackageIdentity;
-    if catalog.iter().any(|a| a.exe == name) {
+    if !package_candidate(name) || catalog.iter().any(|a| a.exe == name) {
         return catalog;
     }
-    let shared = match package_identity(name) {
-        Some(PackageIdentity::Unique) => Some(false),
-        Some(PackageIdentity::Shared) => Some(true),
-        Some(PackageIdentity::Unknown) => None,
-        None => return catalog,
+    let Some((app, identity)) = clashlite::platform::android::lookup_installed_app(name) else {
+        return catalog;
+    };
+    let shared = match identity {
+        PackageIdentity::Unique => Some(false),
+        PackageIdentity::Shared => Some(true),
+        PackageIdentity::Unknown => None,
     };
     let mut result = catalog;
-    std::rc::Rc::make_mut(&mut result).extend(package_catalog([(
-        name.to_owned(),
-        name.to_owned(),
-        shared,
-    )]));
+    std::rc::Rc::make_mut(&mut result).extend(package_catalog([(app.package, app.label, shared)]));
     result
 }
 

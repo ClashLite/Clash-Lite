@@ -137,8 +137,17 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                     move || {
                         loading.set(true);
                         let (tx, rx) = async_channel::bounded(1);
+                        let selected = cfg.get_untracked().per_app_packages;
                         std::thread::spawn(move || {
                             let mut list = android::list_installed_apps();
+                            for package in selected {
+                                if !list.iter().any(|app| app.package == package)
+                                    && crate::ui::apps::package_candidate(&package)
+                                    && let Some((app, _)) = android::lookup_installed_app(&package)
+                                {
+                                    list.push(app);
+                                }
+                            }
                             list.sort_by(|x, y| {
                                 x.label
                                     .to_lowercase()
@@ -165,42 +174,13 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                 true,
                 move || show_system.set(!show_system.get_untracked()),
             ));
-            let query = search.get().trim().to_lowercase();
-            let include_sys = show_system.get();
-            let mut list = apps.get();
-            // A selected package must remain removable even if it disappears from
-            // the system catalog or this device restricts bulk enumeration.
-            for pkg in &state.per_app_packages {
-                if !list.iter().any(|app| app.package == *pkg) {
-                    list.push(InstalledApp {
-                        package: pkg.clone(),
-                        label: pkg.clone(),
-                        system: false,
-                        shared_uid: false,
-                    });
-                }
-            }
-            let mut filtered: Vec<InstalledApp> = list
-                .into_iter()
-                .filter(|app| {
-                    (include_sys || !app.system || state.per_app_packages.contains(&app.package))
-                        && (query.is_empty()
-                            || app.label.to_lowercase().contains(&query)
-                            || app.package.to_lowercase().contains(&query))
-                })
-                .collect();
-            let raw = search.get_untracked();
-            let name = raw.trim();
-            if filtered.is_empty()
-                && let Some(identity) = crate::ui::apps::package_identity(name)
-            {
-                filtered.push(InstalledApp {
-                    package: name.to_owned(),
-                    label: name.to_owned(),
-                    system: true,
-                    shared_uid: identity == android::PackageIdentity::Shared,
+            let filtered =
+                state.matching_apps(apps.get(), &search.get(), show_system.get(), |name| {
+                    if !crate::ui::apps::package_candidate(name) {
+                        return None;
+                    }
+                    android::lookup_installed_app(name).map(|(app, _)| app)
                 });
-            }
             if filtered.is_empty() {
                 col = col.child(subtle(a.empty_apps));
             } else {

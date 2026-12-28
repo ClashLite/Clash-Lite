@@ -126,6 +126,47 @@ impl Default for AndroidVpnSettings {
 }
 
 impl AndroidVpnSettings {
+    /// Search only the current profile. Preserve selected, uninstalled packages
+    /// so users can still remove them after refreshing the catalog.
+    pub fn matching_apps(
+        &self,
+        mut list: Vec<InstalledApp>,
+        search: &str,
+        include_system: bool,
+        exact: impl FnOnce(&str) -> Option<InstalledApp>,
+    ) -> Vec<InstalledApp> {
+        let name = search.trim();
+        let query = name.to_lowercase();
+        for package in &self.per_app_packages {
+            if !list.iter().any(|app| app.package == *package) {
+                list.push(InstalledApp {
+                    package: package.clone(),
+                    label: package.clone(),
+                    system: false,
+                    shared_uid: false,
+                });
+            }
+        }
+        list.retain(|app| {
+            (include_system
+                || !app.system
+                || self.per_app_packages.contains(&app.package)
+                || app.package == name)
+                && (query.is_empty()
+                    || app.label.to_lowercase().contains(&query)
+                    || app.package.to_lowercase().contains(&query))
+        });
+        if let Some(index) = list.iter().position(|app| app.package == name) {
+            list[..=index].rotate_right(1);
+        } else if !name.is_empty()
+            && let Some(app) = exact(name)
+            && app.package == name
+        {
+            list.insert(0, app);
+        }
+        list
+    }
+
     /// Clamps MTU into Android VPN safe bounds (`1280..=9000`).
     pub fn clamped_mtu(&self) -> u16 {
         self.mtu.clamp(1280, 9000)
@@ -375,6 +416,84 @@ pub struct InstalledApp {
     pub system: bool,
     #[serde(default)]
     pub shared_uid: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+fn parse_exact_app(package: &str, json: &str) -> Option<(InstalledApp, PackageIdentity)> {
+    #[derive(Deserialize)]
+    struct Entry {
+        identity: i32,
+        #[serde(flatten)]
+        app: InstalledApp,
+    }
+    let Entry { identity, mut app } = serde_json::from_str(json).ok()?;
+    let owner = PackageIdentity::from_status(identity)?;
+    if app.package != package || package.is_empty() {
+        return None;
+    }
+    app.shared_uid = owner == PackageIdentity::Shared;
+    if app.label.trim().is_empty() {
+        app.label.clone_from(&app.package);
+    }
+    Some((app, owner))
+}
+
+#[test]
+fn exact_vpn_result_survives_prefix_matches_and_removal() {
+    let alpha = "app.qa.alpha";
+    let entry = |name: &str| InstalledApp {
+        package: name.into(),
+        label: "测试应用".into(),
+        system: false,
+        shared_uid: false,
+    };
+    let mut prefs = AndroidVpnSettings::default();
+    let list = prefs.matching_apps(vec![entry("app.qa.alpha2")], alpha, false, |name| {
+        Some(entry(name))
+    });
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].package, alpha);
+    let list = prefs.matching_apps(list, "测试", false, |_| None);
+    assert_eq!(list.len(), 2);
+    let list = prefs.matching_apps(list, alpha, false, |_| panic!("already present"));
+    assert_eq!(list.len(), 2);
+    prefs.per_app_packages.push(alpha.into());
+    let removed = prefs.matching_apps(vec![], "", false, |_| panic!("empty search"));
+    assert_eq!(removed[0].package, alpha);
+    assert_eq!(removed[0].label, alpha);
+    prefs.per_app_packages.clear();
+    assert!(
+        prefs
+            .matching_apps(vec![], alpha, false, |_| None)
+            .is_empty()
+    );
+}
+
+#[test]
+fn exact_label_and_uid_require_the_requested_package() {
+    let name = "org.fixture.app";
+    for (status, owner) in [
+        (1, PackageIdentity::Unique),
+        (2, PackageIdentity::Shared),
+        (3, PackageIdentity::Unknown),
+    ] {
+        let json =
+            serde_json::json!({"identity":status,"package":name,"label":"测试应用","system":true})
+                .to_string();
+        let (app, found) = parse_exact_app(name, &json).unwrap();
+        assert_eq!(found, owner);
+        assert_eq!(app.label, "测试应用");
+        assert!(app.system);
+        assert_eq!(app.shared_uid, status == 2);
+        assert!(parse_exact_app("org.fixture.other", &json).is_none());
+    }
+    for value in [
+        "",
+        "{}",
+        r#"{"package":"org.fixture.app","identity":0,"label":"Removed"}"#,
+    ] {
+        assert!(parse_exact_app(name, value).is_none());
+    }
 }
 
 /// Parameters forwarded to `ClashLiteVpnService`.
@@ -897,6 +1016,28 @@ mod jni_bridge {
         PackageIdentity::from_status(status)
     }
 
+    pub fn lookup_installed_app(package: &str) -> Option<(InstalledApp, PackageIdentity)> {
+        let json = with_bridge(|env, cls, ctx| {
+            let name = env.new_string(package).map_err(|e| clear_err(env, e))?;
+            let value = env
+                .call_static_method(
+                    cls,
+                    "lookupInstalledApp",
+                    "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(ctx), JValue::Object(&name)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| clear_err(env, e))?;
+            let json: String = env
+                .get_string(&JString::from(value))
+                .map_err(|e| clear_err(env, e))?
+                .into();
+            Ok(json)
+        })
+        .ok()?;
+        parse_exact_app(package, &json)
+    }
+
     pub fn list_installed_apps() -> Vec<InstalledApp> {
         with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "listInstalledApps"))
             .map(|json| parse_installed_apps(&json))
@@ -1054,10 +1195,11 @@ mod jni_bridge {
 pub use jni_bridge::{
     EmbeddedCore, can_post_boot_reminder, clipboard_image, create_document, extract_bundled_geo,
     http_get, init as init_bridge, installed_package, is_ignoring_battery_optimizations,
-    legacy_snapshot, list_installed_apps, open_document, open_url, package_identity, paths,
-    prepare_vpn_intent, probe_http, read_clipboard_text, request_ignore_battery_optimizations,
-    request_vpn_permission, set_auto_connect_on_boot, start_vpn_service, stop_vpn_service,
-    take_share, update_notification, verify_update, vpn_prepared,
+    legacy_snapshot, list_installed_apps, lookup_installed_app, open_document, open_url,
+    package_identity, paths, prepare_vpn_intent, probe_http, read_clipboard_text,
+    request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
+    start_vpn_service, stop_vpn_service, take_share, update_notification, verify_update,
+    vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]
