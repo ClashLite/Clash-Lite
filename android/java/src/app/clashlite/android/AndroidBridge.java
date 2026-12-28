@@ -173,7 +173,7 @@ public final class AndroidBridge {
     }
 
     public static void stopVpnService(Context context) {
-        ClashLiteVpnService.dispatchStop(context);
+        ClashLiteVpnService.dispatchBackendStop(context);
     }
 
     public static void updateNotification(Context context, String title, String subtitle) {

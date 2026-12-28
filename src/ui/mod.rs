@@ -2151,6 +2151,7 @@ pub fn mobile_app() -> impl IntoElement {
         }
     });
     let wake = session::take_wake();
+    session::poke();
     set_color_scheme(appearance(session::status().prefs.dark));
     set_accent(session::status().prefs.accent);
     spawn(async move {

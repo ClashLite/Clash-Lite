@@ -857,7 +857,9 @@ pub fn validate(settings: &Value, caps: &Capabilities) -> Vec<Diagnostic> {
     if tun.get("ipv6_route").and_then(Value::as_bool) == Some(true) && !ipv6 {
         err(&mut out, "tun.ipv6_route_disabled", "tun.ipv6_route");
     }
-    if !caps.tun {
+    // Android owns the tunnel via VpnService. Keep validating the profile,
+    // but the lack of a desktop TUN must not block DNS-only application.
+    if !caps.tun && caps.platform != "android" {
         blocking(&mut out, "platform.tun_unavailable", "tun");
     }
     if !ipv6

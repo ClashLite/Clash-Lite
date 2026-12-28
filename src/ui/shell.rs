@@ -512,11 +512,7 @@ pub(super) fn shell(
                     let _ = inputs.locale_rev.get();
                     let save_failed = inputs.save_failed.get();
                     let main_settings = current == Page::Settings;
-                    let content = if current == Page::Home {
-                        home(page, inputs).into_element()
-                    } else {
-                        page_body(page, inputs, sections, rev)
-                    };
+                    let content = page_body(page, inputs, sections, rev);
                     page_content(current, content, save_failed, main_settings)
                 })),
         )
@@ -1125,7 +1121,7 @@ pub(super) fn page_body(
     rev: Signal<u64>,
 ) -> AnyElement {
     match page.get() {
-        Page::Home => unreachable!(),
+        Page::Home => home(page, inputs).into_element(),
         Page::Proxy => proxies(inputs, page).into_element(),
         Page::Files => features::section(Page::Files, page, sections[0], move || {
             files(inputs, sections[0]).into_element()

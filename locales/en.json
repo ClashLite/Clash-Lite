@@ -535,6 +535,9 @@
       "mac_tun": "TUN is on and controls routing and DNS. It will be restored at the next launch.",
       "experimental": "System proxy (experimental): writes the GNOME proxy settings, which only reach apps that read them (such as Firefox and GTK apps), and restores them on quit. Terminal programs can use the local mixed port directly, or turn on TUN. Turning on TUN for the first time needs system authorization."
     },
+    "vpn_denied": "VPN permission denied. Connect again to grant access.",
+    "vpn_permission_timeout": "VPN permission timed out. Connect again.",
+    "vpn_prompt_failed": "Could not request VPN permission. Check system settings.",
     "waiting_auth": "Waiting for authorization"
   },
   "system_proxy": {
@@ -770,6 +773,9 @@
       "search": "Search app name or package",
       "show_system": "Show system apps",
       "selected": "{n} selected",
+      "start_failed": "Failed to start the VPN service. Try connecting again.",
+      "start_timeout": "VPN startup timed out. Tunnel shutdown requested.",
+      "forward_failed": "The VPN forwarding engine failed to start.",
       "empty_allowlist": "Select at least one other installed app to use the VPN allowlist.",
       "empty_apps": "No matching applications",
       "saved": "VPN settings saved",

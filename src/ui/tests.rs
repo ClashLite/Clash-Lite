@@ -341,6 +341,14 @@ fn install_demo_session() {
     });
 }
 
+#[test]
+fn session_wake_survives_ui_recreation() {
+    install_demo_session();
+    drop(session::take_wake());
+    let next = session::take_wake();
+    assert!(!next.is_closed());
+}
+
 /// Starts the live shell on a fresh `demo.yaml` card in `dir`.
 /// Returns the app, the card file path, the running status that was
 /// installed, and the status captured before it.

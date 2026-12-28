@@ -2,6 +2,12 @@
 
 适用于 Windows、macOS 和 Linux 的 NSH 原生桌面界面。**复用优先**：改动或新建任何界面前，必须先查[共享组件](src/ui/components.rs)和相近[页面](src/ui/pages)；能用已有组件、参数或组合实现的，**严禁在页面内重造同类控件或硬编码颜色、圆角和尺寸魔数**。颜色、尺寸、状态和交互均以共享实现为准。
 
+## Android 复用边界
+
+- 普通页面统一由 [page_body](src/ui/shell.rs) 分发，使用同一套页面、组件、主题和状态。窄屏优先调整共享布局。[移动外壳](src/ui/shell_mobile.rs) 只处理安全区、底部导航、返回键和极简首页等移动交互。
+- 页面通过共享命令和 session 驱动 Rust 服务。订阅解析、规则生成、节点选择、测速和 Concord 控制只维护一份。Android 的 [启动入口](crates/clashlite-android/src/lib.rs) 负责绑定运行目录、内核路径和系统回调。
+- 平台差异由适配层处理。桌面系统代理开关不在 Android 显示。Android 开启 TUN 前申请系统授权，使用 [VpnService](android/java/src/app/clashlite/android/ClashLiteVpnService.java) 建立隧道。应用白名单仅决定哪些应用进入隧道，不能代替按包名选择出口的内核规则。
+
 ## 如何选择组件
 
 | 需求 | 优先使用 | 参考位置 |

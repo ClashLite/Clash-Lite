@@ -535,6 +535,9 @@
       "mac_tun": "TUN 已开启，正在接管路由和 DNS。下次启动时会自动恢复。",
       "experimental": "系统代理（实验性）：写入 GNOME 代理设置，只影响读取该设置的程序（如 Firefox、GTK 应用），退出后恢复。终端程序可直接使用本机混合端口，或开启 TUN。首次开启 TUN 需通过系统授权。"
     },
+    "vpn_denied": "未允许 VPN 连接，请再次点击连接并授权。",
+    "vpn_permission_timeout": "VPN 授权超时，请重新连接。",
+    "vpn_prompt_failed": "无法请求 VPN 授权，请检查系统设置。",
     "waiting_auth": "等待授权"
   },
   "system_proxy": {
@@ -770,6 +773,9 @@
       "search": "搜索应用名或包名",
       "show_system": "显示系统应用",
       "selected": "已选 {n} 个应用",
+      "start_failed": "VPN 服务启动失败，请重新连接。",
+      "start_timeout": "VPN 启动超时，已请求停止隧道。",
+      "forward_failed": "VPN 流量转发组件启动失败。",
       "empty_allowlist": "仅代理所选应用时，请至少选择一个已安装的其他应用。",
       "empty_apps": "未找到匹配的应用",
       "saved": "VPN 设置已保存",

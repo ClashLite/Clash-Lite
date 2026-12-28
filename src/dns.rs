@@ -373,7 +373,10 @@ impl Settings {
         {
             dns["enhanced-mode"] = "redir-host".into();
         }
-        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+        #[cfg(not(target_os = "android"))]
+        {
+            v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+        }
         if let Some(tree) = self
             .advanced
             .as_ref()
@@ -396,8 +399,11 @@ impl Settings {
                     dns[key] = json_to_yaml(field);
                 }
             }
-            v["tun"] = json_to_yaml(&tree["tun"]);
-            v["tun"]["enable"] = false.into();
+            #[cfg(not(target_os = "android"))]
+            {
+                v["tun"] = json_to_yaml(&tree["tun"]);
+                v["tun"]["enable"] = false.into();
+            }
             if let Some(ipv6) = tree["ipv6"].as_bool() {
                 v["ipv6"] = ipv6.into();
                 dns["ipv6"] = ipv6.into();
@@ -521,6 +527,8 @@ mod tests {
         let s = Settings::from_advanced(advanced).expect("valid advanced settings");
         assert!(!s.fake_ip);
         s.apply(&mut v);
+        #[cfg(target_os = "android")]
+        assert!(v.get("tun").is_none(), "VpnService owns Android routing");
         assert_eq!(v["dns"]["enhanced-mode"], "redir-host");
         assert_eq!(v["ipv6"], true);
         assert_eq!(v["dns"]["ipv6"], true);

@@ -17,6 +17,7 @@ public final class VpnPermissionActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) return;
         Intent intent = VpnService.prepare(this);
         if (intent == null) {
             report(true);
@@ -35,14 +36,14 @@ public final class VpnPermissionActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_VPN) {
-            report(resultCode == RESULT_OK);
+            report(resultCode == RESULT_OK && VpnService.prepare(this) == null);
             finish();
         }
     }
 
     @Override
     protected void onDestroy() {
-        if (!finishedReported) {
+        if (!finishedReported && !isChangingConfigurations()) {
             report(false);
         }
         super.onDestroy();

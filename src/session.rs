@@ -210,7 +210,9 @@ fn bump(counter: &AtomicU64) {
 }
 static SHOW_PAGE: Mutex<Option<crate::preferences::Page>> = Mutex::new(None);
 static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
-static WAKE_RX: Mutex<Option<async_channel::Receiver<()>>> = Mutex::new(None);
+// Keep the bounded queue alive between UI mounts. Android can recreate the
+// NSH engine while the session and its VPN are still running.
+static WAKE_RX: OnceLock<async_channel::Receiver<()>> = OnceLock::new();
 
 pub fn install(dir: PathBuf, local_once: bool, open_window: bool) {
     HELPER.store(false, Ordering::Release);
@@ -220,7 +222,7 @@ pub fn install(dir: PathBuf, local_once: bool, open_window: bool) {
     state.local_once = local_once;
     state.dir = dir;
     START_OPEN.store(open_window, Ordering::Relaxed);
-    *WAKE_RX.lock().expect("wake") = Some(rx);
+    WAKE_RX.set(rx).expect("session wake receiver");
 }
 
 #[cfg(target_os = "macos")]
@@ -254,7 +256,7 @@ pub fn start_open() -> bool {
 }
 
 pub fn take_wake() -> async_channel::Receiver<()> {
-    WAKE_RX.lock().expect("wake").take().expect("session wake")
+    WAKE_RX.get().expect("session wake").clone()
 }
 
 pub fn data_dir() -> PathBuf {

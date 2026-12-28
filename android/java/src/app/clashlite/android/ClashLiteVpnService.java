@@ -46,8 +46,11 @@ public final class ClashLiteVpnService extends VpnService {
     private static final int NOTIFICATION_ID = 1001;
 
     private static volatile boolean running;
+    private static final String ACTION_BACKEND_STOP = "app.clashlite.android.action.BACKEND_STOP";
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
-    private ParcelFileDescriptor vpnInterface;
+    private Runnable pendingStop;
+    private volatile ParcelFileDescriptor vpnInterface;
     private PowerManager.WakeLock wakeLock;
     private String lastTitle = "Clash Lite";
     private String lastSubtitle = "Connected";
@@ -68,9 +71,25 @@ public final class ClashLiteVpnService extends VpnService {
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
+        if (ACTION_START.equals(action) || ACTION_STOP.equals(action)
+                || ACTION_BACKEND_STOP.equals(action)) {
+            cancelPendingStop();
+        }
+        if (ACTION_BACKEND_STOP.equals(action)) {
+            // The shared backend issues Local -> Tun back-to-back on reconfiguration.
+            // Hand the existing VPN to establish() instead of dropping its routes
+            // between those intents. Explicit user stops and revocation stay immediate.
+            pendingStop = () -> {
+                pendingStop = null;
+                stopVpn("backend_stop");
+                stopSelf();
+            };
+            main.postDelayed(pendingStop, 150L);
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action)) {
             stopVpn("stopped");
-            stopSelf();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
         if (ACTION_UPDATE_NOTIFICATION.equals(action)) {
@@ -104,9 +123,14 @@ public final class ClashLiteVpnService extends VpnService {
 
     @Override
     public void onRevoke() {
-        stopVpn("revoked");
-        stopSelf();
-        super.onRevoke();
+        // Binder may deliver revocation off the main thread.
+        ParcelFileDescriptor revoked = vpnInterface;
+        main.post(() -> {
+            if (vpnInterface == revoked) {
+                stopVpn("revoked");
+                stopSelf();
+            }
+        });
     }
 
     @Override
@@ -177,6 +201,7 @@ public final class ClashLiteVpnService extends VpnService {
                 stopSelf();
                 return;
             }
+            running = false;
             vpnInterface = newIface;
             if (oldIface != null) {
                 try {
@@ -189,7 +214,9 @@ public final class ClashLiteVpnService extends VpnService {
             Tun2SocksBridge.startAsync(
                     cfgPath,
                     newIface,
-                    () -> {
+                    () -> main.post(() -> {
+                        // A late hev result belongs only to the interface it started.
+                        if (vpnInterface != newIface) return;
                         running = true;
                         acquireWakeLock();
                         refreshTileState();
@@ -198,16 +225,16 @@ public final class ClashLiteVpnService extends VpnService {
                             nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
                         }
                         NativeBridge.notifyVpnStarted(true, "");
-                    },
-                    () -> {
-                        // Tear down immediately so traffic is never black-holed.
-                        stopVpn("tun2socks failed");
+                    }),
+                    () -> main.post(() -> {
+                        if (vpnInterface != newIface) return;
                         NativeBridge.notifyVpnStarted(false, "tun2socks failed");
+                        stopVpn("tun2socks failed");
                         stopSelf();
-                    });
+                    }));
         } catch (Throwable t) {
             stopVpn("start exception");
-            NativeBridge.notifyVpnStarted(false, t.getMessage());
+            NativeBridge.notifyVpnStarted(false, "start exception");
             stopSelf();
         }
     }
@@ -281,14 +308,23 @@ public final class ClashLiteVpnService extends VpnService {
         return file.getAbsolutePath();
     }
 
+    private void cancelPendingStop() {
+        if (pendingStop != null) {
+            main.removeCallbacks(pendingStop);
+            pendingStop = null;
+        }
+    }
+
     private void stopVpn(String reason) {
-        boolean wasActive = running || vpnInterface != null;
-        running = false;
-        releaseWakeLock();
-        Tun2SocksBridge.stopAsync();
+        cancelPendingStop();
         ParcelFileDescriptor iface = vpnInterface;
         vpnInterface = null;
+        releaseWakeLock();
+        // onDestroy can arrive after an explicit stop. Only the owner of
+        // a live interface may tear down the process-wide hev instance.
         if (iface != null) {
+            running = false;
+            Tun2SocksBridge.stopAsync();
             try {
                 iface.close();
             } catch (Exception ignored) {
@@ -296,7 +332,7 @@ public final class ClashLiteVpnService extends VpnService {
             }
         }
         stopForeground(STOP_FOREGROUND_REMOVE);
-        if (wasActive) {
+        if (iface != null) {
             refreshTileState();
             NativeBridge.notifyVpnStopped(reason);
         }
@@ -414,6 +450,12 @@ public final class ClashLiteVpnService extends VpnService {
         } else {
             context.startService(intent);
         }
+    }
+
+    // Unlike a user disconnect, a backend stop must not request Local mode
+    // again: the backend may already be starting a replacement profile.
+    static void dispatchBackendStop(Context context) {
+        context.startService(new Intent(context, ClashLiteVpnService.class).setAction(ACTION_BACKEND_STOP));
     }
 
     public static void dispatchStop(Context context) {

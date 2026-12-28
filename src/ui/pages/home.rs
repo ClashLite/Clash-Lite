@@ -633,9 +633,9 @@ async fn ensure_android_vpn_consent() -> Result<(), String> {
         return Ok(());
     }
     let generation = clashlite::network::android::begin_vpn_permission();
-    if let Err(err) = clashlite::platform::android::request_vpn_permission() {
+    if clashlite::platform::android::request_vpn_permission().is_err() {
         clashlite::network::android::on_vpn_permission_result(false);
-        return Err(err);
+        return Err(t().home.vpn_prompt_failed.to_owned());
     }
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
@@ -648,7 +648,15 @@ async fn ensure_android_vpn_consent() -> Result<(), String> {
     rx.recv()
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|_| t().home.waiting_auth.to_owned())
+        .map_err(|reason| {
+            let h = &t().home;
+            match reason.as_str() {
+                "VPN permission denied" => h.vpn_denied,
+                "VPN service start timed out" => h.vpn_permission_timeout,
+                _ => h.vpn_prompt_failed,
+            }
+            .to_owned()
+        })
 }
 fn system_proxy_detail(proxy: &clashlite::network::SystemProxy) -> String {
     let mut parts = Vec::new();

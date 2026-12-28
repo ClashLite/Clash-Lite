@@ -1989,7 +1989,9 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         frame.extend(b"ping");
         client.send_to(&frame, (LOCAL, relay)).unwrap();
         let mut buf = [0; 128];
-        let (size, peer) = echo.recv_from(&mut buf).unwrap();
+        let (size, peer) = echo
+            .recv_from(&mut buf)
+            .unwrap_or_else(|e| panic!("UDP echo to {dst}: {e}"));
         assert_eq!(&buf[..size], b"ping");
         echo.send_to(b"pong", peer).unwrap();
         let n = client.recv(&mut buf).unwrap();
@@ -2102,6 +2104,11 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         let files = Files {
             exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
             yaml: dir.path().join("loopback.yaml"),
+            // The client preference overrides the subscription's IPv6 flag.
+            prefs: Preferences {
+                ipv6: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let port = free().unwrap().local_addr().unwrap().port();
