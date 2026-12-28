@@ -3,22 +3,23 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: Build Android APK (cross-compiles Bionic Concord from source)
+        description: Build Android APKs (cross-compiles Bionic Concord from source)
         type: boolean
         default: true
       abi:
         description: Target Android ABI
         type: choice
         options:
+          - all
           - arm64-v8a
           - x86_64
-        default: arm64-v8a
+        default: all
       concord_ref:
         description: concord-net/concord git ref/tag matching scripts/concord-android.lock
         type: string
         default: v0.1.1+3
   push:
-    branches: [feat/android-test]
+    branches: [android, feat/android-test]
     paths:
       - 'src/**'
       - 'crates/**'
@@ -35,15 +36,36 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  NSH_REV: e89cf5ff3eede5eb614814305775af6fe3307ca0
+  CONCORD_DEFAULT_REF: v0.1.1+3
+  ANDROID_PLATFORM: platforms;android-35
+  ANDROID_BUILD_TOOLS: build-tools;35.0.0
+  ANDROID_NDK_VERSION: 28.2.13676358
 jobs:
   check:
     name: android check & java glue
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      abis: ${{ steps.meta.outputs.abis }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Read app metadata and target ABIs
+        id: meta
+        shell: bash
+        run: |
+          VERSION="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          REQ="${{ inputs.abi || 'all' }}"
+          if [ "$REQ" = "all" ]; then
+            echo 'abis=["arm64-v8a","x86_64"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "abis=[\"$REQ\"]" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -57,11 +79,11 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
-          test -d "$ANDROID_HOME/ndk/28.2.13676358"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Install Android Rust targets
         run: |
@@ -88,12 +110,18 @@ jobs:
           python3 scripts/android.py prepare --allow-missing-concord --skip-geodata
           python3 -m unittest scripts/test_android.py
   package-apk:
-    name: package ${{ inputs.abi || 'arm64-v8a' }} APK
+    name: package ${{ matrix.abi }} APK
+    needs: check
     if: ${{ github.event_name == 'push' || inputs.build_apk }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: ${{ fromJSON(needs.check.outputs.abis) }}
     env:
-      ANDROID_ABI: ${{ inputs.abi || 'arm64-v8a' }}
+      ANDROID_ABI: ${{ matrix.abi }}
+      CONCORD_REF: ${{ inputs.concord_ref || env.CONCORD_DEFAULT_REF }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -114,12 +142,14 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
-          test -d "$ANDROID_HOME/ndk/28.2.13676358"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.abi }}
       - name: Resolve Rust target for ABI
         id: abi
         shell: bash
@@ -139,7 +169,7 @@ jobs:
           mkdir -p /tmp/nsh
           git -C /tmp/nsh init
           git -C /tmp/nsh remote add origin https://github.com/longbridge/nsh.git
-          git -C /tmp/nsh fetch --depth 1 origin e89cf5ff3eede5eb614814305775af6fe3307ca0
+          git -C /tmp/nsh fetch --depth 1 origin "$NSH_REV"
           git -C /tmp/nsh checkout --detach FETCH_HEAD
       - name: Cache nsh CLI & Android dex runtime
         id: nsh-cache
@@ -148,7 +178,7 @@ jobs:
           path: |
             /tmp/nsh/target/release/nsh
             /tmp/nsh/target/android/release/classes.dex
-          key: nsh-cli-linux-x86_64-e89cf5ff3eede5eb614814305775af6fe3307ca0
+          key: nsh-cli-linux-x86_64-${{ env.NSH_REV }}
       - name: Build nsh CLI and dex runtime from checkout
         if: steps.nsh-cache.outputs.cache-hit != 'true'
         working-directory: /tmp/nsh
@@ -156,17 +186,17 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
             cargo build --release --locked -p nsh-cli
           cargo xtask android --release --dex-only
-      - name: Cache Bionic Concord (${{ inputs.abi || 'arm64-v8a' }})
+      - name: Cache Bionic Concord (${{ matrix.abi }})
         id: concord-cache
         uses: actions/cache@v6
         with:
           path: /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord
-          key: concord-bionic-${{ inputs.abi || 'arm64-v8a' }}-${{ inputs.concord_ref || 'v0.1.1+3' }}-ndk28-cxxabi
-      - name: Cross-compile Bionic Concord for ${{ inputs.abi || 'arm64-v8a' }}
+          key: concord-bionic-${{ matrix.abi }}-${{ env.CONCORD_REF }}-ndk28-cxxabi
+      - name: Cross-compile Bionic Concord for ${{ matrix.abi }}
         if: steps.concord-cache.outputs.cache-hit != 'true'
         run: |
           rm -rf /tmp/concord
-          git clone --depth 1 --branch "${{ inputs.concord_ref || 'v0.1.1+3' }}" https://github.com/concord-net/concord.git /tmp/concord
+          git clone --depth 1 --branch "$CONCORD_REF" https://github.com/concord-net/concord.git /tmp/concord
           (cd /tmp/concord && rustup target add "${{ steps.abi.outputs.rust_target }}")
           python3 scripts/android.py build-concord --source /tmp/concord --abi "$ANDROID_ABI"
       - name: Prepare assets and package APK
@@ -178,7 +208,7 @@ jobs:
           (cd .nsh/out && sha256sum *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: clashlite-android-v0.6.1-fix-${{ inputs.abi || 'arm64-v8a' }}
+          name: clashlite-android-v${{ needs.check.outputs.version }}-${{ matrix.abi }}
           path: |
             .nsh/out/*.apk
             .nsh/out/SHA256SUMS.txt
