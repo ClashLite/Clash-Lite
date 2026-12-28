@@ -625,3 +625,96 @@ fn smart_boundary_digest_and_rollback() {
         }
     }
 }
+
+/// Replace DIRECT with a recording loopback peer to avoid contacting public destinations.
+/// The real kernel still chooses, opens and writes to the selected outbound socket.
+#[test]
+#[ignore = "requires packaged Concord and Geo data"]
+fn live_route_matrix() {
+    use crate::core::{Core, Files};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+    for (preset, expected) in [
+        (None, [0, 1, 1, 2]),
+        (Some(Preset::Mainland), [0, 1, 1, 2]),
+        (Some(Preset::Overseas), [1, 0, 0, 2]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = String::from("proxies:\n");
+        let listeners = ["Local", "Pick", "Manual"].map(|name| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            server.set_nonblocking(true).unwrap();
+            raw.push_str(&format!(
+                "  - {{name: {name}, type: http, server: 127.0.0.1, port: {}}}\n",
+                server.local_addr().unwrap().port()
+            ));
+            server
+        });
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        raw.push_str(&format!(
+            "mixed-port: {port}\nrules: ['DOMAIN-SUFFIX,qq.com,DIRECT','MATCH,Pick']\n"
+        ));
+        let mut v: Value = serde_yaml::from_str(&raw).unwrap();
+        let mut routes = Routes::default();
+        routes
+            .sites
+            .insert("manual.invalid".into(), "Manual".into());
+        if let Some(preset) = preset {
+            let mut a = active(preset);
+            a.settings.prefer = true;
+            routes.smart = Some(a);
+        }
+        overlay_in(&mut v, &routes, dir.path()).unwrap();
+        for line in v["rules"].as_sequence_mut().unwrap() {
+            let mut rule = line.as_str().unwrap().replace(",DIRECT", ",Local");
+            if rule.starts_with("GEOIP,") && !rule.ends_with(",no-resolve") {
+                rule.push_str(",no-resolve");
+            }
+            *line = rule.into();
+        }
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let core = Core::start_raw(
+            &files,
+            dir.path(),
+            None,
+            &serde_yaml::to_string(&v).unwrap(),
+        )
+        .unwrap();
+        for (domain, want) in ["qq.com", "github.com", "fallback.invalid", "manual.invalid"]
+            .into_iter()
+            .zip(expected)
+        {
+            let mut client = TcpStream::connect(("127.0.0.1", core.http_port.unwrap())).unwrap();
+            write!(
+                client,
+                "CONNECT {domain}:443 HTTP/1.1\r\nHost: {domain}:443\r\n\r\n"
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                if let Some((actual, peer)) = listeners
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, l)| l.accept().ok().map(|(p, _)| (i, p)))
+                {
+                    assert_eq!(actual, want, "{domain}");
+                    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut line = String::new();
+                    std::io::BufRead::read_line(&mut std::io::BufReader::new(peer), &mut line)
+                        .unwrap();
+                    assert!(line.contains(domain), "{line}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "no outbound for {domain}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
