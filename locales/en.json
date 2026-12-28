@@ -765,6 +765,7 @@
       "search": "Search app name or package",
       "show_system": "Show system apps",
       "selected": "{n} selected",
+      "empty_allowlist": "Select at least one other installed app to use the VPN allowlist.",
       "empty_apps": "No matching applications",
       "saved": "VPN settings saved",
       "save_failed": "Failed to save VPN settings: {err}",

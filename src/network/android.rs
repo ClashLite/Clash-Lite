@@ -177,7 +177,10 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
     }
     waiter()
         .wait(generation, START_TIMEOUT)
-        .map_err(|_| crate::i18n::t().network.retry)
+        .map_err(|reason| match reason.as_str() {
+            "empty_allowlist" => crate::i18n::t().settings.android_vpn.empty_allowlist,
+            _ => crate::i18n::t().network.retry,
+        })
 }
 
 #[cfg(test)]

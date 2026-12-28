@@ -765,6 +765,7 @@
       "search": "搜索应用名或包名",
       "show_system": "显示系统应用",
       "selected": "已选 {n} 个应用",
+      "empty_allowlist": "仅代理所选应用时，请至少选择一个已安装的其他应用。",
       "empty_apps": "未找到匹配的应用",
       "saved": "VPN 设置已保存",
       "save_failed": "保存 VPN 设置失败：{err}",

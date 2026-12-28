@@ -66,6 +66,21 @@ public final class HttpSmoke {
     }
 
     public static void main(String[] args) throws Exception {
+        java.util.List<String> calls = new java.util.ArrayList<>();
+        ClashLiteVpnService.AppRule allow = pkg -> {
+            if ("gone".equals(pkg)) throw new android.content.pm.PackageManager.NameNotFoundException();
+            calls.add("+" + pkg);
+        };
+        ClashLiteVpnService.AppRule deny = pkg -> calls.add("-" + pkg);
+        String[] apps = {"self", null, "", "a", "a", "b"};
+        check(!ClashLiteVpnService.configureApps("self", true, true, null, allow, deny), "empty");
+        check(!ClashLiteVpnService.configureApps("self", true, true,
+                new String[]{"gone", "self"}, allow, deny), "removed");
+        check(ClashLiteVpnService.configureApps("self", true, true, apps, allow, deny), "include");
+        check(ClashLiteVpnService.configureApps("self", true, false, apps, allow, deny), "exclude");
+        check(ClashLiteVpnService.configureApps("self", false, true, apps, allow, deny), "off");
+        check(calls.toString().equals("[+a, +b, -self, -a, -b, -self]"), calls.toString());
+        System.out.println("PASS VPN package selection " + calls);
         File dir = new File(args[0]);
         probe(dir,"/redirect",13,200);
         probe(dir,"/proxy",17,200);

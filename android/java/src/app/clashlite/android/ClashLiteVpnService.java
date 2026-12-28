@@ -143,66 +143,27 @@ public final class ClashLiteVpnService extends VpnService {
                     .setMtu(mtu)
                     .addAddress("172.19.0.1", 30);
 
-            boolean applyHttpProxy = true;
-            boolean routeAll = true;
-
-            if (perAppEnable) {
-                if (perAppWhitelist) {
-                    int allowed = 0;
-                    if (packages != null) {
-                        for (String pkg : packages) {
-                            if (pkg != null && !pkg.isEmpty() && !pkg.equals(getPackageName())) {
-                                try {
-                                    builder.addAllowedApplication(pkg);
-                                    allowed++;
-                                } catch (Exception ignored) {
-                                    // Skip uninstalled package names.
-                                }
-                            }
-                        }
-                    }
-                    if (allowed == 0) {
-                        // Never turn an empty whitelist into global routing.
-                        applyHttpProxy = false;
-                        routeAll = false;
-                        safeDisallow(builder, getPackageName());
-                    }
-                } else {
-                    safeDisallow(builder, getPackageName());
-                    if (packages != null) {
-                        for (String pkg : packages) {
-                            if (pkg != null && !pkg.isEmpty() && !pkg.equals(getPackageName())) {
-                                safeDisallow(builder, pkg);
-                            }
-                        }
-                    }
-                }
-            } else {
-                safeDisallow(builder, getPackageName());
+            if (!configureApps(getPackageName(), perAppEnable, perAppWhitelist, packages,
+                    builder::addAllowedApplication, builder::addDisallowedApplication)) {
+                NativeBridge.notifyVpnStarted(false, "empty_allowlist");
+                stopVpn("empty_allowlist");
+                stopSelf();
+                return;
             }
-
-            if (routeAll) {
-                builder.addRoute("0.0.0.0", 0);
-                // Capture IPv6 into the TUN to prevent bypassing IPv4-only routing.
-                try {
-                    builder.addAddress("fdfe:dcba:9876::1", 126);
-                    builder.addRoute("::", 0);
-                } catch (Exception ignored) {
-                    // Device/ROM without IPv6 TUN support.
-                }
-                builder.addDnsServer("8.8.8.8");
-                builder.addDnsServer("1.1.1.1");
-            } else {
-                builder.addDnsServer("223.5.5.5");
-                builder.addDnsServer("1.1.1.1");
+            builder.addRoute("0.0.0.0", 0);
+            // If IPv6 is unsupported, leave that family blocked by VpnService.
+            try {
+                builder.addRoute("::", 0);
+                builder.addAddress("fdfe:dcba:9876::1", 126);
+            } catch (IllegalArgumentException ignored) {
+                // IPv4-only TUN.
             }
+            builder.addDnsServer("8.8.8.8");
+            builder.addDnsServer("1.1.1.1");
 
-            if (applyHttpProxy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
-                } catch (Exception ignored) {
-                    // Best-effort system HTTP hint.
-                }
+            // A proxy hint can bypass per-app routing in HTTP clients.
+            if (!perAppEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             }
 
             startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
@@ -224,34 +185,26 @@ public final class ClashLiteVpnService extends VpnService {
                     // Ignore.
                 }
             }
-            if (routeAll) {
-                String cfgPath = writeTun2SocksConfig(port, mtu);
-                Tun2SocksBridge.startAsync(
-                        cfgPath,
-                        newIface,
-                        () -> {
-                            running = true;
-                            acquireWakeLock();
-                            refreshTileState();
-                            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                            if (nm != null) {
-                                nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
-                            }
-                            NativeBridge.notifyVpnStarted(true, "");
-                        },
-                        () -> {
-                            // Tear down immediately so traffic is never black-holed.
-                            stopVpn("tun2socks failed");
-                            NativeBridge.notifyVpnStarted(false, "tun2socks failed");
-                            stopSelf();
-                        });
-            } else {
-                Tun2SocksBridge.stopAsync();
-                running = true;
-                acquireWakeLock();
-                refreshTileState();
-                NativeBridge.notifyVpnStarted(true, "");
-            }
+            String cfgPath = writeTun2SocksConfig(port, mtu);
+            Tun2SocksBridge.startAsync(
+                    cfgPath,
+                    newIface,
+                    () -> {
+                        running = true;
+                        acquireWakeLock();
+                        refreshTileState();
+                        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
+                        }
+                        NativeBridge.notifyVpnStarted(true, "");
+                    },
+                    () -> {
+                        // Tear down immediately so traffic is never black-holed.
+                        stopVpn("tun2socks failed");
+                        NativeBridge.notifyVpnStarted(false, "tun2socks failed");
+                        stopSelf();
+                    });
         } catch (Throwable t) {
             stopVpn("start exception");
             NativeBridge.notifyVpnStarted(false, t.getMessage());
@@ -259,12 +212,27 @@ public final class ClashLiteVpnService extends VpnService {
         }
     }
 
-    private void safeDisallow(Builder builder, String pkg) {
-        try {
-            builder.addDisallowedApplication(pkg);
-        } catch (Exception ignored) {
-            // Skip unavailable package.
+    interface AppRule {
+        void add(String name) throws android.content.pm.PackageManager.NameNotFoundException;
+    }
+
+    // An empty allowlist means all apps to Android. Never establish it.
+    static boolean configureApps(String self, boolean enabled, boolean whitelist, String[] packages,
+            AppRule allow, AppRule deny) throws android.content.pm.PackageManager.NameNotFoundException {
+        boolean include = enabled && whitelist;
+        if (!include) deny.add(self);
+        if (!enabled || packages == null) return !include;
+        boolean matched = false;
+        for (String pkg : new java.util.LinkedHashSet<>(java.util.Arrays.asList(packages))) {
+            if (pkg == null || pkg.isEmpty() || self.equals(pkg)) continue;
+            try {
+                (include ? allow : deny).add(pkg);
+                matched = true;
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                // Removed since selection. Other failures must abort VPN setup.
+            }
         }
+        return !include || matched;
     }
 
     private void saveLastConfig(
