@@ -1,5 +1,13 @@
 use super::*;
 mod smart;
+fn route_is_site(manual: bool, android: bool, site: bool, name: &str) -> bool {
+    if manual && !android {
+        is_website(name)
+    } else {
+        site
+    }
+}
+
 fn is_website(name: &str) -> bool {
     name == clashlite::routing::GITHUB
         || (!name.to_ascii_lowercase().ends_with(".exe")
@@ -475,6 +483,15 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             v.child(title(r.retarget_title)).child(subtle(rule.line))
         })
         .when(editing.is_none(), |v| v.child(title(r.editor_title)))
+        .when(cfg!(target_os = "android") && i.manual_route.get(), |v| {
+            v.child(sliding_segmented(
+                "android-rule-type",
+                vec![
+                    SegmentSpec::new(r.kind_app, !site, ready, move || i.site.set(false)),
+                    SegmentSpec::new(r.kind_site, site, ready, move || i.site.set(true)),
+                ],
+            ))
+        })
         .child(
             view()
                 .when(cfg!(target_os = "android"), |v| {
@@ -492,10 +509,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             .bind_motion(&process_shake)
                             .child(field(
                                 i.process,
-                                if i.manual_route.get() {
+                                if i.manual_route.get() && !cfg!(target_os = "android") {
                                     r.process_or_site
                                 } else if site {
                                     r.site
+                                } else if cfg!(target_os = "android") {
+                                    r.package_name
                                 } else {
                                     r.process
                                 },
@@ -536,11 +555,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         i.notice.set(r.missing_fields.into());
                         return;
                     }
-                    let site = if i.manual_route.get_untracked() {
-                        is_website(&name)
-                    } else {
-                        site
-                    };
+                    let site = route_is_site(
+                        i.manual_route.get_untracked(),
+                        cfg!(target_os = "android"),
+                        i.site.get_untracked(),
+                        &name,
+                    );
                     if !site && clashlite::routing::validate_process(&name).is_err() {
                         i.notify_field_warn("rules-process", r.invalid_process, true);
                         i.notice.set(r.invalid_process.into());
@@ -573,11 +593,15 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })),
         )
         .child(parents)
-        .child(subtle(if s.phase == Phase::Running {
-            r.hint_running
-        } else {
-            r.hint_idle
-        }))
+        .child(subtle(
+            if cfg!(target_os = "android") && !site && editing.is_none() {
+                r.package_pending
+            } else if s.phase == Phase::Running {
+                r.hint_running
+            } else {
+                r.hint_idle
+            },
+        ))
         .when(!i.notice.get().is_empty(), |v| {
             v.child(warning(i.notice.get()))
         });
@@ -944,6 +968,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn android_explicit_rule_types_survive_reload() {
+        let mut routes = clashlite::routing::Routes::default();
+        for (name, site) in [("com.xingin.xhs", false), ("example.org", true)] {
+            let map = if route_is_site(true, true, site, name) {
+                &mut routes.sites
+            } else {
+                &mut routes.apps
+            };
+            map.insert(name.into(), "DIRECT".into());
+        }
+        let saved = serde_json::to_vec(&routes).unwrap();
+        let restored: clashlite::routing::Routes = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.apps["com.xingin.xhs"], "DIRECT");
+        assert_eq!(restored.sites["example.org"], "DIRECT");
+        assert!(!route_is_site(false, true, false, "com.xingin.xhs"));
+        assert!(route_is_site(true, false, false, "example.org"));
     }
 
     #[test]

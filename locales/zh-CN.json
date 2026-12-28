@@ -943,6 +943,8 @@
     "parents": "改为设置父进程（按名称匹配）",
     "retarget_title": "指定规则目标",
     "editor_title": "分流设置",
+    "package_name": "应用包名",
+    "package_pending": "可保存应用规则，当前 VPN 暂不支持按包名指定节点。",
     "process_or_site": "进程名或网站域名",
     "site": "网站域名",
     "process": "进程名",

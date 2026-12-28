@@ -943,6 +943,8 @@
     "parents": "Route the parent process instead (matched by name)",
     "retarget_title": "Set rule target",
     "editor_title": "Route settings",
+    "package_name": "Package name",
+    "package_pending": "You can save this rule, but this VPN cannot yet select a node by package name.",
     "process_or_site": "Process name or website domain",
     "site": "Website domain",
     "process": "Process name",
