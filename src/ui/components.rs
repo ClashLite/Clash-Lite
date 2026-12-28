@@ -2194,8 +2194,16 @@ pub(super) fn dropdown_state(
         .empty(text(clashlite::i18n::t().common.no_match).text_color(muted()))
 }
 
+pub(super) fn themed_input() -> nsh_base::Input {
+    let input = nsh_base::input();
+    // Native Android hints otherwise use black even on dark surfaces.
+    #[cfg(target_os = "android")]
+    let input = input.placeholder_color(rgb(0x858b96));
+    input
+}
+
 pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
         .placeholder(hint)
@@ -2213,7 +2221,7 @@ pub(super) fn field_submit(
     hint: &'static str,
     on_submit: impl Fn() + 'static,
 ) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
         .on_key_press(move |k: &str| {
@@ -2232,7 +2240,7 @@ pub(super) fn field_submit(
 }
 
 pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .masked(true)
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
@@ -2308,7 +2316,7 @@ pub(super) fn search_field(
     page: Signal<usize>,
     hint: &'static str,
 ) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .value(move || value.get())
         .on_change(move |q: &str| {
             value.set(q.to_owned());

@@ -151,24 +151,32 @@ public final class ClashLiteVpnService extends VpnService {
             boolean perAppEnable,
             boolean perAppWhitelist,
             String[] packages) {
-        if (port <= 0 || port > 65535) {
-            NativeBridge.notifyVpnStarted(false, "invalid port");
-            stopSelf();
-            return;
-        }
-        if (!Tun2SocksBridge.isAvailable()) {
-            NativeBridge.notifyVpnStarted(false, "hev-socks5-tunnel unavailable");
-            stopSelf();
-            return;
-        }
         try {
+            // startForegroundService requires promotion even if validation fails
+            // (for example when every allowed application has been removed).
+            startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
+            if (port <= 0 || port > 65535) {
+                NativeBridge.notifyVpnStarted(false, "invalid port");
+                stopSelf();
+                return;
+            }
+            if (!Tun2SocksBridge.isAvailable()) {
+                NativeBridge.notifyVpnStarted(false, "hev-socks5-tunnel unavailable");
+                stopSelf();
+                return;
+            }
             Builder builder = new Builder()
                     .setSession("Clash Lite")
                     .setMtu(mtu)
                     .addAddress("172.19.0.1", 30);
 
             if (!configureApps(getPackageName(), perAppEnable, perAppWhitelist, packages,
-                    builder::addAllowedApplication, builder::addDisallowedApplication)) {
+                    name -> {
+                        // Some ROMs still accept a removed package in Builder.
+                        // Never count it as a usable allowlist entry.
+                        getPackageManager().getApplicationInfo(name, 0);
+                        builder.addAllowedApplication(name);
+                    }, builder::addDisallowedApplication)) {
                 NativeBridge.notifyVpnStarted(false, "empty_allowlist");
                 stopVpn("empty_allowlist");
                 stopSelf();
@@ -190,7 +198,6 @@ public final class ClashLiteVpnService extends VpnService {
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             }
 
-            startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
             saveLastConfig(port, mtu, perAppEnable, perAppWhitelist, packages);
 
             ParcelFileDescriptor oldIface = vpnInterface;

@@ -158,6 +158,9 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
     let saved = android::data_dir()
         .map(android::load_vpn_settings)
         .unwrap_or_default();
+    if saved.per_app_enable && saved.per_app_whitelist && saved.per_app_packages.is_empty() {
+        return Err(crate::i18n::t().settings.android_vpn.empty_allowlist);
+    }
     let cfg = VpnConfig {
         mixed_port: port,
         mtu: saved.clamped_mtu(),

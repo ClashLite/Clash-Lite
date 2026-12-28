@@ -16,6 +16,7 @@ pub const DEFAULT_SITE: &str =
     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat";
 pub const DEFAULT_MMDB: &str =
     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb";
+#[cfg(not(target_os = "android"))]
 const MAX: &str = "200M";
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,6 +179,26 @@ pub fn update(exe: &Path, dir: &Path, site: &str, mmdb: &str, proxy: Option<u16>
     install(exe, dir, work.path(), site, mmdb)
 }
 
+#[cfg(target_os = "android")]
+fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
+    let response = crate::platform::android::request(
+        url,
+        proxy,
+        proxy.is_none(),
+        concat!("ClashLite/", env!("CARGO_PKG_VERSION")),
+        120,
+        200 * 1024 * 1024,
+    )
+    .map_err(|_| t().geo.download)?;
+    if response.status != 200 || fs::metadata(response.body.path()).map_or(0, |m| m.len()) == 0 {
+        return Err(t().geo.download);
+    }
+    // The shared installer verifies both databases with Concord before activation.
+    response.body.persist(dest).map_err(|_| t().geo.io)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
     let mut cmd = crate::subscriptions::curl().map_err(|_| t().geo.download)?;
     cmd.args([

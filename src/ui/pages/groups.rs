@@ -1065,7 +1065,7 @@ fn group_board(
                 .bg(surface())
                 .child(symbol(SEARCH, 15., muted()))
                 .child(
-                    nsh_base::input()
+                    crate::ui::components::themed_input()
                         .key(format!("proxy-node-search-{g_name}-{focus_rev}"))
                         .test_id("proxy-node-search")
                         .auto_focus(auto_focus)

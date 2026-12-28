@@ -754,6 +754,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let q = f.query.get().trim().to_lowercase();
         let mut list = view();
         let catalog = i.catalog.get();
+        #[cfg(target_os = "android")]
+        let catalog = apps::with_exact_package(catalog, f.query.get_untracked().trim());
         let by_name: std::collections::HashMap<_, _> =
             catalog.iter().map(|a| (a.exe.to_lowercase(), a)).collect();
         let lookup = |name: &str| {
@@ -809,13 +811,14 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let arrow = || symbol(ARROW_RIGHT, 14., muted());
             let name_text = |v: &str| {
                 text(v.to_owned())
-                    .number_of_lines(1)
+                    .number_of_lines(if cfg!(target_os = "android") { 2 } else { 1 })
                     .flex_shrink(1.)
                     .text_size(px(TEXT_SMALL))
             };
             let mut content = view()
                 .flex_row()
-                .flex_1()
+                .when(!cfg!(target_os = "android"), |v| v.flex_1())
+                .when(cfg!(target_os = "android"), |v| v.w_full())
                 .min_w(px(0.))
                 .items_center()
                 .gap_2();
@@ -844,17 +847,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     accent()
                 },
             ));
-            let mut row = view()
-                .flex_row()
-                .gap_2()
-                .py(px(6.))
-                .items_center()
-                .child(content);
+            let mut actions = view().flex_row().items_center().gap_2().justify_end();
             let dest = dest.clone();
             if let Some(rule) = rule {
                 let edit = rule.clone();
                 let restore = rule.clone();
-                row = row
+                actions = actions
                     .child(compact(r.retarget, ready, move || {
                         i.edit_app("");
                         i.target.set(dest.clone());
@@ -870,7 +868,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             } else {
                 let name = key.to_owned();
                 let key = name.clone();
-                row = row
+                actions = actions
                     .child(compact(t().common.edit, ready, move || {
                         i.edit_app(&key);
                         i.site.set(website);
@@ -892,6 +890,15 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         })
                     }));
             }
+            let row = view()
+                .gap_2()
+                .py(px(6.))
+                .when(cfg!(target_os = "android"), |v| v.flex_col().w_full())
+                .when(!cfg!(target_os = "android"), |v| {
+                    v.flex_row().items_center()
+                })
+                .child(content)
+                .child(actions);
             list = list.child(divider()).child(row);
         }
         if total > 0 {

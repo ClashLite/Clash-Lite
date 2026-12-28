@@ -173,7 +173,18 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
             ));
             let query = search.get().trim().to_lowercase();
             let include_sys = show_system.get();
-            let list = apps.get();
+            let mut list = apps.get();
+            // A selected package must remain removable even if it disappears from
+            // the system catalog or this device restricts bulk enumeration.
+            for pkg in &state.per_app_packages {
+                if !list.iter().any(|app| app.package == *pkg) {
+                    list.push(InstalledApp {
+                        package: pkg.clone(),
+                        label: pkg.clone(),
+                        system: false,
+                    });
+                }
+            }
             let mut filtered: Vec<InstalledApp> = list
                 .into_iter()
                 .filter(|app| {
@@ -183,18 +194,12 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                             || app.package.to_lowercase().contains(&query))
                 })
                 .collect();
-            if filtered.is_empty()
-                && include_sys
-                && query.contains('.')
-                && query.len() <= 255
-                && query
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
-                && android::installed_package(&query)
-            {
+            let raw = search.get_untracked();
+            let name = raw.trim();
+            if filtered.is_empty() && crate::ui::apps::exact_package(name) {
                 filtered.push(InstalledApp {
-                    package: query.clone(),
-                    label: query,
+                    package: name.to_owned(),
+                    label: name.to_owned(),
                     system: true,
                 });
             }
@@ -204,47 +209,24 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                 let mut rows = view().gap(px(4.));
                 for app in filtered {
                     let pkg = app.package.clone();
-                    let label = app.label;
+                    let label = if app.label == pkg {
+                        pkg.rsplit('.').next().unwrap_or(&pkg).to_owned()
+                    } else {
+                        app.label
+                    };
                     let sub = app.package;
                     let checked = state.per_app_packages.contains(&pkg);
-                    rows = rows.child(setting_item(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .py(px(6.))
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .gap(px(2.))
-                                    .child(
-                                        text(label)
-                                            .text_size(px(TEXT_BODY))
-                                            .text_color(ink())
-                                            .number_of_lines(1),
-                                    )
-                                    .child(
-                                        text(sub)
-                                            .text_size(px(TEXT_CAPTION))
-                                            .text_color(muted())
-                                            .number_of_lines(1),
-                                    ),
-                            )
-                            .child(switch(a.per_app, checked, true, move || {
-                                let mut next = cfg.get_untracked();
-                                if let Some(pos) =
-                                    next.per_app_packages.iter().position(|p| p == &pkg)
-                                {
-                                    next.per_app_packages.remove(pos);
-                                } else {
-                                    next.per_app_packages.push(pkg.clone());
-                                }
-                                next = next.normalized();
-                                cfg.set(next.clone());
-                                persist_and_maybe_reconnect(i, &next);
-                            })),
-                    ));
+                    rows = rows.child(b4_toggle(label, Some(sub), checked, true, move || {
+                        let mut next = cfg.get_untracked();
+                        if let Some(pos) = next.per_app_packages.iter().position(|p| p == &pkg) {
+                            next.per_app_packages.remove(pos);
+                        } else {
+                            next.per_app_packages.push(pkg.clone());
+                        }
+                        next = next.normalized();
+                        cfg.set(next.clone());
+                        persist_and_maybe_reconnect(i, &next);
+                    }));
                 }
                 col = col.child(rows);
             }

@@ -120,6 +120,54 @@ fn package_catalog(packages: impl IntoIterator<Item = (String, String)>) -> Vec<
     items
 }
 
+// Some Android builds restrict bulk package enumeration. Only offer an
+// exact, user-entered package after PackageManager confirms it is installed.
+#[cfg(any(target_os = "android", test))]
+fn package_candidate(name: &str) -> bool {
+    name.len() <= 255
+        && name.contains('.')
+        && name.split('.').all(|part| {
+            part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn exact_package(name: &str) -> bool {
+    package_candidate(name) && clashlite::platform::android::installed_package(name)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn with_exact_package(
+    catalog: std::rc::Rc<Vec<Application>>,
+    name: &str,
+) -> std::rc::Rc<Vec<Application>> {
+    if catalog.iter().any(|a| a.exe.eq_ignore_ascii_case(name)) || !exact_package(name) {
+        return catalog;
+    }
+    let mut result = catalog;
+    std::rc::Rc::make_mut(&mut result)
+        .extend(package_catalog([(name.to_owned(), name.to_owned())]));
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn exact_package_requires_complete_segments() {
+    assert!(package_candidate("app.clashlite.qa.alpha"));
+    for invalid in [
+        "",
+        "com",
+        "com.",
+        ".app",
+        "com..app",
+        "com.0",
+        "app/foo.bar",
+    ] {
+        assert!(!package_candidate(invalid));
+    }
+}
+
 #[cfg(target_os = "android")]
 pub(super) fn discover() -> Vec<Application> {
     package_catalog(

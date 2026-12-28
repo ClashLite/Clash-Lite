@@ -874,17 +874,18 @@ fn setting_item(row: impl IntoElement) -> impl IntoElement {
 }
 
 pub(super) fn b4_toggle(
-    label: &'static str,
+    label: impl Into<String>,
     subtitle: Option<String>,
     active: bool,
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
     let hover = hover_fill();
     let has_sub = subtitle.as_ref().is_some_and(|s| !s.is_empty());
     setting_item(
         button()
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
             .w_full()
             .min_h(px(if has_sub {
                 54.

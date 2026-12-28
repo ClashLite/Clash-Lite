@@ -332,10 +332,10 @@ pub(in crate::ui) fn files(
                 .gap_2()
                 .child(symbol(LINK, 15., muted()))
                 .child(
-                    nsh_base::input()
+                    crate::ui::components::themed_input()
                         .test_id("library-url-input")
                         .element_ref(&url_ref)
-                        .masked(true)
+                        .masked(!cfg!(target_os = "android"))
                         .value(move || url.get())
                         .on_change(move |v: &str| {
                             url.set(v.to_owned());

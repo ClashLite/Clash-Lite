@@ -442,6 +442,8 @@ pub(super) fn shell_mobile(
     let root = view()
         .size_full()
         .bg(backdrop())
+        .text_color(ink())
+        .text_size(px(TEXT_BODY))
         .flex_col()
         .child(dynamic(move || {
             if inputs.minimal_home.get() && page.get() == Page::Home {
