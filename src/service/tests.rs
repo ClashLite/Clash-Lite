@@ -1,5 +1,104 @@
 use super::*;
 
+// Windows unit tests use the same app-private file adapter as Android. Each
+// child starts with empty platform and key caches, as a real cold start would.
+#[cfg(windows)]
+#[test]
+fn android_vault_cold_start_and_storage_failure() {
+    use crate::{preferences::Change, subscriptions::vault};
+    const STAGE: &str = "CLASHLITE_VAULT_FIXTURE_STAGE";
+    const RULE: &str = "https://example.invalid/synthetic-rule";
+    const URL: &str = "https://example.invalid/synthetic-profile";
+    let Ok(stage) = std::env::var(STAGE) else {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("files.json");
+        let run = |stage: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::tests::android_vault_cold_start_and_storage_failure",
+                    "--nocapture",
+                ])
+                .env(STAGE, stage)
+                .current_dir(root.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{stage}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        };
+        run("enable");
+        let protected = std::fs::read_to_string(&path).unwrap();
+        assert!(protected.contains("vault:v1:") && !protected.contains(RULE));
+        let folder = root.path().join("vault");
+        let aside = root.path().join("offline");
+        std::fs::rename(&folder, &aside).unwrap();
+        run("missing");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), protected);
+        std::fs::rename(&aside, &folder).unwrap();
+        run("disable");
+        let plain = std::fs::read_to_string(&path).unwrap();
+        assert!(!plain.contains("vault:v1:") && plain.contains(RULE));
+        run("reenable");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        run("reopen");
+        return;
+    };
+    let root = std::env::current_dir().unwrap();
+    assert!(root.starts_with(std::env::temp_dir()));
+    let path = root.join("files.json");
+    vault::set_android_dir(&root);
+    let (mut files, error) = load_files(&path);
+    assert!(error.is_none());
+    if stage == "missing" {
+        assert_eq!(
+            vault::unlock(&mut files),
+            Err(t().subscription.unlock_failed_android)
+        );
+        assert_eq!(
+            vault::unlock_on_startup(&mut files),
+            Err(t().service.links_locked_android)
+        );
+        assert!(vault::is_locked(&files));
+        assert!(files.profiles.link(1).is_none());
+        return;
+    }
+    vault::unlock_on_startup(&mut files).unwrap();
+    if stage == "enable" {
+        let yaml = root.join("fixture.yaml");
+        std::fs::write(&yaml, "proxies: []").unwrap();
+        files.profiles.migrate(&yaml);
+        let mut data = serde_json::to_value(&files.profiles).unwrap();
+        data["items"][0]["source"] = serde_json::json!({"Remote": URL});
+        data["items"][0]["routes"][":rule-sets"] = serde_json::json!([
+            {"name":"synthetic","url": RULE, "behavior":"domain","format":"text"}
+        ]);
+        files.profiles = serde_json::from_value(data).unwrap();
+    }
+    assert_eq!(files.profiles.link(1).as_deref(), Some(URL));
+    assert!(
+        serde_json::to_string(&files.profiles)
+            .unwrap()
+            .contains(RULE)
+    );
+    match stage.as_str() {
+        "enable" | "reenable" => {
+            let id = vault::create(files.prefs.previous_vault).unwrap();
+            files.prefs.apply(Change::Vault(Some(id)));
+        }
+        "disable" => files.prefs.apply(Change::Vault(None)),
+        "reopen" => {
+            assert!(files.prefs.vault.is_some());
+            return;
+        }
+        _ => panic!("invalid fixture stage"),
+    }
+    persist(&path, &files).unwrap();
+}
+
 #[test]
 fn dashboard_edits_and_reset_survive_reopen_without_changing_minimal_home() {
     use crate::preferences::{Change, Dashboard};

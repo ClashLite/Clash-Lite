@@ -343,7 +343,7 @@ pub struct Preferences {
     pub secure_dns: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault: Option<[u8; 16]>,
-    #[cfg(unix)]
+    #[cfg(any(unix, all(test, windows)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_vault: Option<[u8; 16]>,
     pub startup_proxy: bool,
@@ -388,7 +388,7 @@ impl Preferences {
         self.startup_proxy = false;
         self.startup_tun = false;
         self.startup_running = false;
-        #[cfg(unix)]
+        #[cfg(any(unix, all(test, windows)))]
         {
             self.previous_vault = None;
         }
@@ -403,7 +403,7 @@ impl Preferences {
     fn reset(self) -> Self {
         Self {
             vault: self.vault,
-            #[cfg(unix)]
+            #[cfg(any(unix, all(test, windows)))]
             previous_vault: self.previous_vault,
             startup_proxy: self.startup_proxy,
             startup_tun: self.startup_tun,
@@ -427,7 +427,7 @@ impl Default for Preferences {
             fail_closed: false,
             secure_dns: false,
             vault: None,
-            #[cfg(unix)]
+            #[cfg(any(unix, all(test, windows)))]
             previous_vault: None,
             startup_proxy: cfg!(windows),
             startup_tun: false,
@@ -470,7 +470,7 @@ pub enum Change {
     Fallback(bool),
     FailClosed(bool),
     SecureDns(bool),
-    #[cfg(unix)]
+    #[cfg(any(unix, all(test, windows)))]
     Vault(Option<[u8; 16]>),
     StartupProxy(bool),
     AutoUpdateCheck(bool),
@@ -505,7 +505,7 @@ impl Preferences {
             Change::Fallback(v) => self.fallback = v,
             Change::FailClosed(v) => self.fail_closed = v,
             Change::SecureDns(v) => self.secure_dns = v,
-            #[cfg(unix)]
+            #[cfg(any(unix, all(test, windows)))]
             Change::Vault(id) => {
                 self.previous_vault = if id.is_none() { self.vault } else { None };
                 self.vault = id;

@@ -166,6 +166,12 @@ pub fn diagnostic<'a>(
         (strings.subscription.invalid_link, "subscription.invalid"),
         (strings.subscription.duplicate, "subscription.duplicate"),
         (strings.subscription.unlock_failed, "vault.locked"),
+        (strings.subscription.unlock_failed_android, "vault.locked"),
+        (strings.service.links_locked_android, "vault.locked"),
+        (
+            strings.settings.system.vault_unavailable_android,
+            "vault.unavailable",
+        ),
         (strings.service.android_upgrade_failed, "migration.failed"),
         (strings.service.tun_reauth, "vpn.authorization"),
         (strings.service.tun_auth_interrupted, "vpn.interrupted"),
@@ -236,6 +242,13 @@ fn diagnostic_exports_only_known_geo_and_android_vpn_categories() {
                 false,
             ),
             (3, "warn", strings.home.vpn_permission_timeout, false),
+            (4, "error", strings.service.links_locked_android, false),
+            (
+                5,
+                "error",
+                strings.settings.system.vault_unavailable_android,
+                false,
+            ),
         ],
     );
     for token in [
@@ -244,6 +257,8 @@ fn diagnostic_exports_only_known_geo_and_android_vpn_categories() {
         "1 app WARN geo.timeout",
         "2 app ERROR vpn.forward",
         "3 app WARN vpn.permission_timeout",
+        "4 app ERROR vault.locked",
+        "5 app ERROR vault.unavailable",
     ] {
         assert!(report.contains(token), "{token}");
     }

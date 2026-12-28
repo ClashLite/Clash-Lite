@@ -8,7 +8,12 @@ type Id = [u8; 16];
 const SERVICE: &str = "app.clashlite.desktop.subscriptions";
 const PREFIX: &str = "vault:v1:";
 fn error() -> &'static str {
-    crate::i18n::t().subscription.unlock_failed
+    let strings = &crate::i18n::t().subscription;
+    if cfg!(any(target_os = "android", all(windows, test))) {
+        strings.unlock_failed_android
+    } else {
+        strings.unlock_failed
+    }
 }
 type Cache = Vec<(Id, Arc<LessSafeKey>)>;
 static KEYS: Mutex<Cache> = Mutex::new(Vec::new());
@@ -185,11 +190,26 @@ pub fn create(previous: Option<Id>) -> Result<Id> {
     Ok(id)
 }
 pub(crate) fn is_locked(files: &Files) -> bool {
-    files.profiles.items.iter().any(|p| {
-        matches!(&p.source,Source::Remote(url) if locked(url))
-            || p.routes.rule_sets.iter().any(|set| locked(&set.url))
-    })
+    let catalog = &files.profiles;
+    catalog
+        .items
+        .iter()
+        .chain(catalog.removed.iter().map(|r| &r.profile))
+        .chain(catalog.superseded.iter().map(|r| &r.profile))
+        .any(|p| {
+            matches!(&p.source,Source::Remote(url) if locked(url))
+                || p.routes.rule_sets.iter().any(|set| locked(&set.url))
+        })
 }
+// Undo and pending cleanup records are serialized alongside active subscriptions.
+fn persisted_profiles(catalog: &mut super::Catalog) -> impl Iterator<Item = &mut super::Profile> {
+    catalog
+        .items
+        .iter_mut()
+        .chain(catalog.removed.iter_mut().map(|r| &mut r.profile))
+        .chain(catalog.superseded.iter_mut().map(|r| &mut r.profile))
+}
+
 // Preserve the v1 subscription AAD. A rule set uses a distinct, name-bound
 // context so ciphertext cannot be swapped with another set or the subscription.
 fn visit_links(
@@ -210,7 +230,7 @@ fn visit_links(
 
 pub(crate) fn sealed(files: &Files, id: Id) -> Result<Files> {
     let mut snapshot = files.clone();
-    for p in &mut snapshot.profiles.items {
+    for p in persisted_profiles(&mut snapshot.profiles) {
         visit_links(p, |url, aad| {
             if locked(url) {
                 return Ok(());
@@ -234,6 +254,17 @@ pub(crate) fn sealed(files: &Files, id: Id) -> Result<Files> {
     }
     Ok(snapshot)
 }
+pub(crate) fn unlock_on_startup(files: &mut Files) -> Result<()> {
+    unlock(files).map_err(|_| {
+        let service = &crate::i18n::t().service;
+        if cfg!(any(target_os = "android", all(windows, test))) {
+            service.links_locked_android
+        } else {
+            service.links_locked
+        }
+    })
+}
+
 pub(crate) fn unlock(files: &mut Files) -> Result<()> {
     let Some(id) = files.prefs.vault else {
         return if is_locked(files) {
@@ -247,7 +278,7 @@ pub(crate) fn unlock(files: &mut Files) -> Result<()> {
         None => cache(id, &decode(&access(&hex(&id), None)?)?)?,
     };
     let mut next = files.profiles.clone();
-    for p in &mut next.items {
+    for p in persisted_profiles(&mut next) {
         visit_links(p, |url, aad| {
             let Some(payload) = url.strip_prefix(PREFIX) else {
                 return Ok(());
@@ -268,6 +299,66 @@ pub(crate) fn unlock(files: &mut Files) -> Result<()> {
     files.profiles = next;
     Ok(())
 }
+#[test]
+fn link_protection_covers_pending_and_superseded_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    std::fs::write(&path, "proxies: []").unwrap();
+    let mut files = Files::default();
+    files.profiles.migrate(&path);
+    let id = [86; 16];
+    cache(id, &[73; 32]).unwrap();
+    files.prefs.vault = Some(id);
+    let original = files.profiles.items[0].clone();
+    for index in 1..=3 {
+        let mut card = original.clone();
+        card.id = index;
+        card.source = Source::Remote(format!("https://example.invalid/remote-{index}"));
+        card.routes.rule_sets.push(crate::routing::RuleSet {
+            name: "synthetic".into(),
+            url: format!("https://example.invalid/rules-{index}"),
+            behavior: "domain".into(),
+            format: "text".into(),
+        });
+        if index == 1 {
+            files.profiles.items[0] = card;
+        } else {
+            files.profiles.items.push(card);
+        }
+    }
+    for index in [3, 2] {
+        files.profiles = files
+            .profiles
+            .apply(super::Operation::Remove(index), dir.path(), &path)
+            .unwrap();
+    }
+    assert_eq!(files.profiles.superseded.len(), 1);
+    let protected = sealed(&files, id).unwrap();
+    // Check before serialization too, since Windows protects remote sources separately.
+    assert!(
+        persisted_profiles(&mut protected.clone().profiles)
+            .all(|p| matches!(&p.source, Source::Remote(url) if locked(url))
+                && p.routes.rule_sets.iter().all(|set| locked(&set.url)))
+    );
+    let saved = serde_json::to_string(&protected).unwrap();
+    assert!(!saved.contains("example.invalid"));
+    let mut reopened: Files = serde_json::from_str(&saved).unwrap();
+    let mut removed_only = reopened.clone();
+    removed_only.profiles.items.clear();
+    assert!(is_locked(&removed_only));
+    unlock(&mut reopened).unwrap();
+    assert!(!is_locked(&reopened));
+    reopened.profiles = reopened.profiles.undo_remove(false).unwrap();
+    assert_eq!(
+        reopened.profiles.link(2).as_deref(),
+        Some("https://example.invalid/remote-2")
+    );
+    assert_eq!(
+        reopened.profiles.items[1].routes.rule_sets[0].url,
+        "https://example.invalid/rules-2"
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn rejects_tampering_and_preserves_legacy() {

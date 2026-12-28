@@ -8,9 +8,9 @@ pub(super) fn persist(path: &Path, files: &Files) -> std::io::Result<()> {
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    #[cfg(unix)]
+    #[cfg(any(unix, all(test, windows)))]
     let protected;
-    #[cfg(unix)]
+    #[cfg(any(unix, all(test, windows)))]
     let files = if let Some(id) = files.prefs.vault {
         protected =
             crate::subscriptions::vault::sealed(files, id).map_err(std::io::Error::other)?;

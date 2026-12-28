@@ -863,14 +863,22 @@ pub(super) fn security_section(
                             i.vault_busy.set(false);
                             match created {
                                 Ok(Ok(id)) => session::send(Message::Set(Change::Vault(Some(id)))),
-                                _ => i.notify_error(t().settings.system.vault_unavailable),
+                                _ => i.notify_error(if cfg!(target_os = "android") {
+                                    st.vault_unavailable_android
+                                } else {
+                                    st.vault_unavailable
+                                }),
                             }
                         });
                     },
                 ))
                 .when(enabled && i.vault_off.get() && !busy, |v| {
                     v.child(confirm(
-                        st.vault_off_confirm,
+                        if cfg!(target_os = "android") {
+                            st.vault_off_confirm_android
+                        } else {
+                            st.vault_off_confirm
+                        },
                         st.vault_off_apply,
                         move || i.vault_off.set(false),
                         move || {

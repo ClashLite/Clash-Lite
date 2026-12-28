@@ -605,8 +605,6 @@ fn serve_with_geo(
         // fixture must not replace every module's temporary data directory.
         #[cfg(test)]
         let feature_init = std::sync::Once::new();
-        #[cfg(unix)]
-        let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;
         files.bundled_geo = bundled_geo;
         files.profiles.migrate(&files.yaml);
@@ -614,14 +612,16 @@ fn serve_with_geo(
         files.profiles.adopt_picked_sources(&dir);
         // A removal that was still undoable when the last run ended has no strip now.
         files.profiles.discard_removed(&dir);
+        #[cfg(unix)]
+        let unlock_result = crate::subscriptions::vault::unlock_on_startup(&mut files);
         session.bypass = files.bypass.clone();
         let mut view = Status::idle(&files);
         if view.error.is_none() {
             view.error = load_error;
         }
         #[cfg(unix)]
-        if locked {
-            view.error = Some(t().service.links_locked.into());
+        if let Err(reason) = unlock_result {
+            view.error = Some(reason.into());
         }
         view.network_error = recovery_error;
         view.recovery = session.pending();
