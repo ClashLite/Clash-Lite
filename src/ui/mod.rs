@@ -195,6 +195,8 @@ struct Inputs {
     settings_query: Signal<String>,
     /// Active top tab on the Settings page (0..6).
     settings_tab: Signal<usize>,
+    /// Whether the Android two-level Settings UI is currently inside a category sub-page.
+    settings_mobile_detail: Signal<bool>,
     /// Whether the inline Settings search bar is currently expanded.
     settings_search_open: Signal<bool>,
     /// Bitmask of expanded Settings sections; persisted like the other choices.
@@ -1549,6 +1551,7 @@ impl Inputs {
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_tab: signal(0),
+            settings_mobile_detail: signal(false),
             settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),

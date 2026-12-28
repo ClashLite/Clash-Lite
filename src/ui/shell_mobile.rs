@@ -181,6 +181,21 @@ pub(super) fn shell_mobile(
             inputs.proxy_modal.set(None);
             return true;
         }
+        if page.get_untracked() == Page::Settings {
+            if sections[1].get_untracked().is_some() {
+                sections[1].set(None);
+                return true;
+            }
+            if !inputs.settings_query.get_untracked().is_empty() {
+                inputs.settings_query.set(String::new());
+                inputs.settings_search_open.set(false);
+                return true;
+            }
+            if inputs.settings_mobile_detail.get_untracked() {
+                inputs.settings_mobile_detail.set(false);
+                return true;
+            }
+        }
         if page.get_untracked() != Page::Home {
             navigate(page, Page::Home);
             return true;
