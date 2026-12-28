@@ -18,6 +18,127 @@ pub(super) fn dock_space() -> f32 {
 }
 
 const ICON_MORE_TAB: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>"#;
+const ICON_POWER: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/></svg>"#;
+
+/// Wmimo-inspired hero connection card shown at the top of the mobile Home tab.
+fn mobile_home_hero(inputs: Inputs) -> impl IntoElement {
+    dynamic(move || {
+        let _ = inputs.sidebar_status_rev.get();
+        let _ = inputs.locale_rev.get();
+        let s = session::status();
+        let (up, down) = inputs
+            .live_rate
+            .get()
+            .map(|r| (r.up, r.down))
+            .unwrap_or((0, 0));
+        let active = s.phase == Phase::Running && s.network.tun();
+        let running = s.phase == Phase::Running;
+        let busy = s.phase == Phase::Starting;
+        let has_err = s.error.is_some() || s.network_error.is_some();
+        let ring_color = if active {
+            mint()
+        } else if has_err {
+            danger_color()
+        } else {
+            accent()
+        };
+        let btn_bg = if active {
+            with_alpha(mint(), 34)
+        } else if has_err {
+            with_alpha(danger_color(), 26)
+        } else {
+            surface_alt()
+        };
+        let mode = session::groups()
+            .map(|g| g.mode)
+            .unwrap_or(clashlite::proxy::ProxyMode::Rule);
+        let status_text = if active {
+            t().common.on
+        } else if busy {
+            "…"
+        } else {
+            t().common.off
+        };
+        let card_border = if active {
+            with_alpha(mint(), 72)
+        } else if has_err {
+            with_alpha(danger_color(), 72)
+        } else {
+            edge()
+        };
+        card_tinted(
+            surface(),
+            card_border,
+            view()
+                .w_full()
+                .gap(px(14.))
+                .items_center()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(
+                            button()
+                                .w(px(64.))
+                                .h(px(64.))
+                                .rounded_full()
+                                .bg(btn_bg)
+                                .border_1()
+                                .border_color(ring_color)
+                                .items_center()
+                                .justify_center()
+                                .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                                .on_press(move || {
+                                    if busy {
+                                        return;
+                                    }
+                                    let status = session::status();
+                                    if let Some(msg) = clashlite::commands::command("tun", &status)
+                                    {
+                                        session::send(msg);
+                                    }
+                                })
+                                .child(symbol(ICON_POWER, 28., ring_color)),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap(px(4.))
+                                .child(
+                                    text(status_text)
+                                        .text_size(px(TEXT_PAGE))
+                                        .font_weight(weight_bold())
+                                        .text_color(if active { mint() } else { ink() }),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(
+                                            text(format!("↑ {}", dashboard::rate(up)))
+                                                .text_size(px(TEXT_SMALL))
+                                                .text_color(muted()),
+                                        )
+                                        .child(
+                                            text(format!("↓ {}", dashboard::rate(down)))
+                                                .text_size(px(TEXT_SMALL))
+                                                .text_color(muted()),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .child(pages::groups::mode_bar_wide(mode, running)),
+                ),
+        )
+    })
+}
 
 fn page_label(id: Page) -> &'static str {
     let p = &t().pages;
@@ -77,6 +198,21 @@ pub(super) fn shell_mobile(
         if page.get_untracked() == Page::Proxy && inputs.proxy_modal.get_untracked().is_some() {
             inputs.proxy_modal.set(None);
             return true;
+        }
+        if page.get_untracked() == Page::Settings {
+            if sections[1].get_untracked().is_some() {
+                sections[1].set(None);
+                return true;
+            }
+            if !inputs.settings_query.get_untracked().is_empty() {
+                inputs.settings_query.set(String::new());
+                inputs.settings_search_open.set(false);
+                return true;
+            }
+            if inputs.settings_mobile_detail.get_untracked() {
+                inputs.settings_mobile_detail.set(false);
+                return true;
+            }
         }
         if page.get_untracked() != Page::Home {
             navigate(page, Page::Home);
@@ -205,7 +341,12 @@ pub(super) fn shell_mobile(
                 return minimal::home_view(page, inputs, picker, query);
             }
             let content = if current == Page::Home {
-                home(page, inputs).into_element()
+                view()
+                    .w_full()
+                    .gap(px(12.))
+                    .child(mobile_home_hero(inputs))
+                    .child(home(page, inputs))
+                    .into_element()
             } else {
                 shell::page_body(page, inputs, sections, rev)
             };

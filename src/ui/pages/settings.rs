@@ -4,6 +4,8 @@ pub(super) use crate::ui::icons::{ICON_ARROW_UP_RIGHT, ICON_CHEVRON, ICON_EXPORT
 
 #[cfg(target_os = "android")]
 mod android_vpn;
+#[cfg(target_os = "android")]
+mod mobile;
 mod network;
 mod system;
 
@@ -50,123 +52,127 @@ pub(in crate::ui) fn settings(
     i: Inputs,
     rev: Signal<u64>,
     selected: Signal<Option<Tab>>,
-) -> impl IntoElement {
-    let stacked = signal(false);
-    let scroll_y = signal(0f32);
-    let scroll_ref = element_ref();
-    let prev_searching = stored(false);
-    effect(move || {
-        let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
-        let was = prev_searching.replace(searching);
-        if searching && !was {
-            scroll_y.set(0.);
-            scroll_ref.scroll_to_offset(px(0.), false);
-        }
-    });
-    let save_banner = dynamic(move || {
-        if !i.save_failed.get() {
-            return view().into_element();
-        }
-        view()
-            .mb_3()
-            .px_4()
-            .py_3()
-            .rounded(px(CONTROL_RADIUS))
-            .bg(with_alpha(danger_color(), 24))
-            .border_1()
-            .border_color(danger_color())
-            .child(text(t().shell.save_failed).text_color(danger_color()))
-            .into_element()
-    });
+) -> AnyElement {
     #[cfg(target_os = "android")]
-    let scroll_pad = || px(crate::ui::shell_mobile::dock_space());
+    {
+        mobile::settings_mobile(i, rev, selected)
+    }
     #[cfg(not(target_os = "android"))]
-    let scroll_pad = || px(20.);
-    let scroll_body = scroll()
-        .element_ref(&scroll_ref)
-        .test_id("settings-scroll")
-        .flex_1()
-        .scrollbar(true)
-        .event_throttle(16.)
-        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
-            let y = e.offset.y.0.max(0.);
-            if (y - scroll_y.get_untracked()).abs() > 0.25 {
-                scroll_y.set(y);
+    {
+        let stacked = signal(false);
+        let scroll_y = signal(0f32);
+        let scroll_ref = element_ref();
+        let prev_searching = stored(false);
+        effect(move || {
+            let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
+            let was = prev_searching.replace(searching);
+            if searching && !was {
+                scroll_y.set(0.);
+                scroll_ref.scroll_to_offset(px(0.), false);
             }
-        })
-        .child(
-            view()
-                .px_5()
-                .pt(px(SETTINGS_HEADER_H))
-                .pb(scroll_pad)
-                .items_center()
-                .child(
-                    view()
-                        .w_full()
-                        .max_w(px(SETTINGS_MAX_W))
-                        .child(save_banner)
-                        .child(update_banners(rev))
-                        .child(dynamic(move || {
-                            let _ = i.locale_rev.get();
-                            let query = i.settings_query.get();
-                            let trimmed = query.trim().to_lowercase();
-                            if !trimmed.is_empty() {
-                                return search_results_view(i, &trimmed).into_element();
-                            }
-                            let tab = i.settings_tab.get();
-                            let narrow = stacked.get();
-                            tab_page(i, tab, narrow, selected)
-                        })),
-                ),
-        );
-    // Solid backing hides scrolled content behind the anchored pills/search
-    // button; the soft tail fades in only after scrolling starts so the first
-    // heading stays crisp at rest.
-    let top_fade = view()
-        .absolute()
-        .top(px(0.))
-        .left(px(0.))
-        .right(px(0.))
-        .pointer_events(PointerEvents::None)
-        .child(view().h(px(SETTINGS_FADE_SOLID_H)).w_full().bg(backdrop()))
-        .child(
-            view()
-                .test_id("settings-header-veil")
-                .h(px(SETTINGS_FADE_TAIL_H))
-                .w_full()
-                .opacity(move || header_veil_opacity(scroll_y.get()))
-                .bg_linear_to_b()
-                .gradient_from(backdrop())
-                .gradient_to(with_alpha(backdrop(), 0)),
-        );
-    let floating_header = view()
-        .absolute()
-        .top(px(0.))
-        .left(px(0.))
-        .right(px(0.))
-        .pointer_events(PointerEvents::BoxNone)
-        .px_5()
-        .items_center()
-        .child(
-            view()
-                .w_full()
-                .max_w(px(SETTINGS_MAX_W))
-                .pointer_events(PointerEvents::BoxNone)
-                .child(settings_header(i, scroll_y, scroll_ref)),
-        );
-    view()
-        .flex_1()
-        // Discrete <520px breakpoint only; guarded set keeps drags from
-        // rebuilding the settings tree per pixel (no shell signal covers it).
-        .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
-            let next = frame.size.width.0 > 0. && frame.size.width.0 < 520.;
-            if next != stacked.get_untracked() {
-                stacked.set(next);
+        });
+        let save_banner = dynamic(move || {
+            if !i.save_failed.get() {
+                return view().into_element();
             }
-        })
-        .child(scroll_body)
-        .child(top_fade)
-        .child(floating_header)
+            view()
+                .mb_3()
+                .px_4()
+                .py_3()
+                .rounded(px(CONTROL_RADIUS))
+                .bg(with_alpha(danger_color(), 24))
+                .border_1()
+                .border_color(danger_color())
+                .child(text(t().shell.save_failed).text_color(danger_color()))
+                .into_element()
+        });
+        let scroll_body = scroll()
+            .element_ref(&scroll_ref)
+            .test_id("settings-scroll")
+            .flex_1()
+            .scrollbar(true)
+            .event_throttle(16.)
+            .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
+                let y = e.offset.y.0.max(0.);
+                if (y - scroll_y.get_untracked()).abs() > 0.25 {
+                    scroll_y.set(y);
+                }
+            })
+            .child(
+                view()
+                    .px_5()
+                    .pt(px(SETTINGS_HEADER_H))
+                    .pb_5()
+                    .items_center()
+                    .child(
+                        view()
+                            .w_full()
+                            .max_w(px(SETTINGS_MAX_W))
+                            .child(save_banner)
+                            .child(update_banners(rev))
+                            .child(dynamic(move || {
+                                let _ = i.locale_rev.get();
+                                let query = i.settings_query.get();
+                                let trimmed = query.trim().to_lowercase();
+                                if !trimmed.is_empty() {
+                                    return search_results_view(i, &trimmed).into_element();
+                                }
+                                let tab = i.settings_tab.get();
+                                let narrow = stacked.get();
+                                tab_page(i, tab, narrow, selected)
+                            })),
+                    ),
+            );
+        // Solid backing hides scrolled content behind the anchored pills/search
+        // button; the soft tail fades in only after scrolling starts so the first
+        // heading stays crisp at rest.
+        let top_fade = view()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .pointer_events(PointerEvents::None)
+            .child(view().h(px(SETTINGS_FADE_SOLID_H)).w_full().bg(backdrop()))
+            .child(
+                view()
+                    .test_id("settings-header-veil")
+                    .h(px(SETTINGS_FADE_TAIL_H))
+                    .w_full()
+                    .opacity(move || header_veil_opacity(scroll_y.get()))
+                    .bg_linear_to_b()
+                    .gradient_from(backdrop())
+                    .gradient_to(with_alpha(backdrop(), 0)),
+            );
+        let floating_header = view()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .pointer_events(PointerEvents::BoxNone)
+            .px_5()
+            .items_center()
+            .child(
+                view()
+                    .w_full()
+                    .max_w(px(SETTINGS_MAX_W))
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(settings_header(i, scroll_y, scroll_ref)),
+            );
+        view()
+            .flex_1()
+            // Discrete <520px breakpoint only; guarded set keeps drags from
+            // rebuilding the settings tree per pixel (no shell signal covers it).
+            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                let next = frame.size.width.0 > 0. && frame.size.width.0 < 520.;
+                if next != stacked.get_untracked() {
+                    stacked.set(next);
+                }
+            })
+            .child(scroll_body)
+            .child(top_fade)
+            .child(floating_header)
+            .into_element()
+    }
 }
 
 fn tab_labels() -> [&'static str; 6] {
@@ -740,6 +746,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
                 .hover(|s| s.bg(hover_fill()))
                 .on_press(move || {
                     i.settings_tab.set(target_tab);
+                    i.settings_mobile_detail.set(true);
                     i.settings_query.set(String::new());
                     i.settings_search_open.set(false);
                 })

@@ -33,11 +33,23 @@ fn blend_rgb(base: u32, target: u32, weight: f32) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-pub(super) const BTN_H: f32 = 32.;
+pub(super) const BTN_H: f32 = if cfg!(target_os = "android") {
+    42.
+} else {
+    32.
+};
 pub(super) const CHIP_RADIUS: f32 = 6.;
-pub(super) const CONTROL_RADIUS: f32 = 8.;
-pub(super) const SUBCARD_RADIUS: f32 = 10.;
-pub(super) const CARD_RADIUS: f32 = 12.;
+pub(super) const CONTROL_RADIUS: f32 = if cfg!(target_os = "android") { 10. } else { 8. };
+pub(super) const SUBCARD_RADIUS: f32 = if cfg!(target_os = "android") {
+    12.
+} else {
+    10.
+};
+pub(super) const CARD_RADIUS: f32 = if cfg!(target_os = "android") {
+    14.
+} else {
+    12.
+};
 pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
@@ -52,15 +64,35 @@ pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.
 pub(super) const MOTION_ENTER: f32 = MOTION_PAGE;
 
-// Type scale. Five steps tuned for compact desktop hierarchy.
+// Type scale. Five steps tuned for compact desktop hierarchy and mobile legibility.
 /// Tags, hints and secondary lines under a label.
-pub(super) const TEXT_CAPTION: f32 = 11.5;
+pub(super) const TEXT_CAPTION: f32 = if cfg!(target_os = "android") {
+    12.
+} else {
+    11.5
+};
 /// Controls, metadata and table cells.
-pub(super) const TEXT_SMALL: f32 = 12.5;
-pub(super) const TEXT_BODY: f32 = 13.5;
+pub(super) const TEXT_SMALL: f32 = if cfg!(target_os = "android") {
+    13.5
+} else {
+    12.5
+};
+pub(super) const TEXT_BODY: f32 = if cfg!(target_os = "android") {
+    14.5
+} else {
+    13.5
+};
 /// Section and card headings.
-pub(super) const TEXT_TITLE: f32 = 15.;
-pub(super) const TEXT_PAGE: f32 = 20.;
+pub(super) const TEXT_TITLE: f32 = if cfg!(target_os = "android") {
+    16.5
+} else {
+    15.
+};
+pub(super) const TEXT_PAGE: f32 = if cfg!(target_os = "android") {
+    21.
+} else {
+    20.
+};
 
 /// Font weights tuned per platform UI font: macOS and Windows use the original
 /// weights; Linux steps down one notch for MiSans VF.
@@ -619,7 +651,11 @@ pub(super) fn card_tinted(
     content: impl IntoElement,
 ) -> View {
     view()
-        .p_4()
+        .p(px(if cfg!(target_os = "android") {
+            14.
+        } else {
+            16.
+        }))
         .rounded(px(CARD_RADIUS))
         .bg(bg)
         .border_1()

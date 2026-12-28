@@ -195,6 +195,8 @@ struct Inputs {
     settings_query: Signal<String>,
     /// Active top tab on the Settings page (0..6).
     settings_tab: Signal<usize>,
+    /// Whether the Android two-level Settings UI is currently inside a category sub-page.
+    settings_mobile_detail: Signal<bool>,
     /// Whether the inline Settings search bar is currently expanded.
     #[cfg(target_os = "android")]
     minimal_home: Signal<bool>,
@@ -1567,6 +1569,7 @@ impl Inputs {
                 clashlite::platform::android::data_dir()
                     .is_some_and(|dir| dir.join("minimal-home").is_file()),
             ),
+            settings_mobile_detail: signal(false),
             settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),

@@ -760,9 +760,11 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             .map(|src| group_button_width(&src.group().name))
             .sum::<f32>()
             + 8. * group_sources.len().saturating_sub(1) as f32;
-        let scrollable = if mobile {
-            total > i.mobile_width.get() - 40.
-        } else {
+        #[cfg(target_os = "android")]
+        let scrollable = total > i.mobile_width.get() - 40.;
+        #[cfg(not(target_os = "android"))]
+        let scrollable = {
+            let _ = total;
             group_sources.len() > 5
         };
         for (idx, src) in group_sources.iter().enumerate() {

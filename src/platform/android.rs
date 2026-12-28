@@ -654,6 +654,49 @@ mod jni_bridge {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn http_get(
+        url: &str,
+        proxy_port: Option<u16>,
+        direct_only: bool,
+        user_agent: &str,
+        timeout_secs: u32,
+        max_bytes: usize,
+        out_body: &Path,
+        out_headers: &Path,
+    ) -> Result<i32, String> {
+        with_bridge(|env, cls, _ctx| {
+            let j_url = env.new_string(url).map_err(|e| e.to_string())?;
+            let j_ua = env.new_string(user_agent).map_err(|e| e.to_string())?;
+            let j_body = env
+                .new_string(out_body.to_string_lossy().as_ref())
+                .map_err(|e| e.to_string())?;
+            let j_headers = env
+                .new_string(out_headers.to_string_lossy().as_ref())
+                .map_err(|e| e.to_string())?;
+            let code = env
+                .call_static_method(
+                    cls,
+                    "httpGet",
+                    "(Ljava/lang/String;IZLjava/lang/String;IILjava/lang/String;Ljava/lang/String;)I",
+                    &[
+                        JValue::Object(&j_url),
+                        JValue::Int(i32::from(proxy_port.unwrap_or(0))),
+                        JValue::Bool(direct_only as u8),
+                        JValue::Object(&j_ua),
+                        JValue::Int(timeout_secs as i32),
+                        JValue::Int(max_bytes.min(i32::MAX as usize) as i32),
+                        JValue::Object(&j_body),
+                        JValue::Object(&j_headers),
+                    ],
+                )
+                .map_err(|e| clear_err(env, e))?
+                .i()
+                .map_err(|e| e.to_string())?;
+            Ok(code)
+        })
+    }
+
     pub fn create_document(
         default_name: &str,
         mime_type: &str,
@@ -684,7 +727,7 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    create_document, extract_bundled_geo, init as init_bridge, installed_package,
+    create_document, extract_bundled_geo, http_get, init as init_bridge, installed_package,
     is_ignoring_battery_optimizations, list_installed_apps, open_document, open_url, paths,
     prepare_vpn_intent, read_clipboard_text, request_ignore_battery_optimizations,
     request_vpn_permission, set_auto_connect_on_boot, start_vpn_service, stop_vpn_service,
@@ -744,6 +787,21 @@ pub fn request_ignore_battery_optimizations() -> Result<(), String> {
 #[cfg(not(target_os = "android"))]
 pub fn set_auto_connect_on_boot(_enabled: bool) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::too_many_arguments)]
+pub fn http_get(
+    _url: &str,
+    _proxy_port: Option<u16>,
+    _direct_only: bool,
+    _user_agent: &str,
+    _timeout_secs: u32,
+    _max_bytes: usize,
+    _out_body: &Path,
+    _out_headers: &Path,
+) -> Result<i32, String> {
+    Err("Android HTTP client is unavailable on this platform".into())
 }
 
 #[cfg(not(target_os = "android"))]

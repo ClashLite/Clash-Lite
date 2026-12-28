@@ -38,6 +38,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 fn io() -> &'static str {
     crate::i18n::t().subscription.io
 }
+#[cfg(any(not(target_os = "android"), test))]
 fn fetch() -> &'static str {
     crate::i18n::t().subscription.fetch
 }
