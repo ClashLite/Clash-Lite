@@ -2,7 +2,7 @@ use super::*;
 use std::borrow::Cow;
 
 pub(in crate::ui) fn node_columns(width: f32) -> usize {
-    ((width - 26. + 8.) / 180.).floor().max(1.) as usize
+    ((width - 26. + 8.) / 180.).floor().clamp(1., 5.) as usize
 }
 
 /// Number of collapsed node rows that fit inside the viewport without vertical scrolling.
@@ -224,7 +224,7 @@ pub(super) fn format_delay(ms: Option<u64>) -> String {
 
 #[test]
 fn compact_rows() {
-    assert_eq!([520., 750., 1330.].map(node_columns), [2, 4, 7]);
+    assert_eq!([520., 750., 1330.].map(node_columns), [2, 4, 5]);
 }
 
 #[test]
@@ -332,12 +332,12 @@ fn node_columns_boundaries_across_widths() {
         (917., 4),
         (918., 5),
         (1097., 5),
-        (1098., 6),
-        (1100., 6),
-        (1277., 6),
-        (1278., 7),
-        (1330., 7),
-        (2000., 11),
+        (1098., 5),
+        (1100., 5),
+        (1277., 5),
+        (1278., 5),
+        (1330., 5),
+        (2000., 5),
     ] {
         assert_eq!(node_columns(width), expected, "width {width}");
     }
