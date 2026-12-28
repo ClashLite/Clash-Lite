@@ -1,5 +1,4 @@
 //! The picker edits a draft. Only Save commits the original 24-bit RGB value.
-#[cfg(target_os = "android")]
 use super::*;
 
 fn hsv(rgb: u32) -> (f32, f32, f32) {
@@ -27,7 +26,6 @@ fn rgb(h: f32, s: f32, v: f32) -> u32 {
     (channel(5.) << 16) | (channel(3.) << 8) | channel(1.)
 }
 
-#[cfg(target_os = "android")]
 fn picker(i: Inputs, initial: u32) -> impl IntoElement {
     let state = signal(hsv(initial));
     let width = signal(260f32);
@@ -130,7 +128,6 @@ fn picker(i: Inputs, initial: u32) -> impl IntoElement {
         .child(plane(true))
 }
 
-#[cfg(target_os = "android")]
 pub(super) fn dialog(i: Inputs) -> impl IntoElement {
     dynamic(move || {
         if !i.accent_dialog.get() {
@@ -204,5 +201,44 @@ fn hsv_preserves_selected_rgb() {
     {
         let (h, s, v) = hsv(value);
         assert_eq!(rgb(h, s, v), value);
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[component]
+    fn PalettePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        i.accent_hex.set("#ff69b4".into());
+        i.accent_dialog.set(true);
+        view().size_full().child(dialog(i))
+    }
+
+    #[test]
+    fn mobile_palette_dismisses_without_applying_the_draft() {
+        let _guard = crate::ui::tests::preview_session();
+        let initial = session::status().prefs.accent;
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PalettePreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(320.), px(700.)))
+            .unwrap();
+        let title = t().settings.custom_accent;
+        app.wait_for(title).unwrap();
+        let button = app
+            .screen()
+            .layout(t().common.save)
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(button.origin.x.0 >= 0. && button.origin.x.0 + button.size.width.0 <= 320.);
+        app.press(t().common.cancel).unwrap();
+        app.wait_for_gone(title, std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(session::status().prefs.accent, initial);
     }
 }

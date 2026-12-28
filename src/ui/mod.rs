@@ -207,9 +207,9 @@ struct Inputs {
     /// Whether the inline Settings search bar is currently expanded.
     #[cfg(target_os = "android")]
     minimal_home: Signal<bool>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
     accent_dialog: Signal<bool>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
     mobile_width: Signal<f32>,
     #[cfg(target_os = "android")]
     node_grid: Signal<bool>,
@@ -1581,14 +1581,14 @@ impl Inputs {
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_tab: signal(0),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", test))]
             mobile_width: signal(380.),
             #[cfg(target_os = "android")]
             node_grid: signal(
                 clashlite::platform::android::data_dir()
                     .is_some_and(|dir| dir.join("node-grid").is_file()),
             ),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", test))]
             accent_dialog: signal(false),
             #[cfg(target_os = "android")]
             minimal_home: signal(

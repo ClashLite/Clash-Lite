@@ -918,7 +918,7 @@ pub(super) fn exit_map(i: Inputs, s: &Status) -> AnyElement {
     region_map::world_view()
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
     let it = &t().exit_ip;
     let route = sync_ip(i, s);

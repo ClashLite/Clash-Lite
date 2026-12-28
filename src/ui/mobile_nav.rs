@@ -310,3 +310,76 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "mobile_home.rs"]
+mod home_preview;
+
+#[cfg(all(test, not(target_os = "android")))]
+fn toggle_android_vpn(_: Inputs) {
+    panic!("headless navigation must not request a VPN")
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod home_tests {
+    use super::*;
+
+    #[component]
+    fn MinimalPreview() -> impl IntoElement {
+        let mut i = Inputs::new();
+        i.ip.fetch = |_| Err("fixture".into());
+        i.mobile_width.set(360.);
+        let page = signal(Page::Home);
+        view().size_full().child(home_preview::home_view(
+            page,
+            i,
+            signal(false),
+            signal(String::new()),
+        ))
+    }
+
+    #[test]
+    fn mobile_home_opens_the_first_node_above_the_trigger() {
+        let _guard = crate::ui::tests::preview_session();
+        crate::ui::tests::install_demo_session();
+        let prior = session::status();
+        let old_groups = session::groups();
+        session::note_status(clashlite::service::Status {
+            yaml: "qa.yaml".into(),
+            phase: Phase::Running,
+            available: true,
+            ..Default::default()
+        });
+        let names: Vec<_> = (0..120).map(|n| format!("Choice-{n:03}")).collect();
+        session::note_groups(Ok(clashlite::proxy::Snapshot {
+            groups: vec![clashlite::proxy::Group {
+                name: "Proxy".into(),
+                kind: "Selector".into(),
+                now: names[119].clone(),
+                members: names,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MinimalPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(360.), px(840.)))
+            .unwrap();
+        app.wait_for("Choice-119").unwrap();
+        assert!(!app.shows("Choice-000"));
+        app.press("Choice-119").unwrap();
+        app.wait_for("Choice-000").unwrap();
+        let top = app.screen().layout("Choice-000").unwrap().unwrap().bounds;
+        let trigger = app.screen().layout("Choice-119").unwrap().unwrap().bounds;
+        assert!(top.origin.y.0 > 0. && top.origin.y.0 + top.size.height.0 < trigger.origin.y.0);
+        assert!(trigger.origin.y.0 + trigger.size.height.0 < 840. - 86.);
+        app.press("Choice-119").unwrap();
+        app.wait_for_gone("Choice-000", std::time::Duration::from_secs(2))
+            .unwrap();
+        session::note_status((*prior).clone());
+        session::note_groups(Ok(old_groups.as_deref().cloned().unwrap_or_default()));
+    }
+}

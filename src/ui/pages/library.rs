@@ -527,6 +527,7 @@ pub(in crate::ui) fn files(
                             .child(subtle(f.merge_selected(selected_count))),
                     )
                     .child(chips)
+                    .when(selected_count >= 2, |v| v.child(subtle(f.merge_duplicates)))
                     .child(
                         view()
                             .flex_row()

@@ -32,3 +32,36 @@ python scripts/android_protocols.py .local/p0-core/concord.exe --extended --offl
 上游还有一组可以单独执行的协议测试。运行 `PATH_TO_CONCORD_PROXY_TEST openvpn:: easytier:: --test-threads=1`。其中两项真实组网测试需要额外构建 EasyTier 动态库，默认 APK 未打包该库。不能据配置通过或无对端失败推断支持实际组网。
 
 主机回环不覆盖 Android 系统文件选择器、系统分享、VPN 授权或实际应用身份。真机使用相同的合成配置，在独立 Dev 版逐步确认导入、切换、测速与系统隧道回包。
+
+## 两个包访问同一域名
+
+这是独立 Dev 的封闭回环测试。工具不更改电脑代理或系统路由，不读正式版，不扫描已装应用，不自动安装或启动 VPN。需要 Python 3、Android SDK 35、Build Tools 35.0.0、JDK 及 Android 默认调试密钥。先在本地运行以下命令。
+
+```powershell
+python android/tests/build_probes.py
+python -B android/tests/verify_routes.py .local/p0-core/concord.exe
+```
+
+构建输出为 `.local/route-probes/alpha.apk` 与 `beta.apk`。两个应用均叫「ClashLite QA 测试」，包名分别为 `app.clashlite.qa.alpha` 和 `app.clashlite.qa.beta`。可据此验证中文搜索、同名区分及卸载后刷新。主机验证启动临时 Concord，用本地进程名代替 alpha 测试应用规则，再用不匹配当前进程的配置验证域名规则。DNS 返回合成地址。只接受 one.test 和 two.test 的 CONNECT 请求，回包为一个字节，出口不会向外转发。默认规则拒绝其他流量。主机通过不能证明 Android UID 识别正常。
+
+### 真机操作
+
+1. 只在获授权的测试手机安装上述两个 QA 包及 Dev。先确认系统没有其他 VPN。若安装较早的 QA 包时包含界面自动化工具，覆盖前应结束其操作并保留测试所需的构建副本。
+2. 在电脑启动 `python android/tests/route_fixture.py`，15 分钟后自动退出。用 `adb -s SERIAL reverse --list` 确认 19280–19282 未被占用，用 `adb -s SERIAL reverse --no-rebind tcp:19280 tcp:19280` 设置回环映射，对另外两个端口分别重复。不要移除已有映射。
+3. 在 Dev 界面导入 `http://127.0.0.1:19280/a.yaml` 和同目录的 `b.yaml`。选择原订阅规则，关闭会覆盖 DNS 的自定义设置，先确认 VPN 仅包含上述两个 QA 包。切勿将默认拒绝的 QA 配置用于整机。
+4. 从界面选 A，启用临时 VPN。分别执行下列两条指令。再从界面切换 B 并重复，记录命中规则、两条出口日志及返回标记。每步截图，避免截入个人数据。
+
+```powershell
+adb -s SERIAL shell am start -n app.clashlite.qa.alpha/qa.fixture.RouteProbe --ez probe true
+adb -s SERIAL shell am start -n app.clashlite.qa.beta/qa.fixture.RouteProbe --ez probe true
+adb -s SERIAL logcat -d -s ClashRouteQA:I
+```
+
+| 配置 | alpha 访问两个域名 | beta 访问两个域名 |
+|---|---|---|
+| A | PROCESS-NAME，均为 90 | DOMAIN，均为 91 |
+| B | PROCESS-NAME，均为 91 | DOMAIN，均为 90 |
+
+只包含 alpha 时，beta 应报告 bypass 且不发起请求。没有合成地址、DNS 失败、超时、收到错误标记或 VPN 中途变更都不能算通过。若系统拒绝包名枚举，使用完整包名搜索，不修改手机安全设置。
+
+结束后先从 Dev 停止临时 VPN 并检查系统状态，清理 QA 订阅及测试选择，仅移除本轮建立的三个映射和本轮安装的测试包。退出电脑回环服务。不要操作正式应用。

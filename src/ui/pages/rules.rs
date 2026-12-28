@@ -88,6 +88,64 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
             i.target.set(String::new());
         }))
 }
+struct SiteCorrection {
+    host: String,
+    package: String,
+    target: String,
+}
+
+/// A site that happens to be a package still requires explicit confirmation.
+/// Capture its old target so a stale editor cannot overwrite a newer decision.
+fn site_correction(
+    routes: &clashlite::routing::Routes,
+    catalog: &[apps::Application],
+    host: &str,
+) -> Option<SiteCorrection> {
+    let target = routes.sites.get(host)?;
+    if routes
+        .apps
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case(host))
+    {
+        return None;
+    }
+    let mut matches = catalog
+        .iter()
+        .filter(|app| app.exe.eq_ignore_ascii_case(host));
+    let package = &matches.next()?.exe;
+    matches.next().is_none().then(|| SiteCorrection {
+        host: host.to_owned(),
+        package: package.clone(),
+        target: target.clone(),
+    })
+}
+
+fn correction_prompt(
+    id: u64,
+    candidate: SiteCorrection,
+    ready: bool,
+    confirm: impl Fn(Operation) + 'static,
+) -> impl IntoElement {
+    let r = &t().rules;
+    let SiteCorrection {
+        host,
+        package,
+        target,
+    } = candidate;
+    view()
+        .gap_2()
+        .child(subtle(r.convert_hint))
+        .child(subtle(format!("{package} → {target}")))
+        .child(action(r.convert_confirm, ready, move || {
+            confirm(Operation::ConvertSiteToApp {
+                id,
+                host: host.clone(),
+                package: package.clone(),
+                expected_target: target.clone(),
+            });
+        }))
+}
+
 fn save(op: Operation) {
     session::send(Message::Subscription(op));
 }
@@ -479,18 +537,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     }
     let correction =
         if cfg!(target_os = "android") && site && !i.manual_route.get() && i.route_open.get() {
-            let host = i.process.get();
-            let catalog = i.catalog.get();
-            let mut matches = catalog.iter().filter(|a| a.exe.eq_ignore_ascii_case(&host));
-            let package = matches.next().map(|a| a.exe.clone());
-            let target = routes.sites.get(&host).cloned();
-            if matches.next().is_none()
-                && !routes.apps.keys().any(|p| p.eq_ignore_ascii_case(&host))
-            {
-                package.zip(target).map(|(pkg, target)| (host, pkg, target))
-            } else {
-                None
-            }
+            site_correction(&routes, &i.catalog.get(), &i.process.get())
         } else {
             None
         };
@@ -609,18 +656,11 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     });
                 })),
         )
-        .when_some(correction, |v, (host, package, expected_target)| {
-            v.child(subtle(r.convert_hint))
-                .child(subtle(format!("{package} → {expected_target}")))
-                .child(action(r.convert_confirm, ready, move || {
-                    save(Operation::ConvertSiteToApp {
-                        id,
-                        host: host.clone(),
-                        package: package.clone(),
-                        expected_target: expected_target.clone(),
-                    });
-                    i.route_open.set(false);
-                }))
+        .when_some(correction, |v, candidate| {
+            v.child(correction_prompt(id, candidate, ready, move |op| {
+                save(op);
+                i.route_open.set(false);
+            }))
         })
         .child(parents)
         .child(subtle(
@@ -1014,6 +1054,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn legacy_site_case() -> (clashlite::routing::Routes, Vec<apps::Application>) {
+        let mut routes = clashlite::routing::Routes::default();
+        routes.sites.insert("com.xingin.xhs".into(), "QA-JP".into());
+        routes.sites.insert("example.org".into(), "DIRECT".into());
+        (
+            routes,
+            vec![apps::Application {
+                exe: "com.xingin.xhs".into(),
+                label: "QA".into(),
+                parents: vec![],
+                shortcut: String::new(),
+                running: false,
+                search: String::new(),
+            }],
+        )
+    }
+
+    #[component]
+    fn CorrectionPreview() -> impl IntoElement {
+        let (routes, installed) = legacy_site_case();
+        let prompt = site_correction(&routes, &installed, "com.xingin.xhs").unwrap();
+        let applied = signal(false);
+        view()
+            .size_full()
+            .child(correction_prompt(7, prompt, true, move |op| {
+                let Operation::ConvertSiteToApp {
+                    id,
+                    host,
+                    package,
+                    expected_target,
+                } = op
+                else {
+                    panic!("unexpected action")
+                };
+                assert_eq!(id, 7);
+                assert_eq!(host, "com.xingin.xhs");
+                assert_eq!(package, host);
+                assert_eq!(expected_target, "QA-JP");
+                applied.set(true);
+            }))
+            .child(dynamic(move || {
+                text(if applied.get() {
+                    "confirmed"
+                } else {
+                    "pending"
+                })
+            }))
+    }
+
+    #[test]
+    fn mobile_legacy_site_conversion_requires_unambiguous_confirmation() {
+        let _guard = crate::ui::tests::preview_session();
+        let (mut routes, mut installed) = legacy_site_case();
+        assert!(site_correction(&routes, &installed, "example.org").is_none());
+        assert!(site_correction(&routes, &[], "com.xingin.xhs").is_none());
+        installed.push(installed[0].clone());
+        assert!(site_correction(&routes, &installed, "com.xingin.xhs").is_none());
+        installed.pop();
+        routes.apps.insert("com.xingin.xhs".into(), "QA-US".into());
+        assert!(site_correction(&routes, &installed, "com.xingin.xhs").is_none());
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CorrectionPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(320.), px(720.)))
+            .unwrap();
+        app.wait_for("com.xingin.xhs → QA-JP").unwrap();
+        app.wait_for("pending").unwrap();
+        app.press(t().rules.convert_confirm).unwrap();
+        app.wait_for("confirmed").unwrap();
     }
 
     #[test]

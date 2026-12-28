@@ -327,7 +327,7 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     app.wait_for(tr.logs.updating).unwrap();
 }
 
-fn install_demo_session() {
+pub(super) fn install_demo_session() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         // session::install sets a process-wide OnceLock wake sender, so it
@@ -4009,4 +4009,105 @@ fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
     app2.wait_for("id:group-delete-confirm-0").unwrap();
     app2.press("id:group-edit-1").unwrap();
     app2.wait_for("id:groups-editor-view").unwrap();
+}
+
+#[test]
+fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let mut state = clashlite::service::Status {
+        available: true,
+        phase: Phase::Idle,
+        ..Default::default()
+    };
+    for (id, name, remote) in [(1, "QA-A", true), (2, "QA-B", true), (3, "Local", false)] {
+        state.library.cards.push(clashlite::subscriptions::Card {
+            id,
+            name: name.into(),
+            origin: "example.invalid".into(),
+            local: None,
+            active: id == 1,
+            updated: 0,
+            remote,
+            nodes: Some(2),
+            usage: None,
+            routes: Default::default(),
+            interval: None,
+            via: Default::default(),
+            user_agent: None,
+            timeout_secs: None,
+            draft: None,
+            missing_targets: Vec::new(),
+        });
+    }
+    let original = state.library.cards.clone();
+    #[component]
+    fn LibraryControlsPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let selected = signal(None);
+        view()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .child(pages::library::header_controls(i, signal(0), selected))
+            .child(dynamic(move || pages::library::files(i, selected)))
+    }
+    let mount = |s: clashlite::service::Status| {
+        session::note_status(s);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryControlsPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(360.), px(900.)))
+            .unwrap();
+        app
+    };
+    let f = &t().files;
+    {
+        let mut app = mount(state.clone());
+        app.wait_for(f.update_all).unwrap();
+        app.wait_for(t().studio.enhance_global).unwrap();
+        app.press(f.merge_title).unwrap();
+        app.wait_for(&f.merge_selected(0)).unwrap();
+        for (name, n) in [("QA-A", 1), ("QA-B", 2)] {
+            app.press(&format!("{name} >> nth=0")).unwrap();
+            app.wait_for(&f.merge_selected(n)).unwrap();
+        }
+        app.wait_for(f.merge_duplicates).unwrap();
+        app.press(t().common.cancel).unwrap();
+        app.wait_for_gone(&f.merge_selected(2), std::time::Duration::from_secs(2))
+            .unwrap();
+        app.press(f.merge_title).unwrap();
+        app.wait_for(&f.merge_selected(0)).unwrap();
+        assert!(!app.shows(f.merge_duplicates));
+        assert!(session::status().library.cards == original);
+    }
+    state.library.busy = true;
+    state.library.updates = Some(Default::default());
+    {
+        let mut app = mount(state.clone());
+        app.wait_for(f.batch_cancel).unwrap();
+        assert!(!app.shows(f.update_all));
+    }
+    state.library.busy = false;
+    state
+        .library
+        .updates
+        .as_mut()
+        .unwrap()
+        .failed
+        .push((2, "fixture".into()));
+    {
+        let mut app = mount(state.clone());
+        app.wait_for(f.batch_retry_failed).unwrap();
+        app.wait_for("fixture").unwrap();
+    }
+    state.library.updates = None;
+    state.library.cards.remove(1);
+    let mut app = mount(state);
+    app.wait_for(f.merge_title).unwrap();
+    assert!(!app.shows(f.update_all));
+    session::note_status((*initial).clone());
 }

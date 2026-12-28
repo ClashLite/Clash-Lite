@@ -158,7 +158,7 @@ pub(super) fn ink() -> AdaptiveColor {
 pub(super) fn muted() -> AdaptiveColor {
     tone(0x989da8, 0x5c6270)
 }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn idle_power_fill() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(
@@ -168,7 +168,7 @@ pub(super) fn idle_power_fill() -> AdaptiveColor {
         None => tone(0x2a3c54, 0xd9e6f6),
     }
 }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn home_tint() -> AdaptiveColor {
     match custom_accent() {
         Some(rgb) => tone(

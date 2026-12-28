@@ -1096,6 +1096,7 @@
     "merge_title": "Merge subscriptions",
     "merge_name": "Merged subscription name",
     "merge_action": "Create merged",
+    "merge_duplicates": "Duplicate node names get a subscription suffix. Source profiles stay unchanged.",
     "merge_selected": "{n} selected",
     "update_all": "Update all",
     "batch_cancel": "Cancel remaining",

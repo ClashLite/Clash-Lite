@@ -515,13 +515,15 @@ impl Source {
 
 fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
     use serde_yaml::{Mapping, Value};
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     let mut proxies = Vec::new();
     let mut names = Vec::new();
     let select_name = t().subscription.links_select.to_owned();
     let auto_name = t().subscription.links_auto.to_owned();
     let mut seen = HashSet::from([select_name.clone(), auto_name.clone()]);
+    // Avoid scanning every earlier suffix again for large sets of duplicate names.
+    let mut suffixes = HashMap::new();
     for (label, raw) in sources {
         // A partial result would pretend a provider-only or malformed source
         // had been included. Leave the originals intact and explain the limit.
@@ -549,10 +551,10 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
             if !seen.insert(unique.clone()) {
                 let base = format!("{orig} [{label}]");
                 unique = base.clone();
-                let mut n = 2usize;
+                let n = suffixes.entry(base.clone()).or_insert(2usize);
                 while !seen.insert(unique.clone()) {
                     unique = format!("{base} #{n}");
-                    n += 1;
+                    *n += 1;
                 }
                 if let Some(map) = proxy.as_mapping_mut() {
                     map.insert(Value::String("name".into()), Value::String(unique.clone()));
@@ -2936,6 +2938,30 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         );
         assert_eq!(doc["proxies"][1]["name"], "Node");
         assert_eq!(doc["proxy-groups"][0]["proxies"][2], "Node");
+    }
+
+    #[test]
+    fn merge_preserves_explicit_suffixes_and_numbers_collisions() {
+        let first = "proxies: [{name: X}, {name: 'X [B] #2'}]";
+        let next = "proxies: [{name: X}]";
+        let result =
+            merge_profiles(&[("A", first), ("B", next), ("B", next), ("B", next)]).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&result).unwrap();
+        let names: Vec<_> = doc["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["X", "X [B] #2", "X [B]", "X [B] #3", "X [B] #4"]);
+        for group in doc["proxy-groups"].as_sequence().unwrap() {
+            let members = group["proxies"].as_sequence().unwrap();
+            assert!(
+                names
+                    .iter()
+                    .all(|name| members.iter().any(|m| m.as_str() == Some(*name)))
+            );
+        }
     }
 
     #[test]

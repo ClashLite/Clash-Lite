@@ -1096,6 +1096,7 @@
     "merge_title": "合并订阅",
     "merge_name": "合并后的订阅名称",
     "merge_action": "生成合并订阅",
+    "merge_duplicates": "同名节点会在名称后附上订阅名，原订阅保持不变。",
     "merge_selected": "已选 {n} 个",
     "update_all": "全部更新",
     "batch_cancel": "取消剩余更新",
