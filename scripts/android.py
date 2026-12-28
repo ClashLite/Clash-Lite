@@ -5,7 +5,7 @@ Subcommands:
   prepare        Compile clashlite-vpn.jar, verify/fetch hev-socks5-tunnel.aar,
                  validate an optional Bionic Android Concord binary into
                  concord-bundle.aar, and stage geodata into geodata-bundle.aar.
-  build-concord  Cross-compile Concord's `concord-desktop` executable for
+  build-concord  Cross-compile Concord's CLI and embedded library for
                  Android (requires cmake, ninja, clang/libclang, and Android NDK).
   build          Invoke `nsh package --target android` and verify the output
                  APK's native libraries, exported JNI symbols, assets, dex files,
@@ -138,7 +138,7 @@ def find_build_tool(sdk: Path, name: str) -> Path:
     if bt_root.is_dir():
         versions = sorted(p for p in bt_root.iterdir() if p.is_dir())
         for v in reversed(versions):
-            cand = v / name
+            cand = v / (f"{name}.exe" if os.name == "nt" else name)
             if cand.is_file():
                 return cand
     found = shutil.which(name)
@@ -200,7 +200,25 @@ def verify_concord_binary(path: Path, abi: str, ndk: Path) -> str:
     return sha256_file(path)
 
 
-def package_concord_aar(binary: Path, abi: str, out_aar: Path) -> None:
+def package_runtime(binary: Path, abi: str, ndk: Path) -> None:
+    """Link the JNI host against the sibling Android build, never the CLI."""
+    mobile = binary.with_name("libconcord.so")
+    if not mobile.is_file():
+        raise SystemExit(f"Missing concord-android library at {mobile}")
+    clang = next((ndk / "toolchains/llvm/prebuilt").glob("*/bin/clang.exe" if os.name == "nt" else "*/bin/clang"))
+    with tempfile.TemporaryDirectory() as tmp:
+        runtime = Path(tmp) / "libconcord_mobile.so"
+        bridge = Path(tmp) / "liblite.so"
+        shutil.copyfile(mobile, runtime)
+        subprocess.check_call([
+            str(clang), f"--target={ABI_TARGETS[abi][1]}26", "-shared", "-fPIC", "-Os",
+            "-Wl,-z,max-page-size=16384", "-Wl,-z,defs", "-Wl,-soname,liblite.so",
+            str(ROOT / "android/native/concord.c"), f"-L{tmp}", "-lconcord_mobile", "-o", str(bridge),
+        ])
+        package_concord_aar(binary, abi, CONCORD_AAR, runtime, bridge)
+
+
+def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, bridge: Path) -> None:
     out_aar.parent.mkdir(parents=True, exist_ok=True)
     manifest = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -223,6 +241,8 @@ def package_concord_aar(binary: Path, abi: str, out_aar: Path) -> None:
         info.external_attr = 0o755 << 16
         info.compress_type = zipfile.ZIP_DEFLATED
         zf.writestr(info, binary.read_bytes())
+        zf.write(runtime, f"jni/{abi}/libconcord_mobile.so")
+        zf.write(bridge, f"jni/{abi}/liblite.so")
     tmp.replace(out_aar)
 
 
@@ -385,7 +405,11 @@ def compile_vpn_jar(sdk: Path) -> None:
             "javac",
             "--release",
             "11",
-            "-Xlint:all",
+            "-encoding",
+            "UTF-8",
+            # Some SDK stubs refer to private UnsupportedAppUsage annotations.
+            # Keep all source warnings fatal without linting the SDK bytecode.
+            "-Xlint:all,-classfile",
             "-Werror",
             "-classpath",
             str(android_jar),
@@ -440,7 +464,9 @@ def inspect_apk(
         dex = sorted(n for n in names if re.fullmatch(r"classes\d*\.dex", n))
         expected_sos = [libnsh_entry, f"lib/{abi}/libhev-socks5-tunnel.so"]
         if require_concord:
-            expected_sos.append(f"lib/{abi}/libconcord.so")
+            expected_sos.extend(f"lib/{abi}/{name}" for name in (
+                "libconcord.so", "libconcord_mobile.so", "liblite.so",
+            ))
         missing_sos = [s for s in expected_sos if s not in names]
         if not dex:
             raise SystemExit(f"APK has no dex files: {apk_path}")
@@ -454,11 +480,11 @@ def inspect_apk(
         readelf = find_readelf(ndk)
         if readelf is None:
             raise SystemExit("Cannot find llvm-readelf or readelf to verify libnsh.so JNI symbols")
-        with tempfile.NamedTemporaryFile(suffix=".so") as tmp_so:
-            tmp_so.write(zf.read(libnsh_entry))
-            tmp_so.flush()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_so = Path(tmp) / "libnsh.so"
+            tmp_so.write_bytes(zf.read(libnsh_entry))
             dynsym = subprocess.check_output(
-                [str(readelf), "--dyn-syms", "-W", tmp_so.name],
+                [str(readelf), "--dyn-syms", "-W", str(tmp_so)],
                 text=True,
             )
             validate_libnsh_jni_symbols(dynsym)
@@ -525,7 +551,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     if args.concord:
         binary = Path(args.concord).resolve()
         digest = verify_concord_binary(binary, args.abi, ndk)
-        package_concord_aar(binary, args.abi, CONCORD_AAR)
+        package_runtime(binary, args.abi, ndk)
         print(f"Packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
     elif not args.allow_missing_concord and not CONCORD_AAR.is_file():
         raise SystemExit(
@@ -557,13 +583,15 @@ def cmd_build_concord(args: argparse.Namespace) -> None:
             target,
             "-p",
             "concord-desktop",
+            "-p",
+            "concord-android",
         ],
         cwd=src_dir,
         env=env,
     )
     out = src_dir / "target" / target / "release" / "concord"
     digest = verify_concord_binary(out, args.abi, ndk)
-    package_concord_aar(out, args.abi, CONCORD_AAR)
+    package_runtime(out, args.abi, ndk)
     print(f"Built and packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
 
 
@@ -635,7 +663,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p_prep = sub.add_parser("prepare", help="Compile Java glue, verify AARs, stage geodata")
     p_prep.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
-    p_prep.add_argument("--concord", help="Path to Bionic Android concord binary")
+    p_prep.add_argument("--concord", help="Path to Android concord binary with libconcord.so beside it")
     p_prep.add_argument("--allow-missing-concord", action="store_true")
     p_prep.add_argument("--skip-geodata", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)

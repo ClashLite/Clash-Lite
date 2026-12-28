@@ -69,12 +69,18 @@ class AndroidHelperTests(unittest.TestCase):
             fake_bin = root / "concord"
             fake_bin.write_bytes(b"\x7fELFfake")
             out_aar = root / "concord-bundle.aar"
-            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar)
+            runtime = root / "libconcord.so"
+            bridge = root / "liblite.so"
+            runtime.write_bytes(b"android runtime")
+            bridge.write_bytes(b"jni")
+            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar, runtime, bridge)
             with zipfile.ZipFile(out_aar, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("AndroidManifest.xml", names)
                 self.assertIn("classes.jar", names)
                 self.assertIn("jni/arm64-v8a/libconcord.so", names)
+                self.assertEqual(zf.read("jni/arm64-v8a/libconcord_mobile.so"), b"android runtime")
+                self.assertEqual(zf.read("jni/arm64-v8a/liblite.so"), b"jni")
                 self.assertIn("res/drawable/ic_qs_tile.xml", names)
                 self.assertEqual(zf.read("jni/arm64-v8a/libconcord.so"), b"\x7fELFfake")
                 manifest_xml = zf.read("AndroidManifest.xml").decode("utf-8")

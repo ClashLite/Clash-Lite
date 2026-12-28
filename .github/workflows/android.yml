@@ -190,8 +190,10 @@ jobs:
         id: concord-cache
         uses: actions/cache@v6
         with:
-          path: /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord
-          key: concord-bionic-${{ matrix.abi }}-${{ env.CONCORD_REF }}-ndk28-cxxabi
+          path: |
+            /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord
+            /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/libconcord.so
+          key: concord-bionic-${{ matrix.abi }}-${{ env.CONCORD_REF }}-ndk28-cxxabi-mobile
       - name: Cross-compile Bionic Concord for ${{ matrix.abi }}
         if: steps.concord-cache.outputs.cache-hit != 'true'
         run: |

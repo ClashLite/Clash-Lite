@@ -1,8 +1,9 @@
 //! Local-first routing presets. Remote updates can replace domains and per-platform process names, never DNS.
 use crate::i18n::t;
 mod applications;
-/// Android's SOCKS tunnel does not currently forward a verified package identity.
-pub const APP_RULES_SUPPORTED: bool = !cfg!(target_os = "android");
+// The upstream manifest currently publishes desktop process lists only.
+// Android uses its packaged list independently of remote domain revisions.
+const REMOTE_APP_LISTS: bool = !cfg!(target_os = "android");
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
@@ -187,7 +188,7 @@ impl Active {
         // process rule, and the validated GEOSITE/GEOIP/MATCH tail must remain last.
         let (explicit, fallback) = parsed.split_at(parsed.len() - 3);
         rules.extend(explicit.iter().map(bind));
-        if APP_RULES_SUPPORTED && self.settings.apps {
+        if self.settings.apps {
             applications::append(self, dir, rules)?;
         }
         rules.extend(remaining);
@@ -209,7 +210,7 @@ impl Active {
         manifest: &serde_json::Value,
         download: impl Fn(&str) -> Result<Vec<u8>>,
     ) -> Result<()> {
-        self.refresh_for_platform(dir, manifest, download, APP_RULES_SUPPORTED)
+        self.refresh_for_platform(dir, manifest, download, REMOTE_APP_LISTS)
     }
 
     fn refresh_for_platform(
@@ -217,7 +218,7 @@ impl Active {
         dir: &Path,
         manifest: &serde_json::Value,
         download: impl Fn(&str) -> Result<Vec<u8>>,
-        app_rules_supported: bool,
+        remote_app_lists: bool,
     ) -> Result<()> {
         let preset = self.settings.preset;
         let path = format!("presets/{}.yaml", preset.name());
@@ -231,7 +232,7 @@ impl Active {
         }
         // A v0.5.2 manifest predates the expanded built-in domains. Clear any stale
         // pre-expansion cache revision so upgraded profiles use the built-in rules.
-        if app_rules_supported
+        if remote_app_lists
             && manifest
                 .get("applications")
                 .and_then(|v| v.as_object())
@@ -241,7 +242,7 @@ impl Active {
             self.checked = crate::subscriptions::now();
             return Ok(());
         }
-        let apps = if app_rules_supported && self.settings.apps {
+        let apps = if remote_app_lists && self.settings.apps {
             Some(applications::refresh(
                 dir,
                 &manifest["applications"][std::env::consts::OS],
@@ -259,7 +260,7 @@ impl Active {
         }
         if let Some(hash) = apps {
             self.app_revision = hash;
-        } else if !app_rules_supported {
+        } else if !remote_app_lists {
             self.app_revision.clear();
         }
         self.checked = crate::subscriptions::now();

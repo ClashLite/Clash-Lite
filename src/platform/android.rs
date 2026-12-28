@@ -522,6 +522,47 @@ mod jni_bridge {
         })
     }
 
+    pub struct EmbeddedCore;
+
+    impl EmbeddedCore {
+        pub fn start(
+            home: &str,
+            profile: &str,
+            address: &str,
+            secret: &str,
+        ) -> Result<Self, String> {
+            with_bridge(|env, cls, _| {
+                let strings = [home, profile, address, secret]
+                    .into_iter()
+                    .map(|s| {
+                        env.new_string(s)
+                            .map(JObject::from)
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let args = strings.iter().map(JValue::Object).collect::<Vec<_>>();
+                env.call_static_method(
+                    cls,
+                    "startEmbedded",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                    &args,
+                )
+                .map_err(|e| clear_err(env, e))?;
+                Ok(Self)
+            })
+        }
+    }
+
+    impl Drop for EmbeddedCore {
+        fn drop(&mut self) {
+            let _ = with_bridge(|env, cls, _| {
+                env.call_static_method(cls, "stopEmbedded", "()V", &[])
+                    .map_err(|e| clear_err(env, e))?;
+                Ok(())
+            });
+        }
+    }
+
     pub fn start_vpn_service(cfg: &VpnConfig) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             let arr = env
@@ -767,9 +808,9 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    create_document, extract_bundled_geo, http_get, init as init_bridge, installed_package,
-    is_ignoring_battery_optimizations, list_installed_apps, open_document, open_url, paths,
-    prepare_vpn_intent, read_clipboard_text, request_ignore_battery_optimizations,
+    EmbeddedCore, create_document, extract_bundled_geo, http_get, init as init_bridge,
+    installed_package, is_ignoring_battery_optimizations, list_installed_apps, open_document,
+    open_url, paths, prepare_vpn_intent, read_clipboard_text, request_ignore_battery_optimizations,
     request_vpn_permission, set_auto_connect_on_boot, start_vpn_service, stop_vpn_service,
     update_notification, vpn_prepared,
 };

@@ -51,6 +51,7 @@ public final class ClashLiteVpnService extends VpnService {
 
     private Runnable pendingStop;
     private volatile ParcelFileDescriptor vpnInterface;
+    private Concord tunnelCore;
     private PowerManager.WakeLock wakeLock;
     private String lastTitle = "Clash Lite";
     private String lastSubtitle = "Connected";
@@ -160,7 +161,8 @@ public final class ClashLiteVpnService extends VpnService {
                 stopSelf();
                 return;
             }
-            if (!Tun2SocksBridge.isAvailable()) {
+            Concord core = Concord.current();
+            if (core == null && !Tun2SocksBridge.isAvailable()) {
                 NativeBridge.notifyVpnStarted(false, "hev-socks5-tunnel unavailable");
                 stopSelf();
                 return;
@@ -183,18 +185,24 @@ public final class ClashLiteVpnService extends VpnService {
                 return;
             }
             builder.addRoute("0.0.0.0", 0);
+            boolean ipv6 = false;
             // If IPv6 is unsupported, leave that family blocked by VpnService.
             try {
                 builder.addRoute("::", 0);
                 builder.addAddress("fdfe:dcba:9876::1", 126);
+                ipv6 = true;
             } catch (IllegalArgumentException ignored) {
                 // IPv4-only TUN.
             }
-            builder.addDnsServer("8.8.8.8");
-            builder.addDnsServer("1.1.1.1");
+            if (core != null) {
+                builder.addDnsServer("172.19.0.2");
+            } else {
+                builder.addDnsServer("8.8.8.8");
+                builder.addDnsServer("1.1.1.1");
+            }
 
             // A proxy hint can bypass per-app routing in HTTP clients.
-            if (!perAppEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (core == null && !perAppEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             }
 
@@ -209,6 +217,8 @@ public final class ClashLiteVpnService extends VpnService {
                 return;
             }
             running = false;
+            if (oldIface != null && tunnelCore == null && core != null) Tun2SocksBridge.stopAsync();
+            tunnelCore = core;
             vpnInterface = newIface;
             if (oldIface != null) {
                 try {
@@ -217,28 +227,28 @@ public final class ClashLiteVpnService extends VpnService {
                     // Ignore.
                 }
             }
-            String cfgPath = writeTun2SocksConfig(port, mtu);
-            Tun2SocksBridge.startAsync(
-                    cfgPath,
-                    newIface,
-                    () -> main.post(() -> {
-                        // A late hev result belongs only to the interface it started.
-                        if (vpnInterface != newIface) return;
-                        running = true;
-                        acquireWakeLock();
-                        refreshTileState();
-                        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                        if (nm != null) {
-                            nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
-                        }
-                        NativeBridge.notifyVpnStarted(true, "");
-                    }),
-                    () -> main.post(() -> {
-                        if (vpnInterface != newIface) return;
-                        NativeBridge.notifyVpnStarted(false, "tun2socks failed");
-                        stopVpn("tun2socks failed");
-                        stopSelf();
-                    }));
+            Runnable started = () -> main.post(() -> {
+                if (vpnInterface != newIface) return;
+                running = true;
+                acquireWakeLock();
+                refreshTileState();
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
+                }
+                NativeBridge.notifyVpnStarted(true, "");
+            });
+            Runnable failed = () -> main.post(() -> {
+                if (vpnInterface != newIface) return;
+                NativeBridge.notifyVpnStarted(false, "tunnel failed");
+                stopVpn("tunnel failed");
+                stopSelf();
+            });
+            if (core != null) {
+                core.attach(this, newIface, mtu, ipv6, started, failed);
+            } else {
+                Tun2SocksBridge.startAsync(writeTun2SocksConfig(port, mtu), newIface, started, failed);
+            }
         } catch (Throwable t) {
             stopVpn("start exception");
             NativeBridge.notifyVpnStarted(false, "start exception");
@@ -331,7 +341,9 @@ public final class ClashLiteVpnService extends VpnService {
         // a live interface may tear down the process-wide hev instance.
         if (iface != null) {
             running = false;
-            Tun2SocksBridge.stopAsync();
+            if (tunnelCore == null) Tun2SocksBridge.stopAsync();
+            else tunnelCore.detach(iface);
+            tunnelCore = null;
             try {
                 iface.close();
             } catch (Exception ignored) {

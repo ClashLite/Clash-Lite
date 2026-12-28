@@ -161,6 +161,15 @@ public final class AndroidBridge {
         context.startActivity(intent);
     }
 
+    public static void startEmbedded(String home, String profile, String address, String secret)
+            throws Exception {
+        Concord.launch(home, profile, address, secret);
+    }
+
+    public static void stopEmbedded() {
+        Concord.shutdown();
+    }
+
     public static void startVpnService(
             Context context,
             int port,

@@ -145,6 +145,33 @@ fn mixed_port(core: &Core) -> Option<u16> {
     core.http_port
 }
 
+/// Keep the service's original descriptor until Builder.establish replaces it.
+/// On failure (including an early return) release the obsolete VPN.
+#[cfg(target_os = "android")]
+pub(crate) struct Handoff {
+    pub accepted: bool,
+}
+
+#[cfg(target_os = "android")]
+impl Handoff {
+    pub(crate) fn begin(session: &mut super::Session<'_>) -> Option<Self> {
+        if session.mode != super::Mode::Tun {
+            return None;
+        }
+        session.mode = super::Mode::Local;
+        Some(Self { accepted: false })
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        if !self.accepted {
+            let _ = android::stop_vpn_service();
+        }
+    }
+}
+
 /// Starts or stops `ClashLiteVpnService` for the active `core`.
 #[cfg(target_os = "android")]
 pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {

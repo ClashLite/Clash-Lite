@@ -42,12 +42,7 @@ pub(super) fn panel(
     let tr = &t().smart;
     let id = profile.id;
     let active = profile.routes.smart.as_ref();
-    let app_rules = clashlite::smart::APP_RULES_SUPPORTED;
-    let saved = active.map(|a| {
-        let mut settings = a.settings.clone();
-        settings.apps &= app_rules;
-        settings
-    });
+    let saved = active.map(|a| a.settings.clone());
     let draft = i.smart_draft;
     let current = draft
         .get()
@@ -73,7 +68,7 @@ pub(super) fn panel(
                             target: String::new(),
                             dns: current.as_ref().is_some_and(|s| s.dns),
                             auto: current.as_ref().is_none_or(|s| s.auto),
-                            apps: app_rules && current.as_ref().is_none_or(|s| s.apps),
+                            apps: current.as_ref().is_none_or(|s| s.apps),
                             prefer: current.as_ref().is_none_or(|s| s.prefer),
                         });
                         draft.set(Some((id, settings)));
@@ -174,27 +169,22 @@ pub(super) fn panel(
             .child(
                 view()
                     .gap_1()
-                    .child(option(
-                        tr.apps,
-                        app_rules && settings.apps,
-                        ready && app_rules,
-                        {
-                            let settings = settings.clone();
-                            move |apps| {
-                                draft.set(Some((
-                                    id,
-                                    Some(Settings {
-                                        apps,
-                                        ..settings.clone()
-                                    }),
-                                )))
-                            }
-                        },
-                    ))
-                    .child(subtle(if app_rules {
-                        tr.apps_hint
+                    .child(option(tr.apps, settings.apps, ready, {
+                        let settings = settings.clone();
+                        move |apps| {
+                            draft.set(Some((
+                                id,
+                                Some(Settings {
+                                    apps,
+                                    ..settings.clone()
+                                }),
+                            )))
+                        }
+                    }))
+                    .child(subtle(if cfg!(target_os = "android") {
+                        tr.apps_android
                     } else {
-                        tr.apps_unavailable
+                        tr.apps_hint
                     })),
             )
             .child(divider())
@@ -270,7 +260,7 @@ pub(super) fn panel(
             }));
     } else if let Some(active) = active {
         let source = if active.revision.is_empty()
-            && (!app_rules || !active.settings.apps || active.app_revision.is_empty())
+            && (!active.settings.apps || active.app_revision.is_empty())
         {
             tr.builtin
         } else {

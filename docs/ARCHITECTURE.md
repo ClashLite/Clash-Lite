@@ -110,8 +110,9 @@ flowchart TD
 
 | 边界 | 当前实现与待验证项 |
 | - | - |
-| 内核 | Android 从原生库目录启动 Bionic 版 Concord 可执行文件，文件名为 `libconcord.so`。验证冷启动、切换配置失败后的回滚、关闭界面后继续运行及停止后无残留进程。 |
-| 系统接管 | Java 的 `ClashLiteVpnService` 将 TUN 流量经 hev 转发至本地混合端口。包名白名单与黑名单控制哪些应用进入 VPN。按包名指定不同节点还需要证明内核取得了应用身份。 |
+| 内核 | Android 通过 `libconcord.so` 执行配置预检。含 `PROCESS-NAME` 的配置由同版本 `libconcord_mobile.so` 运行，其他配置继续由命令行内核运行。两者复用 Rust 生成的配置、随机回环端口、控制密钥与控制器。 |
+| 应用分类 | Android 读取 `assets/smart/android.yaml` 中的包名，复用桌面端分类顺序和国内、海外预设。规则仓库仅有桌面应用表，Android 独立更新域名库。 |
+| 系统接管 | 包名白名单和黑名单控制哪些应用进入 VPN。含应用规则时，`ClashLiteVpnService` 将 TUN 描述符交给 Concord，由 Android 按连接查询 UID，唯一包名用于匹配应用规则。其余配置沿用 hev。切换配置时保留原接口直至新接口接管，启动失败则释放。 |
 | 网络请求 | `src/subscriptions/fetch.rs`、`src/smart.rs`、`src/geo.rs` 等仍依赖外部 curl。Android 包未附带该程序。优先适配远程订阅与规则下载，保留超时、代理选择、大小限制、响应头和错误分类，随后覆盖出口 IP、测速、备份等调用点。 |
 | 安装与升级 | 实验包使用 `app.clashlite.android`，最低 API 29。正式版使用 `app.clashlite`，最低 API 26。切换前验证隧道库兼容性、原签名、递增版本号和旧数据迁移，单独安装实验包无法验证覆盖升级。 |
 

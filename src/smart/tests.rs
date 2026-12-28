@@ -349,6 +349,7 @@ fn priority_and_process_switches_preserve_existing_profiles() {
         };
         let (local, foreign) = match std::env::consts::OS {
             "windows" => ("Douyin.exe", "Codex.exe"),
+            "android" => ("com.tencent.mm", "org.telegram.messenger"),
             "macos" => ("WeChat", "Claude"),
             _ => ("wechat", "codex"),
         };
@@ -376,6 +377,45 @@ fn priority_and_process_switches_preserve_existing_profiles() {
     }
 }
 
+#[cfg(target_os = "android")]
+#[test]
+fn android_apps_use_bundled_packages_without_a_remote_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let mut a = active(preset);
+        a.settings.apps = true;
+        let name = preset.name();
+        let manifest = serde_json::json!({"schema":1,"presets":{(name):{
+            "path":format!("presets/{name}.yaml"),
+            "sha256":digest(preset.builtin().replace("\r\n", "\n").as_bytes())
+        }}});
+        a.refresh_from(dir.path(), &manifest, |_| panic!("unexpected download"))
+            .unwrap();
+        let mut rules = Vec::new();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        let (china, overseas) = if preset == Preset::Mainland {
+            ("DIRECT", "Pick")
+        } else {
+            ("Pick", "DIRECT")
+        };
+        for (pkg, target) in [
+            ("com.tencent.mm", china),
+            ("org.telegram.messenger", overseas),
+        ] {
+            assert!(rules.contains(&Value::String(format!("PROCESS-NAME,{pkg},{target}"))));
+        }
+        a.settings.apps = false;
+        rules.clear();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        assert!(
+            !rules
+                .iter()
+                .any(|v| v.as_str().unwrap().starts_with("PROCESS-NAME,"))
+        );
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 #[test]
 fn application_refresh_checks_platform_integrity_and_rolls_back() {
     let dir = tempfile::tempdir().unwrap();

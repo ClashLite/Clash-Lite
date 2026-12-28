@@ -1233,6 +1233,8 @@ fn serve_with_geo(
                 }
             }
             let mut resume = None;
+            #[cfg(target_os = "android")]
+            let mut handoff = None;
             // A manual takeover request may also start the local service. Never
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
@@ -2270,6 +2272,10 @@ fn serve_with_geo(
                             continue;
                         }
                         let active = session.mode;
+                        #[cfg(target_os = "android")]
+                        {
+                            handoff = crate::network::android::Handoff::begin(&mut session);
+                        }
                         if let Err(e) = session.release(core.as_ref()) {
                             if subscription {
                                 candidate.cleanup(&files, &dir);
@@ -2436,6 +2442,10 @@ fn serve_with_geo(
                         }
                         let active = session.mode;
                         let protecting = lifecycle::protecting(&files, core.is_some(), active);
+                        #[cfg(target_os = "android")]
+                        if !protecting {
+                            handoff = crate::network::android::Handoff::begin(&mut session);
+                        }
                         if !protecting && let Err(e) = session.release(core.as_ref()) {
                             view.network_error = Some(e.into());
                             view.network = session.mode;
@@ -2658,6 +2668,10 @@ fn serve_with_geo(
                     .resume(core.as_ref(), active)
                     .err()
                     .map(String::from);
+            }
+            #[cfg(target_os = "android")]
+            if let Some(mut guard) = handoff {
+                guard.accepted = session.mode.tun();
             }
             view.network = session.mode;
             view.recovery = session.pending();

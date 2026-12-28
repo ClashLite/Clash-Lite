@@ -656,9 +656,29 @@ pub struct Rate {
     pub up: u64,
     pub down: u64,
 }
+// Android's SOCKS relay loses the original socket tuple. Give Concord the
+// system tunnel directly when a profile needs process identity.
+#[cfg(all(target_os = "android", not(test)))]
+enum Runtime {
+    Child(Process),
+    Embedded(crate::platform::android::EmbeddedCore),
+}
+
+#[cfg(not(all(target_os = "android", not(test))))]
+type Runtime = Process;
+
+fn exited(runtime: &mut Runtime) -> Result<bool> {
+    #[cfg(all(target_os = "android", not(test)))]
+    let Runtime::Child(runtime) = runtime else {
+        // The authenticated traffic stream reports embedded engine failures.
+        return Ok(false);
+    };
+    Ok(runtime.child.try_wait().map_err(|_| lost())?.is_some())
+}
+
 pub struct Core {
     pub controller: crate::proxy::Controller,
-    process: Process,
+    process: Runtime,
     // Drop after Process so Windows releases any open config or database handles.
     _home: tempfile::TempDir,
     stream: BufReader<TcpStream>,
@@ -1077,13 +1097,39 @@ impl Core {
             }
             None => Process::spawn(&mut cmd)?,
         };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(all(target_os = "android", not(test)))]
+        let mut process = if v
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .is_some_and(|rules| {
+                rules
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|rule| rule.contains("PROCESS-NAME,"))
+            }) {
+            Runtime::Embedded(
+                crate::platform::android::EmbeddedCore::start(
+                    home.path().to_str().ok_or_else(io)?,
+                    config.path().to_str().ok_or_else(io)?,
+                    &addr.to_string(),
+                    &key,
+                )
+                .map_err(|_| lost())?,
+            )
+        } else {
+            Runtime::Child(Process::spawn(&mut cmd)?)
+        };
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            all(target_os = "android", not(test))
+        )))]
         let mut process = Process::spawn(&mut cmd)?;
         #[cfg(windows)]
         process.prefer_throughput();
         let start = Instant::now();
         loop {
-            if process.child.try_wait().map_err(|_| lost())?.is_some() {
+            if exited(&mut process)? {
                 return Err(lost());
             }
             if start.elapsed() > Duration::from_secs(10) {
@@ -1161,7 +1207,7 @@ impl Core {
         }
     }
     pub fn poll(&mut self) -> Result<Option<Rate>> {
-        if self.process.child.try_wait().map_err(|_| lost())?.is_some() {
+        if exited(&mut self.process)? {
             return Err(lost());
         }
         if self.stream.buffer().is_empty() {
