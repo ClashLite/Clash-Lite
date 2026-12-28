@@ -62,16 +62,18 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
                 .flex_1()
                 .number_of_lines(2),
         )
-        .child(status_badge(
-            if app.running {
-                t().rules.running
-            } else {
-                t().rules.installed
-            }
-            .into(),
-            if app.running { accent() } else { muted() },
-            app.running,
-        ))
+        .when(!cfg!(target_os = "android"), |v| {
+            v.child(status_badge(
+                if app.running {
+                    t().rules.running
+                } else {
+                    t().rules.installed
+                }
+                .into(),
+                if app.running { accent() } else { muted() },
+                app.running,
+            ))
+        })
         .child(compact(t().rules.set_route, true, move || {
             i.edit_app(&exe);
             i.site.set(false);
@@ -601,7 +603,12 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         r.running,
         r.not_running,
     ];
-    let filter = f.tab.get();
+    let count = if cfg!(target_os = "android") {
+        3
+    } else {
+        labels.len()
+    };
+    let filter = f.tab.get().min(count - 1);
     let filters = view()
         .flex_row()
         .items_center()
@@ -611,7 +618,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(
             dropdown(move || labels[filter].to_owned())
                 .items(
-                    labels
+                    labels[..count]
                         .iter()
                         .map(|label| nsh_base::SelectItem::new(*label, *label))
                         .collect::<Vec<_>>(),
@@ -619,7 +626,10 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .value(Some(SharedString::from(labels[filter])))
                 .w(px(124.))
                 .on_change(move |v: &Option<SharedString>| {
-                    if let Some(k) = labels.iter().position(|l| Some(*l) == v.as_deref()) {
+                    if let Some(k) = labels[..count]
+                        .iter()
+                        .position(|l| Some(*l) == v.as_deref())
+                    {
                         f.page.set(0);
                         f.tab.set(k);
                     }
@@ -637,16 +647,18 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 session::send(Message::ReadRules);
             },
         ))
-        .child(compact(r.pick_app, ready, move || {
-            run_task(i.owner, async move {
-                if let Ok(Some(path)) =
-                    crate::ui::platform_io::open_file(Some(r.pick_app_title)).await
-                    && let Some(name) = path.file_name().and_then(|s| s.to_str())
-                {
-                    i.edit_app(name);
-                }
-            });
-        }));
+        .when(!cfg!(target_os = "android"), |v| {
+            v.child(compact(r.pick_app, ready, move || {
+                run_task(i.owner, async move {
+                    if let Ok(Some(path)) =
+                        crate::ui::platform_io::open_file(Some(r.pick_app_title)).await
+                        && let Some(name) = path.file_name().and_then(|s| s.to_str())
+                    {
+                        i.edit_app(name);
+                    }
+                });
+            }))
+        });
     out = out
         .p_5()
         .rounded(px(CARD_RADIUS))

@@ -2146,6 +2146,9 @@ pub fn mobile_app() -> impl IntoElement {
         let current = page.get();
         session::set_page(current);
         refresh(current);
+        if current == Page::Rules {
+            inputs.scan_apps_if_stale();
+        }
     });
     let wake = session::take_wake();
     set_color_scheme(appearance(session::status().prefs.dark));

@@ -102,6 +102,34 @@ fn linux_rows(ps: &str) -> Vec<(u32, u32, String)> {
         })
         .collect()
 }
+#[cfg(any(target_os = "android", test))]
+fn package_catalog(packages: impl IntoIterator<Item = (String, String)>) -> Vec<Application> {
+    let mut items: Vec<_> = packages
+        .into_iter()
+        .filter(|(package, _)| validate_process(package).is_ok())
+        .map(|(exe, label)| Application {
+            search: format!("{label} {exe}").to_lowercase(),
+            parents: vec![],
+            shortcut: String::new(),
+            label,
+            exe,
+            running: false,
+        })
+        .collect();
+    items.sort_by_cached_key(|app| app.search.clone());
+    items
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn discover() -> Vec<Application> {
+    package_catalog(
+        clashlite::platform::android::list_installed_apps()
+            .into_iter()
+            .map(|app| (app.package, app.label)),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
 pub(super) fn discover() -> Vec<Application> {
     let mut map = BTreeMap::new();
     #[cfg(windows)]
@@ -258,6 +286,21 @@ pub(super) mod windows_apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_catalog_rebuilds_by_package_without_running_processes() {
+        let app = |id: &str| (id.to_owned(), "测试应用".to_owned());
+        let items = package_catalog([app("org.demo.b"), app("org.demo.a")]);
+        assert_eq!(
+            items.iter().filter(|a| a.search.contains("测试")).count(),
+            2
+        );
+        assert_eq!(items[0].exe, "org.demo.a");
+        assert!(items[1].search.contains("demo.b"));
+        assert!(items.iter().all(|a| !a.running));
+        let next = package_catalog([app("org.demo.c")]);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].exe, "org.demo.c");
+    }
     #[test]
     fn process_parents_exclude_same_name_and_keep_distinct_apps() {
         let mut m = BTreeMap::new();
