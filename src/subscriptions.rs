@@ -1481,6 +1481,30 @@ mod tests {
     use crate::service::{self, Action, Message, Phase, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};
     #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_boundary_subscription() {
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let template =
+            "proxies: [{name: A, type: socks5, server: 127.0.0.1, port: 9}]\nrules: ['MATCH,A']\n#";
+        for limit in [512 * 1024, 8 * 1024 * 1024] {
+            for size in limit - 1..=limit + 1 {
+                let body = format!("{template}{}", "x".repeat(size - template.len()));
+                let raw = read(body.as_bytes());
+                if size > 8 * 1024 * 1024 {
+                    assert_eq!(raw.unwrap_err(), t().subscription.too_large);
+                } else {
+                    assert_eq!(
+                        crate::core::inspect(&exe, dir.path(), &raw.unwrap(), &Routes::default())
+                            .unwrap(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires packaged Concord and loopback curl"]
     fn live_yaml_import_parity_and_rollback() {
         use std::io::{BufRead, BufReader};

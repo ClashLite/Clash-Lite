@@ -110,12 +110,18 @@ public final class FilePickerActivity extends Activity {
         }
         String displayName = sanitizeFileName(resolveDisplayName(uri));
         File dest = new File(dir, System.currentTimeMillis() + "-" + displayName);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            return stage(in, dest);
+        } catch (Exception ignored) {
+            dest.delete();
+            return null;
+        }
+    }
+
+    static File stage(InputStream in, File dest) {
         long total = 0;
-        try (InputStream in = getContentResolver().openInputStream(uri);
-                FileOutputStream out = new FileOutputStream(dest, false)) {
-            if (in == null) {
-                return null;
-            }
+        try (FileOutputStream out = new FileOutputStream(dest, false)) {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) != -1) {

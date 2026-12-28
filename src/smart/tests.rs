@@ -587,3 +587,41 @@ fn android_refresh_keeps_last_valid_domains_for_both_presets() {
         }
     }
 }
+
+#[test]
+fn smart_boundary_digest_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let mut a = active(preset);
+        let base = preset.builtin();
+        let mut lines: Vec<_> = base.lines().collect();
+        let tail = lines.split_off(lines.len() - 3).join("\n");
+        let head = lines.join("\n");
+        for size in LIMIT - 1..=LIMIT + 1 {
+            let mut raw = format!("{head}\n");
+            let row = "- DOMAIN-SUFFIX,example.org,DIRECT\n";
+            let remaining = size - raw.len() - tail.len();
+            let n = remaining / row.len() - 1;
+            raw.push_str(&row.repeat(n));
+            raw.push_str(&row.replace("example", &"a".repeat(7 + remaining % row.len())));
+            raw.push_str(&tail);
+            assert_eq!(raw.len(), size);
+            let hash = digest(raw.as_bytes());
+            let prev = a.revision.clone();
+            let result = a.install(
+                dir.path(),
+                raw.as_bytes(),
+                &hash,
+                Some(raw.lines().count() as u64 - 1),
+            );
+            if size > LIMIT {
+                assert!(result.is_err());
+                assert_eq!(a.revision, prev);
+                assert!(cached(dir.path(), &prev).is_some());
+            } else {
+                result.unwrap();
+                assert_eq!(cached(dir.path(), &hash).unwrap(), raw);
+            }
+        }
+    }
+}
