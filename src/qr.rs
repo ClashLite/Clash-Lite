@@ -15,6 +15,17 @@ pub enum Payload {
     Links(String),
 }
 
+impl Payload {
+    /// Apply the same validation to the picker, clipboard and Android shares.
+    pub fn into_operation(self) -> Result<crate::subscriptions::Operation, &'static str> {
+        use crate::subscriptions::{Operation, Source};
+        match self {
+            Self::Remote(url) => Ok(Operation::Import(Source::Remote(url).validate()?)),
+            Self::Links(text) => Ok(Operation::Paste(text)),
+        }
+    }
+}
+
 /// Encodes `data` into a self-contained square SVG string with a quiet zone.
 /// Render via `canvas(nsh_core::svg::drawing(&svg))` so credential QR codes are never cached.
 pub fn encode_svg(data: &str) -> Result<String, &'static str> {
@@ -61,7 +72,13 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Payload, &'static str> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(96 * 1024 * 1024);
     decoder.limits(limits);
-    let img = decoder.decode().map_err(|_| invalid)?.into_luma8();
+    let image = decoder.decode().map_err(|_| invalid)?;
+    if image.color().has_alpha() {
+        // PNGs copied from a browser can have transparent black quiet zones.
+        let rgba = image.into_rgba8();
+        return decode_rgba(width as usize, height as usize, rgba.as_raw());
+    }
+    let img = image.into_luma8();
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Err(t().files.qr_invalid_image);
@@ -122,14 +139,18 @@ pub fn decode_clipboard() -> Result<Payload, &'static str> {
 
 #[cfg(target_os = "android")]
 pub fn decode_clipboard() -> Result<Payload, &'static str> {
-    let path = crate::platform::android::clipboard_image().ok_or(t().files.qr_clipboard_empty)?;
-    decode_staged(&path)
+    decode_clipboard_file(crate::platform::android::clipboard_image().as_deref())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn decode_clipboard_file(path: Option<&Path>) -> Result<Payload, &'static str> {
+    decode_staged(path.ok_or(t().files.qr_clipboard_empty)?)
 }
 
 #[cfg(any(target_os = "android", test))]
 pub fn decode_staged(path: &Path) -> Result<Payload, &'static str> {
     let result = decode_file(path);
-    if cfg!(test) || path.parent().is_some_and(|d| d.ends_with("cache/picked")) {
+    if path.parent().is_some_and(|d| d.ends_with("cache/picked")) {
         let _ = std::fs::remove_file(path);
     }
     result
@@ -203,9 +224,103 @@ mod tests {
     }
 
     #[test]
+    fn transparent_png_matches_clipboard_and_common_picture_formats() {
+        use image::{DynamicImage, ImageFormat};
+        let url = "https://example.invalid/sub";
+        let expected = Ok(Payload::Remote(url.to_owned()));
+        let qr = image::load_from_memory(&synthetic_qr_png(url)).unwrap();
+        let mut alpha = qr.to_rgba8();
+        for pixel in alpha.pixels_mut() {
+            *pixel = image::Rgba([0, 0, 0, 255 - pixel[0]]);
+        }
+        assert_eq!(
+            decode_rgba(
+                alpha.width() as usize,
+                alpha.height() as usize,
+                alpha.as_raw()
+            ),
+            expected
+        );
+        for (image, format) in [
+            (DynamicImage::ImageRgba8(alpha), ImageFormat::Png),
+            (qr.clone(), ImageFormat::Jpeg),
+            (qr.clone(), ImageFormat::Bmp),
+            (DynamicImage::ImageRgba8(qr.to_rgba8()), ImageFormat::Ico),
+        ] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut out, format).unwrap();
+            assert_eq!(decode_bytes(out.get_ref()), expected, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn clipboard_and_share_validate_before_import_and_preserve_originals() {
+        use crate::subscriptions::{Operation, Source, shared_operation};
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("source.png");
+        let path = root.path().join("cache/picked/copy.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(
+            decode_clipboard_file(None),
+            Err(t().files.qr_clipboard_empty)
+        );
+        image::GrayImage::new(80, 80).save(&path).unwrap();
+        assert_eq!(
+            decode_clipboard_file(Some(&path)),
+            Err(t().files.qr_not_found)
+        );
+        assert!(!path.exists());
+        let url = "https://example.invalid/feed";
+        std::fs::write(&original, synthetic_qr_png(url)).unwrap();
+        for shared in [false, true] {
+            std::fs::copy(&original, &path).unwrap();
+            let op = if shared {
+                shared_operation(&format!("image:{}", path.display()), root.path())
+            } else {
+                decode_clipboard_file(Some(&path)).and_then(Payload::into_operation)
+            };
+            assert!(matches!(op, Ok(Operation::Import(Source::Remote(link))) if link == url));
+            assert!(!path.exists());
+        }
+        assert!(decode_staged(&original).is_ok());
+        assert!(original.exists());
+        assert!(
+            decode_bytes(&synthetic_qr_png("https://user:pw@example.invalid/sub"))
+                .and_then(Payload::into_operation)
+                .is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn staged_qr_import_creates_a_durable_subscription() {
+        use crate::subscriptions::Catalog;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache/picked/node.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            synthetic_qr_png("trojan://demo@127.0.0.1:1234#Synthetic"),
+        )
+        .unwrap();
+        let op = decode_staged(&path).unwrap().into_operation().unwrap();
+        assert!(!path.exists());
+        let exe = std::env::var_os("CLASHLITE_TEST_EXE").unwrap();
+        let catalog = Catalog::default()
+            .apply(op, root.path(), Path::new(&exe))
+            .unwrap();
+        let restored: Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        let cards = restored.cards();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].local.as_ref().unwrap().exists());
+    }
+
+    #[test]
     fn staged_image_is_consumed_even_after_decode_error() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("qr.png");
+        let path = dir.path().join("cache/picked/qr.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let url = "https://example.invalid/profile";
         std::fs::write(&path, synthetic_qr_png(url)).unwrap();
         assert_eq!(decode_staged(&path), Ok(Payload::Remote(url.into())));

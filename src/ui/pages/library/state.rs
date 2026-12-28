@@ -443,6 +443,13 @@ pub(super) fn pick(i: Inputs, replace: Option<(u64, String)>) {
         }
     });
 }
+fn finish_qr(i: Inputs, result: Result<clashlite::qr::Payload, &'static str>) {
+    match result.and_then(clashlite::qr::Payload::into_operation) {
+        Ok(operation) => submit(operation),
+        Err(reason) => i.notify_warn(reason),
+    }
+}
+
 pub(super) fn pick_qr(i: Inputs) {
     run_task(i.owner, async move {
         let path = match crate::ui::platform_io::open_file_filtered(
@@ -467,14 +474,10 @@ pub(super) fn pick_qr(i: Inputs) {
             let result = clashlite::qr::decode_file(&path);
             let _ = tx.send_blocking(result);
         });
-        match rx.recv().await {
-            Ok(Ok(clashlite::qr::Payload::Remote(url))) => {
-                submit(Operation::Import(Source::Remote(url)))
-            }
-            Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
-            Ok(Err(e)) => i.notify_warn(e),
-            Err(_) => i.notify_warn(t().files.qr_invalid_image),
-        }
+        finish_qr(
+            i,
+            rx.recv().await.unwrap_or(Err(t().files.qr_invalid_image)),
+        );
     });
 }
 pub(super) fn paste_clipboard_link(i: Inputs) {
@@ -497,14 +500,10 @@ pub(super) fn paste_qr(i: Inputs) {
         std::thread::spawn(move || {
             let _ = tx.send_blocking(clashlite::qr::decode_clipboard());
         });
-        match rx.recv().await {
-            Ok(Ok(clashlite::qr::Payload::Remote(url))) => {
-                submit(Operation::Import(Source::Remote(url)))
-            }
-            Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
-            Ok(Err(e)) => i.notify_warn(e),
-            Err(_) => i.notify_warn(t().files.qr_clipboard_empty),
-        }
+        finish_qr(
+            i,
+            rx.recv().await.unwrap_or(Err(t().files.qr_clipboard_empty)),
+        );
     });
 }
 #[test]

@@ -356,7 +356,7 @@ fn android_picked_label_only_removes_the_staging_prefix() {
 /// Only the Android bridge constructs these tags. Shared text cannot supply a path.
 #[cfg(all(feature = "ui", any(target_os = "android", test)))]
 pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
-    use crate::qr::{self, Payload};
+    use crate::qr;
     let payload = if let Some(file) = input.strip_prefix("image:") {
         qr::decode_staged(Path::new(file))?
     } else if let Some(file) = input.strip_prefix("file:") {
@@ -390,10 +390,7 @@ pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
     } else {
         return Err(t().subscription.invalid_link);
     };
-    match payload {
-        Payload::Remote(url) => Ok(Operation::Import(Source::Remote(url).validate()?)),
-        Payload::Links(text) => Ok(Operation::Paste(text)),
-    }
+    payload.into_operation()
 }
 
 #[cfg(all(feature = "ui", test))]
