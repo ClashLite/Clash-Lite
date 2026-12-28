@@ -351,6 +351,24 @@ fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(target_os = "android")]
+fn fetch(path: &str, port: Option<u16>) -> Result<Vec<u8>> {
+    let response = crate::platform::android::request(
+        &format!("{BASE}/{path}"),
+        port,
+        port.is_none(),
+        concat!("ClashLite/", env!("CARGO_PKG_VERSION")),
+        15,
+        LIMIT,
+    )
+    .map_err(|_| t().smart.failed)?;
+    if !(200..=299).contains(&response.status) {
+        return Err(t().smart.failed);
+    }
+    fs::read(response.body.path()).map_err(|_| t().smart.failed)
+}
+
+#[cfg(not(target_os = "android"))]
 fn fetch(path: &str, port: Option<u16>) -> Result<Vec<u8>> {
     let mut curl = crate::subscriptions::curl()?;
     curl.args([

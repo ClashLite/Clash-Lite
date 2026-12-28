@@ -539,3 +539,51 @@ fn android_domain_refresh_is_independent_of_application_lists() {
         assert_eq!(a.cached(dir.path()).as_deref(), Some(rules.as_str()));
     }
 }
+
+#[test]
+fn android_refresh_keeps_last_valid_domains_for_both_presets() {
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = active(preset);
+        let mut rules = Vec::new();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        assert!(!rules.is_empty());
+        let line = preset
+            .builtin()
+            .lines()
+            .find(|s| s.starts_with("- DOMAIN-SUFFIX,") && s.contains("qq.com,"))
+            .unwrap();
+        let data = preset
+            .builtin()
+            .replace(line, &line.replace("qq.com", "fixture.test"));
+        let path = format!("presets/{}.yaml", preset.name());
+        let mut m = serde_json::json!({"schema":1,"presets":{(preset.name()):{"path":path,"sha256":digest(data.as_bytes()),"count":data.lines().count()-1}}});
+        a.refresh_for_platform(
+            dir.path(),
+            &m,
+            |p| {
+                assert_eq!(p, path);
+                Ok(data.as_bytes().to_vec())
+            },
+            false,
+        )
+        .unwrap();
+        rules.clear();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.as_str().unwrap().contains("fixture.test"))
+        );
+        let previous = a.revision.clone();
+        m["presets"][preset.name()]["sha256"] = digest(b"expected").into();
+        for result in [Err(t().smart.failed), Ok(b"truncated".to_vec())] {
+            assert!(
+                a.refresh_for_platform(dir.path(), &m, |_| result.clone(), false)
+                    .is_err()
+            );
+            assert_eq!(a.revision, previous);
+            assert_eq!(a.cached(dir.path()).unwrap(), data);
+        }
+    }
+}
