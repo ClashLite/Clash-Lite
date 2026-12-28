@@ -75,7 +75,7 @@ jobs:
         id: plan
         env:
           PLATFORM: ${{ inputs.platforms || 'all' }}
-          BUMP: ${{ inputs.bump || 'continue' }}
+          BUMP: ${{ inputs.bump || 'patch' }}
           CHANNEL: ${{ inputs.channel || 'alpha' }}
           SUFFIX: ${{ inputs.suffix || '' }}
         run: python scripts/release.py plan
