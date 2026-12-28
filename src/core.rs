@@ -2687,7 +2687,49 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         let remaining = crate::connections::fetch(&core.controller).unwrap();
         assert!(remaining.iter().all(|v| v.id != flow.id));
         assert_eq!(client.read(&mut buf).unwrap_or(0), 0);
+        // Exercise Close All with live connections. An empty controller would
+        // return success even if a broken implementation closed nothing.
+        let mut open_client = || {
+            let mut socket = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            write!(
+                socket,
+                "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\n\r\n",
+                dst.local_addr().unwrap()
+            )
+            .unwrap();
+            let n = socket.read(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("200"));
+            socket.write_all(b"qa").unwrap();
+            socket
+        };
+        let mut clients = [open_client(), open_client()];
+        sleep(Duration::from_millis(300));
+        let target = dst.local_addr().unwrap().to_string();
+        let ids: Vec<_> = crate::connections::fetch(&core.controller)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.host == target)
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
         crate::connections::close(&core.controller, None).unwrap();
+        sleep(Duration::from_millis(300));
+        let after = crate::connections::fetch(&core.controller).unwrap();
+        assert!(after.iter().all(|f| !ids.contains(&f.id)));
+        for client in &mut clients {
+            match client.read(&mut buf) {
+                Ok(0) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) => {}
+                other => panic!("connection still active after Close All: {other:?}"),
+            }
+        }
     }
 
     #[test]

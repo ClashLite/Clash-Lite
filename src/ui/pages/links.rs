@@ -183,6 +183,15 @@ pub(in crate::ui) fn live_status(i: Inputs) -> impl IntoElement {
     })
 }
 
+// Explicit close commands invalidate a frozen list. Request a fresh snapshot
+// after the command so failures and newly opened connections remain visible.
+fn disconnect_and_refresh(i: Inputs, id: Option<String>) {
+    session::PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+    i.sync_link_traffic();
+    session::send(Message::CloseConnections(id));
+    refresh(Page::Links);
+}
+
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
     dynamic(move || {
         let _ = rev.get();
@@ -196,12 +205,8 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
             move || {
                 let next = !current;
                 session::PAUSED.store(next, std::sync::atomic::Ordering::Relaxed);
-                i.links_paused.set(next);
-                if next {
-                    i.links_frozen.set(Some(session::home_traffic().samples));
-                } else {
-                    i.links_frozen.set(None);
-                    i.link_rate.set(session::rate());
+                i.sync_link_traffic();
+                if !next {
                     refresh(Page::Links);
                 }
             },
@@ -220,8 +225,6 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
 pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let f = i.links;
     let running = session::status().phase == Phase::Running;
-    let paused = i.links_paused;
-    let frozen = i.links_frozen;
     let route_filter = f.tab;
     let tier = i.links_tier.get();
     let wide = tier & 1 != 0;
@@ -242,14 +245,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let l = &t().links;
         let chart_w = if extreme { 76. } else { 128. };
         let big = if extreme { 20. } else { 24. };
-        let samples = if paused.get() {
-            frozen
-                .get()
-                .unwrap_or_else(|| session::home_traffic().samples)
-        } else {
-            session::home_traffic().samples
-        };
-        let rate = i.link_rate.get();
+        let (rate, samples) = i.link_traffic.get();
         let panel = |label: &'static str,
                      value: Option<u64>,
                      color_hex: u32,
@@ -372,7 +368,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     action(t().common.cancel, true, close).into_element(),
                     danger_action(t().links.confirm_close_all, running, move || {
                         i.links_close_confirm.set(false);
-                        session::send(Message::CloseConnections(None));
+                        disconnect_and_refresh(i, None);
                     })
                     .into_element(),
                 ])),
@@ -872,5 +868,138 @@ fn sparkline_handles_empty_flat_and_live_samples() {
         assert!(
             matches!(path.last(),Some(PathOp::LineTo(Num::Const(120.),Num::Const(y))) if *y==end_y)
         );
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[component]
+    fn TrafficPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .size_full()
+            .child(header_controls(i, signal(0)))
+            .child(compact("refresh-sample", true, move || {
+                i.sync_link_traffic()
+            }))
+            .child(dynamic(move || {
+                let (rate, samples) = i.link_traffic.get();
+                text(format!(
+                    "sample-{}-{}",
+                    rate.unwrap().down,
+                    samples.front().unwrap().0
+                ))
+            }))
+    }
+
+    #[test]
+    fn connections_freeze_rate_and_history_and_resume_after_cache_release() {
+        let _guard = crate::ui::tests::preview_session();
+        crate::ui::tests::install_demo_session();
+        let prior = session::status();
+        let update = |down, first| {
+            let mut status = clashlite::service::Status {
+                phase: Phase::Running,
+                yaml: "fixture.yaml".into(),
+                rate: Some(clashlite::core::Rate { down, up: 0 }),
+                ..Default::default()
+            };
+            status.samples = std::sync::Arc::new([(first, 0), (down, 0)].into());
+            session::note_status(status);
+        };
+        update(10, 50);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TrafficPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("sample-10-50").unwrap();
+        app.press(t().links.pause).unwrap();
+        update(25, 60);
+        app.press("refresh-sample").unwrap();
+        app.wait_for(t().links.resume).unwrap();
+        assert!(app.shows("sample-10-50"));
+        app.press(t().links.resume).unwrap();
+        app.wait_for("sample-25-60").unwrap();
+        update(25, 70);
+        app.press("refresh-sample").unwrap();
+        app.wait_for("sample-25-70").unwrap();
+        app.press(t().links.pause).unwrap();
+        app.wait_for(t().links.resume).unwrap();
+        session::release_ui_caches();
+        update(40, 80);
+        app.press("refresh-sample").unwrap();
+        app.wait_for(t().links.pause).unwrap();
+        app.wait_for("sample-40-80").unwrap();
+        drop(app);
+        session::note_status((*prior).clone());
+    }
+}
+
+#[cfg(test)]
+mod route_touch_tests {
+    use super::*;
+    use nsh_testing::{TouchAction, TouchPointer};
+
+    #[component]
+    fn RulePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let page = signal(Page::Links);
+        let flow = std::sync::Arc::new(Flow {
+            id: "qa".into(),
+            host: "one.test:443".into(),
+            process: "org.demo.app".into(),
+            network: "TCP".into(),
+            chain: "DIRECT".into(),
+            ..Default::default()
+        });
+        i.flow_detail.set(Some(flow.clone()));
+        view().size_full().child(dynamic(move || {
+            if page.get() == Page::Rules && i.route_open.get() && i.flow_detail.get().is_none() {
+                let kind = if i.site.get() { "domain" } else { "package" };
+                return text(format!("{kind}-{}", i.process.get())).into_element();
+            }
+            detail::connection_detail_modal(i, page, flow.clone()).into_element()
+        }))
+    }
+
+    #[test]
+    fn connection_rule_menu_accepts_taps_and_ignores_touch_cancel() {
+        let _guard = crate::ui::tests::preview_session();
+        for (item, expected) in [
+            ("flow-rule-by-host", "domain-one.test"),
+            ("flow-rule-by-process", "package-org.demo.app"),
+        ] {
+            let config = nsh_engine::EngineConfig {
+                ui_sets: vec![widget_registry()],
+                ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RulePreview>())
+            };
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+            app.set_viewport(nsh_core::Size::new(px(360.), px(800.)))
+                .unwrap();
+            let trigger = "id:flow-detail-new-rule";
+            app.wait_for(trigger).unwrap();
+            // Headless touch dispatches raw contacts. A completed platform tap
+            // also sends PressUp/Press, which Headless::press supplies.
+            app.touch(&[TouchPointer::new(
+                1,
+                vec![
+                    TouchAction::Down {
+                        target: trigger.into(),
+                        position: None,
+                    },
+                    TouchAction::Cancel,
+                ],
+            )])
+            .unwrap();
+            let item = format!("id:{item}");
+            assert!(!app.shows(&item));
+            app.press(trigger).unwrap();
+            app.wait_for(&item).unwrap();
+            app.press(&item).unwrap();
+            app.wait_for(expected).unwrap();
+        }
     }
 }

@@ -131,12 +131,11 @@ struct Inputs {
     live_rate: Signal<Option<clashlite::core::Rate>>,
     flow_rev: Signal<u64>,
     flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
-    link_rate: Signal<Option<clashlite::core::Rate>>,
+    link_traffic: Signal<(Option<clashlite::core::Rate>, session::TrafficSamples)>,
     links: Filter,
     links_counts: Signal<(usize, usize)>,
     links_filtered: Signal<bool>,
     links_paused: Signal<bool>,
-    links_frozen: Signal<Option<session::TrafficSamples>>,
     links_close_confirm: Signal<bool>,
     rules: Filter,
     rules_view: Signal<usize>,
@@ -437,9 +436,6 @@ pub fn App() -> impl IntoElement {
             set_tray(menu(open, page, show_panel, inputs));
         }
         if visible {
-            if page.get() == Page::Links {
-                inputs.link_rate.set(session::rate());
-            }
             refresh(page.get());
             if page.get() == Page::Rules {
                 inputs.scan_apps_if_stale();
@@ -534,9 +530,8 @@ pub fn App() -> impl IntoElement {
             }
             if session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 && page_task.get_untracked() == Page::Links
-                && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
             {
-                inputs.link_rate.set(session::rate());
+                inputs.sync_link_traffic();
             }
             let sample = session::take_home_sample();
             if !session::take_shell_change() {
@@ -1258,8 +1253,21 @@ impl Inputs {
             .set(self.toast_working_token.get_untracked().wrapping_add(1));
         self.notify_event(toast::ToastRequest::new(level, msg).with_task(task));
     }
+    // Publish speed and history together so a resize or filter change while
+    // paused cannot mix a frozen chart with a newer rate.
+    fn sync_link_traffic(self) {
+        let paused = session::PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+        self.links_paused.set(paused);
+        if !paused {
+            self.link_traffic.set(session::link_traffic());
+        }
+    }
+
     // Keep transient prompts and revealed subscription fields scoped to their page.
     fn on_page_change(self, page: Page, visible: bool) {
+        if visible && page == Page::Links {
+            self.sync_link_traffic();
+        }
         if !visible || page != Page::Links {
             self.links_close_confirm.set(false);
             self.flow_detail.set(None);
@@ -1537,12 +1545,11 @@ impl Inputs {
             live_rate: signal(session::rate()),
             flow_rev: signal(0),
             flow_detail: signal(None),
-            link_rate: signal(session::rate()),
+            link_traffic: signal(session::link_traffic()),
             links: Filter::new(),
             links_counts: signal((0, 0)),
             links_filtered: signal(false),
             links_paused: signal(session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)),
-            links_frozen: signal(None),
             links_close_confirm: signal(false),
             rules: Filter::new(),
             rules_view: signal(0),
@@ -2253,9 +2260,9 @@ pub fn mobile_app() -> impl IntoElement {
                     .set(inputs.flow_rev.get_untracked().wrapping_add(1));
             }
             if page.get_untracked() == Page::Links
-                && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
+                && session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
             {
-                inputs.link_rate.set(session::rate());
+                inputs.sync_link_traffic();
             }
             let sample = session::take_home_sample();
             if !session::take_shell_change() {

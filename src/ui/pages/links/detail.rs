@@ -12,9 +12,8 @@ use crate::ui::components::{
 use crate::ui::feedback::copy_glyph;
 use crate::ui::flags::flag_badge_sized;
 use crate::ui::motion::EASE_OUT_EXPO;
-use crate::ui::{Inputs, Page, icons, navigate, run_task, session, t};
+use crate::ui::{Inputs, Page, icons, navigate, run_task, t};
 use clashlite::connections::Flow;
-use clashlite::service::Message;
 use nsh_base::button;
 use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
 use nsh_core::canvas::{CanvasOp, LineCap, LineJoin, Num, Paint, PathOp};
@@ -1209,7 +1208,7 @@ pub(super) fn connection_detail_modal(
                 return;
             }
             disconnecting.set(true);
-            session::send(Message::CloseConnections(Some(id.clone())));
+            super::disconnect_and_refresh(i, Some(id.clone()));
             request_close();
         })
         .child(symbol(UNLINK, 15., danger_color()))
@@ -1223,12 +1222,10 @@ pub(super) fn connection_detail_modal(
 
     let host_domain = clashlite::routing::domain(host_only(&flow.host));
     #[cfg(target_os = "android")]
-    let proc_name = flow
-        .process
-        .split(':')
-        .next()
-        .filter(|package| crate::ui::apps::exact_package(package))
-        .map(str::to_owned);
+    let proc_name = crate::ui::apps::flow_package(&flow.process, |package| {
+        crate::ui::apps::package_identity(package)
+            == Some(clashlite::platform::android::PackageIdentity::Unique)
+    });
     #[cfg(not(target_os = "android"))]
     let proc_name = (!flow.process.is_empty()).then(|| flow.process.clone());
     let has_rule_target = host_domain.is_some() || proc_name.is_some();

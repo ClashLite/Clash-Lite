@@ -139,9 +139,32 @@ fn package_candidate(name: &str) -> bool {
         })
 }
 
-#[cfg(target_os = "android")]
-pub(super) fn exact_package(name: &str) -> bool {
-    package_identity(name).is_some()
+#[cfg(any(target_os = "android", test))]
+pub(super) fn flow_package(
+    process: &str,
+    unique_owner: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    let package = process.split(':').next()?;
+    (package_candidate(package) && unique_owner(package)).then(|| package.to_owned())
+}
+
+#[test]
+fn flow_rules_need_a_unique_installed_package() {
+    let unique = |id: &str| id == "org.demo.app";
+    assert_eq!(
+        flow_package("org.demo.app:worker", unique).as_deref(),
+        Some("org.demo.app")
+    );
+    for invalid in [
+        "",
+        "unknown",
+        ":worker",
+        "org.missing",
+        "org.demo.app/invalid",
+    ] {
+        assert!(flow_package(invalid, unique).is_none());
+    }
+    assert!(flow_package("org.demo.app", |_| false).is_none());
 }
 
 #[cfg(target_os = "android")]

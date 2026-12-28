@@ -3632,6 +3632,109 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
 }
 
 #[test]
+#[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord with bundled geodata"]
+fn live_pause_keeps_forwarding_and_resume_accepts_new_flows() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::Duration;
+    let _guard = preview_session();
+    install_demo_session();
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = clashlite::core::Files::default();
+    files.exe = std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into();
+    files.yaml = dir.path().join("pause.yaml");
+    let local = Ipv4Addr::LOCALHOST;
+    let port = TcpListener::bind((local, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        &files.yaml,
+        format!("mixed-port: {port}\nmode: rule\nrules: ['MATCH,DIRECT']\n"),
+    )
+    .unwrap();
+    let core = clashlite::core::Core::start(&files, dir.path()).unwrap();
+    let peer = TcpListener::bind((local, 0)).unwrap();
+    let addr = peer.local_addr().unwrap();
+    let timeout = Duration::from_secs(4);
+    let connect = || {
+        let mut client = TcpStream::connect((local, core.http_port.unwrap())).unwrap();
+        client.set_read_timeout(Some(timeout)).unwrap();
+        write!(client, "CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut response = [0; 256];
+        let n = client.read(&mut response).unwrap();
+        assert!(String::from_utf8_lossy(&response[..n]).contains("200"));
+        client.write_all(b"hi").unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + timeout;
+        let mut other = loop {
+            match peer.accept() {
+                Ok((s, _)) => break s,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("local listener: {e}"),
+            }
+        };
+        other.set_nonblocking(false).unwrap();
+        other.set_read_timeout(Some(timeout)).unwrap();
+        let mut bytes = [0; 2];
+        other.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"hi");
+        (client, other)
+    };
+    let (mut client, mut other) = connect();
+    let prior = session::status();
+    let mut status = clashlite::service::Status {
+        phase: Phase::Running,
+        available: true,
+        yaml: "pause.yaml".into(),
+        ..Default::default()
+    };
+    status.prefs.page = Page::Links;
+    session::note_status(status);
+    let fetch = || {
+        clashlite::connections::fetch(&core.controller)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.host == addr.to_string())
+            .collect::<Vec<_>>()
+    };
+    session::note_flows((1, Ok(fetch())));
+    assert_eq!(session::flows().0.len(), 1);
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(760.)))
+        .unwrap();
+    app.press(t().pages.links).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    app.press(t().links.pause).unwrap();
+    app.wait_for(t().links.resume).unwrap();
+    client.write_all(b"still-open").unwrap();
+    let mut bytes = [0; 10];
+    other.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"still-open");
+    let _second = connect();
+    let fresh = fetch();
+    assert_eq!(fresh.len(), 2);
+    session::note_flows((2, Ok(fresh)));
+    assert_eq!(session::flows().0.len(), 1);
+    app.press(t().links.resume).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    session::note_flows((3, Ok(fetch())));
+    assert_eq!(session::flows().0.len(), 2);
+    drop(app);
+    session::note_status((*prior).clone());
+}
+
+#[test]
 fn connections_route_filter_persists_across_refresh_and_resize() {
     let _session = preview_session();
     use clashlite::connections::Flow;
@@ -3689,6 +3792,8 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
     app.wait_for("proxy.example.com").unwrap();
     assert!(!app.shows("direct.example.cn"));
 
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
     let filtered = t().links.count_filtered(1, 2);
     app.wait_for(&filtered).unwrap();
     app.press(t().links.close_all).unwrap();
@@ -3712,6 +3817,31 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
     app.wait_for(t().links.pause).unwrap();
     assert_eq!(kept, 2);
     assert!(!session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
+
+    assert!(
+        !rx.try_iter()
+            .any(|m| matches!(m, Message::CloseConnections(_)))
+    );
+    app.press(t().links.pause).unwrap();
+    app.wait_for(t().links.resume).unwrap();
+    app.press(t().links.close_all).unwrap();
+    app.wait_for(t().links.confirm_close_all).unwrap();
+    app.wait_for(&t().links.count(2)).unwrap();
+    app.press(t().links.confirm_close_all).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    let commands: Vec<_> = rx
+        .try_iter()
+        .filter(|m| {
+            matches!(
+                m,
+                Message::CloseConnections(_) | Message::Connections(_) | Message::Network(_)
+            )
+        })
+        .collect();
+    assert!(matches!(
+        commands.as_slice(),
+        [Message::CloseConnections(None), Message::Connections(0)]
+    ));
 
     // Switch to Direct filter and force another rebuild back to wide viewport.
     app.press(t().links.filter_direct).unwrap();

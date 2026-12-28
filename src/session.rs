@@ -283,6 +283,11 @@ pub struct HomeTraffic {
     pub traffic: Arc<crate::traffic::Summary>,
 }
 
+pub fn link_traffic() -> (Option<crate::core::Rate>, TrafficSamples) {
+    let state = state().lock().expect("session");
+    (state.status.rate, Arc::clone(&state.status.samples))
+}
+
 pub fn home_traffic() -> HomeTraffic {
     let state = state().lock().expect("session");
     let s = &state.status;
@@ -373,7 +378,8 @@ pub fn set_page(page: crate::preferences::Page) {
 
 impl State {
     fn release_ui_caches(&mut self) {
-        #[cfg(not(target_os = "android"))]
+        // A frozen list cannot outlive its snapshot. On resume, accept the first
+        // fresh response even when Android reuses the previous activity.
         PAUSED.store(false, Ordering::Relaxed);
         self.flows = Arc::default();
         self.flow_error = None;
@@ -486,6 +492,7 @@ pub fn note_status(mut status: Status) {
     let changed =
         status.library.cards != state.status.library.cards || status.yaml != state.status.yaml;
     if changed || state.status.phase != status.phase {
+        PAUSED.store(false, Ordering::Relaxed);
         state.groups = None;
         state.providers = None;
         state.providers_requested = false;
@@ -632,7 +639,11 @@ pub fn note_status(mut status: Status) {
         let rate_changed = status.rate != state.status.rate;
         if state.status.same_without_live_samples(&status) {
             let visible = VISIBLE.load(Ordering::Relaxed);
-            let live = visible && (state.page == Page::Home || rate_changed);
+            // At a steady rate, old peaks must still scroll out of the visible chart.
+            let chart = state.page == Page::Links
+                && !PAUSED.load(Ordering::Relaxed)
+                && !Arc::ptr_eq(&state.status.samples, &status.samples);
+            let live = visible && (state.page == Page::Home || rate_changed || chart);
             state.status = Arc::new(status);
             if live {
                 HOME_DIRTY.store(true, Ordering::Release);
