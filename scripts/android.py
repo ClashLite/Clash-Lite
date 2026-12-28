@@ -64,6 +64,7 @@ REQUIRED_JNI_SYMBOLS = (
 
 ABI_TARGETS = {
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
+    "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi"),
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
 }
 
@@ -159,6 +160,7 @@ def validate_android_concord_elf(readelf_output: str, abi: str) -> None:
     machine = parse_readelf_machine(readelf_output)
     expected_machines = {
         "arm64-v8a": "AArch64",
+        "armeabi-v7a": "ARM",
         "x86_64": "Advanced Micro Devices X86-64",
     }
     expected = expected_machines.get(abi)
