@@ -2347,6 +2347,102 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         assert!(dir.path().join("Country.mmdb").is_file());
     }
     #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_app_and_site_precedence() {
+        // The test executable and a second local Concord process open the same
+        // two domains. Neither synthetic exit ever dials outside loopback.
+        fn exit(marker: u8) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+            let listener = free().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let start = Instant::now();
+                let mut hosts = Vec::new();
+                while hosts.len() < 2 && start.elapsed() < Duration::from_secs(30) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(4)))
+                        .unwrap();
+                    let mut header = [0; 2];
+                    stream.read_exact(&mut header).unwrap();
+                    stream.read_exact(&mut vec![0; header[1] as usize]).unwrap();
+                    stream.write_all(&[5, 0]).unwrap();
+                    let mut req = [0; 5];
+                    stream.read_exact(&mut req).unwrap();
+                    assert_eq!(&req[..4], &[5, 1, 0, 3]);
+                    let mut host = vec![0; req[4] as usize];
+                    stream.read_exact(&mut host).unwrap();
+                    hosts.push(String::from_utf8(host).unwrap());
+                    stream.read_exact(&mut header).unwrap();
+                    stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+                    let mut ping = [0];
+                    stream.read_exact(&mut ping).unwrap();
+                    stream.write_all(&[marker]).unwrap();
+                }
+                hosts
+            });
+            (port, handle)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let (app, app_requests) = exit(90);
+        let (site, site_requests) = exit(91);
+        let mixed = free().unwrap().local_addr().unwrap().port();
+        let mut spec:Value=serde_yaml::from_str(&format!(
+            "mixed-port: {mixed}\nmode: rule\nproxies:\n - {{name: AppExit, type: socks5, server: 127.0.0.1, port: {app}}}\n - {{name: WebExit, type: socks5, server: 127.0.0.1, port: {site}}}\nrules: ['MATCH,REJECT']"
+        )).unwrap();
+        let mut routes = crate::routing::Routes::default();
+        let process = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        routes.apps.insert(process.clone(), "AppExit".into());
+        let hosts = ["one.test", "two.test"];
+        for host in hosts {
+            routes.sites.insert(host.into(), "WebExit".into());
+        }
+        crate::routing::overlay_in(&mut spec, &routes, dir.path()).unwrap();
+        assert_eq!(
+            spec["rules"][0].as_str().unwrap(),
+            format!("PROCESS-NAME,{process},AppExit")
+        );
+        let core = Core::start_raw(
+            &files,
+            dir.path(),
+            None,
+            &serde_yaml::to_string(&spec).unwrap(),
+        )
+        .unwrap();
+        let other = free().unwrap().local_addr().unwrap().port();
+        let relay=Core::start_raw(&files,dir.path(),None,&format!("mixed-port: {other}\nmode: rule\nproxies: [{{name: Relay, type: socks5, server: 127.0.0.1, port: {}}}]\nrules: ['MATCH,Relay']",core.http_port.unwrap())).unwrap();
+        for host in hosts {
+            let mut req = vec![5, 1, 0, 3, host.len() as u8];
+            req.extend_from_slice(host.as_bytes());
+            req.extend_from_slice(&443u16.to_be_bytes());
+            for (source, marker) in [(&core, 90), (&relay, 91)] {
+                let (mut stream, _) = socks_request(source, &req);
+                stream.write_all(&[1]).unwrap();
+                let mut response = [0];
+                stream.read_exact(&mut response).unwrap();
+                assert_eq!(response, [marker], "{host}");
+            }
+        }
+        for handle in [app_requests, site_requests] {
+            assert_eq!(handle.join().unwrap(), hosts);
+        }
+    }
+
+    #[test]
     #[ignore = "requires the packaged core"]
     fn live_process_routing() {
         use crate::subscriptions::Operation;

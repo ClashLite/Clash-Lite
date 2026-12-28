@@ -267,6 +267,8 @@ pub enum GeoRequest {
 }
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GeoState {
+    #[serde(default)]
+    pub scheduled: bool,
     pub meta: crate::geo::Meta,
     pub busy: bool,
     pub result: Option<Result<String, String>>,

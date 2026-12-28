@@ -352,6 +352,7 @@ version = "0.6.2"
 dependencies = [
  "arboard",
  "async-channel",
+ "base64",
  "clashlite-common",
  "clashlite-compat",
  "clashlite-enhance",
@@ -394,6 +395,7 @@ dependencies = [
  "sha2",
  "socket2",
  "tempfile",
+ "ureq",
  "url",
  "windows 0.101.0",
  "windows-sys 0.101.0",

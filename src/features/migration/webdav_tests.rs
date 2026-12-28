@@ -16,6 +16,7 @@ use std::time::Duration;
 enum DavMode {
     Normal,
     Unauthorized,
+    Redirect,
     Timeout,
     Disconnect,
     ParentMissing,
@@ -203,7 +204,13 @@ fn handle_dav(stream: TcpStream, shared: &TestMutex<DavShared>) -> std::io::Resu
         if mode == DavMode::Disconnect {
             return Ok(());
         }
-        if mode == DavMode::Unauthorized {
+        if mode == DavMode::Redirect {
+            reply = Some((307, vec![("Location", "/elsewhere".into())], vec![]));
+        } else if mode == DavMode::Unauthorized
+            || !headers
+                .get("authorization")
+                .is_some_and(|v| v.starts_with("Basic "))
+        {
             reply = Some((
                 401,
                 vec![("WWW-Authenticate", "Basic realm=\"test\"".to_string())],
@@ -297,8 +304,18 @@ fn client(dav: &TestDav, keep: u32) -> (tempfile::TempDir, Client) {
 
 #[test]
 fn client_uploads_lists_downloads_and_deletes_against_the_loopback_stub() {
+    dav_round_trip(false);
+}
+
+#[test]
+fn android_transport_dav_round_trip() {
+    dav_round_trip(true);
+}
+
+fn dav_round_trip(use_android: bool) {
     let dav = TestDav::start();
-    let (_key, client) = client(&dav, 2);
+    let (_key, mut client) = client(&dav, 2);
+    client.use_android = use_android;
     client.test().unwrap();
     assert!(
         dav.requests().iter().any(|(m, _)| m == "PROPFIND"),
@@ -329,8 +346,18 @@ fn client_uploads_lists_downloads_and_deletes_against_the_loopback_stub() {
 
 #[test]
 fn client_error_modes_map_to_stable_codes_and_leave_nothing_behind() {
+    dav_failures(false);
+}
+
+#[test]
+fn android_transport_dav_failures() {
+    dav_failures(true);
+}
+
+fn dav_failures(use_android: bool) {
     let dav = TestDav::start();
-    let (_key, client) = client(&dav, 5);
+    let (_key, mut client) = client(&dav, 5);
+    client.use_android = use_android;
     for (mode, expected) in [
         (DavMode::Unauthorized, "webdav_unauthorized"),
         (DavMode::ParentMissing, "webdav_parent_missing"),
@@ -362,6 +389,29 @@ fn client_error_modes_map_to_stable_codes_and_leave_nothing_behind() {
     assert_eq!(dav.file_count(), 0, "{:?}", dav.file_names());
     dav.set_mode(DavMode::Normal);
     client.test().unwrap();
+}
+
+#[test]
+fn android_transport_restores_settings_and_rejects_redirects() {
+    let dav = TestDav::start();
+    let (_key, mut client) = client(&dav, 2);
+    client.use_android = true;
+    let mut files = crate::core::Files::default();
+    files.prefs.accent = Some(0xe91e63);
+    let bundle = crate::backup::Bundle::new(&files, false).0;
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    let name = backup_name(&bytes);
+    client.upload(&name, &bytes).unwrap();
+    let downloaded = client.download(&name).unwrap();
+    let restored = crate::backup::from_slice(&downloaded).unwrap();
+    assert_eq!(
+        restored.settings(Default::default()).0.accent,
+        Some(0xe91e63)
+    );
+    dav.set_mode(DavMode::Redirect);
+    let before = dav.requests().len();
+    assert_eq!(client.test().unwrap_err(), "webdav_status");
+    assert_eq!(dav.requests().len(), before + 1);
 }
 
 #[test]

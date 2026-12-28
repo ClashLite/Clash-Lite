@@ -899,7 +899,9 @@ fn serve_with_geo(
                         0
                     };
                     geo_restart = result.is_ok() && core.is_some();
+                    let scheduled = geo.borrow().scheduled;
                     *geo.borrow_mut() = GeoState {
+                        scheduled,
                         meta: crate::geo::Meta::load(&dir),
                         busy: false,
                         result: Some(
@@ -1054,6 +1056,7 @@ fn serve_with_geo(
             let reload_dns = dns_restart && core.is_some() && pending.is_none();
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let reload_dns = false;
+            let mut scheduled_geo = false;
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
@@ -1090,6 +1093,7 @@ fn serve_with_geo(
                     )
                 }
             {
+                scheduled_geo = true;
                 let g = geo.borrow();
                 Message::Geo(GeoRequest::Update {
                     site: g.meta.site_url.clone(),
@@ -2033,6 +2037,7 @@ fn serve_with_geo(
                             geo_task = Some(rx);
                             let mut g = geo.borrow_mut();
                             g.busy = true;
+                            g.scheduled = scheduled_geo;
                             g.result = None;
                         }
                         GeoRequest::Reset => {
@@ -2042,6 +2047,7 @@ fn serve_with_geo(
                             }
                             geo_restart = result.is_ok() && core.is_some();
                             *geo.borrow_mut() = GeoState {
+                                scheduled: false,
                                 meta: crate::geo::Meta::load(&dir),
                                 busy: false,
                                 result: Some(

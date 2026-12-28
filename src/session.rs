@@ -438,6 +438,7 @@ fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'
         });
     }
     if !new.geo.busy
+        && !new.geo.scheduled
         && new.geo.result != old.geo.result
         && let Some(result) = &new.geo.result
     {
@@ -527,6 +528,15 @@ pub fn note_status(mut status: Status) {
     }
     if let Some(n) = status.notice.take() {
         state.log("INFO", n);
+    }
+    if status.geo.scheduled
+        && status.geo.result != state.status.geo.result
+        && let Some(result) = &status.geo.result
+    {
+        match result {
+            Ok(msg) => state.log("INFO", msg.clone()),
+            Err(msg) => state.log("WARN", msg.clone()),
+        }
     }
     if status.save_failed && !state.status.save_failed {
         state.log("ERROR", crate::i18n::t().common.save_failed.into());
@@ -924,6 +934,18 @@ fn completion_only_reports_manual_results_once_per_action() {
     done.library.automatic = false;
     done.library.result = Some(Err("failed".into()));
     assert_eq!(completion(&busy, &done), Some("failed"));
+}
+
+#[test]
+fn scheduled_geo_does_not_replace_subscription_feedback() {
+    let old = Status::default();
+    let mut done = Status::default();
+    done.geo.result = Some(Err("geo".into()));
+    assert_eq!(completion(&old, &done), Some("geo"));
+    done.geo.scheduled = true;
+    assert_eq!(completion(&old, &done), None);
+    done.library.result = Some(Ok("import".into()));
+    assert_eq!(completion(&old, &done), Some("import"));
 }
 
 #[test]
