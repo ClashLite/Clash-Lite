@@ -220,10 +220,15 @@ def verify_live_manifest(
 
 def filter_existing(existing, fresh):
     """Select existing entries that survive merging with fresh entries."""
+    mobile = fresh[0]["platform"] == "android"
     newest = max(version_key(e) for e in fresh)
     stable = "stable" in fresh[0]["version_channel"]
     kept = []
     for entry in existing:
+        # Android and desktop have independent release schedules and version numbers.
+        if (entry["platform"] == "android") != mobile:
+            kept.append(entry)
+            continue
         if entry["version"] == fresh[0]["version"]:
             continue
         if stable and (version_key(entry) < newest or "stable" in entry["version_channel"]):
@@ -235,7 +240,7 @@ def filter_existing(existing, fresh):
 
 
 def merge(existing, fresh):
-    """A stable release replaces everything older; a preview keeps the current stable."""
+    """Within a release family, stable replaces older entries; a preview keeps the current stable."""
     merged = filter_existing(existing, fresh) + fresh
     merged.sort(key=lambda e: (version_key(e), e["platform"], e["url"]), reverse=True)
     return merged
@@ -279,7 +284,8 @@ def main():
             existing = json.loads(args.merge.read_text(encoding="utf-8"))
         kept = filter_existing(existing, fresh)
         if args.prune_dead and kept:
-            kept, removed = prune_dead(kept)
+            desktop, removed = prune_dead([e for e in kept if e["platform"] != "android"])
+            kept = desktop + [e for e in kept if e["platform"] == "android"]
             if removed:
                 versions = sorted({e.get("version", "?") for e in removed})
                 print(

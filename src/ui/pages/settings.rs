@@ -410,9 +410,20 @@ fn update_banners(rev: Signal<u64>) -> impl IntoElement {
                             )
                             .child(subtle(u.title)),
                     )
-                    .child(action(u.open_folder, true, || {
-                        session::send(Message::Update(clashlite::updater::Action::Open))
-                    }))
+                    .child(action(
+                        if cfg!(target_os = "android") {
+                            u.install
+                        } else {
+                            u.open_folder
+                        },
+                        true,
+                        || {
+                            #[cfg(target_os = "android")]
+                            session::send(Message::Update(clashlite::updater::Action::Details));
+                            #[cfg(not(target_os = "android"))]
+                            session::send(Message::Update(clashlite::updater::Action::Open));
+                        },
+                    ))
                     .into_element(),
             ),
             _ => None,
@@ -487,17 +498,19 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
             .test_id("settings-page-about")
             .pb_6()
             .child(system::about_hero(i))
-            .child(section_region(i, 8, move |_| {
-                split_section(
-                    ICON_REFRESH,
-                    t().update.title,
-                    false,
-                    false,
-                    narrow,
-                    update_controls().into_element(),
-                )
-                .into_element()
-            }))
+            .when(!cfg!(target_os = "android") || clashlite::IS_RELEASE, |v| {
+                v.child(section_region(i, 8, move |_| {
+                    split_section(
+                        ICON_REFRESH,
+                        t().update.title,
+                        false,
+                        false,
+                        narrow,
+                        update_controls().into_element(),
+                    )
+                    .into_element()
+                }))
+            })
             .child(section_region(i, 9, move |_| {
                 system::about_info_sections(&session::status().version, narrow)
             }))

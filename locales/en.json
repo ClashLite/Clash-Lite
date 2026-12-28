@@ -856,6 +856,8 @@
     "dmg_hint": "Clash Lite quits after opening the DMG. Drag the new version into Applications, choose Replace, then open it again. Subscriptions and settings are kept.",
     "open_dmg": "Open DMG and quit",
     "launch": "Start the new version and quit",
+    "android_hint": "Confirm in Android and allow installs from this source if prompted. Updating may interrupt the VPN.",
+    "android_invalid": "Package, signature or version mismatch, or Android could not open the installer.",
     "install_hint": "Clash Lite quits during installation, and the proxy is briefly interrupted.",
     "install": "Install update",
     "open_folder": "Open download folder",

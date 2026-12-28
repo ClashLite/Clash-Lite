@@ -23,6 +23,7 @@
       "RECEIVE_BOOT_COMPLETED",
       "WAKE_LOCK",
       "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+      "REQUEST_INSTALL_PACKAGES",
       "QUERY_ALL_PACKAGES"
     ],
     "queries": [
@@ -38,6 +39,7 @@
     "application": [
       "<activity android:name=\"app.clashlite.android.VpnPermissionActivity\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\"/>",
       "<activity android:name=\"app.clashlite.android.NodePickerActivity\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\"/>",
+      "<provider android:name=\"app.clashlite.android.UpdateProvider\" android:authorities=\"app.clashlite.android.updates\" android:exported=\"false\" android:grantUriPermissions=\"true\"/>",
       "<activity android:name=\"app.clashlite.android.ShareActivity\" android:exported=\"true\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Material.Light.Dialog.Alert\"><intent-filter><action android:name=\"android.intent.action.SEND\"/><category android:name=\"android.intent.category.DEFAULT\"/><data android:mimeType=\"text/*\"/><data android:mimeType=\"application/yaml\"/><data android:mimeType=\"application/x-yaml\"/><data android:mimeType=\"application/json\"/><data android:mimeType=\"application/octet-stream\"/><data android:mimeType=\"image/*\"/></intent-filter></activity>",
       "<activity android:name=\"app.clashlite.android.FilePickerActivity\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\"/>",
       "<service android:name=\"app.clashlite.android.ClashLiteVpnService\" android:permission=\"android.permission.BIND_VPN_SERVICE\" android:exported=\"false\" android:foregroundServiceType=\"specialUse\"><intent-filter><action android:name=\"android.net.VpnService\"/></intent-filter><property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"vpn\"/></service>",

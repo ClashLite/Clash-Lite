@@ -786,3 +786,111 @@ fn dev_build_disables_all_update_checks() {
     assert!(matches!(m.state, State::Current));
     assert!(m.job.is_none());
 }
+
+#[test]
+fn android_manifest_filters_abi_channel_repository_and_integrity() {
+    let repo = "https://github.com/ClashLite/Clash-Lite";
+    let entry = |version: &str, abi: &str| {
+        serde_json::json!({
+            "platform":"android", "version":version, "abis":[abi], "size":12345,
+            "version_channel":["stable","beta"], "sha256":"ab".repeat(32),
+            "url":format!("{repo}/releases/download/v{version}/ClashLite-{version}-android-{abi}.apk")
+        })
+    };
+    let mut legacy = entry("0.1.4", "arm64-v8a");
+    legacy["url"] = serde_json::json!(format!(
+        "{ANDROID_REPO}/releases/download/v0.1.4/ClashLite-0.1.4-android-arm64-v8a.apk"
+    ));
+    let legacy = serde_json::to_vec(&[legacy]).unwrap();
+    assert!(matches!(
+        select_manifest_for(&legacy, "0.1.2", false, repo, "android", "aarch64"),
+        Some(State::Available(_))
+    ));
+    for (arch, abi) in [
+        ("arm", "armeabi-v7a"),
+        ("aarch64", "arm64-v8a"),
+        ("x86_64", "x86_64"),
+    ] {
+        let body = serde_json::to_vec(&[entry("0.7.0", abi), entry("0.7.1-beta.1", abi)]).unwrap();
+        for (beta, expected) in [(false, "0.7.0"), (true, "0.7.1-beta.1")] {
+            let Some(State::Available(pkg)) =
+                select_manifest_for(&body, "0.6.2", beta, repo, "android", arch)
+            else {
+                panic!("missing Android {arch}")
+            };
+            assert_eq!(pkg.version, expected);
+            assert!(pkg.installer && pkg.format == Format::Apk);
+        }
+        assert!(matches!(
+            select_manifest_for(&body, "0.7.0", false, repo, "android", arch),
+            Some(State::Current)
+        ));
+        for (key, value) in [
+            ("abis", serde_json::json!(["unknown"])),
+            ("sha256", serde_json::json!("bad")),
+            ("url", serde_json::json!("https://example.invalid/test.apk")),
+            ("size", serde_json::json!(0)),
+            ("platform", serde_json::json!("linux")),
+        ] {
+            let mut bad = entry("0.7.0", abi);
+            bad[key] = value;
+            let body = serde_json::to_vec(&[bad]).unwrap();
+            assert!(select_manifest_for(&body, "0.6.2", false, repo, "android", arch).is_none());
+        }
+    }
+}
+
+#[test]
+fn mobile_transfer_verifies_abi_package_and_resumes_only_exact_ranges() {
+    let (data, _, mut pkg) = fixture();
+    pkg.format = Format::Apk;
+    pkg.installer = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = pkg.partial(dir.path());
+    let (worker, events, server) = mock(vec![
+        full(data.clone()),
+        (
+            format!(
+                "206 Partial Content\r\nContent-Range: bytes 120-{}/{}",
+                data.len() - 1,
+                data.len()
+            ),
+            data[120..].to_vec(),
+        ),
+        full(data.clone()),
+    ]);
+    let fetch = || worker.fetch_mobile(&worker.repository, &path, Some(&pkg), 0);
+    assert_eq!(fetch(), Ok(200));
+    assert!(
+        events
+            .try_iter()
+            .any(|s| matches!(s,State::Downloading{received,..} if received==pkg.size))
+    );
+    assert!(verified(&path, &pkg));
+    let mut invalid = pkg.clone();
+    invalid.size += 1;
+    assert!(!verified(&path, &invalid));
+    invalid.size -= 1;
+    let mut corrupt = data.clone();
+    corrupt[77] ^= 1;
+    fs::write(&path, &corrupt).unwrap();
+    assert!(!verified(&path, &invalid));
+    corrupt[0] = 0;
+
+    invalid.sha256 = Sha256::digest(&corrupt)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    fs::write(&path, &corrupt).unwrap();
+    assert!(!verified(&path, &invalid));
+
+    fs::write(&path, &data[..120]).unwrap();
+    assert_eq!(fetch(), Ok(206));
+    assert!(verified(&path, &pkg));
+    fs::write(&path, &data[..120]).unwrap();
+    assert_eq!(fetch(), Err(RANGE));
+    assert_eq!(fs::metadata(&path).unwrap().len(), 120);
+    assert!(server.join().unwrap()[1].contains("range: bytes=120-"));
+    worker.cancel.store(DISCARD, Ordering::Relaxed);
+    assert_eq!(fetch(), Err(t().updater.cancelled));
+}

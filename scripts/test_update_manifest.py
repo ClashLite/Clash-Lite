@@ -107,6 +107,16 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             update_manifest.entries("1.2.0", self.dir, {})
 
+    def test_android_and_desktop_update_independently(self):
+        stable = self.release("v1.2.0")
+        mobile = [dict(stable[0], platform="android", version=v)
+                  for v in ("0.1.4", "1.2.0", "1.3.0-beta.1")]
+        mobile[-1]["version_channel"] = ["beta"]
+        for desktop in (stable, self.release("v1.3.0-beta.1")):
+            merged = update_manifest.merge(mobile, desktop)
+            self.assertCountEqual(merged, mobile + desktop)
+        self.assertCountEqual(update_manifest.merge(stable, mobile[:1]), stable + mobile[:1])
+
     def test_preview_keeps_stable_and_stable_replaces_older(self):
         stable = self.release("v1.2.0")
         preview = self.release("v1.3.0-beta.1")

@@ -139,6 +139,10 @@ public final class AndroidBridge {
         }
     }
 
+    public static boolean verifyUpdate(Context context, String name, String version, boolean open) {
+        return UpdateProvider.check(context, name, version, open);
+    }
+
     public static String takeShare(Context context) {
         return ShareActivity.take();
     }

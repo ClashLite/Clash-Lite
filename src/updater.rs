@@ -2,11 +2,12 @@
 use crate::i18n::t;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "android"))]
+use std::process::Stdio;
 use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -16,6 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ANDROID_REPO: &str = "https://github.com/ClashLite/ClashLite-Android";
+#[cfg(target_os = "android")]
+const API: &str = "https://api.github.com/repos/ClashLite/ClashLite-Android/releases/latest";
+#[cfg(not(target_os = "android"))]
 const API: &str = "https://api.github.com/repos/ClashLite/Clash-Lite/releases/latest";
 const DISCARD: u8 = 1;
 const EXIT: u8 = 2;
@@ -25,7 +30,12 @@ const RANGE: &str = "range";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 const CHECK_EVERY: Duration = Duration::from_secs(3 * 3600);
 const RETRY_AFTER: Duration = Duration::from_secs(600);
+#[cfg(target_os = "android")]
+const BETA_API: &str =
+    "https://api.github.com/repos/ClashLite/ClashLite-Android/releases?per_page=8";
+#[cfg(not(target_os = "android"))]
 const BETA_API: &str = "https://api.github.com/repos/ClashLite/Clash-Lite/releases?per_page=8";
+#[cfg(not(target_os = "android"))]
 const LATEST_PAGE: &str = "https://github.com/ClashLite/Clash-Lite/releases/latest";
 // Published with the website. GitHub stays the fallback whenever it is missing or has no match.
 const MANIFEST: &str = "https://clashlite.github.io/ClashLite-web/update.json";
@@ -53,7 +63,12 @@ pub enum Action {
     Download,
     Cancel,
     Open,
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     Install,
     Dismiss,
     Details,
@@ -92,6 +107,9 @@ pub struct Package {
     sha256: String,
     #[serde(default)]
     format: Format,
+    #[cfg(target_os = "android")]
+    #[serde(default)]
+    unified_repository: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,10 +122,13 @@ enum Format {
     Deb,
     Rpm,
     AppImage,
+    Apk,
 }
 impl Format {
     fn of(name: &str) -> Self {
-        if name.ends_with(".exe") {
+        if name.ends_with(".apk") {
+            Self::Apk
+        } else if name.ends_with(".exe") {
             Self::Exe
         } else if name.ends_with(".dmg") {
             Self::Dmg
@@ -141,7 +162,28 @@ struct Asset {
     digest: Option<String>,
 }
 
+fn android_abi(arch: &str) -> Option<&'static str> {
+    match arch {
+        "aarch64" => Some("arm64-v8a"),
+        "arm" => Some("armeabi-v7a"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+fn android_filename(version: &str, abi: &str) -> String {
+    format!("ClashLite-{version}-android-{abi}.apk")
+}
+
 fn filename(version: &str, installer: bool) -> Result<String> {
+    if cfg!(target_os = "android") {
+        let abi = android_abi(std::env::consts::ARCH).ok_or(t().updater.arch)?;
+        return if installer {
+            Ok(android_filename(version, abi))
+        } else {
+            Err(t().updater.arch)
+        };
+    }
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -284,6 +326,9 @@ fn package_from(release: Release, version: String) -> Result<State> {
     let installer = native
         .as_ref()
         .is_some_and(|name| release.assets.iter().any(|a| &a.name == name));
+    if cfg!(target_os = "android") && !installer {
+        return Ok(State::Missing(version));
+    }
     let name = if installer { native } else { zip }.ok_or(t().updater.arch)?;
     let Some(asset) = release.assets.into_iter().find(|a| a.name == name) else {
         return Ok(State::Missing(version));
@@ -308,12 +353,16 @@ fn package_from(release: Release, version: String) -> Result<State> {
         size: asset.size,
         sha256: sha256.to_ascii_lowercase(),
         format,
+        #[cfg(target_os = "android")]
+        unified_repository: false,
     }))
 }
 
 #[derive(Deserialize)]
 struct ManifestEntry {
     platform: String,
+    #[serde(default)]
+    abis: Vec<String>,
     version: String,
     url: String,
     sha256: String,
@@ -327,13 +376,37 @@ struct ManifestEntry {
 /// Reads the website manifest. `None` means it says nothing about this machine, so ask GitHub.
 /// An entry counts only if its URL is the exact release file this build would download.
 fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> Option<State> {
+    select_manifest_for(
+        body,
+        current,
+        beta,
+        repository,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+fn select_manifest_for(
+    body: &[u8],
+    current: &str,
+    beta: bool,
+    repository: &str,
+    platform: &str,
+    arch: &str,
+) -> Option<State> {
+    let android = if platform == "android" {
+        Some(android_abi(arch)?)
+    } else {
+        None
+    };
     let entries: Vec<ManifestEntry> = serde_json::from_slice(body).ok()?;
     let current = Version::parse(current).ok()?;
     let channel = if beta { "beta" } else { "stable" };
     let mut known = false;
     let mut best: Option<(Version, bool, ManifestEntry)> = None;
     for entry in entries {
-        if entry.platform != std::env::consts::OS
+        if entry.platform != platform
+            || android.is_some_and(|abi| !entry.abis.iter().any(|a| a == abi))
             || !entry.version_channel.iter().any(|c| c == channel)
         {
             continue;
@@ -345,15 +418,31 @@ fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> 
             continue;
         }
         let normalized = version.to_string();
-        let url = |installer| {
-            filename(&normalized, installer).ok().map(|name| {
+        let url = |installer: bool| {
+            let name = if let Some(abi) = android {
+                installer.then(|| android_filename(&normalized, abi))
+            } else {
+                filename(&normalized, installer).ok()
+            };
+            name.map(|name| {
                 format!(
                     "{}/releases/download/v{normalized}/{name}",
                     repository.trim_end_matches('/')
                 )
             })
         };
-        let native = url(true).is_some_and(|u| u == entry.url);
+        let native = url(true).is_some_and(|u| u == entry.url)
+            || android.is_some_and(|abi| {
+                [ANDROID_REPO, env!("CARGO_PKG_REPOSITORY")]
+                    .iter()
+                    .any(|base| {
+                        entry.url
+                            == format!(
+                                "{base}/releases/download/v{normalized}/{}",
+                                android_filename(&normalized, abi)
+                            )
+                    })
+            });
         if !native && url(false).is_none_or(|u| u != entry.url) {
             continue;
         }
@@ -388,6 +477,10 @@ fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> 
         installer: format.launches(),
         size: entry.size,
         sha256: entry.sha256.to_ascii_lowercase(),
+        #[cfg(target_os = "android")]
+        unified_repository: entry
+            .url
+            .starts_with(concat!(env!("CARGO_PKG_REPOSITORY"), "/")),
         format,
     }))
 }
@@ -476,6 +569,151 @@ struct Worker {
     cancel: Arc<AtomicU8>,
 }
 impl Worker {
+    #[cfg(target_os = "android")]
+    fn fetch(
+        &self,
+        url: &str,
+        path: &Path,
+        package: Option<&Package>,
+        retries: u8,
+        _range_supported: bool,
+    ) -> Result<u16> {
+        self.fetch_mobile(url, path, package, retries)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn fetch_mobile(
+        &self,
+        url: &str,
+        path: &Path,
+        package: Option<&Package>,
+        retries: u8,
+    ) -> Result<u16> {
+        use std::io::Write;
+        let limit = package.map_or(1024 * 1024, |p| p.size);
+        let offset = if package.is_some() {
+            path.metadata().map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        if self.cancel.load(Ordering::Relaxed) != 0 {
+            return Err(t().updater.cancelled);
+        }
+        let local = cfg!(test) && url.starts_with("http://127.0.0.1:");
+        let proxy = self
+            .port
+            .map(|port| ureq::Proxy::new(&format!("http://127.0.0.1:{port}")))
+            .transpose()
+            .map_err(|_| NETWORK)?;
+        let agent = ureq::Agent::config_builder()
+            .proxy(proxy)
+            .https_only(!local)
+            .http_status_as_error(false)
+            .max_redirects(5)
+            .timeout_global(Some(Duration::from_secs(if package.is_some() {
+                600
+            } else {
+                25
+            })))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_body(Some(Duration::from_secs(15)))
+            .build()
+            .new_agent();
+        let mut req = agent
+            .get(url)
+            .header(
+                "User-Agent",
+                concat!("Clash-Lite/", env!("CARGO_PKG_VERSION")),
+            )
+            .header("Accept-Encoding", "identity");
+        if offset > 0 {
+            req = req.header("Range", format!("bytes={offset}-"));
+        }
+        let mut response = req.call().map_err(|_| NETWORK)?;
+        let status = response.status().as_u16();
+        if offset > 0 {
+            if matches!(status, 200 | 416) {
+                return Err(RANGE);
+            }
+            if status != 206 {
+                return Ok(status);
+            }
+            let expected = format!("bytes {offset}-{}/{}", limit - 1, limit);
+            if response
+                .headers()
+                .get("Content-Range")
+                .and_then(|h| h.to_str().ok())
+                != Some(&expected)
+            {
+                return Err(RANGE);
+            }
+        } else if status != 200 {
+            return Ok(status);
+        }
+        if response
+            .headers()
+            .get("Content-Length")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some_and(|size| size > limit.saturating_sub(offset))
+        {
+            return Err(BAD_FILE);
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(offset > 0)
+            .truncate(offset == 0)
+            .open(path)
+            .map_err(|_| IO)?;
+        let mut meter = Meter {
+            at: Instant::now(),
+            baseline: offset,
+            speed: None,
+        };
+        let mut last = Instant::now();
+        let mut bytes = offset;
+        let mut block = [0; 32768];
+        let mut reader = response.body_mut().as_reader();
+        loop {
+            if self.cancel.load(Ordering::Relaxed) != 0 {
+                return Err(t().updater.cancelled);
+            }
+            let n = reader.read(&mut block).map_err(|_| {
+                if package.is_some() {
+                    INTERRUPTED
+                } else {
+                    NETWORK
+                }
+            })?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            if bytes > limit {
+                return Err(BAD_FILE);
+            }
+            file.write_all(&block[..n]).map_err(|_| IO)?;
+            if let Some(p) = package
+                && (last.elapsed() >= Duration::from_millis(150) || bytes == limit)
+            {
+                last = Instant::now();
+                let _ = self.events.send(State::Downloading {
+                    received: bytes,
+                    speed: meter.sample(last, bytes),
+                    retries,
+                    port: self.port,
+                    package: p.clone(),
+                });
+            }
+        }
+        if package.is_some() && bytes != limit {
+            return Err(INTERRUPTED);
+        }
+        Ok(status)
+    }
+
+    #[cfg(not(target_os = "android"))]
     // Curl writes directly to a private staging file. Only the HTTP status
     // goes into the pipe, so polling cannot deadlock on a full stdout buffer.
     fn fetch(
@@ -625,6 +863,7 @@ impl Worker {
             .ok_or(NETWORK)
     }
 
+    #[cfg(not(target_os = "android"))]
     fn curl(&self) -> Result<std::process::Command> {
         let mut cmd = crate::subscriptions::curl()?;
         cmd.arg("-q");
@@ -652,6 +891,7 @@ impl Worker {
         Ok(cmd)
     }
 
+    #[cfg(not(target_os = "android"))]
     fn effective_url(&self, url: &str) -> Result<String> {
         let output = self
             .curl()?
@@ -673,6 +913,7 @@ impl Worker {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn content_length(&self, url: &str) -> Result<u64> {
         let output = self
             .curl()?
@@ -780,6 +1021,7 @@ impl Worker {
         serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec())
     }
 
+    #[cfg(not(target_os = "android"))]
     fn fallback(&self, dir: &Path) -> Result<Option<State>> {
         let page = match self.effective_url(LATEST_PAGE) {
             Ok(page) => page,
@@ -872,6 +1114,7 @@ impl Worker {
         }
         match response? {
             404 => Ok(State::Empty),
+            #[cfg(not(target_os = "android"))]
             403 | 429 if api == API => self.fallback(dir)?.ok_or(t().updater.rate_limited),
             403 | 429 => Err(t().updater.rate_limited),
             200 => {
@@ -898,6 +1141,8 @@ impl Worker {
     fn resume(&self, dir: &Path, state: State) -> Result<State> {
         if let State::Available(p) = &state {
             if verified(&p.path(dir)?, p) {
+                #[cfg(target_os = "android")]
+                p.verify_android(false)?;
                 return Ok(State::Ready(p.clone()));
             }
             // Only an earlier explicit download creates this exact identity.
@@ -909,9 +1154,16 @@ impl Worker {
     }
 
     fn download(&self, dir: &Path, p: &Package) -> Result<State> {
+        let base = self.repository.trim_end_matches('/');
+        #[cfg(target_os = "android")]
+        let base = if p.unified_repository {
+            env!("CARGO_PKG_REPOSITORY")
+        } else {
+            base
+        };
         let direct = format!(
             "{}/releases/download/{}/{}",
-            self.repository.trim_end_matches('/'),
+            base,
             p.tag,
             filename(&p.version, p.installer)?
         );
@@ -939,6 +1191,11 @@ impl Worker {
             return Err(t().updater.paused);
         }
         fs::rename(part, p.path(dir)?).map_err(|_| IO)?;
+        #[cfg(target_os = "android")]
+        if let Err(e) = p.verify_android(false) {
+            let _ = fs::remove_file(p.path(dir)?);
+            return Err(e);
+        }
         Ok(State::Ready(p.clone()))
     }
 
@@ -1004,6 +1261,21 @@ impl Worker {
 }
 
 impl Package {
+    #[cfg(target_os = "android")]
+    fn verify_android(&self, open: bool) -> Result<()> {
+        if self.format == Format::Apk
+            && crate::platform::android::verify_update(
+                &filename(&self.version, true)?,
+                &self.version,
+                open,
+            )
+        {
+            Ok(())
+        } else {
+            Err(t().update.android_invalid)
+        }
+    }
+
     pub fn appimage(&self) -> bool {
         self.format == Format::AppImage
     }
@@ -1038,7 +1310,7 @@ fn verified(path: &Path, p: &Package) -> bool {
             .and_then(|mut f| f.read_exact(&mut magic))
             .is_ok()
         && match p.format {
-            Format::Zip => magic == *b"PK\x03\x04",
+            Format::Zip | Format::Apk => magic == *b"PK\x03\x04",
             Format::Exe => magic.starts_with(b"MZ"),
             Format::Dmg => dmg_format(path),
             Format::Deb => magic.starts_with(b"!<ar"),
@@ -1247,6 +1519,12 @@ impl Manager {
                         {
                             self.confirm = !self.prompt;
                         }
+                        #[cfg(target_os = "android")]
+                        if matches!(state, State::Failed(_))
+                            && matches!(self.state, State::Ready(_))
+                        {
+                            self.prompt = true;
+                        }
                         if matches!(state, State::Failed(_)) && self.next.is_some() {
                             self.next = Some(Instant::now() + RETRY_AFTER);
                         }
@@ -1370,6 +1648,37 @@ impl Manager {
                 };
                 Some(package)
             }
+            #[cfg(target_os = "android")]
+            Action::Install => {
+                let State::Ready(pkg) = &self.state else {
+                    return;
+                };
+                let pkg = pkg.clone();
+                self.prompt = false;
+                self.confirm = false;
+                // Keep Ready while handing off so a successful launch does not prompt twice.
+                let dir = self.dir.clone();
+                let (events, rx) = mpsc::channel();
+                let cancel = Arc::new(AtomicU8::new(0));
+                let stopped = cancel.clone();
+                let handle = thread::spawn(move || {
+                    let result = pkg.path(&dir).and_then(|path| {
+                        if !verified(&path, &pkg) {
+                            return Err(BAD_FILE);
+                        }
+                        if stopped.load(Ordering::Relaxed) != 0 {
+                            return Err(INTERRUPTED);
+                        }
+                        pkg.verify_android(true)
+                    });
+                    let _ = events.send(match result {
+                        Ok(()) => State::Ready(pkg),
+                        Err(e) => State::Failed(describe(e)),
+                    });
+                });
+                self.job = Some(Job { rx, cancel, handle });
+                return;
+            }
             Action::Open if matches!(self.state, State::Ready(_)) => {
                 self.confirm = false;
                 crate::commands::reveal_folder(&self.dir);
@@ -1386,7 +1695,12 @@ impl Manager {
             beta,
             mirror: self.mirror,
             manifest: MANIFEST.into(),
-            repository: env!("CARGO_PKG_REPOSITORY").into(),
+            repository: if cfg!(target_os = "android") {
+                ANDROID_REPO
+            } else {
+                env!("CARGO_PKG_REPOSITORY")
+            }
+            .into(),
             events,
             cancel: cancel.clone(),
         };

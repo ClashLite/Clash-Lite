@@ -31,6 +31,10 @@ class AndroidHelperTests(unittest.TestCase):
         self.assertIn('android:exported="false"', picker)
         self.assertIn('android:excludeFromRecents="true"', picker)
         self.assertIn("app.clashlite.permission.AUTOMATION", manifest)
+        provider = next(item for item in cfg["android"]["application"] if "UpdateProvider" in item)
+        self.assertIn('android:authorities="app.clashlite.updates"', provider)
+        self.assertIn('android:exported="false"', provider)
+        self.assertIn('android:grantUriPermissions="true"', provider)
         self.assertNotIn("app.clashlite.android.permission.AUTOMATION", manifest)
         with self.assertRaises(SystemExit):
             android.configure_identity(cfg, None)

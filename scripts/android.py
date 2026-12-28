@@ -532,6 +532,9 @@ def inspect_apk(
         "app.clashlite.android.VpnPermissionActivity",
         "app.clashlite.android.NodePickerActivity",
         "app.clashlite.android.ShareActivity",
+        "app.clashlite.android.UpdateProvider",
+        f"{package}.updates",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
         "app.clashlite.android.FilePickerActivity",
         "app.clashlite.android.ClashLiteVpnService",
         "app.clashlite.android.ClashLiteTileService",
@@ -644,6 +647,7 @@ def configure_identity(cfg: dict, upgrade_code: int | None) -> None:
     # across the two installed apps, even when they have different signers.
     cfg["android"]["application"] = [
         item.replace(f"{DEV_PACKAGE}.permission.", f"{UPGRADE_PACKAGE}.permission.")
+            .replace(f"{DEV_PACKAGE}.updates", f"{UPGRADE_PACKAGE}.updates")
         for item in cfg["android"]["application"]
     ]
 
@@ -706,6 +710,7 @@ def cmd_build(args: argparse.Namespace) -> None:
     env = os.environ.copy()
     env["ANDROID_HOME"] = str(sdk)
     env["ANDROID_NDK_HOME"] = str(ndk)
+    env["CLASHLITE_OFFICIAL_RELEASE"] = "1" if upgrade else "0"
     if args.concord_sha256:
         env["CLASHLITE_CONCORD_SHA256"] = args.concord_sha256
 

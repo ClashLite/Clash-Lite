@@ -746,6 +746,27 @@ mod jni_bridge {
         })
     }
 
+    pub fn verify_update(name: &str, version: &str, open: bool) -> bool {
+        with_bridge(|env, cls, ctx| {
+            let file = env.new_string(name).map_err(|e| clear_err(env, e))?;
+            let expected = env.new_string(version).map_err(|e| clear_err(env, e))?;
+            env.call_static_method(
+                cls,
+                "verifyUpdate",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Z",
+                &[
+                    JValue::Object(ctx),
+                    JValue::Object(&file),
+                    JValue::Object(&expected),
+                    JValue::Bool(open as u8),
+                ],
+            )
+            .and_then(|r| r.z())
+            .map_err(|e| clear_err(env, e))
+        })
+        .unwrap_or(false)
+    }
+
     pub fn clipboard_image() -> Option<PathBuf> {
         with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "readClipboardImage"))
             .ok()
@@ -949,7 +970,7 @@ pub use jni_bridge::{
     list_installed_apps, open_document, open_url, paths, prepare_vpn_intent, probe_http,
     read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
     set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
-    vpn_prepared,
+    verify_update, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]
