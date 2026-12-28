@@ -307,12 +307,7 @@ pub(super) fn appearance_section(
             let active = i.minimal_home.get();
             b4_toggle(t().settings.minimal_home, None, active, true, move || {
                 let saved = clashlite::platform::android::data_dir().is_some_and(|dir| {
-                    let path = dir.join("minimal-home");
-                    if active {
-                        std::fs::remove_file(path).is_ok()
-                    } else {
-                        std::fs::write(path, b"1").is_ok()
-                    }
+                    clashlite::platform::android::set_minimal_home(dir, !active).is_ok()
                 });
                 if saved {
                     i.minimal_home.set(!active);
@@ -324,13 +319,7 @@ pub(super) fn appearance_section(
         }))
         .child(b4_nav(t().shell.edit_cards, move || {
             i.dashboard.set(Some(session::status().prefs.dashboard))
-        }))
-        .child(dynamic(move || {
-            view().when_some(i.dashboard.get(), |v, draft| {
-                v.child(crate::ui::dashboard::editor(i.dashboard, draft))
-            })
-        }))
-        .child(super::palette::dialog(i));
+        }));
     split_section(
         ICON_APPEARANCE,
         st.section_appearance,

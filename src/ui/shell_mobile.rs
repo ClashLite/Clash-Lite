@@ -11,7 +11,7 @@ use super::*;
 mod minimal;
 
 pub(super) use super::mobile_nav::dock_space;
-use super::mobile_nav::{navigation, page_label};
+use super::mobile_nav::{minimal_page, navigation, page_label};
 
 pub(super) fn shell_mobile(
     page: Signal<Page>,
@@ -266,7 +266,7 @@ pub(super) fn shell_mobile(
             let _ = inputs.locale_rev.get();
             let save_failed = inputs.save_failed.get();
             let main_settings = current == Page::Settings && sections[1].get().is_none();
-            if current == Page::Home && inputs.minimal_home.get() {
+            if minimal_page(current, inputs.minimal_home.get()) {
                 return minimal::home_view(page, inputs, picker, query);
             }
             let content = shell::page_body(page, inputs, sections, rev);
@@ -297,7 +297,7 @@ pub(super) fn shell_mobile(
         .text_size(px(TEXT_BODY))
         .flex_col()
         .child(dynamic(move || {
-            if inputs.minimal_home.get() && page.get() == Page::Home {
+            if minimal_page(page.get(), inputs.minimal_home.get()) {
                 view().into_element()
             } else {
                 header().into_element()

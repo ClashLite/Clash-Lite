@@ -204,7 +204,7 @@ struct Inputs {
     settings_tab: Signal<usize>,
     /// Whether the Android two-level Settings UI is currently inside a category sub-page.
     settings_mobile_detail: Signal<bool>,
-    /// Whether the inline Settings search bar is currently expanded.
+    /// Android home layout, independent of the dashboard card choices.
     #[cfg(target_os = "android")]
     minimal_home: Signal<bool>,
     #[cfg(any(target_os = "android", test))]
@@ -1593,7 +1593,7 @@ impl Inputs {
             #[cfg(target_os = "android")]
             minimal_home: signal(
                 clashlite::platform::android::data_dir()
-                    .is_some_and(|dir| dir.join("minimal-home").is_file()),
+                    .is_some_and(clashlite::platform::android::minimal_home),
             ),
             settings_mobile_detail: signal(false),
             settings_search_open: signal(false),

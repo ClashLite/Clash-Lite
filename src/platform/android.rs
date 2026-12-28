@@ -167,6 +167,23 @@ pub fn data_dir() -> Option<&'static Path> {
     ANDROID_DATA_DIR.get().map(PathBuf::as_path)
 }
 
+/// Keep the existing Android-only preference separate from the shared card layout.
+pub fn minimal_home(dir: &Path) -> bool {
+    dir.join("minimal-home").is_file()
+}
+
+pub fn set_minimal_home(dir: &Path, enabled: bool) -> std::io::Result<()> {
+    let path = dir.join("minimal-home");
+    if enabled {
+        std::fs::write(path, b"1")
+    } else {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
 /// Loads persisted Android VPN settings from `dir/android_vpn.json`.
 pub fn load_vpn_settings(dir: &Path) -> AndroidVpnSettings {
     let path = dir.join(VPN_SETTINGS_FILE);

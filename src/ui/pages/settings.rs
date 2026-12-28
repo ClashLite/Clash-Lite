@@ -9,6 +9,19 @@ mod mobile;
 mod network;
 #[cfg(any(target_os = "android", test))]
 mod palette;
+
+/// Mount at the window root, outside scrollable settings cards and the dock.
+#[cfg(any(target_os = "android", test))]
+pub(in crate::ui) fn appearance_overlays(i: Inputs) -> impl IntoElement {
+    view()
+        .child(dynamic(move || {
+            view().when_some(i.dashboard.get(), |v, draft| {
+                v.child(crate::ui::dashboard::editor(i.dashboard, draft))
+            })
+        }))
+        .child(palette::dialog(i))
+}
+
 mod system;
 
 const SETTINGS_MAX_W: f32 = 750.;

@@ -209,17 +209,30 @@ pub(super) fn edge_hex() -> u32 {
     if dark() { 0x2c2f36 } else { 0xe4e6eb }
 }
 pub(super) fn accent_hex() -> u32 {
-    match custom_accent() {
-        Some(rgb) if cfg!(target_os = "android") => rgb,
+    resolved_accent_hex(custom_accent(), dark(), cfg!(target_os = "android"))
+}
+
+#[test]
+fn android_plot_and_palette_keep_the_same_rgb_in_both_themes() {
+    for night in [false, true] {
+        for color in [0x000000, 0xff69b4, 0xffffff] {
+            assert_eq!(resolved_accent_hex(Some(color), night, true), color);
+        }
+    }
+}
+
+fn resolved_accent_hex(custom: Option<u32>, night: bool, android: bool) -> u32 {
+    match custom {
+        Some(rgb) if android => rgb,
         Some(rgb) => {
-            if dark() {
+            if night {
                 blend_rgb(rgb, 0xffffff, 0.22)
             } else {
                 rgb
             }
         }
         None => {
-            if dark() {
+            if night {
                 0x53a6ff
             } else {
                 0x146cd6

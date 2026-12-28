@@ -213,7 +213,75 @@ mod popup_tests {
         let i = Inputs::new();
         i.accent_hex.set("#ff69b4".into());
         i.accent_dialog.set(true);
-        view().size_full().child(dialog(i))
+        view()
+            .size_full()
+            .child(super::super::appearance_overlays(i))
+    }
+
+    #[component]
+    fn CardsPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        i.dashboard.set(Some(Default::default()));
+        view()
+            .size_full()
+            .child(super::super::appearance_overlays(i))
+    }
+
+    #[test]
+    fn mobile_card_editor_toggles_resets_and_closes() {
+        let _guard = crate::ui::tests::preview_session();
+        let (tx, rx) = std::sync::mpsc::channel();
+        session::bind_commands(tx);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CardsPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(360.), px(800.)))
+            .unwrap();
+        app.wait_for("id:card-options").unwrap();
+        let tr = t();
+        app.press(&format!("id:card-options >> {}", tr.dashboard.sites))
+            .unwrap();
+        app.press(tr.dashboard.reset).unwrap();
+        app.press(tr.common.close).unwrap();
+        app.wait_for_gone("id:card-options", std::time::Duration::from_secs(2))
+            .unwrap();
+        let layouts: Vec<_> = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                Message::Set(Change::Dashboard(layout)) => Some(layout),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(layouts.len(), 2);
+        assert_ne!(layouts[0].sites, layouts[1].sites);
+        assert_eq!(layouts[1], Default::default());
+    }
+
+    #[test]
+    fn mobile_palette_saves_exact_preview_rgb() {
+        let _guard = crate::ui::tests::preview_session();
+        let (tx, rx) = std::sync::mpsc::channel();
+        session::bind_commands(tx);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PalettePreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(320.), px(700.)))
+            .unwrap();
+        app.wait_for(t().settings.custom_accent).unwrap();
+        app.press(t().common.save).unwrap();
+        app.wait_for_gone(
+            t().settings.custom_accent,
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(
+            rx.try_iter()
+                .any(|msg| matches!(msg, Message::Set(Change::Accent(Some(0xff69b4)))))
+        );
     }
 
     #[test]

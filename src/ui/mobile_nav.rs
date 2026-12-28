@@ -4,6 +4,18 @@ use super::*;
 const PRIMARY_TABS: [Page; 4] = [Page::Home, Page::Proxy, Page::Files, Page::Rules];
 const MORE_PAGES: [Page; 4] = [Page::Links, Page::Test, Page::Logs, Page::Settings];
 
+pub(super) fn minimal_page(page: Page, enabled: bool) -> bool {
+    enabled && page == Page::Home
+}
+
+#[test]
+fn minimal_layout_is_limited_to_the_home_tab() {
+    for page in PRIMARY_TABS.into_iter().chain(MORE_PAGES) {
+        assert!(!minimal_page(page, false));
+        assert_eq!(minimal_page(page, true), page == Page::Home);
+    }
+}
+
 pub(super) fn dock_space() -> f32 {
     safe_area().bottom.0 + 86.
 }

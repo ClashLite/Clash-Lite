@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn dashboard_edits_and_reset_survive_reopen_without_changing_minimal_home() {
+    use crate::preferences::{Change, Dashboard};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files.json");
+    use crate::platform::android::{minimal_home, set_minimal_home};
+    assert!(!minimal_home(dir.path()));
+    set_minimal_home(dir.path(), true).unwrap();
+    let mut files = Files::default();
+    files.prefs.apply(Change::Accent(Some(0xff69b4)));
+    let mut edited = Dashboard::default();
+    edited.sites = !edited.sites;
+    edited.traffic = !edited.traffic;
+    for layout in [edited, Dashboard::default()] {
+        files.prefs.apply(Change::Dashboard(layout));
+        persist(&path, &files).unwrap();
+        assert_eq!(saved_prefs(dir.path()).unwrap().dashboard, layout);
+        let (reopened, error) = load_files(&path);
+        assert!(error.is_none());
+        assert_eq!(reopened.prefs.dashboard, layout);
+        assert_eq!(reopened.prefs.accent, Some(0xff69b4));
+        assert!(minimal_home(dir.path()));
+        files = reopened;
+    }
+    set_minimal_home(dir.path(), false).unwrap();
+    assert!(!minimal_home(dir.path()));
+    set_minimal_home(dir.path(), false).unwrap();
+    assert_eq!(saved_prefs(dir.path()).unwrap().accent, Some(0xff69b4));
+}
+
+#[test]
 fn startup_checkpoint_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("files.json");

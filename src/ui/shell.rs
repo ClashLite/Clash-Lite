@@ -666,15 +666,18 @@ pub(super) fn with_overlays(
         let _ = inputs.locale_rev.get();
         let current = page.get();
         let status = session::status();
-        view()
-            .when(
-                current == Page::Home && !status.update_prompt && !status.update_confirm,
-                |v| {
-                    v.when_some(inputs.dashboard.get(), |v, draft| {
-                        v.child(dashboard::editor(inputs.dashboard, draft))
-                    })
-                },
-            )
+        let available = !status.update_prompt && !status.update_confirm;
+        let overlays = view();
+        #[cfg(target_os = "android")]
+        let overlays = overlays.when(current == Page::Settings && available, |v| {
+            v.child(pages::settings::appearance_overlays(inputs))
+        });
+        overlays
+            .when(current == Page::Home && available, |v| {
+                v.when_some(inputs.dashboard.get(), |v, draft| {
+                    v.child(dashboard::editor(inputs.dashboard, draft))
+                })
+            })
             .when(status.update_prompt || status.update_confirm, |v| {
                 v.child(pages::update_dialog(inputs.expanded_update_note))
             })
