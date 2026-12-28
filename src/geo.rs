@@ -8,6 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Only protect local activation and staging. Downloads and core validation
+// happen before the lock and must never hold up an offline startup.
+static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub const SITE: &str = "GeoSite.dat";
@@ -28,6 +32,9 @@ pub struct Meta {
     pub reset_at: u64,
     #[serde(default)]
     pub hashes: BTreeMap<String, String>,
+    // Legacy metadata uses geo/ directly. The alternate slot is geo/alternate/.
+    #[serde(default)]
+    alternate: bool,
     /// Custom sources; empty means the defaults.
     #[serde(default)]
     pub site_url: String,
@@ -74,10 +81,17 @@ impl Meta {
             .map_err(|_| io())?;
         Ok(())
     }
+    fn active_dir(&self, dir: &Path) -> PathBuf {
+        if self.alternate {
+            folder(dir).join("alternate")
+        } else {
+            folder(dir)
+        }
+    }
     /// The updated copy of `name` when it is still exactly what was installed.
     fn verified(&self, dir: &Path, name: &str) -> Option<(PathBuf, String)> {
         let expected = self.hashes.get(name)?;
-        let path = folder(dir).join(name);
+        let path = self.active_dir(dir).join(name);
         crate::core::digest(&path)
             .is_ok_and(|sha| &sha == expected)
             .then(|| (path, expected.clone()))
@@ -121,11 +135,20 @@ pub fn stage_from_dir(bundled_dir: &Path, dir: &Path) -> Result<()> {
 }
 
 fn stage_entries(bundled_dir: &Path, dir: &Path, entries: &[(&str, &str)]) -> Result<()> {
+    let _guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let meta = Meta::load(dir);
-    for &(name, bundled) in entries {
-        let (src, expected) = meta
-            .verified(dir, name)
-            .unwrap_or_else(|| (bundled_dir.join(name), bundled.to_owned()));
+    // The core validated a pair. Never mix a corrupted update with one bundled file.
+    let verified: Option<Vec<_>> = entries
+        .iter()
+        .map(|(name, _)| meta.verified(dir, name))
+        .collect();
+    let sources = verified.unwrap_or_else(|| {
+        entries
+            .iter()
+            .map(|&(name, bundled)| (bundled_dir.join(name), bundled.to_owned()))
+            .collect()
+    });
+    for (&(name, _), (src, expected)) in entries.iter().zip(sources) {
         let dest = dir.join(name);
         if crate::core::digest(&dest).is_ok_and(|sha| sha == expected) {
             continue;
@@ -179,6 +202,20 @@ pub fn update(exe: &Path, dir: &Path, site: &str, mmdb: &str, proxy: Option<u16>
     install(exe, dir, work.path(), site, mmdb)
 }
 
+#[cfg(any(target_os = "android", test))]
+fn android_download_status(code: i32) -> Result<()> {
+    let geo = &t().geo;
+    match code {
+        200 => Ok(()),
+        -5 | 408 | 504 => Err(geo.timeout),
+        -4 | 404 | 410 => Err(geo.bad_source),
+        -3 => Err(geo.too_large),
+        -2 => Err(geo.tls),
+        429 => Err(geo.limited),
+        _ => Err(geo.download),
+    }
+}
+
 #[cfg(target_os = "android")]
 fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
     let response = crate::platform::android::request(
@@ -190,8 +227,13 @@ fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
         200 * 1024 * 1024,
     )
     .map_err(|_| t().geo.download)?;
-    if response.status != 200 || fs::metadata(response.body.path()).map_or(0, |m| m.len()) == 0 {
-        return Err(t().geo.download);
+    android_download_status(response.status)?;
+    if fs::metadata(response.body.path())
+        .map_err(|_| t().geo.io)?
+        .len()
+        == 0
+    {
+        return Err(t().geo.invalid);
     }
     // The shared installer verifies both databases with Concord before activation.
     response.body.persist(dest).map_err(|_| t().geo.io)?;
@@ -245,43 +287,156 @@ fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
 /// previously used files stay untouched.
 fn install(exe: &Path, dir: &Path, work: &Path, site: &str, mmdb: &str) -> Result<u64> {
     crate::core::check_geo(exe, work)?;
+    activate(dir, work, site, mmdb)
+}
+
+fn activate(dir: &Path, work: &Path, site: &str, mmdb: &str) -> Result<u64> {
+    let _guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let mut meta = Meta::load(dir);
-    fs::create_dir_all(folder(dir)).map_err(|_| t().geo.io)?;
+    let old = meta.active_dir(dir);
+    meta.alternate = !meta.alternate;
+    let next = meta.active_dir(dir);
+    fs::create_dir_all(&next).map_err(|_| t().geo.io)?;
     for name in [SITE, MMDB] {
-        let sha = crate::core::digest(&work.join(name)).map_err(|_| t().geo.io)?;
-        fs::copy(work.join(name), folder(dir).join(format!("{name}.new")))
-            .map_err(|_| t().geo.io)?;
-        fs::rename(
-            folder(dir).join(format!("{name}.new")),
-            folder(dir).join(name),
-        )
-        .map_err(|_| t().geo.io)?;
+        let src = work.join(name);
+        let sha = crate::core::digest(&src).map_err(|_| t().geo.io)?;
+        let tmp = tempfile::NamedTempFile::new_in(&next).map_err(|_| t().geo.io)?;
+        fs::copy(&src, tmp.path()).map_err(|_| t().geo.io)?;
+        if crate::core::digest(tmp.path()).map_err(|_| t().geo.io)? != sha {
+            return Err(t().geo.io);
+        }
+        tmp.persist(next.join(name)).map_err(|_| t().geo.io)?;
         meta.hashes.insert(name.into(), sha);
     }
     meta.updated = crate::subscriptions::now();
     meta.reset_at = 0;
     meta.site_url = site.into();
     meta.mmdb_url = mmdb.into();
+    // The atomic metadata rename is the commit point.
     meta.save(dir)?;
+    for name in [SITE, MMDB] {
+        let _ = fs::remove_file(old.join(name));
+    }
     Ok(meta.updated)
 }
 
 /// Returns to the bundled databases, keeping the chosen sources.
 pub fn reset(dir: &Path) -> Result<()> {
+    let _guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let mut meta = Meta::load(dir);
-    for name in [SITE, MMDB] {
-        let _ = fs::remove_file(folder(dir).join(name));
-    }
     meta.hashes.clear();
+    meta.alternate = false;
     meta.updated = 0;
     meta.reset_at = crate::subscriptions::now();
     fs::create_dir_all(folder(dir)).map_err(|_| t().geo.io)?;
-    meta.save(dir)
+    meta.save(dir)?;
+    for name in [SITE, MMDB] {
+        let _ = fs::remove_file(folder(dir).join(name));
+        let _ = fs::remove_file(folder(dir).join("alternate").join(name));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_pair_install_preserves_both_previous_databases() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let work = tempfile::tempdir().unwrap();
+        for name in [SITE, MMDB] {
+            fs::write(work.path().join(name), format!("old-{name}")).unwrap();
+        }
+        activate(dir, work.path(), "old", "").unwrap();
+        let before = Meta::load(dir);
+        fs::write(work.path().join(SITE), b"replacement").unwrap();
+        // Simulate loss of the second input between core validation and activation.
+        fs::remove_file(work.path().join(MMDB)).unwrap();
+        assert_eq!(activate(dir, work.path(), "new", ""), Err(t().geo.io));
+        let after = Meta::load(dir);
+        assert_eq!(before, after);
+        for name in [SITE, MMDB] {
+            let (saved, _) = after
+                .verified(dir, name)
+                .expect("previous pair must be usable");
+            assert_eq!(fs::read_to_string(saved).unwrap(), format!("old-{name}"));
+        }
+        fs::write(work.path().join(MMDB), b"replacement-country").unwrap();
+        activate(dir, work.path(), "new", "").unwrap();
+        let after = Meta::load(dir);
+        assert_eq!(after.site_url, "new");
+        for name in [SITE, MMDB] {
+            let (saved, _) = after.verified(dir, name).unwrap();
+            assert_eq!(
+                fs::read(saved).unwrap(),
+                fs::read(work.path().join(name)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn corrupt_download_falls_back_as_a_pair_and_reset_clears_both_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let bundled = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for name in [SITE, MMDB] {
+            fs::write(work.path().join(name), format!("update-{name}")).unwrap();
+            fs::write(bundled.path().join(name), format!("bundled-{name}")).unwrap();
+        }
+        let site = crate::core::digest(&bundled.path().join(SITE)).unwrap();
+        let mmdb = crate::core::digest(&bundled.path().join(MMDB)).unwrap();
+        let stage_pair =
+            || stage_entries(bundled.path(), dir, &[(SITE, &site), (MMDB, &mmdb)]).unwrap();
+        activate(dir, work.path(), "example", "").unwrap();
+        stage_pair();
+        for name in [SITE, MMDB] {
+            assert_eq!(
+                fs::read_to_string(dir.join(name)).unwrap(),
+                format!("update-{name}")
+            );
+        }
+        let active = Meta::load(dir).active_dir(dir);
+        fs::write(active.join(MMDB), b"truncated").unwrap();
+        stage_pair();
+        for name in [SITE, MMDB] {
+            assert_eq!(
+                fs::read_to_string(dir.join(name)).unwrap(),
+                format!("bundled-{name}")
+            );
+        }
+        fs::write(folder(dir).join(SITE), b"aborted").unwrap();
+        reset(dir).unwrap();
+        for name in [SITE, MMDB] {
+            assert!(!active.join(name).exists());
+            assert!(!folder(dir).join(name).exists());
+        }
+        assert_eq!(Meta::load(dir).site_url, "example");
+    }
+
+    #[test]
+    fn android_geo_errors_are_distinct_and_partial_content_is_refused() {
+        let geo = &t().geo;
+        assert_eq!(android_download_status(200), Ok(()));
+        for (code, reason) in [
+            (-5, geo.timeout),
+            (408, geo.timeout),
+            (504, geo.timeout),
+            (-4, geo.bad_source),
+            (404, geo.bad_source),
+            (410, geo.bad_source),
+            (-3, geo.too_large),
+            (-2, geo.tls),
+            (429, geo.limited),
+            (-1, geo.download),
+            (206, geo.download),
+            (500, geo.download),
+        ] {
+            assert_eq!(android_download_status(code), Err(reason));
+        }
+    }
 
     #[test]
     fn sources_must_be_https() {
@@ -333,7 +488,7 @@ mod tests {
         assert!(install(&exe, dir.path(), bad.path(), "", "").is_err());
         assert_eq!(Meta::load(dir.path()), meta);
         // A tampered update falls back to the bundled copy.
-        fs::write(folder(dir.path()).join(MMDB), b"tampered").unwrap();
+        fs::write(meta.active_dir(dir.path()).join(MMDB), b"tampered").unwrap();
         stage(&exe, dir.path()).unwrap();
         assert_eq!(
             crate::core::digest(&dir.path().join(MMDB)).unwrap(),

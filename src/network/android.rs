@@ -232,7 +232,7 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
             "revoked" | "VpnService.establish returned null" | "establish failed" => {
                 crate::i18n::t().home.vpn_denied
             }
-            "hev-socks5-tunnel unavailable" | "tun2socks failed" => {
+            "hev-socks5-tunnel unavailable" | "tun2socks failed" | "tunnel failed" => {
                 crate::i18n::t().settings.android_vpn.forward_failed
             }
             _ => crate::i18n::t().settings.android_vpn.start_failed,

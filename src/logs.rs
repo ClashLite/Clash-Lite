@@ -140,6 +140,25 @@ pub fn diagnostic<'a>(
         (strings.core.missing_rule_source, "provider.missing_rules"),
         (strings.core.geodata_corrupt, "geo.invalid"),
         (strings.core.geodata_missing, "geo.missing"),
+        (strings.geo.invalid, "geo.invalid"),
+        (strings.geo.io, "geo.io"),
+        (strings.geo.download, "geo.download"),
+        (strings.geo.timeout, "geo.timeout"),
+        (strings.geo.source, "geo.source"),
+        (strings.geo.bad_source, "geo.source"),
+        (strings.geo.too_large, "geo.limit"),
+        (strings.geo.tls, "geo.tls"),
+        (strings.geo.limited, "geo.rate_limit"),
+        (strings.home.vpn_denied, "vpn.authorization"),
+        (
+            strings.home.vpn_permission_timeout,
+            "vpn.permission_timeout",
+        ),
+        (strings.home.vpn_prompt_failed, "vpn.prompt"),
+        (strings.settings.android_vpn.start_failed, "vpn.start"),
+        (strings.settings.android_vpn.start_timeout, "vpn.timeout"),
+        (strings.settings.android_vpn.forward_failed, "vpn.forward"),
+        (strings.settings.android_vpn.empty_allowlist, "vpn.no_apps"),
         (strings.core.check_timeout, "validation.timeout"),
         (strings.core.port_busy, "listener.busy"),
         (strings.core.start_timeout, "startup.timeout"),
@@ -173,6 +192,10 @@ pub fn diagnostic<'a>(
                 .as_ref()
                 .and_then(|r| r.as_ref().err()),
         ),
+        (
+            "geo",
+            status.geo.result.as_ref().and_then(|r| r.as_ref().err()),
+        ),
         ("vpn", status.network_error.as_ref()),
         ("service", status.error.as_ref()),
     ] {
@@ -197,17 +220,49 @@ pub fn diagnostic<'a>(
 }
 
 #[test]
+fn diagnostic_exports_only_known_geo_and_android_vpn_categories() {
+    let mut status = crate::service::Status::default();
+    let strings = crate::i18n::t();
+    status.geo.result = Some(Err(strings.geo.tls.into()));
+    status.network_error = Some(strings.settings.android_vpn.empty_allowlist.into());
+    let report = diagnostic(
+        &status,
+        [
+            (1, "warn", strings.geo.timeout, false),
+            (
+                2,
+                "error",
+                strings.settings.android_vpn.forward_failed,
+                false,
+            ),
+            (3, "warn", strings.home.vpn_permission_timeout, false),
+        ],
+    );
+    for token in [
+        "geo=geo.tls",
+        "vpn=vpn.no_apps",
+        "1 app WARN geo.timeout",
+        "2 app ERROR vpn.forward",
+        "3 app WARN vpn.permission_timeout",
+    ] {
+        assert!(report.contains(token), "{token}");
+    }
+}
+
+#[test]
 fn diagnostic_omits_untrusted_values_even_in_levels_and_errors() {
     let private = "https://example.invalid/key?secret=q node-private 192.0.2.1";
     let mut status = crate::service::Status::default();
     status.library.result = Some(Err(crate::i18n::t().core.invalid_yaml.into()));
     status.network_error = Some(private.into());
+    status.geo.result = Some(Err(private.into()));
     let report = diagnostic(
         &status,
         [(42, private, private, true), (43, "warn", private, false)],
     );
     assert!(report.contains("subscription=parse.invalid_yaml"));
     assert!(report.contains("vpn=failed"));
+    assert!(report.contains("geo=failed"));
     assert!(report.contains("42 core OTHER other"));
     assert!(report.contains("43 app WARN other"));
     for value in private.split_whitespace() {
