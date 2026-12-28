@@ -373,6 +373,7 @@ pub fn set_page(page: crate::preferences::Page) {
 
 impl State {
     fn release_ui_caches(&mut self) {
+        #[cfg(not(target_os = "android"))]
         PAUSED.store(false, Ordering::Relaxed);
         self.flows = Arc::default();
         self.flow_error = None;
@@ -1433,8 +1434,8 @@ pub fn ask_show() {
     poke();
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn show_page(page: crate::preferences::Page) {
+#[cfg(any(target_os = "macos", target_os = "android"))]
+pub fn show_page(page: crate::preferences::Page) {
     *SHOW_PAGE.lock().expect("show page") = Some(page);
     SHOW.store(true, Ordering::Relaxed);
     poke();

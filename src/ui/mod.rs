@@ -2180,10 +2180,16 @@ pub fn mobile_app() -> impl IntoElement {
         let mut last_proxy = ProxySnapshot::from_status(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
-        let mut last_notif_at = std::time::Instant::now() - std::time::Duration::from_secs(5);
         loop {
             if wake.recv().await.is_err() {
                 break;
+            }
+            if let Some(target) = session::take_show_page() {
+                navigate(page, target);
+                started = true;
+            }
+            if session::take_show() && started {
+                refresh(page.get_untracked());
             }
             let flow_changed = session::take_flow_change();
             if flow_changed {
@@ -2204,26 +2210,6 @@ pub fn mobile_app() -> impl IntoElement {
                         inputs
                             .home_tick
                             .set(inputs.home_tick.get_untracked().wrapping_add(1));
-                    }
-                    if last_notif_at.elapsed() >= std::time::Duration::from_millis(1500) {
-                        last_notif_at = std::time::Instant::now();
-                        let s = session::status();
-                        if s.phase == Phase::Running && s.network.tun() {
-                            let subtitle = s.rate.map_or_else(
-                                || t().common.on.to_owned(),
-                                |r| {
-                                    format!(
-                                        "↓ {}  ↑ {}",
-                                        dashboard::rate(r.down),
-                                        dashboard::rate(r.up)
-                                    )
-                                },
-                            );
-                            let _ = clashlite::platform::android::update_notification(
-                                "Clash Lite",
-                                &subtitle,
-                            );
-                        }
                     }
                 }
                 continue;

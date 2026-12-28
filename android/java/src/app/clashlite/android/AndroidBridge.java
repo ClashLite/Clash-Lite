@@ -41,6 +41,7 @@ public final class AndroidBridge {
     private AndroidBridge() {}
 
     public static String getDataDir(Context context) {
+        UiLifecycle.install(context);
         return context.getFilesDir().getAbsolutePath();
     }
 
@@ -131,14 +132,10 @@ public final class AndroidBridge {
     }
 
     public static void setAutoConnectOnBoot(Context context, boolean enabled) {
-        try {
-            SharedPreferences prefs = context.getSharedPreferences(
-                    BootCompletedReceiver.PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit()
-                    .putBoolean(BootCompletedReceiver.KEY_AUTO_CONNECT_BOOT, enabled)
-                    .apply();
-        } catch (Exception ignored) {
-            // Best-effort preference sync.
+        SharedPreferences prefs = context.getSharedPreferences(
+                BootCompletedReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.edit().putBoolean(BootCompletedReceiver.KEY_AUTO_CONNECT_BOOT, enabled).commit()) {
+            throw new IllegalStateException("boot preference write failed");
         }
     }
 

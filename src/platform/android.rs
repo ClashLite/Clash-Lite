@@ -10,6 +10,55 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Service-owned, independent of UI frame scheduling. Failed sends may be retried.
+#[derive(Default)]
+pub struct VpnNotification {
+    sent: Option<(Instant, String, String)>,
+}
+
+impl VpnNotification {
+    pub fn publish(
+        &mut self,
+        now: Instant,
+        node: Option<&str>,
+        down: u64,
+        up: u64,
+        send: impl FnOnce(&str, &str) -> bool,
+    ) {
+        if self
+            .sent
+            .as_ref()
+            .is_some_and(|(at, _, _)| now.duration_since(*at) < Duration::from_millis(950))
+        {
+            return;
+        }
+        let mut title = String::from("Clash Lite");
+        if let Some(name) = node {
+            let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+            if !name.trim().is_empty() {
+                title.push_str(" · ");
+                title.push_str(name.trim());
+            }
+        }
+        let speed = |n: u64| {
+            if n < 1024 {
+                format!("{n} B/s")
+            } else {
+                crate::bandwidth::speed(n)
+            }
+        };
+        let subtitle = format!("↓ {}  ↑ {}", speed(down), speed(up));
+        if self.sent.as_ref().is_some_and(|(at, t, s)| {
+            t == &title && s == &subtitle && now.duration_since(*at) < Duration::from_secs(15)
+        }) {
+            return;
+        }
+        if send(&title, &subtitle) {
+            self.sent = Some((now, title, subtitle));
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 pub(crate) struct HttpResponse {
     pub status: i32,
@@ -954,6 +1003,32 @@ pub fn create_document(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vpn_notification_tracks_node_and_rates_without_a_window() {
+        let mut n = VpnNotification::default();
+        let now = Instant::now();
+        n.publish(now, None, 0, 0, |_, _| false);
+        n.publish(now, Some("JP\n"), 0, 512, |t, s| {
+            assert_eq!(t, "Clash Lite · JP");
+            assert_eq!(s, "↓ 0 B/s  ↑ 512 B/s");
+            true
+        });
+        assert!(n.sent.is_some());
+        n.publish(now, Some("US"), 0, 512, |_, _| panic!("too soon"));
+        let later = now + Duration::from_secs(1);
+        n.publish(later, Some("JP"), 0, 512, |_, _| panic!("duplicate"));
+        n.publish(later, Some("US"), 0, 512, |_, _| true);
+        assert_eq!(n.sent.as_ref().unwrap().1, "Clash Lite · US");
+        n.publish(
+            later + Duration::from_secs(1),
+            None,
+            1048576,
+            1024,
+            |_, _| true,
+        );
+        assert_eq!(n.sent.unwrap().2, "↓ 1.00 MiB/s  ↑ 1 KiB/s");
+    }
+
     use super::*;
 
     #[test]

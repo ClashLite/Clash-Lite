@@ -57,11 +57,45 @@ fn ensure_service_started() {
         network::android::register_stop_callback(|_reason| {
             session::send(service::Message::Network(network::Mode::Local));
         });
+        // Traffic samples continue even when Android detaches the NSH surface.
+        let notification = std::cell::RefCell::new(platform::android::VpnNotification::default());
         let tx = service::start_with_paths(
             paths.data_dir,
             exe,
             paths.bundled_geo_dir,
-            session::note_status,
+            move |status| {
+                let connected = status.phase == service::Phase::Running && status.network.tun();
+                let rate = status.rate;
+                session::note_status(status);
+                let mut notification = notification.borrow_mut();
+                if !connected {
+                    *notification = Default::default();
+                    return;
+                }
+                let Some(rate) = rate else {
+                    return;
+                };
+                let groups = session::groups();
+                let node = groups
+                    .as_ref()
+                    .and_then(|snapshot| {
+                        snapshot
+                            .groups
+                            .iter()
+                            .find(|g| g.shown(snapshot.mode) && g.selectable())
+                    })
+                    .map(|g| g.now.trim())
+                    .filter(|s| !s.is_empty());
+                notification.publish(
+                    std::time::Instant::now(),
+                    node,
+                    rate.down,
+                    rate.up,
+                    |title, subtitle| {
+                        platform::android::update_notification(title, subtitle).is_ok()
+                    },
+                );
+            },
             session::note_groups,
             session::note_flows,
             session::note_core_logs,
@@ -151,6 +185,30 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnFilePicke
     let resolved = env.get_string(&path).map(String::from).unwrap_or_default();
     platform::android::on_file_picker_result(ok != 0, resolved);
 }
+
+/// The private notification activity requests navigation, never a proxy change.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
+    _env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    visible: jboolean,
+    nodes: jboolean,
+) {
+    session::VISIBLE.store(visible != 0, std::sync::atomic::Ordering::Relaxed);
+    if nodes != 0 {
+        session::show_page(clashlite::preferences::Page::Proxy);
+    } else if visible != 0 {
+        session::ask_show();
+    } else {
+        session::release_ui_caches();
+    }
+}
+
+#[cfg(target_os = "android")]
+#[used]
+static JNI_KEEP_UI_STATE: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean, jboolean) =
+    Java_app_clashlite_android_NativeBridge_nativeUiState;
 
 // Keep JNI symbols rooted against dead-code stripping when linked into
 // `nsh-cli`'s generated cdylib wrapper.

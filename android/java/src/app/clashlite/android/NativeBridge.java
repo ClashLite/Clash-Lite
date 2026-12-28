@@ -14,6 +14,15 @@ public final class NativeBridge {
     public static native void nativeOnVpnStopped(String reason);
     public static native void nativeOnVpnPermissionResult(boolean granted);
     public static native void nativeToggleVpnFromTile();
+    public static native void nativeUiState(boolean visible, boolean nodes);
+
+    static void uiState(boolean visible, boolean nodes) {
+        try {
+            nativeUiState(visible, nodes);
+        } catch (UnsatisfiedLinkError ignored) {
+            // Cold start: the NSH runtime has not yet mounted its activity.
+        }
+    }
     public static native void nativeOnFilePickerResult(boolean ok, String path);
 
     public static void notifyVpnPermissionResult(boolean granted) {

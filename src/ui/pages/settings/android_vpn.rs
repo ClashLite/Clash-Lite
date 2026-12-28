@@ -245,16 +245,23 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
             move || {
                 let mut next = cfg.get_untracked();
                 next.auto_connect_boot = !next.auto_connect_boot;
-                cfg.set(next.clone());
-                let _ = android::set_auto_connect_on_boot(next.auto_connect_boot);
-                match android::data_dir() {
-                    Some(dir) => match android::save_vpn_settings(dir, &next) {
-                        Ok(()) => i.notify_success(t().settings.android_vpn.saved),
-                        Err(err) => i.notify_error(&t().settings.android_vpn.save_failed(err)),
-                    },
-                    None => i.notify_error(
-                        &t().settings.android_vpn.save_failed("data_dir unavailable"),
-                    ),
+                let Some(dir) = android::data_dir() else {
+                    i.notify_error(&a.save_failed("data_dir unavailable"));
+                    return;
+                };
+                if android::set_auto_connect_on_boot(next.auto_connect_boot).is_err() {
+                    i.notify_error(&a.save_failed("SharedPreferences"));
+                    return;
+                }
+                match android::save_vpn_settings(dir, &next) {
+                    Ok(()) => {
+                        cfg.set(next);
+                        i.notify_success(a.saved);
+                    }
+                    Err(err) => {
+                        let _ = android::set_auto_connect_on_boot(!next.auto_connect_boot);
+                        i.notify_error(&a.save_failed(err));
+                    }
                 }
             },
         )

@@ -78,7 +78,8 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
         }
         Notification n = new Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle("Clash Lite")
-                .setContentText("Tap to restore VPN connection")
+                .setContentText("zh".equals(java.util.Locale.getDefault().getLanguage())
+                        ? "打开应用以恢复 VPN 连接" : "Open the app to reconnect your VPN")
                 .setSmallIcon(smallIcon)
                 .setAutoCancel(true)
                 .setContentIntent(pi)

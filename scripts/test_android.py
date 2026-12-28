@@ -27,6 +27,9 @@ class AndroidHelperTests(unittest.TestCase):
         self.assertEqual((cfg["id"], cfg["build"]), ("app.clashlite", 8))
         manifest = "".join(cfg["android"]["application"])
         self.assertIn("app.clashlite.android.ClashLiteVpnService", manifest)
+        picker = next(item for item in cfg["android"]["application"] if "NodePickerActivity" in item)
+        self.assertIn('android:exported="false"', picker)
+        self.assertIn('android:excludeFromRecents="true"', picker)
         self.assertIn("app.clashlite.permission.AUTOMATION", manifest)
         self.assertNotIn("app.clashlite.android.permission.AUTOMATION", manifest)
         with self.assertRaises(SystemExit):

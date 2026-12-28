@@ -429,8 +429,13 @@ public final class ClashLiteVpnService extends VpnService {
         PendingIntent stopIntent = PendingIntent.getService(
                 this, 1, stop, PendingIntent.FLAG_UPDATE_CURRENT | immutable);
 
+        boolean chinese = java.util.Locale.getDefault().getLanguage().equals("zh");
+        PendingIntent nodes = PendingIntent.getActivity(this, 3, new Intent(this, NodePickerActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | immutable);
+        Notification.Action nodesAction = new Notification.Action.Builder(
+                (android.graphics.drawable.Icon) null, chinese ? "切换节点" : "Switch node", nodes).build();
         Notification.Action stopAction = new Notification.Action.Builder(
-                (android.graphics.drawable.Icon) null, "Disconnect", stopIntent).build();
+                (android.graphics.drawable.Icon) null, chinese ? "断开" : "Disconnect", stopIntent).build();
         int smallIcon = getResources().getIdentifier("ic_qs_tile", "drawable", getPackageName());
         if (smallIcon == 0) {
             smallIcon = getApplicationInfo().icon != 0
@@ -443,7 +448,9 @@ public final class ClashLiteVpnService extends VpnService {
                 .setSmallIcon(smallIcon)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .addAction(stopAction);
+        if (running) builder.addAction(nodesAction);
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent);
         }

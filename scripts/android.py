@@ -62,6 +62,7 @@ REQUIRED_JNI_SYMBOLS = (
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult",
     "Java_app_clashlite_android_NativeBridge_nativeToggleVpnFromTile",
+    "Java_app_clashlite_android_NativeBridge_nativeUiState",
     "Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult",
 )
 
@@ -529,6 +530,7 @@ def inspect_apk(
         raise SystemExit("APK identity does not match the requested package and version code")
     for token in (
         "app.clashlite.android.VpnPermissionActivity",
+        "app.clashlite.android.NodePickerActivity",
         "app.clashlite.android.FilePickerActivity",
         "app.clashlite.android.ClashLiteVpnService",
         "app.clashlite.android.ClashLiteTileService",
