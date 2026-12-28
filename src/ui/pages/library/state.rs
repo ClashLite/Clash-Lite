@@ -1,7 +1,17 @@
 use super::*;
 
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PickAction {
+    Import,
+    Replace(u64),
+    Image,
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Editor {
+    #[cfg(any(target_os = "android", test))]
+    pub(super) pick_failure: Signal<Option<(PickAction, String)>>,
     pub(super) owner: Owner,
     pub(super) generation: Signal<u64>,
     pub(super) crlf: Signal<bool>,
@@ -53,6 +63,8 @@ impl Editor {
     pub(in crate::ui) fn new() -> Self {
         Self {
             owner: Owner::current(),
+            #[cfg(any(target_os = "android", test))]
+            pick_failure: signal(None),
             check: Check::new(),
             history: History::new(),
             importing: signal(None),
@@ -269,6 +281,8 @@ impl Editor {
         self.id.set(Some(card.id));
     }
     pub(super) fn close(self) {
+        #[cfg(any(target_os = "android", test))]
+        self.pick_failure.set(None);
         self.conceal();
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
@@ -306,6 +320,11 @@ impl Editor {
     }
 
     pub(in crate::ui) fn back(self) -> bool {
+        #[cfg(any(target_os = "android", test))]
+        if self.pick_failure.get_untracked().is_some() {
+            self.pick_failure.set(None);
+            return true;
+        }
         if self.is_dismissible() {
             self.dismiss();
             return true;
@@ -403,11 +422,23 @@ impl Editor {
 pub(super) fn submit(op: Operation) {
     session::send(Message::Subscription(op));
 }
+#[cfg(target_os = "android")]
+fn config_action(replace: Option<&(u64, String)>) -> PickAction {
+    replace.map_or(PickAction::Import, |(id, _)| PickAction::Replace(*id))
+}
+
 pub(super) fn pick(i: Inputs, replace: Option<(u64, String)>) {
     run_task(i.owner, async move {
         match crate::ui::platform_io::open_file(Some(t().files.pick_title)).await {
             Ok(None) => {}
-            Err(reason) => i.notify_warn(&reason),
+            Err(reason) => {
+                #[cfg(target_os = "android")]
+                i.files
+                    .pick_failure
+                    .set(Some((config_action(replace.as_ref()), reason)));
+                #[cfg(not(target_os = "android"))]
+                i.notify_warn(&reason);
+            }
             Ok(Some(path)) => {
                 #[cfg(target_os = "android")]
                 if !path
@@ -421,7 +452,10 @@ pub(super) fn pick(i: Inputs, replace: Option<(u64, String)>) {
                     })
                 {
                     clashlite::platform::android::discard_picked_document(&path);
-                    i.notify_warn(t().files.picker_extension);
+                    i.files.pick_failure.set(Some((
+                        config_action(replace.as_ref()),
+                        t().files.picker_extension.into(),
+                    )));
                     return;
                 }
                 let source = Source::Local(path);
@@ -461,6 +495,9 @@ pub(super) fn pick_qr(i: Inputs) {
             Ok(Some(path)) => path,
             Ok(None) => return,
             Err(reason) => {
+                #[cfg(target_os = "android")]
+                i.files.pick_failure.set(Some((PickAction::Image, reason)));
+                #[cfg(not(target_os = "android"))]
                 i.notify_warn(&reason);
                 return;
             }

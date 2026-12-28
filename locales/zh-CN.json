@@ -1072,6 +1072,7 @@
     "qr_import": "二维码导入",
     "qr_clipboard": "剪贴板二维码",
     "local_copy": "编辑和刷新使用应用内副本。要读取原文件的最新内容，请重新选择文件。",
+    "pick_again": "重新选择",
     "picker_large": "文件超过 32 MiB，请重新选择较小的文件。",
     "picker_io": "文件读写失败，请检查访问权限后重试。",
     "picker_timeout": "选择文件超时，请重新选择。",

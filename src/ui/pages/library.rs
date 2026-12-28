@@ -146,6 +146,70 @@ pub(in crate::ui) fn header_controls(
     })
 }
 
+#[cfg(any(target_os = "android", test))]
+fn retry_picker(i: Inputs, ready: bool) -> Option<AnyElement> {
+    use state::PickAction;
+    picker_dialog(i.files, ready, move |action| match action {
+        PickAction::Import => pick(i, None),
+        PickAction::Image => pick_qr(i),
+        PickAction::Replace(id) => {
+            // Never replace a different card or reuse an outdated display name.
+            if let Some(card) = session::status()
+                .library
+                .cards
+                .iter()
+                .find(|card| card.id == id && !card.remote)
+                && i.files.id.get_untracked() == Some(id)
+            {
+                pick(i, Some((id, card.name.clone())));
+            } else {
+                i.notify_warn(t().files.picker_io);
+            }
+        }
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn picker_dialog(
+    e: Editor,
+    ready: bool,
+    retry: impl Fn(state::PickAction) + Copy + 'static,
+) -> Option<AnyElement> {
+    let (target, reason) = e.pick_failure.get()?;
+    let close = move || e.pick_failure.set(None);
+    let f = &t().files;
+    let title = match target {
+        state::PickAction::Import => f.local_file,
+        state::PickAction::Replace(_) => f.replace_file,
+        state::PickAction::Image => f.qr_import,
+    };
+    Some(
+        popup_sized(
+            420.,
+            view()
+                .gap_3()
+                .child(dialog_title(title, close))
+                .child(warning(reason))
+                .child(dialog_footer(vec![
+                    action(t().common.cancel, true, close).into_element(),
+                    primary_action(f.pick_again, ready, move || {
+                        if e.pick_failure
+                            .get_untracked()
+                            .is_some_and(|(id, _)| id == target)
+                        {
+                            close();
+                            retry(target);
+                        }
+                    })
+                    .test_id("library-pick-again")
+                    .into_element(),
+                ])),
+            close,
+        )
+        .into_element(),
+    )
+}
+
 pub(in crate::ui) fn files(
     i: Inputs,
     selected: Signal<Option<crate::ui::features::Tab>>,
@@ -558,6 +622,10 @@ pub(in crate::ui) fn files_layout(
                     ),
             ))
         });
+    #[cfg(any(target_os = "android", test))]
+    let retry = retry_picker(i, ready);
+    #[cfg(not(any(target_os = "android", test)))]
+    let retry = None::<AnyElement>;
     if s.library.cards.is_empty() {
         return out
             .child(
@@ -576,7 +644,8 @@ pub(in crate::ui) fn files_layout(
                     )
                     .child(text(f.empty).text_size(px(TEXT_BODY)).text_color(muted())),
             )
-            .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)));
+            .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)))
+            .when_some(retry, |v, dialog| v.child(dialog));
     }
     let open_document = e.loading.get() || e.hash.get().is_some();
     let total_cards = s.library.cards.len();
@@ -1491,7 +1560,70 @@ pub(in crate::ui) fn files_layout(
         .when_some(e.check.modal(i, selected), |v, m| v.child(m))
         .when_some(e.history.modal(ready), |v, m| v.child(m))
         .when(open_document, |v| v.child(document(e, ready)))
+        .when_some(retry, |v, dialog| v.child(dialog))
         .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)))
+}
+
+#[test]
+fn android_picker_retry_keeps_action_and_cancel_does_not_retry() {
+    use state::PickAction;
+    #[component]
+    fn RetryPreview() -> impl IntoElement {
+        let editor = Editor::new();
+        let invoked = signal(None);
+        let mut root = view().size_full();
+        for (label, target, reason) in [
+            ("import", PickAction::Import, t().files.picker_large),
+            (
+                "replace",
+                PickAction::Replace(9),
+                t().files.picker_extension,
+            ),
+            ("image", PickAction::Image, t().files.picker_timeout),
+        ] {
+            root = root.child(
+                action(label, true, move || {
+                    editor.pick_failure.set(Some((target, reason.into())));
+                })
+                .test_id(&format!("fail-{label}")),
+            );
+        }
+        root.child(dynamic(move || {
+            view()
+                .child(text(format!("invoked-{:?}", invoked.get())))
+                .when_some(
+                    picker_dialog(editor, true, move |target| invoked.set(Some(target))),
+                    |v, dialog| v.child(dialog),
+                )
+        }))
+    }
+    let _guard = crate::ui::tests::preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RetryPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
+        .unwrap();
+    app.set_viewport(nsh_core::Size::new(px(320.), px(640.)))
+        .unwrap();
+    app.press("id:fail-replace").unwrap();
+    app.wait_for(t().files.picker_extension).unwrap();
+    app.back().unwrap();
+    app.wait_for("invoked-None").unwrap();
+    for (kind, result) in [
+        ("import", "Import"),
+        ("replace", "Replace(9)"),
+        ("image", "Image"),
+    ] {
+        app.press(&format!("id:fail-{kind}")).unwrap();
+        let id = "id:library-pick-again";
+        app.wait_for(id).unwrap();
+        let layout = app.screen().layout(id).unwrap().unwrap();
+        assert!(!layout.clipped && layout.bounds.origin.x.0 + layout.bounds.size.width.0 <= 320.);
+        app.press(id).unwrap();
+        app.wait_for(&format!("invoked-Some({result})")).unwrap();
+    }
 }
 
 #[test]
