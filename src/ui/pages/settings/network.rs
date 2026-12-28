@@ -1160,14 +1160,14 @@ pub(super) fn dns_section(
                     format!("{}  {} / 8", d.required, server_count(&main.get())),
                 )
             }))
-            .child(multiline_field(i.dns_main, "223.5.5.5", 56.))
+            .child(multiline_field(i.dns_main, "223.5.5.5", 88.))
             .child(dynamic(move || {
                 dns_field_header(
                     d.fallback,
                     format!("{}  {} / 8", d.optional, server_count(&fallback.get())),
                 )
             }))
-            .child(multiline_field(i.dns_fallback, d.optional, 36.))
+            .child(multiline_field(i.dns_fallback, d.optional, 52.))
             .child(policy_row(i));
 
         if clashlite::dns::FAKE_IP_SUPPORTED {

@@ -611,8 +611,8 @@
       "tun": "Virtual network adapter (TUN)",
       "vault": "Protect subscription links",
       "vault_unavailable": "The system keyring is unavailable. Subscriptions were not changed",
-      "vault_mac": "Uses the macOS Keychain to store the key. When off, subscription links are saved in plain text.",
-      "vault_linux": "Uses the key service to store the key. When off, subscription links are saved in plain text.",
+      "vault_mac": "Uses the macOS Keychain. When off, links are plain text.",
+      "vault_linux": "Uses the key service. When off, links are plain text.",
       "vault_off_confirm": "Subscription links will be stored in plain text on this computer. Turn off protection?",
       "vault_off_apply": "Turn off protection",
       "keywords": "keyring login encrypted doh dot tun",
@@ -628,7 +628,7 @@
       "startup_proxy_hint": "Home and tray proxy switches update this setting. Reopening after quitting, updating or rebooting restores the previous service state. A manually stopped service stays stopped.",
       "auto_restart": "Restart the core after a crash",
       "auto_restart_hint": "When the core exits unexpectedly, restart it up to 3 times in 5 minutes and restore the previous system proxy or TUN.",
-      "vault_windows": "Uses Credential Manager to store the key. When off, subscription links are saved in plain text."
+      "vault_windows": "Uses Credential Manager. When off, links are plain text."
     },
     "network": {
       "title": "Proxy & network",

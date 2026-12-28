@@ -611,8 +611,8 @@
       "tun": "虚拟网卡模式（TUN）",
       "vault": "保护订阅链接",
       "vault_unavailable": "系统密钥服务不可用，未修改订阅",
-      "vault_mac": "使用 macOS 钥匙串保存密钥。关闭时，订阅链接以明文保存。",
-      "vault_linux": "使用密钥服务保存密钥。关闭时，订阅链接以明文保存。",
+      "vault_mac": "macOS 钥匙串保存密钥，关闭后明文保存。",
+      "vault_linux": "使用密钥服务保存密钥，关闭后明文保存。",
       "vault_off_confirm": "关闭后订阅链接将以明文保存在本机。确定关闭保护？",
       "vault_off_apply": "关闭保护",
       "keywords": "密钥环 登录 加密 doh dot tun",
@@ -628,7 +628,7 @@
       "startup_proxy_hint": "首页和托盘的系统代理开关会同步此设置。退出、更新或重启电脑后，下次打开会恢复上次的运行状态。手动停止服务后保持停止。",
       "auto_restart": "内核崩溃后自动重启",
       "auto_restart_hint": "内核意外退出时，5 分钟内最多自动重启 3 次，并恢复原来的系统代理或 TUN。",
-      "vault_windows": "使用凭据管理器保存密钥。关闭时，订阅链接以明文保存。"
+      "vault_windows": "使用凭据管理器保存密钥，关闭后明文保存。"
     },
     "network": {
       "title": "代理与网络",
