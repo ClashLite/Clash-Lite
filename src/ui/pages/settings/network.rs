@@ -330,9 +330,16 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                     .bg(mint()),
             )
             .child(
-                text(n.listening(&endpoint))
+                text(n.listening_label)
                     .text_size(px(TEXT_SMALL))
                     .text_color(muted())
+                    .number_of_lines(1),
+            )
+            .child(
+                text(endpoint.clone())
+                    .text_size(px(TEXT_SMALL))
+                    .font_weight(crate::ui::components::weight_semibold())
+                    .text_color(ink())
                     .number_of_lines(1),
             )
             .child(copy_button(
@@ -1243,6 +1250,66 @@ pub(super) fn dns_section(
         ))
         .child(policy_modal(i))
         .child(filter_modal(i))
+        .into_element()
+}
+
+pub(super) fn dns_footer(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
+    let d = &t().settings.dns;
+    let saved = s.dns.clone();
+    let saved_mode = dns_mode_of(saved.custom, s.prefs.secure_dns);
+    let draft_mode = i.dns_mode_draft.get().unwrap_or(saved_mode);
+    let saving = i.dns_saving.get();
+    let ready = !s.library.busy && s.phase != Phase::Starting && !saving;
+    let running = s.phase == Phase::Running;
+    let fields_edited = draft_mode == 2
+        && (i.dns_main.get() != saved.nameserver.join("\n")
+            || i.dns_fallback.get() != saved.fallback.join("\n")
+            || i.dns_policy.get() != clashlite::dns::format_policy(&saved.policy)
+            || i.dns_filter.get() != clashlite::dns::format_filter(&saved.fake_ip_filter)
+            || i.dns_fake_ip.get() != saved.fake_ip);
+    let edited = draft_mode != saved_mode || fields_edited;
+    let error = i.dns_error.get();
+    view()
+        .test_id("settings-dns-footer")
+        .gap_2()
+        .when(!error.is_empty(), |v| v.child(warning(error)))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(action_icon(
+                    ICON_REFRESH,
+                    d.flush,
+                    running && !saving,
+                    || session::send(Message::FlushDns),
+                ))
+                .child(view().flex_1())
+                .when(edited, |v| {
+                    let original = saved.clone();
+                    let base = saved.clone();
+                    v.child(action(t().common.cancel, !saving, move || {
+                        i.reset_dns(&original)
+                    }))
+                    .child(primary_action(d.save, ready, move || {
+                        if i.dns_saving.get_untracked() {
+                            return;
+                        }
+                        let mode = i.dns_mode_draft.get_untracked().unwrap_or_else(|| {
+                            dns_mode_of(base.custom, session::status().prefs.secure_dns)
+                        });
+                        match i.edited_dns_mode(mode, &base) {
+                            Ok((secure, settings)) => {
+                                i.dns_error.set(String::new());
+                                i.dns_saving.set(true);
+                                session::send(Message::DnsMode(secure, settings));
+                            }
+                            Err(e) => i.dns_error.set(e.into()),
+                        }
+                    }))
+                }),
+        )
         .into_element()
 }
 

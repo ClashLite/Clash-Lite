@@ -246,6 +246,52 @@ fn PreviewWindow() -> impl IntoElement {
             );
             let mut inputs = Inputs::new();
             inputs.settings_tab.set(options.settings_tab);
+            match options.state.as_str() {
+                "dns-modified" => {
+                    inputs.dns_mode_draft.set(Some(2));
+                    inputs
+                        .dns_main
+                        .set("223.5.5.5\n119.29.29.29\nhttps://dns.example/dns-query".into());
+                }
+                "policy-structured" | "policy-batch" | "policy-error" => {
+                    *inputs.dns_policy_rows.get().borrow_mut() = vec![
+                        ("+.corp.example".into(), "192.0.2.1".into()),
+                        ("geosite:cn".into(), "223.5.5.5, 119.29.29.29".into()),
+                    ];
+                    inputs
+                        .dns_policy_batch
+                        .set(options.state != "policy-structured");
+                    if options.state == "policy-error" {
+                        inputs
+                            .dns_policy
+                            .set("+.corp.example=192.0.2.1; bad entry here".into());
+                        let err = clashlite::dns::parse_policy("bad entry here")
+                            .unwrap_err()
+                            .to_owned();
+                        inputs.dns_policy_error.set(format!("2 · {err}"));
+                    } else {
+                        inputs.dns_policy.set(
+                            "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5, 119.29.29.29".into(),
+                        );
+                    }
+                    inputs.dns_policy_modal.set(true);
+                }
+                "filter-modal" => {
+                    inputs
+                        .dns_filter_draft
+                        .set(clashlite::dns::FAKE_IP_FILTER.join("\n"));
+                    inputs.dns_filter_modal.set(true);
+                }
+                "network-edit" => {
+                    inputs.bypass.set(format!(
+                        "{}\nproxy.example.com",
+                        inputs.bypass.get_untracked()
+                    ));
+                    inputs.port_custom_draft.set(Some(true));
+                    inputs.port.set("7891".into());
+                }
+                _ => {}
+            }
             inputs.ip.fetch = |_| {
                 Ok(clashlite::ipinfo::IpInfo {
                     ip: "203.0.113.4".parse().unwrap(),

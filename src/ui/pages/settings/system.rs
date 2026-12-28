@@ -1159,7 +1159,9 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
     });
 
     let action_slot = view()
-        .when(clashlite::IS_RELEASE, |v| v.mt(px(15.)))
+        .when(clashlite::IS_RELEASE || preview_release(), |v| {
+            v.mt(px(15.))
+        })
         .items_start()
         .bind_motion(&btn_motion)
         .child(dynamic(move || {
