@@ -857,3 +857,63 @@ fn dry_run_script_requires_review_and_precheck_all_reports_per_profile() {
     assert_eq!(arr[1]["status"], "no_match");
     assert_eq!(arr[2]["status"], "failed");
 }
+
+#[test]
+fn global_and_local_merges_are_scoped_and_reversible() {
+    let (_guard, _dir) = setup();
+    let patch =
+        |value: Value| json!({"format": 1, "ops": [{"op": "merge", "path": [], "value": value}]});
+    let global = item_id(&save(
+        "merge",
+        "shared",
+        patch(json!({"value": "shared"})),
+        None,
+    ));
+    let local = item_id(&save(
+        "merge",
+        "personal",
+        patch(json!({"local": true})),
+        Some("p1"),
+    ));
+    trust_and_enable(&global, None);
+    trust_and_enable(&local, Some("p1"));
+    let preview = |profile: &str| {
+        let r = send(
+            "preview",
+            json!({"candidate": candidate(profile, 1)}),
+            Some(profile),
+            rev(),
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+        let out = wait_preview();
+        assert_eq!(out["status"], "ready", "{out}");
+        out["result"]["tree"].clone()
+    };
+    let a = preview("p1");
+    let b = preview("p2");
+    assert_eq!(a["value"], "shared");
+    assert_eq!(a["local"], true);
+    assert_eq!(b["value"], "shared");
+    assert!(b.get("local").is_none());
+    for (id, scope) in [(&local, Some("p1")), (&global, None)] {
+        let r = send(
+            "set_enabled",
+            json!({"id":id,"enabled":false}),
+            scope,
+            rev(),
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+    }
+    for profile in ["p1", "p2"] {
+        let r = send(
+            "preview",
+            json!({"candidate":candidate(profile, 1)}),
+            Some(profile),
+            rev(),
+        );
+        assert!(chain_for(&lock_runtime().state, profile).is_empty());
+        assert!(r.ok, "{:?}", r.diagnostics);
+        let out = wait_preview();
+        assert_eq!(out["result"]["tree"], candidate(profile, 1)["tree"]);
+    }
+}

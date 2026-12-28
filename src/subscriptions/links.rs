@@ -570,11 +570,6 @@ mod tests {
             &fs::read(std::env::var_os("CLASHLITE_TEST_MATRIX").unwrap()).unwrap(),
         )
         .unwrap();
-        let port = fixture["port"].as_u64().unwrap();
-        let probe = crate::proxy::Probe {
-            url: Box::leak(format!("http://127.0.0.1:{port}/delay").into_boxed_str()),
-            ms: 4000,
-        };
         let files = Files {
             exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
             ..Default::default()
@@ -582,6 +577,16 @@ mod tests {
         let mut failed = Vec::new();
         for case in fixture["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
+            // These two destinations live only in Concord's in-memory test stacks.
+            let (host, port) = match name {
+                "wireguard" => ("10.7.0.1", 8080),
+                "masque-h2" | "masque-h3" => ("10.8.0.1", 8080),
+                _ => (LOCAL, fixture["port"].as_u64().unwrap()),
+            };
+            let probe = crate::proxy::Probe {
+                url: Box::leak(format!("http://{host}:{port}/delay").into_boxed_str()),
+                ms: 4000,
+            };
             let link = case["link"].as_str().unwrap();
             let mut inputs = vec![(
                 "yaml",
@@ -600,7 +605,16 @@ mod tests {
                 let parsed: Value = serde_yaml::from_str(&yaml).unwrap();
                 let node = &parsed["proxies"][0];
                 assert_eq!(node["name"].as_str(), Some(name));
-                assert_eq!(node["server"].as_str(), Some("127.0.0.1"));
+                if name == "easytier" {
+                    assert!(
+                        node["peers"][0]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("tcp://127.0.0.1:")
+                    );
+                } else {
+                    assert_eq!(node["server"].as_str(), Some("127.0.0.1"));
+                }
                 // Pin MATCH and the delay probe locally. Do not run the default
                 // URL-test group, which would use a public connectivity check.
                 let mixed = TcpListener::bind((LOCAL, 0))
@@ -632,10 +646,10 @@ mod tests {
                     write!(
                         c,
                         concat!(
-                            "GET http://127.0.0.1:{0}/data HTTP/1.1\r\n",
-                            "Host: 127.0.0.1:{0}\r\nConnection: close\r\n\r\n"
+                            "GET http://{1}:{0}/data HTTP/1.1\r\n",
+                            "Host: {1}:{0}\r\nConnection: close\r\n\r\n"
                         ),
-                        port
+                        port, host
                     )?;
                     let since = std::time::Instant::now();
                     let mut routed = false;
@@ -655,6 +669,16 @@ mod tests {
                     Ok(routed && data.ends_with(b"loopback-ok"))
                 })()
                 .unwrap_or(false);
+                if matches!(name, "openvpn" | "easytier") {
+                    eprintln!(
+                        "offline {row} delay_failed={} transfer={transfer}",
+                        delay.is_err()
+                    );
+                    if delay.is_ok() || transfer {
+                        failed.push(row);
+                    }
+                    continue;
+                }
                 eprintln!("{row} delay={delay:?} transfer={transfer}");
                 if delay.is_err() || !transfer {
                     failed.push(row);

@@ -1972,6 +1972,205 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
     }
 
     #[test]
+    #[ignore = "requires trusted local Concord and loopback HTTP"]
+    fn live_batch_cancel_retry_merge_and_correct_legacy_site() {
+        use std::{
+            io::{BufRead, BufReader},
+            sync::Arc,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let trigger = stop.clone();
+        let yaml = |name: &str| {
+            format!(
+                "proxies: [{{name: {name}, type: http, server: 127.0.0.1, port: 9}}]\nrules: ['MATCH,DIRECT']\n"
+            )
+        };
+        let worker = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for name in ["A", "B", "A2", "A3", "bad", "B2"] {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut input = BufReader::new(&stream).lines();
+                let first = input.next().unwrap().unwrap();
+                seen.push(first.split_whitespace().nth(1).unwrap().to_owned());
+                for line in input {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                if name == "A2" {
+                    trigger.store(true, Ordering::Relaxed);
+                }
+                let body = if name == "bad" {
+                    "<!doctype html><html>login</html>".into()
+                } else {
+                    yaml(name)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let path = dir.join("control.yaml");
+        fs::write(&path, yaml("Local")).unwrap();
+        let mut catalog = Catalog::default();
+        for source in [
+            Source::Remote(format!("{base}/a")),
+            Source::Remote(format!("{base}/b")),
+            Source::Local(path),
+        ] {
+            catalog = catalog.apply(Operation::Import(source), dir, &exe).unwrap();
+        }
+        let local = catalog.items[2].path.clone();
+        let original_b = catalog.items[1].path.clone();
+        catalog = catalog
+            .apply_via_cancellable(Operation::UpdateAll, dir, &exe, None, Some(&stop))
+            .unwrap();
+        let batch = catalog.take_batch().unwrap();
+        assert_eq!(batch.updated, [1]);
+        assert_eq!(batch.cancelled, [2]);
+        assert_eq!(catalog.items[1].path, original_b);
+        assert_eq!(
+            fs::read_to_string(&catalog.items[0].path).unwrap(),
+            yaml("A2")
+        );
+        catalog = catalog.apply(Operation::UpdateAll, dir, &exe).unwrap();
+        let batch = catalog.take_batch().unwrap();
+        assert_eq!(batch.updated, [1]);
+        assert_eq!(batch.failed.len(), 1);
+        assert_eq!(batch.failed[0].0, 2);
+        assert_eq!(catalog.items[1].path, original_b);
+        catalog = catalog
+            .apply(Operation::UpdateMany(vec![2]), dir, &exe)
+            .unwrap();
+        assert_eq!(catalog.take_batch().unwrap().updated, [2]);
+        assert_eq!(worker.join().unwrap(), ["/a", "/b", "/a", "/a", "/b", "/b"]);
+        assert_eq!(catalog.items[2].path, local);
+        let old = catalog
+            .items
+            .iter()
+            .map(|p| p.path.clone())
+            .collect::<Vec<_>>();
+        let merged = catalog
+            .clone()
+            .apply(
+                Operation::Merge {
+                    name: "QA".into(),
+                    ids: vec![1, 2],
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        assert_eq!(merged.items.len(), 4);
+        let data = fs::read_to_string(&merged.items[3].path).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&data).unwrap();
+        assert_eq!(doc["proxies"].as_sequence().unwrap().len(), 2);
+        assert!(!doc["proxy-groups"].as_sequence().unwrap().is_empty());
+        assert!(data.contains("A3") && data.contains("B2"));
+        for (i, path) in old.iter().enumerate() {
+            assert_eq!(&merged.items[i].path, path);
+        }
+        let host = "com.xingin.xhs";
+        let with_site = catalog
+            .apply(Operation::Select(1), dir, &exe)
+            .unwrap()
+            .apply(
+                Operation::Site {
+                    id: 1,
+                    host: host.into(),
+                    target: Some("A3".into()),
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        let corrected = with_site
+            .clone()
+            .apply(
+                Operation::ConvertSiteToApp {
+                    id: 1,
+                    host: host.into(),
+                    package: host.into(),
+                    expected_target: "A3".into(),
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        assert_eq!(with_site.items[0].routes.sites[host], "A3");
+        let persisted: Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(persisted.items[0].routes.apps[host], "A3");
+        assert!(!persisted.items[0].routes.sites.contains_key(host));
+    }
+
+    #[test]
+    #[ignore = "requires trusted local Concord and loopback HTTP"]
+    fn live_refresh_recovers_after_outage_without_losing_cached_profile() {
+        use std::io::{BufRead, BufReader};
+        let root = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |listener: TcpListener, name: &'static str, used| {
+            std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let body = format!(
+                    "proxies: [{{name: {name}, type: http, server: 127.0.0.1, port: 9}}]\nrules: ['MATCH,{name}']\n"
+                );
+                write!(socket, "HTTP/1.1 200 OK\r\nsubscription-userinfo: upload=10; download={used}; total=1000; expire=1798761600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            })
+        };
+        let first = serve(listener, "First", 20);
+        let source = Source::Remote(format!("http://{addr}/sub"));
+        let mut catalog = Catalog::default()
+            .apply(Operation::Import(source), root.path(), &exe)
+            .unwrap();
+        first.join().unwrap();
+        let path = catalog.current();
+        let bytes = fs::read(&path).unwrap();
+        let updated = catalog.items[0].updated;
+        catalog.items[0].interval = Some(1);
+        let due = updated + 60;
+        assert_eq!(catalog.claim_due(due), Some(1));
+        let mut retained = catalog
+            .apply(Operation::UpdateMany(vec![1]), root.path(), &exe)
+            .unwrap();
+        assert_eq!(retained.take_batch().unwrap().failed.len(), 1);
+        assert_eq!(retained.items[0].updated, updated);
+        assert_eq!(retained.current(), path);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(retained.cards()[0].usage.as_ref().unwrap().download, 20);
+        assert_eq!(retained.claim_due(due + 59), None);
+        let second = serve(TcpListener::bind(addr).unwrap(), "Second", 70);
+        let recovered = retained
+            .apply(Operation::Update(1), root.path(), &exe)
+            .unwrap();
+        second.join().unwrap();
+        assert_ne!(recovered.current(), path);
+        assert!(
+            fs::read_to_string(recovered.current())
+                .unwrap()
+                .contains("Second")
+        );
+        assert_eq!(recovered.cards()[0].usage.as_ref().unwrap().download, 70);
+    }
+
+    #[test]
     #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
     fn live_android_import_survives_picked_cache_removal() {
         let root = tempfile::tempdir().unwrap();
