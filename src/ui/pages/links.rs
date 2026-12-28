@@ -364,6 +364,10 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             view()
                 .gap_3()
                 .child(dialog_title(t().links.close_all, close))
+                .child(dynamic(move || {
+                    let (_, total) = i.links_counts.get();
+                    subtle(t().links.count(total))
+                }))
                 .child(dialog_footer(vec![
                     action(t().common.cancel, true, close).into_element(),
                     danger_action(t().links.confirm_close_all, running, move || {
@@ -428,8 +432,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         && (std::sync::Arc::ptr_eq(old_flows, &flows)
                             || (old_flows.is_empty() && flows.is_empty()))
                 });
-                if !same {
+                // A rebuilt empty table also has to clear the previous count.
+                if counts.get_untracked() != (flows.len(), total) {
                     counts.set((flows.len(), total));
+                }
+                if !same {
                     data.set((flows, error, total));
                 }
             });

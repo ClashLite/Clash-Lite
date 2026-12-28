@@ -24,6 +24,8 @@ mod windows_icons;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use clashlite::mac_agent_tray as agent_tray;
+#[cfg(any(target_os = "android", test))]
+mod mobile_nav;
 mod motion;
 mod platform_io;
 mod region_map;
@@ -426,29 +428,7 @@ pub fn App() -> impl IntoElement {
             #[cfg(target_os = "macos")]
             clashlite::mac_lite::client_visible(visible, page.get());
         }
-        if !visible || page.get() != Page::Links {
-            inputs.links_close_confirm.set(false);
-        }
-        inputs.feedback.on_page_change(page.get());
-        if !visible {
-            inputs.on_window_hidden();
-        }
-        if !visible || page.get() != Page::Settings {
-            #[cfg(target_os = "android")]
-            {
-                inputs.accent_dialog.set(false);
-                inputs.dashboard.set(None);
-            }
-            inputs.confirm_fail_open.set(false);
-            inputs.confirm_reset.set(false);
-        }
-        if !visible || page.get() != Page::Proxy {
-            inputs.node_detail.set(None);
-            inputs.proxy_modal.set(None);
-        }
-        if !visible || page.get() != Page::Files {
-            inputs.files.conceal();
-        }
+        inputs.on_page_change(page.get(), visible);
         if !session::is_helper() {
             set_tray(menu(open, page, show_panel, inputs));
         }
@@ -1273,6 +1253,33 @@ impl Inputs {
         self.toast_working_token
             .set(self.toast_working_token.get_untracked().wrapping_add(1));
         self.notify_event(toast::ToastRequest::new(level, msg).with_task(task));
+    }
+    // Keep transient prompts and revealed subscription fields scoped to their page.
+    fn on_page_change(self, page: Page, visible: bool) {
+        if !visible || page != Page::Links {
+            self.links_close_confirm.set(false);
+            self.flow_detail.set(None);
+        }
+        self.feedback.on_page_change(page);
+        if !visible {
+            self.on_window_hidden();
+        }
+        if !visible || page != Page::Settings {
+            #[cfg(target_os = "android")]
+            {
+                self.accent_dialog.set(false);
+                self.dashboard.set(None);
+            }
+            self.confirm_fail_open.set(false);
+            self.confirm_reset.set(false);
+        }
+        if !visible || page != Page::Proxy {
+            self.node_detail.set(None);
+            self.proxy_modal.set(None);
+        }
+        if !visible || page != Page::Files {
+            self.files.conceal();
+        }
     }
     fn on_window_hidden(self) {
         self.toast_working_token
@@ -2153,6 +2160,7 @@ pub fn mobile_app() -> impl IntoElement {
     session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
     effect(move || {
         let current = page.get();
+        inputs.on_page_change(current, true);
         session::set_page(current);
         refresh(current);
         if current == Page::Rules {

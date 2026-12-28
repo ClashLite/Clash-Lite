@@ -4,7 +4,7 @@ pub(super) use crate::ui::icons::{ICON_ARROW_UP_RIGHT, ICON_CHEVRON, ICON_EXPORT
 
 #[cfg(target_os = "android")]
 mod android_vpn;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 mod mobile;
 mod network;
 #[cfg(any(target_os = "android", test))]
@@ -525,45 +525,14 @@ struct SearchEntry {
     keywords: &'static str,
 }
 
+#[cfg(not(target_os = "android"))]
 fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
+    search_rows(i, query, cfg!(target_os = "android"), clashlite::IS_RELEASE)
+}
+
+fn search_entries(mobile: bool, release: bool) -> impl Iterator<Item = SearchEntry> {
     let st = &t().settings;
-    let labels = tab_labels();
-    let entries = [
-        #[cfg(target_os = "android")]
-        SearchEntry {
-            tab: 0,
-            section: st.section_appearance,
-            label: t().shell.edit_cards,
-            keywords: "",
-        },
-        #[cfg(target_os = "android")]
-        SearchEntry {
-            tab: 3,
-            section: t().files.backup.title,
-            label: t().logs.export_title,
-            keywords: "",
-        },
-        #[cfg(target_os = "android")]
-        SearchEntry {
-            tab: 0,
-            section: st.section_appearance,
-            label: st.minimal_home,
-            keywords: "",
-        },
-        #[cfg(target_os = "android")]
-        SearchEntry {
-            tab: 0,
-            section: st.startup.title,
-            label: st.startup.default_open,
-            keywords: "",
-        },
-        #[cfg(target_os = "android")]
-        SearchEntry {
-            tab: 1,
-            section: st.network.takeover,
-            label: st.android_vpn.boot_remind,
-            keywords: st.android_vpn.boot_remind_hint,
-        },
+    let common = [
         SearchEntry {
             tab: 0,
             section: st.section_appearance,
@@ -582,81 +551,11 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             label: t().language.title,
             keywords: t().language.follow_system,
         },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.startup.title,
-            label: st.startup.window_display,
-            keywords: st.startup.keywords,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.startup.title,
-            label: st.system.login,
-            keywords: st.startup.keywords,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.startup.title,
-            label: st.system.startup_proxy,
-            keywords: st.startup.keywords,
-        },
-        #[cfg(target_os = "macos")]
-        SearchEntry {
-            tab: 0,
-            section: st.startup.title,
-            label: st.basic.dock_icon,
-            keywords: st.basic.dock_icon_hint,
-        },
         SearchEntry {
             tab: 0,
             section: st.startup.title,
             label: st.system.auto_restart,
             keywords: st.system.auto_restart_hint,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.section_shortcuts,
-            label: st.basic.shortcuts,
-            keywords: st.basic.shortcuts_hint,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.section_shortcuts,
-            label: st.shortcuts.show,
-            keywords: st.basic.shortcuts,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.section_shortcuts,
-            label: st.shortcuts.system,
-            keywords: st.basic.shortcuts,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.section_shortcuts,
-            label: st.shortcuts.tun,
-            keywords: st.basic.shortcuts,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 0,
-            section: st.section_shortcuts,
-            label: st.shortcuts.next_mode,
-            keywords: st.basic.shortcuts,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 1,
-            section: st.network.takeover,
-            label: st.network.bypass,
-            keywords: st.network.keywords,
         },
         SearchEntry {
             tab: 1,
@@ -675,13 +574,6 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             section: st.network.ports,
             label: st.network.fallback,
             keywords: st.network.fallback_hint,
-        },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 1,
-            section: st.network.ports,
-            label: st.network.allow_lan,
-            keywords: st.network.allow_lan_keywords,
         },
         SearchEntry {
             tab: 1,
@@ -725,13 +617,6 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             label: t().studio.migration,
             keywords: t().studio.migration_keywords,
         },
-        #[cfg(not(target_os = "android"))]
-        SearchEntry {
-            tab: 3,
-            section: st.folders.title,
-            label: t().tray.data_folder,
-            keywords: "data profiles bin",
-        },
         SearchEntry {
             tab: 3,
             section: t().geo.title,
@@ -758,18 +643,152 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
         },
         SearchEntry {
             tab: 5,
-            section: t().update.title,
-            label: t().update.auto_check,
-            keywords: t().update.keywords,
-        },
-        SearchEntry {
-            tab: 5,
             section: st.about.title,
             label: st.about.license,
             keywords: st.about.keywords,
         },
     ];
+    let phone = [
+        SearchEntry {
+            tab: 0,
+            section: st.section_appearance,
+            label: t().shell.edit_cards,
+            keywords: "",
+        },
+        SearchEntry {
+            tab: 3,
+            section: t().files.backup.title,
+            label: t().logs.export_title,
+            keywords: "",
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_appearance,
+            label: st.minimal_home,
+            keywords: "",
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.startup.title,
+            label: st.startup.default_open,
+            keywords: "",
+        },
+        SearchEntry {
+            tab: 1,
+            section: st.network.takeover,
+            label: st.android_vpn.boot_remind,
+            keywords: st.android_vpn.boot_remind_hint,
+        },
+        SearchEntry {
+            tab: 1,
+            section: st.android_vpn.title,
+            label: st.android_vpn.mtu,
+            keywords: st.android_vpn.mtu_hint,
+        },
+        SearchEntry {
+            tab: 1,
+            section: st.android_vpn.title,
+            label: st.android_vpn.per_app,
+            keywords: st.android_vpn.per_app_hint,
+        },
+        SearchEntry {
+            tab: 1,
+            section: st.android_vpn.title,
+            label: st.android_vpn.battery,
+            keywords: st.android_vpn.battery_hint,
+        },
+    ];
+    let desktop = [
+        SearchEntry {
+            tab: 0,
+            section: st.startup.title,
+            label: st.startup.window_display,
+            keywords: st.startup.keywords,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.startup.title,
+            label: st.system.login,
+            keywords: st.startup.keywords,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.startup.title,
+            label: st.system.startup_proxy,
+            keywords: st.startup.keywords,
+        },
+        #[cfg(target_os = "macos")]
+        SearchEntry {
+            tab: 0,
+            section: st.startup.title,
+            label: st.basic.dock_icon,
+            keywords: st.basic.dock_icon_hint,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.basic.shortcuts,
+            keywords: st.basic.shortcuts_hint,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.show,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.system,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.tun,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 0,
+            section: st.section_shortcuts,
+            label: st.shortcuts.next_mode,
+            keywords: st.basic.shortcuts,
+        },
+        SearchEntry {
+            tab: 1,
+            section: st.network.takeover,
+            label: st.network.bypass,
+            keywords: st.network.keywords,
+        },
+        SearchEntry {
+            tab: 1,
+            section: st.network.ports,
+            label: st.network.allow_lan,
+            keywords: st.network.allow_lan_keywords,
+        },
+        SearchEntry {
+            tab: 3,
+            section: st.folders.title,
+            label: t().tray.data_folder,
+            keywords: "data profiles bin",
+        },
+    ];
+    let updates = (!mobile || release).then_some(SearchEntry {
+        tab: 5,
+        section: t().update.title,
+        label: t().update.auto_check,
+        keywords: t().update.keywords,
+    });
+    common
+        .into_iter()
+        .chain(mobile.then_some(phone).into_iter().flatten())
+        .chain((!mobile).then_some(desktop).into_iter().flatten())
+        .chain(updates)
+}
 
+fn search_rows(i: Inputs, query: &str, mobile: bool, release: bool) -> impl IntoElement {
+    let st = &t().settings;
+    let labels = tab_labels();
     let mut list = view().pt_2().pb_6().gap_1().child(
         text(st.search_results)
             .text_size(px(TEXT_BODY))
@@ -778,7 +797,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             .pb_2(),
     );
     let mut hits = 0usize;
-    for entry in entries {
+    for entry in search_entries(mobile, release) {
         let tab_name = labels[entry.tab];
         let hay = format!(
             "{} {} {} {}",
@@ -793,14 +812,17 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
         list = list.child(
             button()
                 .w_full()
-                .min_h(px(44.))
+                .test_id(&format!("settings-hit-{hits}"))
+                .min_h(px(if mobile { 56. } else { 44. }))
                 .px(px(12.))
-                .mx(px(-10.))
+                .when(!mobile, |v| v.mx(px(-10.)))
                 .rounded(px(CONTROL_RADIUS))
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
+                .when(mobile, |v| {
+                    v.flex_col().items_start().justify_center().gap_1().py_2()
+                })
+                .when(!mobile, |v| {
+                    v.flex_row().items_center().justify_between().gap_3()
+                })
                 .cursor_pointer()
                 .hover(|s| s.bg(hover_fill()))
                 .on_press(move || {
@@ -811,12 +833,14 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
                 })
                 .child(
                     text(entry.label)
+                        .when(mobile, |v| v.w_full())
                         .text_size(px(TEXT_BODY))
                         .text_color(ink())
                         .number_of_lines(1),
                 )
                 .child(
                     text(format!("{tab_name} › {}", entry.section))
+                        .when(mobile, |v| v.w_full())
                         .text_size(px(TEXT_SMALL))
                         .text_color(muted())
                         .number_of_lines(1),

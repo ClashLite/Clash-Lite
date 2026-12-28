@@ -18,6 +18,7 @@ struct CategoryItem {
 fn category_row(i: Inputs, item: CategoryItem, show_divider: bool) -> AnyElement {
     let tab = item.tab;
     let row = button()
+        .test_id(&format!("mobile-category-{tab}"))
         .w_full()
         .min_h(px(56.))
         .px(px(14.))
@@ -128,6 +129,7 @@ pub(super) fn settings_mobile(
                 .gap(px(8.))
                 .child(
                     button()
+                        .test_id("mobile-category-back")
                         .min_h(px(38.))
                         .px(px(10.))
                         .rounded(px(CONTROL_RADIUS))
@@ -171,7 +173,7 @@ pub(super) fn settings_mobile(
                                 .w_full()
                                 .px_3()
                                 .pt_3()
-                                .pb(move || px(crate::ui::shell_mobile::dock_space()))
+                                .pb(move || px(crate::ui::mobile_nav::dock_space()))
                                 .gap_3()
                                 .child(save_banner())
                                 .child(tab_page(i, active_tab, true, selected)),
@@ -207,7 +209,7 @@ pub(super) fn settings_mobile(
             });
 
         let body: AnyElement = if !trimmed.is_empty() {
-            search_results_view(i, &trimmed).into_element()
+            search_rows(i, &trimmed, true, clashlite::IS_RELEASE).into_element()
         } else {
             let group_core = category_group(
                 i,
@@ -286,7 +288,7 @@ pub(super) fn settings_mobile(
                     .w_full()
                     .px_3()
                     .pt_3()
-                    .pb(move || px(crate::ui::shell_mobile::dock_space()))
+                    .pb(move || px(crate::ui::mobile_nav::dock_space()))
                     .gap(px(12.))
                     .child(save_banner())
                     .child(update_banners(rev))
@@ -296,4 +298,120 @@ pub(super) fn settings_mobile(
             .into_element()
     })
     .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn CategoryPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .size_full()
+            .child(settings_mobile(i, signal(0), signal(None)))
+    }
+
+    #[test]
+    fn mobile_category_rows_and_back_fit_narrow_screen() {
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CategoryPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(320.), px(800.)))
+            .unwrap();
+        app.wait_for("id:mobile-category-5").unwrap();
+        let mut bottom = 0.;
+        for tab in 0..6 {
+            let id = format!("id:mobile-category-{tab}");
+            let rect = app.screen().layout(&id).unwrap().unwrap().bounds;
+            assert!(rect.origin.x.0 >= 8. && rect.origin.x.0 + rect.size.width.0 <= 312.);
+            assert!(rect.origin.y.0 >= bottom - 1. && rect.size.height.0 >= 48.);
+            bottom = rect.origin.y.0 + rect.size.height.0;
+        }
+        assert!(bottom <= 714.);
+        app.press("id:mobile-category-0").unwrap();
+        app.wait_for("id:mobile-category-back").unwrap();
+        app.press("id:mobile-category-back").unwrap();
+        app.wait_for("id:mobile-category-5").unwrap();
+    }
+
+    #[component]
+    fn SearchPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let term = t().update.auto_check.to_lowercase();
+        view()
+            .size_full()
+            .child(
+                view()
+                    .test_id("mobile-dev")
+                    .child(search_rows(i, &term, true, false)),
+            )
+            .child(
+                view()
+                    .test_id("mobile-release")
+                    .child(search_rows(i, &term, true, true)),
+            )
+    }
+
+    #[test]
+    fn mobile_search_matches_build_and_stacks_the_path() {
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SearchPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(320.), px(640.)))
+            .unwrap();
+        app.wait_for("id:mobile-release >> id:settings-hit-1")
+            .unwrap();
+        assert_eq!(
+            app.screen()
+                .count("id:mobile-dev >> id:settings-hit-1")
+                .unwrap(),
+            0
+        );
+        let row = app
+            .screen()
+            .layout("id:mobile-release >> id:settings-hit-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(row.origin.x.0 >= 0. && row.origin.x.0 + row.size.width.0 <= 321.);
+        assert!(row.size.height.0 >= 56.);
+    }
+    #[test]
+    fn mobile_search_only_exposes_available_controls() {
+        let _guard = crate::ui::tests::preview_session();
+        let s = &t().settings;
+        let list: Vec<_> = search_entries(true, false).map(|row| row.label).collect();
+        for hidden in [
+            s.startup.window_display,
+            s.system.login,
+            s.system.startup_proxy,
+            s.basic.shortcuts,
+            s.network.bypass,
+            s.network.allow_lan,
+            t().tray.data_folder,
+            t().update.auto_check,
+        ] {
+            assert!(!list.contains(&hidden), "{hidden}");
+        }
+        for shown in [
+            s.startup.default_open,
+            s.android_vpn.boot_remind,
+            s.android_vpn.per_app,
+            s.android_vpn.battery,
+            s.android_vpn.mtu,
+            s.minimal_home,
+            t().shell.edit_cards,
+            t().logs.export_title,
+            s.network.port,
+        ] {
+            assert!(list.contains(&shown), "{shown}");
+        }
+    }
 }

@@ -844,14 +844,20 @@ impl IpLookup {
 }
 
 fn mask_ip(ip: std::net::IpAddr) -> String {
+    mask_address(ip, cfg!(target_os = "android"))
+}
+
+fn mask_address(ip: std::net::IpAddr, mobile: bool) -> String {
     match ip.to_canonical() {
         std::net::IpAddr::V4(addr) => {
             let [a, b, ..] = addr.octets();
-            format!("{a}.{b}.•••.•••")
+            let mask = if mobile { "***" } else { "•••" };
+            format!("{a}.{b}.{mask}.{mask}")
         }
         std::net::IpAddr::V6(addr) => {
             let [a, b, c, d, e, f, ..] = addr.segments();
-            format!("{a:x}:{b:x}:{c:x}:{d:x}:{e:x}:{f:x}:••••:••••")
+            let mask = if mobile { "****" } else { "••••" };
+            format!("{a:x}:{b:x}:{c:x}:{d:x}:{e:x}:{f:x}:{mask}:{mask}")
         }
     }
 }
@@ -939,7 +945,7 @@ pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
     if let Some(info) = info {
         let masked = lookup.masked.get();
         let addr = if masked {
-            mask_ip(info.ip).replace('•', "*")
+            mask_ip(info.ip)
         } else {
             info.ip.to_string()
         };
@@ -1345,6 +1351,20 @@ pub(super) fn layout(
 #[cfg(test)]
 mod tests {
     use super::exit_node;
+
+    #[test]
+    fn android_home_masks_both_address_families_with_stars() {
+        for addr in ["192.0.2.31", "::ffff:192.0.2.31"] {
+            assert_eq!(
+                super::mask_address(addr.parse().unwrap(), true),
+                "192.0.***.***"
+            );
+        }
+        assert_eq!(
+            super::mask_address("2001:db8::abcd:ef01".parse().unwrap(), true),
+            "2001:db8:0:0:0:0:****:****"
+        );
+    }
 
     #[test]
     fn mask_ip_hides_last_two_segments() {

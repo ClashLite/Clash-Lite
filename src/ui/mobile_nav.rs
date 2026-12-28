@@ -1,0 +1,312 @@
+//! Floating Android dock and the four secondary destinations.
+use super::*;
+
+const PRIMARY_TABS: [Page; 4] = [Page::Home, Page::Proxy, Page::Files, Page::Rules];
+const MORE_PAGES: [Page; 4] = [Page::Links, Page::Test, Page::Logs, Page::Settings];
+
+pub(super) fn dock_space() -> f32 {
+    safe_area().bottom.0 + 86.
+}
+
+const ICON_MORE_TAB: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>"#;
+
+pub(super) fn page_label(id: Page) -> &'static str {
+    let p = &t().pages;
+    match id {
+        Page::Home => p.home,
+        Page::Proxy => p.proxy,
+        Page::Files => p.files,
+        Page::Links => p.links,
+        Page::Rules => p.rules,
+        Page::Logs => p.logs,
+        Page::Test => p.test,
+        Page::Settings => p.settings,
+    }
+}
+
+pub(super) fn navigation(
+    inputs: Inputs,
+    page: Signal<Page>,
+    more_open: Signal<bool>,
+    shell_width: Signal<f32>,
+    reset_settings: impl Fn() + Copy + 'static,
+) -> (AnyElement, AnyElement, AnyElement) {
+    let more_scrim = dynamic(move || {
+        if !more_open.get() {
+            return view().into_element();
+        }
+        button()
+            .absolute()
+            .inset_0()
+            .bg(with_alpha(tone(0x000000, 0x000000), 96))
+            .on_press(move || more_open.set(false))
+            .into_element()
+    });
+
+    let more_sheet = dynamic(move || {
+        let _ = inputs.locale_rev.get();
+        if !more_open.get() {
+            return view().into_element();
+        }
+        let mut grid = view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(10.))
+            .px_4()
+            .pt_3()
+            .pb_4();
+        for target in MORE_PAGES {
+            let selected = page.get() == target;
+            grid = grid.child(
+                button()
+                    .test_id(&format!("mobile-more-{target:?}"))
+                    .min_w(px(110.))
+                    .min_h(px(64.))
+                    .flex_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(SUBCARD_RADIUS))
+                    .bg(if selected {
+                        selected_fill()
+                    } else {
+                        surface_alt()
+                    })
+                    .border_1()
+                    .border_color(if selected { accent() } else { edge() })
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                    .on_press(move || {
+                        more_open.set(false);
+                        if target == Page::Settings {
+                            inputs.settings_mobile_detail.set(false);
+                            inputs.settings_tab.set(0);
+                            reset_settings();
+                            inputs.settings_search_open.set(false);
+                            inputs.settings_query.set(String::new());
+                        }
+                        navigate(page, target);
+                    })
+                    .child(
+                        view()
+                            .text_color(if selected { accent() } else { muted() })
+                            .child(glyph(target)),
+                    )
+                    .child(
+                        text(page_label(target))
+                            .text_size(px(TEXT_CAPTION))
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if selected { accent() } else { ink() })
+                            .number_of_lines(1),
+                    ),
+            );
+        }
+        view()
+            .absolute()
+            .bottom(px(0.))
+            .w_full()
+            .bg(surface())
+            .border_t_1()
+            .border_color(edge())
+            .rounded_tl(px(CARD_RADIUS))
+            .rounded_tr(px(CARD_RADIUS))
+            .child(
+                view().w_full().items_center().pt(px(8.)).child(
+                    view()
+                        .w(px(36.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(with_alpha(muted(), 90)),
+                ),
+            )
+            .pb(move || px(dock_space()))
+            .child(grid)
+            .into_element()
+    });
+
+    // Keep the touch target mounted during a drag. Only the indicator follows the finger.
+    let drag = signal(None::<f32>);
+    let bottom_bar = dynamic(move || {
+        let _ = inputs.locale_rev.get();
+        let select = move |index: usize| {
+            if let Some(&target) = PRIMARY_TABS.get(index) {
+                more_open.set(false);
+                navigate(page, target);
+            } else {
+                more_open.set(!more_open.get_untracked());
+            }
+        };
+        let selected = move || {
+            if more_open.get() {
+                return PRIMARY_TABS.len();
+            }
+            PRIMARY_TABS
+                .iter()
+                .position(|id| *id == page.get())
+                .unwrap_or(PRIMARY_TABS.len())
+        };
+        let width = (shell_width.get() - 32.).clamp(12., 360.);
+        let slot = (width - 12.) / (PRIMARY_TABS.len() + 1) as f32;
+        let position = move |e: &ResponderEvent| {
+            (e.location.x.0 / slot.max(1.) - 0.5).clamp(0., PRIMARY_TABS.len() as f32)
+        };
+        let pill = dynamic(move || {
+            let finger = drag.get();
+            let pill_w = (slot - 10.).clamp(32., 50.);
+            let x = finger.unwrap_or_else(|| selected() as f32) * slot + (slot - pill_w) * 0.5;
+            view()
+                .key("mobile-dock-pill")
+                .absolute()
+                .left(px(0.))
+                .top(px(5.))
+                .w(px(pill_w))
+                .h(px(40.))
+                .rounded_full()
+                .bg(with_alpha(accent(), 34))
+                .pointer_events(PointerEvents::None)
+                .transition()
+                .ease_spring(pill_spring())
+                .translate_x(px(x))
+        });
+        let mut track = view()
+            .flex_row()
+            .w_full()
+            .h(px(50.))
+            .claim_touches(TouchClaim::on_pan(PanActivation::horizontal(px(6.), px(8.))).capture())
+            .keep_touches(true)
+            .on_responder_grant(move |e: &ResponderEvent| drag.set(Some(position(e))))
+            .on_responder_move(move |e: &ResponderEvent| drag.set(Some(position(e))))
+            .on_responder_release(move |e: &ResponderEvent| {
+                drag.set(None);
+                select(position(e).round() as usize);
+            })
+            .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
+            .child(pill);
+        for index in 0..=PRIMARY_TABS.len() {
+            let target = PRIMARY_TABS.get(index).copied();
+            track = track.child(
+                button()
+                    .test_id(&format!("mobile-tab-{index}"))
+                    .w(px(slot))
+                    .h(px(50.))
+                    .hover(|st| st.opacity(0.78))
+                    .rounded_full()
+                    .items_center()
+                    .justify_center()
+                    .accessibility_label(move || {
+                        let _ = inputs.locale_rev.get();
+                        Some(SharedString::from(
+                            target.map(page_label).unwrap_or(t().tray.more),
+                        ))
+                    })
+                    .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                    .on_press(move || select(index))
+                    .child(dynamic(move || {
+                        let active = drag
+                            .get()
+                            .map_or_else(|| selected() == index, |x| x.round() as usize == index);
+                        let color = if active { accent() } else { muted() };
+                        match target {
+                            Some(id) => view()
+                                .text_color(color)
+                                .scale(24. / 18.)
+                                .child(glyph(id))
+                                .into_element(),
+                            None => symbol(ICON_MORE_TAB, 24., color).into_element(),
+                        }
+                    })),
+            );
+        }
+        view()
+            .absolute()
+            .bottom(move || px(safe_area().bottom.0 + 12.))
+            .left(px((shell_width.get() - width) / 2.))
+            .w(px(width))
+            .h(px(62.))
+            .p(px(5.))
+            .rounded_full()
+            .shadow_md()
+            .backdrop_blur(px(15.))
+            .bg(with_alpha(surface(), 224))
+            .border_1()
+            .border_color(with_alpha(accent(), 40))
+            .child(track)
+            .into_element()
+    });
+
+    (
+        more_scrim.into_element(),
+        more_sheet.into_element(),
+        bottom_bar.into_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn MobileNavigationPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let page = signal(Page::Home);
+        let more = signal(false);
+        let width = signal(360.);
+        i.settings_mobile_detail.set(true);
+        i.settings_query.set("old search".into());
+        let (scrim, sheet, bar) = navigation(i, page, more, width, || {});
+        view()
+            .size_full()
+            .on_layout(move |e: &nsh_core::Bounds<nsh_core::Points>| {
+                if e.size.width.0 != width.get_untracked() {
+                    width.set(e.size.width.0)
+                }
+            })
+            .child(dynamic(move || {
+                let stale = i.settings_mobile_detail.get() || !i.settings_query.get().is_empty();
+                text(format!("{:?}-{stale}", page.get()))
+            }))
+            .child(scrim)
+            .child(sheet)
+            .child(bar)
+    }
+
+    #[test]
+    fn mobile_dock_and_more_keep_hit_targets_and_reset_settings() {
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileNavigationPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        for width in [320., 393., 800.] {
+            app.set_viewport(nsh_core::Size::new(px(width), px(720.)))
+                .unwrap();
+            app.wait_for("id:mobile-tab-4").unwrap();
+            let mut right = 0.;
+            for index in 0..5 {
+                let id = format!("id:mobile-tab-{index}");
+                let rect = app.screen().layout(&id).unwrap().unwrap().bounds;
+                assert!(rect.size.width.0 >= 48. && rect.size.height.0 >= 48.);
+                assert!(rect.origin.x.0 >= right - 1.);
+                right = rect.origin.x.0 + rect.size.width.0;
+                assert!(right <= width && rect.origin.y.0 > 630.);
+                app.press(&id).unwrap();
+            }
+            app.wait_for("id:mobile-more-Settings").unwrap();
+            for page in MORE_PAGES {
+                let id = format!("id:mobile-more-{page:?}");
+                let rect = app.screen().layout(&id).unwrap().unwrap().bounds;
+                assert!(rect.origin.x.0 >= 0. && rect.origin.x.0 + rect.size.width.0 <= width + 1.);
+                assert!(rect.origin.y.0 + rect.size.height.0 <= 634.);
+            }
+            app.press("id:mobile-more-Settings").unwrap();
+            app.wait_for("Settings-false").unwrap();
+        }
+    }
+}

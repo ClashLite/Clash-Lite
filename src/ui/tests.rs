@@ -3689,6 +3689,30 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
     app.wait_for("proxy.example.com").unwrap();
     assert!(!app.shows("direct.example.cn"));
 
+    let filtered = t().links.count_filtered(1, 2);
+    app.wait_for(&filtered).unwrap();
+    app.press(t().links.close_all).unwrap();
+    app.wait_for(t().links.confirm_close_all).unwrap();
+    app.wait_for(&t().links.count(2)).unwrap();
+    app.press(t().common.cancel).unwrap();
+    app.wait_for_gone(
+        t().links.confirm_close_all,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(app.shows("proxy.example.com"));
+    assert_eq!(session::flows().0.len(), 2);
+
+    app.press(t().links.pause).unwrap();
+    app.wait_for(t().links.resume).unwrap();
+    session::note_flows((2, Ok(Vec::new())));
+    // Restore the shared flag before asserting in case a preview fails.
+    let kept = session::flows().0.len();
+    app.press(t().links.resume).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    assert_eq!(kept, 2);
+    assert!(!session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
+
     // Switch to Direct filter and force another rebuild back to wide viewport.
     app.press(t().links.filter_direct).unwrap();
     app.wait_for_gone("proxy.example.com", std::time::Duration::from_secs(2))
@@ -3698,6 +3722,11 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
         .unwrap();
     app.wait_for("direct.example.cn").unwrap();
     assert!(!app.shows("proxy.example.com"));
+    session::note_flows((3, Ok(Vec::new())));
+    assert!(session::flows().0.is_empty());
+    app.set_viewport(nsh_core::Size::new(px(800.), px(720.)))
+        .unwrap();
+    app.wait_for(&t().links.count_filtered(0, 0)).unwrap();
 }
 
 #[test]
