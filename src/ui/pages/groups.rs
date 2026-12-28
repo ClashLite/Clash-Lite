@@ -381,6 +381,9 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
                 if result.is_ok() { i.node_grid.set(!grid); } else { i.notify_error(t().shell.save_failed); }
             }).test_id("proxy-layout-btn"))
         });
+        if !has_active_profile(&status) {
+            return tools;
+        }
         tools
             .child(
                 header_tool_button(LINK, &chains_label, true, move || {
@@ -481,6 +484,10 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
             .child(tools)
             .child(tabs)
     }
+}
+
+fn has_active_profile(status: &clashlite::service::Status) -> bool {
+    status.library.cards.iter().any(|card| card.active)
 }
 
 fn proxy_management_modal(i: Inputs) -> impl IntoElement {
@@ -977,7 +984,7 @@ fn group_keycap(
     let copy_now = g.now.clone();
     let edit_id = g_name.clone();
     let has_now = !g.now.is_empty();
-    let can_custom = !status.library.busy;
+    let can_custom = !status.library.busy && has_active_profile(&status);
 
     nsh_base::context_menu()
         .margin(px(8.))
@@ -986,34 +993,56 @@ fn group_keycap(
         .popup_starting_style(|s| menu_starting_style(s, false))
         .popup_ending_style(|s| menu_ending_style(s, false))
         .child(ctx_menu_item(
+            "group-menu-test-delay",
             gt.test_delay,
             can_test && !status.testing(),
             move || session::send(Message::Proxy(Request::Delay(test_id.clone()))),
         ))
         .when(g.fixed && running, |m| {
-            m.child(ctx_menu_item(gt.unpin, true, move || {
-                session::send(Message::Proxy(Request::Unpin(unpin_id.clone())))
-            }))
+            m.child(ctx_menu_item(
+                "group-menu-unpin",
+                gt.unpin,
+                true,
+                move || session::send(Message::Proxy(Request::Unpin(unpin_id.clone()))),
+            ))
         })
         .child(ctx_separator())
         .when(has_now, |m| {
-            m.child(ctx_menu_item(gt.copy_current_node, true, move || {
-                copy_node_name(i, copy_now.clone())
-            }))
+            m.child(ctx_menu_item(
+                "group-menu-copy-current-node",
+                gt.copy_current_node,
+                true,
+                move || copy_node_name(i, copy_now.clone()),
+            ))
         })
-        .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-            i.proxy_modal.set(Some(1));
-            custom::new_group(i, None)
-        }))
-        .child(ctx_menu_item(t().custom.new_chain, can_custom, move || {
-            i.proxy_modal.set(Some(0));
-            custom::new_chain(i)
-        }))
-        .when(is_custom, |m| {
-            m.child(ctx_menu_item(t().common.edit, can_custom, move || {
+        .child(ctx_menu_item(
+            "group-menu-new-group",
+            t().custom.new_group,
+            can_custom,
+            move || {
                 i.proxy_modal.set(Some(1));
-                custom::edit_group(i, &edit_id)
-            }))
+                custom::new_group(i, None)
+            },
+        ))
+        .child(ctx_menu_item(
+            "group-menu-new-chain",
+            t().custom.new_chain,
+            can_custom,
+            move || {
+                i.proxy_modal.set(Some(0));
+                custom::new_chain(i)
+            },
+        ))
+        .when(is_custom, |m| {
+            m.child(ctx_menu_item(
+                "group-menu-edit",
+                t().common.edit,
+                can_custom,
+                move || {
+                    i.proxy_modal.set(Some(1));
+                    custom::edit_group(i, &edit_id)
+                },
+            ))
         })
 }
 

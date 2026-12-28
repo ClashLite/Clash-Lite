@@ -1576,6 +1576,179 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     session::note_status(initial.as_ref().clone());
 }
 
+fn menu_demo_card() -> clashlite::subscriptions::Card {
+    clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        interval: None,
+        via: clashlite::subscriptions::FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
+        routes: clashlite::routing::Routes::default(),
+        id: 1,
+        name: "Demo".into(),
+        origin: "https://example.com/sub".into(),
+        local: None,
+        remote: true,
+        active: true,
+        updated: 0,
+        nodes: Some(4),
+        usage: None,
+    }
+}
+
+#[test]
+fn node_and_group_hold_menus_ignore_drag_and_never_switch_on_release() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
+    use nsh_testing::{TouchAction, TouchPointer};
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let saved = session::groups();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let mut status = clashlite::service::Status {
+        phase: Phase::Running,
+        mode: ProxyMode::Rule,
+        yaml: "fixture.yaml".into(),
+        ..Default::default()
+    };
+    status.library.cards.push(menu_demo_card());
+    session::note_status(status);
+    let mut snap = Snapshot::default();
+    const LONG_NODE: &str =
+        "Beta · 测试节点 · 日本东京 · 香港中转 · 专用线路 · IPv6 · 低延迟 · 完整节点名称末尾 2026";
+    let names = ["Alpha", LONG_NODE];
+    snap.groups.push(Group {
+        name: "Region".into(),
+        kind: "Selector".into(),
+        now: "Alpha".into(),
+        fixed: true,
+        members: names.iter().map(|name| name.to_string()).collect(),
+    });
+    for name in names {
+        snap.nodes.insert(
+            name.to_owned(),
+            Node {
+                kind: "ss".into(),
+                udp: true,
+                delay: Some(21),
+            },
+        );
+    }
+    session::note_groups(Ok(snap.clone()));
+    #[component]
+    fn MenuPreview() -> impl IntoElement {
+        view()
+            .w_full()
+            .h_full()
+            .child(pages::proxies(Inputs::new(), signal(Page::Proxy)))
+    }
+    let config = || nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(800.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MenuPreview>())
+    };
+    let gt = &t().groups;
+    for (target, action, id) in [
+        (LONG_NODE, gt.test_delay, "id:node-menu-test-delay"),
+        ("Region", gt.unpin, "id:group-menu-unpin"),
+        (LONG_NODE, gt.node_details, "id:node-menu-node-details"),
+        ("Region", t().custom.new_chain, "id:group-menu-new-chain"),
+        (
+            "Region",
+            gt.copy_current_node,
+            "id:group-menu-copy-current-node",
+        ),
+        (LONG_NODE, gt.copy_node_name, "id:node-menu-copy-node-name"),
+    ] {
+        let mut app = nsh_testing::Headless::start(config()).unwrap();
+        app.wait_for(target).unwrap();
+        let down = || TouchAction::Down {
+            target: target.to_owned(),
+            position: None,
+        };
+        let hold = || TouchAction::Pause {
+            duration: Some(std::time::Duration::from_millis(510)),
+        };
+        app.touch(&[TouchPointer::new(
+            1,
+            vec![
+                down(),
+                TouchAction::Move {
+                    position: nsh_core::Point::new(px(0.), px(-65.)),
+                },
+                hold(),
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        let copy = if target == LONG_NODE {
+            gt.copy_node_name
+        } else {
+            gt.copy_current_node
+        };
+        assert!(!app.shows(copy));
+        app.touch(&[TouchPointer::new(2, vec![down(), hold(), TouchAction::Up])])
+            .unwrap();
+        app.wait_for(copy).unwrap();
+        app.wait(std::time::Duration::from_millis(300)).unwrap();
+        assert!(
+            !rx.try_iter()
+                .any(|m| matches!(m, Message::Proxy(Request::Select(..))))
+        );
+        app.press(id).unwrap();
+        if action == copy {
+            app.wait(std::time::Duration::from_millis(90)).unwrap();
+            assert_eq!(
+                app.screen().clipboard(),
+                Some(if target == LONG_NODE {
+                    LONG_NODE
+                } else {
+                    "Alpha"
+                })
+            );
+        } else if action == gt.test_delay {
+            assert!(
+                rx.try_iter().any(
+                    |m| matches!(m, Message::Proxy(Request::NodeDelay(id)) if id == LONG_NODE)
+                )
+            );
+        } else if action == gt.unpin {
+            assert!(
+                rx.try_iter()
+                    .any(|m| matches!(m, Message::Proxy(Request::Unpin(id)) if id == "Region"))
+            );
+        } else if action == gt.node_details {
+            app.wait_for(gt.detail_selected).unwrap();
+            let name = app
+                .screen()
+                .layout("id:node-detail-full-name")
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!(
+                name.size.height.0 > 42. && name.size.width.0 <= 360.,
+                "{name:?}"
+            );
+        } else {
+            app.wait_for("id:chain-name-input").unwrap();
+        }
+    }
+    let mut orphan = session::status().as_ref().clone();
+    orphan.library.cards.clear();
+    session::note_status(orphan);
+    session::note_groups(Ok(snap));
+    let mut app = nsh_testing::Headless::start(config()).unwrap();
+    app.wait_for("Region").unwrap();
+    app.long_press("Region").unwrap();
+    app.wait_for(gt.copy_current_node).unwrap();
+    assert!(app.press("id:group-menu-new-chain").is_err());
+    assert!(!app.shows("id:chain-name-input"));
+    session::note_status((*initial).clone());
+    session::note_groups(Ok(saved.as_deref().cloned().unwrap_or_default()));
+}
+
 #[test]
 fn proxy_expanded_nodes_virtualize_by_row() {
     let _session = preview_session();
@@ -3581,24 +3754,7 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
         providers: Default::default(),
         rules: Default::default(),
     };
-    let card = clashlite::subscriptions::Card {
-        draft: None,
-        missing_targets: vec![],
-        interval: None,
-        via: clashlite::subscriptions::FetchVia::Auto,
-        user_agent: None,
-        timeout_secs: None,
-        routes: clashlite::routing::Routes::default(),
-        id: 1,
-        name: "Demo".into(),
-        origin: "https://example.com/sub".into(),
-        local: None,
-        remote: true,
-        active: true,
-        updated: 0,
-        nodes: Some(4),
-        usage: None,
-    };
+    let card = menu_demo_card();
     let mut status = clashlite::service::Status {
         available: true,
         phase: Phase::Running,
