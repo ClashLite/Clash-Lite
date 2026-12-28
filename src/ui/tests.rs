@@ -2972,6 +2972,93 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
 }
 
 #[test]
+fn mobile_ip_follows_tun_node_changes_and_rejects_stale_retries() {
+    use clashlite::{
+        ipinfo::{IpInfo, Route},
+        network::Mode,
+        proxy::{Group, ProxyMode, Snapshot},
+        service::Status,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _guard = preview_session();
+    install_demo_session();
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    REQUESTS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn MobileExit() -> impl IntoElement {
+        let mut i = Inputs::new();
+        let stage = signal(0u8);
+        i.ip.fetch = |route| {
+            let step = REQUESTS.fetch_add(1, Ordering::SeqCst);
+            let body = match (step, route) {
+                (0 | 4, Route::Local) => r#"{"ip":"192.0.2.2","risk":{"risk_score":0}}"#,
+                (1, Route::Proxy(7891)) => r#"{"ip":"198.51.100.1","risk":{"risk_score":21}}"#,
+                (2, Route::Proxy(7891)) => return Err("fixture timeout".into()),
+                (3, Route::Proxy(7891)) => r#"{"ip":"203.0.113.7","risk":{"risk_score":77}}"#,
+                _ => return Err("unexpected request".into()),
+            };
+            IpInfo::parse(body).ok_or_else(|| "invalid fixture".into())
+        };
+        let select = move |n| {
+            session::note_groups(Ok(Snapshot {
+                groups: vec![Group {
+                    name: "Proxy".into(),
+                    kind: "Selector".into(),
+                    now: if n == 1 { "Node A" } else { "Node B" }.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+            stage.set(n);
+        };
+        view()
+            .w_full()
+            .h_full()
+            .child(crate::ui::components::action("A", true, move || select(1)))
+            .child(crate::ui::components::action("B", true, move || select(2)))
+            .child(crate::ui::components::action("Off", true, move || {
+                stage.set(0)
+            }))
+            .child(dynamic(move || {
+                let mut s = Status {
+                    phase: Phase::Idle,
+                    mode: ProxyMode::Rule,
+                    ..Default::default()
+                };
+                if stage.get() > 0 {
+                    s.phase = Phase::Running;
+                    s.network = Mode::Tun;
+                    s.http_port = Some(7891);
+                }
+                dashboard::minimal_region(i, &s)
+            }))
+    }
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(800.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileExit>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("0 / 100").unwrap();
+    app.press("A").unwrap();
+    app.wait_for("21 / 100").unwrap();
+    app.press("B").unwrap();
+    app.wait_for("fixture timeout").unwrap();
+    app.press("id:mobile-ip-refresh").unwrap();
+    app.wait_for("77 / 100").unwrap();
+    // Pump NSH after the failed attempt's delay to detect an obsolete retry.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    app.press("id:mobile-ip-mask").unwrap();
+    app.wait_for("203.0.113.7").unwrap();
+    assert_eq!(REQUESTS.load(Ordering::SeqCst), 4);
+    app.press("Off").unwrap();
+    app.wait_for("0 / 100").unwrap();
+    assert_eq!(REQUESTS.load(Ordering::SeqCst), 5);
+    assert!(!app.shows("203.0.113.7"));
+}
+
+#[test]
 fn home_ip_masks_by_default_and_toggles_visibility() {
     let _session = preview_session();
 

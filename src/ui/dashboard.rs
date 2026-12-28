@@ -810,7 +810,9 @@ impl IpLookup {
             return;
         }
         self.busy.set(true);
-        let generation = self.generation.get_untracked();
+        // A manual refresh supersedes a pending retry even on the same route.
+        let generation = self.generation.get_untracked().wrapping_add(1);
+        self.generation.set(generation);
         let fetch = self.fetch;
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
@@ -862,10 +864,8 @@ fn mask_address(ip: std::net::IpAddr, mobile: bool) -> String {
     }
 }
 
-fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {
-    let lookup = i.ip;
-    let route = Route::current(s);
-    let key = route.map(|route| match route {
+pub(super) fn lookup_key(s: &Status) -> Option<String> {
+    Route::current(s).map(|route| match route {
         Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
         Route::Proxy(port) => format!(
             "{port}|{:?}|{}|{}|{:?}|{:?}",
@@ -877,17 +877,24 @@ fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {
                 .and_then(|g| exit_node(&g, s.mode))
                 .map(|(_, node)| node)
         ),
-    });
+    })
+}
+
+fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {
+    let lookup = i.ip;
+    let route = Route::current(s);
+    let key = lookup_key(s);
     if key != lookup.key.get_untracked() {
-        // A direct → proxy → direct switch can leave two requests for the same route.
-        lookup
-            .generation
-            .set(lookup.generation.get_untracked().wrapping_add(1));
         lookup.key.set(key);
         lookup.result.set(None);
         lookup.busy.set(false);
         if let Some(route) = route {
             lookup.refresh(i.owner, route);
+        } else {
+            // No replacement request will invalidate the previous route.
+            lookup
+                .generation
+                .set(lookup.generation.get_untracked().wrapping_add(1));
         }
     }
     route
@@ -940,6 +947,7 @@ pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
             it.refresh_tooltip,
             move || lookup.refresh(i.owner, r),
         )
+        .test_id("mobile-ip-refresh")
     };
     let mut body = view().w_full().items_center().gap_1().child(map);
     if let Some(info) = info {
@@ -975,16 +983,19 @@ pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
                             .text_color(ink()),
                     )
                     .when_some(route, |v, r| v.child(refresh(r)))
-                    .child(icon_button(
-                        if masked { EYE_OFF } else { EYE },
-                        40.,
-                        17.,
-                        true,
-                        false,
-                        false,
-                        String::new(),
-                        move || lookup.masked.set(!masked),
-                    )),
+                    .child(
+                        icon_button(
+                            if masked { EYE_OFF } else { EYE },
+                            40.,
+                            17.,
+                            true,
+                            false,
+                            false,
+                            String::new(),
+                            move || lookup.masked.set(!masked),
+                        )
+                        .test_id("mobile-ip-mask"),
+                    ),
             )
             .child(
                 view()
@@ -1001,10 +1012,10 @@ pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
             view()
                 .flex_row()
                 .items_center()
-                .child(subtle(if route.is_none() {
-                    it.unavailable
-                } else {
-                    t().dashboard.ip
+                .child(subtle(match result.as_ref() {
+                    Some(Err(reason)) if !busy => reason.as_str(),
+                    _ if route.is_none() => it.unavailable,
+                    _ => t().dashboard.ip,
                 }))
                 .when_some(route, |v, r| v.child(refresh(r))),
         );

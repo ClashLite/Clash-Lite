@@ -470,6 +470,7 @@ pub fn App() -> impl IntoElement {
         let mut started = false;
         let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
+        let mut last_exit = None;
         let mut last_dns = clashlite::dns::Settings::default();
         let mut last_port = None;
         let mut last_bypass = None;
@@ -731,12 +732,16 @@ pub fn App() -> impl IntoElement {
                 .files
                 .complete(inputs.url, &status, session::library_results());
             let key = (status.yaml.clone(), status.http_port);
+            let exit = dashboard::lookup_key(&status);
             if key != last_check {
                 inputs.route_open.set(false);
                 inputs.retarget.set(None);
                 inputs.checks.reset();
                 last_check = key;
+            } else if exit != last_exit {
+                inputs.checks.clear_probes();
             }
+            last_exit = exit;
             let sidebar_status = SidebarStatusSnapshot::from(&status);
             if sidebar_status != last_sidebar_status {
                 last_sidebar_status = sidebar_status;
@@ -2194,6 +2199,7 @@ pub fn mobile_app() -> impl IntoElement {
         let mut started = false;
         let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
+        let mut last_exit = None;
         let mut last_dns = clashlite::dns::Settings::default();
         let mut last_port = None;
         let mut last_bypass = None;
@@ -2392,12 +2398,16 @@ pub fn mobile_app() -> impl IntoElement {
                 .files
                 .complete(inputs.url, &status, session::library_results());
             let key = (status.yaml.clone(), status.http_port);
+            let exit = dashboard::lookup_key(&status);
             if key != last_check {
                 inputs.route_open.set(false);
                 inputs.retarget.set(None);
                 inputs.checks.reset();
                 last_check = key;
+            } else if exit != last_exit {
+                inputs.checks.clear_probes();
             }
+            last_exit = exit;
             let sidebar_status = SidebarStatusSnapshot::from(&status);
             if sidebar_status != last_sidebar_status {
                 last_sidebar_status = sidebar_status;

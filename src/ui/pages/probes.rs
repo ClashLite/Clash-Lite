@@ -1,5 +1,9 @@
 use super::*;
 use crate::ui::icons::{ICON_ARROW_UP_RIGHT as ICON_EXTERNAL_UP, ICON_CHEVRON};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 pub(in crate::ui) const SITES: [(&str, &str); 8] = [
     ("Apple", "www.apple.com"),
     ("Microsoft", "www.microsoft.com"),
@@ -99,20 +103,23 @@ fn proxy_args(route: clashlite::ipinfo::Route) -> (&'static str, String) {
     }
 }
 fn probe(url: &str, route: clashlite::ipinfo::Route) -> Result<Measurement, String> {
-    request(url, route, None).map(|(m, _)| m)
+    request(url, route, None, &AtomicBool::new(false)).map(|(m, _)| m)
 }
 #[cfg(target_os = "android")]
 fn request(
     url: &str,
     route: clashlite::ipinfo::Route,
     media: Option<&str>,
+    cancel: &AtomicBool,
 ) -> Result<(Measurement, Option<String>), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(t().probes.test_interrupted.into());
+    }
     let port = match route {
         clashlite::ipinfo::Route::Local => None,
         clashlite::ipinfo::Route::Proxy(port) => Some(port),
     };
-    let metrics =
-        clashlite::platform::android::probe_http(url, port, media.is_some(), 0, &false.into())?;
+    let metrics = clashlite::platform::android::probe_http(url, port, media.is_some(), 0, cancel)?;
     let (text, effective) = metrics.split_once('\n').ok_or(t().probes.no_response)?;
     Ok((
         Measurement::parse(text)?,
@@ -125,7 +132,11 @@ fn request(
     url: &str,
     route: clashlite::ipinfo::Route,
     media: Option<&str>,
+    cancel: &AtomicBool,
 ) -> Result<(Measurement, Option<String>), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(t().probes.test_interrupted.into());
+    }
     let mut curl = clashlite::subscriptions::curl()?;
     curl.arg("-q");
     if media.is_some() {
@@ -305,7 +316,8 @@ pub(in crate::ui) struct Checks {
     busy: Signal<[bool; SITES.len()]>,
     all: Signal<bool>,
     tools_open: Signal<[bool; 4]>,
-    generation: Signal<u64>,
+    sites_cancel: Signal<Arc<AtomicBool>>,
+    media_cancel: Signal<Arc<AtomicBool>>,
     diagnosis: Signal<Option<Vec<clashlite::diagnose::Check>>>,
     diagnosing: Signal<bool>,
     diag_details_open: Signal<bool>,
@@ -324,7 +336,14 @@ impl Checks {
             busy: signal([false; SITES.len()]),
             all: signal(false),
             tools_open: signal([false; 4]),
-            generation: signal(0),
+            sites_cancel: signal_with(
+                Default::default(),
+                nsh_core::element::reactive::SignalEquals::Never,
+            ),
+            media_cancel: signal_with(
+                Default::default(),
+                nsh_core::element::reactive::SignalEquals::Never,
+            ),
             diagnosis: signal(None),
             diagnosing: signal(false),
             diag_details_open: signal(false),
@@ -335,13 +354,25 @@ impl Checks {
             compat_error: signal(String::new()),
         }
     }
-    pub(in crate::ui) fn reset(self) {
-        self.streams.set(Default::default());
-        self.result.set(Default::default());
+    fn cancel_sites(self) {
+        self.sites_cancel
+            .get_untracked()
+            .store(true, Ordering::Relaxed);
+        self.sites_cancel.set(Default::default());
         self.busy.set([false; SITES.len()]);
         self.all.set(false);
-        self.generation
-            .set(self.generation.get_untracked().wrapping_add(1));
+    }
+    pub(in crate::ui) fn clear_probes(self) {
+        self.cancel_sites();
+        self.media_cancel
+            .get_untracked()
+            .store(true, Ordering::Relaxed);
+        self.media_cancel.set(Default::default());
+        self.streams.set(Default::default());
+        self.result.set(Default::default());
+    }
+    pub(in crate::ui) fn reset(self) {
+        self.clear_probes();
         self.compat_open.set(false);
         self.compat_busy.set(false);
         self.compat_request.set(String::new());
@@ -423,13 +454,15 @@ impl Checks {
         let mut values = self.streams.get_untracked();
         values[index] = t().probes.detecting.into();
         self.streams.set(values);
-        let generation = self.generation.get_untracked();
+        let cancel = self.media_cancel.get_untracked();
+        let worker = cancel.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = tx.send_blocking(request(
                 &format!("https://{host}/"),
                 clashlite::ipinfo::Route::Proxy(port),
                 Some(host),
+                &worker,
             ));
         });
         run_task(self.owner, async move {
@@ -437,7 +470,7 @@ impl Checks {
                 .recv()
                 .await
                 .unwrap_or(Err(t().probes.detect_interrupted.into()));
-            if generation == self.generation.get_untracked() {
+            if !cancel.load(Ordering::Relaxed) {
                 let mut items = self.streams.get_untracked();
                 items[index] = match result {
                     Ok((m, Some(locale))) if (200..300).contains(&m.code) => {
@@ -521,17 +554,26 @@ impl Checks {
         }
         busy[index] = true;
         self.busy.set(busy);
-        let generation = self.generation.get_untracked();
+        let cancel = self.sites_cancel.get_untracked();
+        let worker = cancel.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(probe(&format!("https://{}/", SITES[index].1), route));
+            let _ = tx.send_blocking(
+                request(
+                    &format!("https://{}/", SITES[index].1),
+                    route,
+                    None,
+                    &worker,
+                )
+                .map(|(m, _)| m),
+            );
         });
         run_task(self.owner, async move {
             let response = rx
                 .recv()
                 .await
                 .unwrap_or(Err(t().probes.test_interrupted.into()));
-            if generation != self.generation.get_untracked() {
+            if cancel.load(Ordering::Relaxed) {
                 return;
             }
             let mut results = self.result.get_untracked();
@@ -616,6 +658,10 @@ fn tool_row(
 }
 
 pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
+    probe_page(i, page, cfg!(target_os = "android"))
+}
+
+fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
     let s = session::status();
     let checks = i.checks;
     let busy = checks.busy.get();
@@ -625,7 +671,6 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let is_dark = dark();
     let p = &t().probes;
     let columns = i.probe_cols.get();
-    let mobile = cfg!(target_os = "android");
     let open_tools = checks.tools_open.get();
 
     let outcomes: Vec<SiteOutcome> = (0..SITES.len())
@@ -641,9 +686,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         None => p.route_unavailable,
     };
 
-    // Graphite-black primary action in light mode, crisp ivory in dark mode.
-    let run_all_enabled = ready && !any_busy;
-    let run_all_label = if any_busy {
+    let can_cancel = mobile && any_busy;
+    let run_all_enabled = can_cancel || (ready && !any_busy);
+    let run_all_label = if can_cancel {
+        t().common.cancel
+    } else if any_busy {
         p.testing
     } else if done_count > 0 {
         p.retest_all
@@ -679,7 +726,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         })
         .when(!run_all_enabled, |b| b.opacity(DISABLED_OPACITY))
         .on_press(move || {
-            checks.run_all();
+            if can_cancel {
+                checks.cancel_sites();
+            } else {
+                checks.run_all();
+            }
         })
         .when(!any_busy, |b| {
             b.child(symbol(run_all_icon, 14., run_all_fg))
@@ -691,29 +742,40 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .number_of_lines(1),
         );
 
+    let title = text(p.sites)
+        .font_weight(crate::ui::components::weight_semibold())
+        .text_size(px(if mobile { TEXT_BODY } else { TEXT_PAGE }))
+        .text_color(ink())
+        .number_of_lines(1);
+    let scope = text(scope_label)
+        .text_size(px(TEXT_SMALL))
+        .text_color(muted())
+        .number_of_lines(1);
     let header = view()
         .flex_row()
         .items_center()
+        .w_full()
         .gap(px(12.))
         .pt_3()
         .pb_2()
-        .min_h(px(52.))
-        .child(
-            text(p.sites)
-                .font_weight(crate::ui::components::weight_semibold())
-                .text_size(px(TEXT_PAGE))
-                .text_color(ink())
-                .number_of_lines(1),
+        .min_h(px(52.));
+    let header = if mobile {
+        header.child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .gap_1()
+                .child(title)
+                .child(scope),
         )
-        .child(view().w(px(1.)).h(px(14.)).bg(edge()))
-        .child(
-            text(scope_label)
-                .text_size(px(TEXT_SMALL))
-                .text_color(muted())
-                .number_of_lines(1),
-        )
-        .child(view().flex_1().min_w(px(0.)))
-        .child(run_all_btn);
+    } else {
+        header
+            .child(title)
+            .child(view().w(px(1.)).h(px(14.)).bg(edge()))
+            .child(scope)
+            .child(view().flex_1().min_w(px(0.)))
+    }
+    .child(run_all_btn);
 
     // Thin segmented status strip across the full content width.
     let mut strip = view()
@@ -1343,6 +1405,54 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(grid)
         .child(tools)
 }
+#[test]
+fn mobile_cancel_stops_site_workers_and_route_change_stops_media() {
+    let _guard = crate::ui::tests::preview_session();
+    crate::ui::tests::install_demo_session();
+    #[component]
+    fn MobileChecks() -> impl IntoElement {
+        let i = Inputs::new();
+        let page = signal(Page::Home);
+        let checks = i.checks;
+        checks.busy.set([true; SITES.len()]);
+        checks.all.set(true);
+        let site = checks.sites_cancel.get_untracked();
+        let media = checks.media_cancel.get_untracked();
+        view()
+            .w_full()
+            .h_full()
+            .child(action("change route", true, move || checks.clear_probes()))
+            .child(dynamic(move || {
+                let busy = checks.busy.get();
+                let fresh = checks.sites_cancel.get();
+                let _ = checks.media_cancel.get();
+                if !busy.contains(&true) {
+                    assert!(site.load(Ordering::Relaxed));
+                    assert!(!checks.all.get_untracked());
+                    assert!(!fresh.load(Ordering::Relaxed));
+                    return text(if media.load(Ordering::Relaxed) {
+                        "route cleared"
+                    } else {
+                        "sites cancelled"
+                    })
+                    .into_element();
+                }
+                probe_page(i, page, true).into_element()
+            }))
+    }
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(800.)),
+        ui_sets: vec![crate::ui::widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileChecks>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().common.cancel).unwrap();
+    app.press("id:probes-run-all").unwrap();
+    app.wait_for("sites cancelled").unwrap();
+    app.press("change route").unwrap();
+    app.wait_for("route cleared").unwrap();
+}
+
 fn media_status(code: u16) -> &'static str {
     let p = &t().probes;
     match code {
