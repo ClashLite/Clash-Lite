@@ -19,7 +19,7 @@ pub(crate) mod links;
 #[cfg(windows)]
 pub(crate) mod protected;
 mod storage;
-#[cfg(unix)]
+#[cfg(any(unix, all(test, windows)))]
 pub mod vault;
 
 pub use fetch::{FetchVia, Usage};
@@ -439,14 +439,21 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
 
     let mut proxies = Vec::new();
     let mut names = Vec::new();
-    let mut seen = HashSet::new();
+    let select_name = t().subscription.links_select.to_owned();
+    let auto_name = t().subscription.links_auto.to_owned();
+    let mut seen = HashSet::from([select_name.clone(), auto_name.clone()]);
     for (label, raw) in sources {
-        let Ok(doc) = serde_yaml::from_str::<Value>(raw) else {
-            continue;
-        };
-        let Some(items) = doc.get("proxies").and_then(Value::as_sequence) else {
-            continue;
-        };
+        // A partial result would pretend a provider-only or malformed source
+        // had been included. Leave the originals intact and explain the limit.
+        let mut doc =
+            serde_yaml::from_str::<Value>(raw).map_err(|_| t().subscription.merge_empty)?;
+        doc.apply_merge()
+            .map_err(|_| t().subscription.merge_empty)?;
+        let items = doc
+            .get("proxies")
+            .and_then(Value::as_sequence)
+            .filter(|items| !items.is_empty())
+            .ok_or(t().subscription.merge_empty)?;
         for item in items {
             let mut proxy = item.clone();
             let Some(orig) = proxy
@@ -456,7 +463,7 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
             else {
-                continue;
+                return Err(t().subscription.merge_empty);
             };
             let mut unique = orig.clone();
             if !seen.insert(unique.clone()) {
@@ -470,6 +477,8 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
                 if let Some(map) = proxy.as_mapping_mut() {
                     map.insert(Value::String("name".into()), Value::String(unique.clone()));
                 }
+            } else if item.get("name").and_then(Value::as_str) != Some(&unique) {
+                proxy["name"] = Value::String(unique.clone());
             }
             names.push(unique);
             proxies.push(proxy);
@@ -478,9 +487,6 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
     if proxies.is_empty() {
         return Err(t().subscription.merge_empty);
     }
-
-    let select_name = t().subscription.links_select.to_owned();
-    let auto_name = t().subscription.links_auto.to_owned();
 
     let mut select_members = Vec::with_capacity(names.len() + 1);
     select_members.push(Value::String(auto_name.clone()));
@@ -918,6 +924,10 @@ impl Catalog {
                 let i = self.index(id)?;
                 let profile = &mut self.items[i];
                 let mut routes = profile.routes.clone();
+                #[cfg(target_os = "android")]
+                if !crate::platform::android::installed_package(&package) {
+                    return Err(t().subscription.changed.into());
+                }
                 routes.convert_site_to_app(&host, &package, &expected_target)?;
                 let raw = read_snapshot(&profile.path)?;
                 crate::service::verify_core(exe)?;
@@ -2555,6 +2565,29 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
                 .is_err()
         );
         assert_eq!(catalog.cards().len(), 4);
+    }
+
+    #[test]
+    fn merge_refuses_missing_sources_and_reserves_group_names() {
+        let label = t().subscription.links_auto;
+        let a = format!("proxies:\n  - name: '{label}'\n    type: direct\n");
+        for bad in [
+            "not: [",
+            "proxies: []",
+            "proxy-providers: {}",
+            "proxies: [{}]",
+        ] {
+            assert!(merge_profiles(&[("A", &a), ("B", bad)]).is_err());
+        }
+        let b = "base: &node {name: ' Node ', type: direct}\nproxies: [{<<: *node}]";
+        let merged = merge_profiles(&[("A", &a), ("B", b)]).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        assert_eq!(
+            doc["proxies"][0]["name"].as_str().unwrap(),
+            format!("{label} [A]")
+        );
+        assert_eq!(doc["proxies"][1]["name"], "Node");
+        assert_eq!(doc["proxy-groups"][0]["proxies"][2], "Node");
     }
 
     #[test]

@@ -1124,9 +1124,36 @@ pub(super) fn page_body(
         Page::Home => home(page, inputs).into_element(),
         Page::Proxy => proxies(inputs, page).into_element(),
         Page::Files => features::section(Page::Files, page, sections[0], move || {
-            files(inputs, sections[0]).into_element()
+            let content = files(inputs, sections[0]);
+            #[cfg(target_os = "android")]
+            let content = view()
+                .gap_3()
+                .when(session::status().library.cards.len() >= 2, |v| {
+                    v.child(pages::library::header_controls(inputs, rev, sections[0]))
+                })
+                .child(content);
+            content.into_element()
         }),
-        Page::Links => links(inputs, page).into_element(),
+        Page::Links => {
+            let content = links(inputs, page);
+            #[cfg(target_os = "android")]
+            let content = view()
+                .flex_1()
+                .min_h(px(0.))
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .child(pages::links::live_status(inputs))
+                        .child(pages::links::header_controls(inputs, rev)),
+                )
+                .child(content);
+            content.into_element()
+        }
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => pages::logs::logs_with(inputs, rev).into_element(),
         Page::Test => tests(inputs, page).into_element(),

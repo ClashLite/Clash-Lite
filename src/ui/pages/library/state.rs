@@ -311,6 +311,7 @@ impl Editor {
         } else if self.merge_open.get_untracked() {
             self.merge_open.set(false);
             self.merge_ids.set(Vec::new());
+            self.merge_name.set(String::new());
         } else if self.id.get_untracked().is_some()
             && self.hash.get_untracked().is_none()
             && !self.loading.get_untracked()

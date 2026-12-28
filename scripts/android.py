@@ -129,9 +129,11 @@ def resolve_sdk_and_ndk() -> tuple[Path, Path]:
 
 
 def find_readelf(ndk: Path) -> Path | None:
-    candidate = ndk / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin" / "llvm-readelf"
-    if candidate.is_file():
-        return candidate
+    base = ndk / "toolchains" / "llvm" / "prebuilt"
+    exe = "llvm-readelf.exe" if os.name == "nt" else "llvm-readelf"
+    for candidate in base.glob(f"*/bin/{exe}"):
+        if candidate.is_file():
+            return candidate
     found = shutil.which("llvm-readelf") or shutil.which("readelf")
     return Path(found) if found else None
 
@@ -167,7 +169,7 @@ def validate_android_concord_elf(readelf_output: str, abi: str) -> None:
         "x86_64": "Advanced Micro Devices X86-64",
     }
     expected = expected_machines.get(abi)
-    if expected and expected not in machine:
+    if not expected or expected != machine:
         raise SystemExit(f"Concord ELF machine mismatch for {abi}: got {machine!r}")
     needed = parse_readelf_needed(readelf_output)
     bad = [
@@ -178,7 +180,7 @@ def validate_android_concord_elf(readelf_output: str, abi: str) -> None:
     if bad:
         raise SystemExit(
             f"Concord binary is NOT Android Bionic compatible (forbidden NEEDED libs: {bad}). "
-            "Cross-compile concord-net/concord bins/desktop for aarch64-linux-android using NDK."
+            f"Cross-compile for {abi} using the Android NDK."
         )
 
 
@@ -240,6 +242,8 @@ def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, br
         zf.writestr("classes.jar", _empty_jar_bytes())
         if tile_icon.is_file():
             zf.write(tile_icon, "res/drawable/ic_qs_tile.xml")
+            # NSH links AAR resources using Android's symbol table.
+            zf.writestr("R.txt", "int drawable ic_qs_tile 0x0\n")
         info = zipfile.ZipInfo(f"jni/{abi}/libconcord.so")
         info.external_attr = 0o755 << 16
         info.compress_type = zipfile.ZIP_DEFLATED
@@ -355,14 +359,17 @@ def build_concord_env(
         if hosts:
             host_dir = hosts[0]
     bin_dir = host_dir / "bin"
+    windows = host_dir.name.startswith("windows-")
     clang = bin_dir / f"{clang_prefix}26-clang"
+    suffix = ".cmd" if windows else ""
 
     toolchain_file.parent.mkdir(parents=True, exist_ok=True)
     cmake_toolchain = ndk / "build" / "cmake" / "android.toolchain.cmake"
     toolchain_file.write_text(
         f'set(ANDROID_ABI "{abi}")\n'
         'set(ANDROID_PLATFORM "android-26")\n'
-        f'include("{cmake_toolchain}")\n',
+        'set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON)\n'
+        f'include("{cmake_toolchain.as_posix()}")\n',
         encoding="utf-8",
     )
 
@@ -371,19 +378,25 @@ def build_concord_env(
     env["ANDROID_NDK_HOME"] = str(ndk)
     env["ANDROID_NDK_ROOT"] = str(ndk)
     env["CMAKE_GENERATOR"] = "Ninja"
-    env[f"CC_{under}"] = str(clang)
-    env[f"CXX_{under}"] = f"{clang}++"
-    env[f"AR_{under}"] = str(bin_dir / "llvm-ar")
-    env[f"CARGO_TARGET_{upper}_LINKER"] = str(clang)
-    env[f"CMAKE_TOOLCHAIN_FILE_{under}"] = str(toolchain_file)
-    env[f"BINDGEN_EXTRA_CLANG_ARGS_{under}"] = (
-        f"--sysroot={host_dir / 'sysroot'} --target={clang_prefix}26"
-    )
+    env[f"CC_{under}"] = f"{clang}{suffix}"
+    env[f"CXX_{under}"] = f"{clang}++{suffix}"
+    env[f"AR_{under}"] = str(bin_dir / ("llvm-ar.exe" if windows else "llvm-ar"))
+    env[f"CARGO_TARGET_{upper}_LINKER"] = str(bin_dir / "clang.exe" if windows else clang)
+    env[f"CMAKE_TOOLCHAIN_FILE_{under}"] = toolchain_file.as_posix() if windows else str(toolchain_file)
+    bindgen = f"--sysroot={(host_dir / 'sysroot').as_posix()} --target={clang_prefix}26"
+    if windows:
+        includes = sorted((host_dir / "lib/clang").glob("*/include"))
+        if includes:
+            bindgen += f" -I{includes[-1].as_posix()}"
+        env[f"CMAKE_GENERATOR_{under}"] = "Ninja"
+    env[f"BINDGEN_EXTRA_CLANG_ARGS_{under}"] = bindgen
     env["BORING_BSSL_RUST_CPPLIB"] = "c++_static"
     # Android NDK splits static C++ runtime into libc++_static.a + libc++abi.a
     # (concord-net/concord bins/android/build.rs links c++abi; bins/desktop does not).
     existing_rustflags = env.get(f"CARGO_TARGET_{upper}_RUSTFLAGS", "").strip()
-    cxxabi_flag = "-C link-arg=-lc++abi"
+    cxxabi_flag = "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-lc++abi"
+    if windows:
+        cxxabi_flag = f"-C link-arg=--target={clang_prefix}26 {cxxabi_flag}"
     env[f"CARGO_TARGET_{upper}_RUSTFLAGS"] = (
         f"{existing_rustflags} {cxxabi_flag}".strip() if existing_rustflags else cxxabi_flag
     )
@@ -486,13 +499,22 @@ def inspect_apk(
         if readelf is None:
             raise SystemExit("Cannot find llvm-readelf or readelf to verify libnsh.so JNI symbols")
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_so = Path(tmp) / "libnsh.so"
-            tmp_so.write_bytes(zf.read(libnsh_entry))
-            dynsym = subprocess.check_output(
-                [str(readelf), "--dyn-syms", "-W", str(tmp_so)],
-                text=True,
-            )
-            validate_libnsh_jni_symbols(dynsym)
+            for entry in expected_sos:
+                tmp_so = Path(tmp) / Path(entry).name
+                with zf.open(entry) as src, tmp_so.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                header = subprocess.check_output([str(readelf), "-h", "-d", str(tmp_so)], text=True)
+                try:
+                    validate_android_concord_elf(header, abi)
+                except SystemExit as error:
+                    raise SystemExit(f"{entry}: {error}") from error
+                if entry == libnsh_entry:
+                    dynsym = subprocess.check_output(
+                        [str(readelf), "--dyn-syms", "-W", str(tmp_so)], text=True,
+                    )
+                    validate_libnsh_jni_symbols(dynsym)
+                if tmp_so.name == "liblite.so" and "libconcord_mobile.so" not in parse_readelf_needed(header):
+                    raise SystemExit("JNI bridge must link the Android runtime, not the CLI")
         native_libs = sorted(n for n in names if n.startswith(f"lib/{abi}/"))
         geo_assets = sorted(n for n in names if n.startswith("assets/geo/"))
 
@@ -636,6 +658,8 @@ def upgrade_aar(source: Path, output: Path) -> None:
 
 
 def cmd_build(args: argparse.Namespace) -> None:
+    if args.package_only and args.upgrade_code is not None:
+        raise SystemExit("Upgrade candidates require immediate inspection")
     sdk, ndk = resolve_sdk_and_ndk()
     nsh = resolve_nsh_cli(args.nsh)
     if not VPN_JAR.is_file() or not HEV_AAR.is_file():
@@ -670,6 +694,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         if rel not in libs:
             libs.append(rel)
             changed = True
+    out_dir = Path(args.out).resolve() if args.out else ROOT / ".nsh" / "out"
+    previous = {p: p.stat().st_mtime_ns for p in out_dir.glob("*.apk")}
     if changed:
         cfg["android"]["libraries"] = libs
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -689,14 +715,12 @@ def cmd_build(args: argparse.Namespace) -> None:
         if cfg_path.read_text(encoding="utf-8") != original_cfg:
             cfg_path.write_text(original_cfg, encoding="utf-8")
 
-    out_dir = Path(args.out) if args.out else ROOT / ".nsh" / "out"
-    apks = sorted(out_dir.glob("*.apk"))
-    if not apks:
-        raise SystemExit(f"No APK produced in {out_dir}")
-    if os.getenv("GITHUB_ACTIONS") == "true":
-        print("::group::Inspect APK and verify native libraries", flush=True)
+    apk = single_apk(out_dir, previous)
+    if args.package_only:
+        print(f"Packaged {apk}", flush=True)
+        return
     report = inspect_apk(
-        apks[-1],
+        apk,
         args.abi,
         sdk,
         ndk,
@@ -706,8 +730,24 @@ def cmd_build(args: argparse.Namespace) -> None:
         version_code=cfg["build"],
     )
     print(json.dumps(report, indent=2))
-    if os.getenv("GITHUB_ACTIONS") == "true":
-        print("::endgroup::")
+
+
+def single_apk(directory: Path, previous: dict[Path, int] | None = None) -> Path:
+    apks = [p for p in directory.glob("*.apk") if not previous or previous.get(p) != p.stat().st_mtime_ns]
+    if len(apks) != 1:
+        raise SystemExit(f"Expected one new APK in {directory}, found {len(apks)}")
+    return apks[0]
+
+
+def cmd_inspect(args: argparse.Namespace) -> None:
+    sdk, ndk = resolve_sdk_and_ndk()
+    cfg = json.loads((ROOT / "nsh.json").read_text(encoding="utf-8"))
+    configure_identity(cfg, None)
+    report = inspect_apk(
+        single_apk(Path(args.out)), args.abi, sdk, ndk,
+        require_concord=True, require_geodata=True, package=cfg["id"], version_code=cfg["build"],
+    )
+    print(json.dumps(report, indent=2))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -733,7 +773,13 @@ def main(argv: list[str] | None = None) -> None:
     p_build.add_argument("--nsh", help="Path to nsh CLI executable (or set NSH_BIN)")
     p_build.add_argument("--concord-sha256", help="Override CLASHLITE_CONCORD_SHA256")
     p_build.add_argument("--allow-missing-concord", action="store_true")
+    p_build.add_argument("--package-only", action="store_true", help="Defer Dev verification to the CI inspect step")
     p_build.set_defaults(func=cmd_build)
+
+    p_inspect = sub.add_parser("inspect", help="Check a complete Dev APK independently")
+    p_inspect.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
+    p_inspect.add_argument("--out", default=str(ROOT / ".nsh/out"))
+    p_inspect.set_defaults(func=cmd_inspect)
 
     args = parser.parse_args(argv)
     args.func(args)

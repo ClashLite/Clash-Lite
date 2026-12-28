@@ -48,6 +48,20 @@ final class LegacyProfiles {
             item.remove("url");
             item.put("config", decode(body, key));
             if (source == 0 && !link.isEmpty()) item.put("url", decode(link, key));
+            JSONArray sets = item.optJSONArray("ruleSets");
+            if (sets != null) {
+                for (int j = 0; j < sets.length(); j++) {
+                    JSONObject set = sets.getJSONObject(j);
+                    String sealed = set.getString("link");
+                    total = Math.addExact(total, sealed.length());
+                    if (total > 48 * 1024 * 1024) throw new IllegalStateException("legacy snapshot too large");
+                    // The shared rule-provider loader verifies and refreshes the source.
+                    // Never forward cached provider contents or an unsealed URL fallback.
+                    set.remove("payload");
+                    set.remove("link");
+                    set.put("url", decode(sealed, key));
+                }
+            }
             profiles.put(item);
         }
         return new JSONObject().put("profiles", profiles)

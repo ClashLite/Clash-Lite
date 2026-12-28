@@ -870,6 +870,15 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 let key = name.clone();
                 actions = actions
                     .child(compact(t().common.edit, ready, move || {
+                        #[cfg(target_os = "android")]
+                        if website {
+                            // An old site can be a package hidden from the bulk catalog.
+                            let catalog = i.catalog.get_untracked();
+                            let updated = apps::with_exact_package(catalog.clone(), &key);
+                            if !std::rc::Rc::ptr_eq(&catalog, &updated) {
+                                i.catalog.set(updated);
+                            }
+                        }
                         i.edit_app(&key);
                         i.site.set(website);
                         i.target.set(dest.clone());

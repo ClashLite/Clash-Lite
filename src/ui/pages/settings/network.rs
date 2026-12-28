@@ -12,7 +12,7 @@ pub(super) fn network_tab(
     // System proxy and TUN switches live on Home and Tray; Settings only keeps
     // bypass rules and the advanced DNS & TUN editor.
     let mut takeover = view().gap(px(2.));
-    if clashlite::network::supported() {
+    if !cfg!(target_os = "android") && clashlite::network::supported() {
         takeover = takeover.child(bypass_row(i, s));
     }
     takeover = takeover.child(b4_nav(t().studio.network, move || {
@@ -29,6 +29,7 @@ pub(super) fn network_tab(
     let listening = (s.phase == Phase::Running)
         .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
     let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
+    let locked = cfg!(target_os = "android") && s.phase != Phase::Idle;
     let port_row = view()
         .child(b4_row(
             st.network.port,
@@ -38,14 +39,21 @@ pub(super) fn network_tab(
                 .relative()
                 .bind_motion(&port_shake)
                 .flex_row()
-                .child(field(port, st.network.follow_profile)),
+                .when(!locked, |v| v.child(field(port, st.network.follow_profile)))
+                .when(locked, |v| {
+                    v.justify_end().child(subtle(st.network.port_locked))
+                }),
         ))
         .child(dynamic(move || {
             view().gap_2().when(
-                port.get() != saved || i.feedback.is_saved("settings-port"),
+                !locked && (port.get() != saved || i.feedback.is_saved("settings-port")),
                 |v| {
                     v.pb_2()
-                        .child(subtle(t().settings.network.port_hint))
+                        .child(subtle(if cfg!(target_os = "android") {
+                            st.network.port_hint_android
+                        } else {
+                            st.network.port_hint
+                        }))
                         .child(
                             view()
                                 .flex_row()
@@ -111,21 +119,23 @@ pub(super) fn network_tab(
                 )))
             },
         ))
-        .child(b4_toggle(
-            st.network.allow_lan,
-            Some(if s.prefs.allow_lan {
-                lan_hint(s)
-            } else {
-                st.lan.off.to_owned()
-            }),
-            s.prefs.allow_lan,
-            !s.library.busy && s.phase != Phase::Starting,
-            || {
-                session::send(Message::Set(Change::AllowLan(
-                    !session::status().prefs.allow_lan,
-                )))
-            },
-        ))
+        .when(!cfg!(target_os = "android"), |v| {
+            v.child(b4_toggle(
+                st.network.allow_lan,
+                Some(if s.prefs.allow_lan {
+                    lan_hint(s)
+                } else {
+                    st.lan.off.to_owned()
+                }),
+                s.prefs.allow_lan,
+                !s.library.busy && s.phase != Phase::Starting,
+                || {
+                    session::send(Message::Set(Change::AllowLan(
+                        !session::status().prefs.allow_lan,
+                    )))
+                },
+            ))
+        })
         .child(b4_toggle(
             st.network.ipv6,
             None,

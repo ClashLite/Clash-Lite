@@ -1,4 +1,5 @@
 //! The picker edits a draft. Only Save commits the original 24-bit RGB value.
+#[cfg(target_os = "android")]
 use super::*;
 
 fn hsv(rgb: u32) -> (f32, f32, f32) {
@@ -26,7 +27,8 @@ fn rgb(h: f32, s: f32, v: f32) -> u32 {
     (channel(5.) << 16) | (channel(3.) << 8) | channel(1.)
 }
 
-pub(super) fn picker(i: Inputs, initial: u32) -> impl IntoElement {
+#[cfg(target_os = "android")]
+fn picker(i: Inputs, initial: u32) -> impl IntoElement {
     let state = signal(hsv(initial));
     let width = signal(260f32);
     effect(move || {
@@ -126,4 +128,81 @@ pub(super) fn picker(i: Inputs, initial: u32) -> impl IntoElement {
         })
         .child(plane(false))
         .child(plane(true))
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn dialog(i: Inputs) -> impl IntoElement {
+    dynamic(move || {
+        if !i.accent_dialog.get() {
+            return view().into_element();
+        }
+        let st = &t().settings.basic;
+        let close = move || i.accent_dialog.set(false);
+        let initial = accent_hex();
+        let save = move || {
+            let Some(color) =
+                clashlite::preferences::parse_accent_hex(&i.accent_hex.get_untracked())
+            else {
+                i.notify_warn(st.accent_invalid);
+                return;
+            };
+            session::send(Message::Set(Change::Accent(Some(color))));
+            close();
+        };
+        popup_sized(
+            360.,
+            view()
+                .gap_3()
+                .child(dialog_title(t().settings.custom_accent, close))
+                .child(picker(i, initial))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            view()
+                                .w(px(24.))
+                                .h(px(24.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(edge())
+                                .bg(move || {
+                                    fixed(
+                                        clashlite::preferences::parse_accent_hex(
+                                            &i.accent_hex.get(),
+                                        )
+                                        .unwrap_or(initial),
+                                    )
+                                }),
+                        )
+                        .child(view().flex_1().child(field_submit(
+                            i.accent_hex,
+                            st.accent_hex,
+                            save,
+                        )))
+                        .child(compact(st.accent_reset, true, move || {
+                            session::send(Message::Set(Change::Accent(None)));
+                            close();
+                        })),
+                )
+                .child(dialog_footer(vec![
+                    action(t().common.cancel, true, close).into_element(),
+                    primary_action(t().common.save, true, save).into_element(),
+                ])),
+            close,
+        )
+        .into_element()
+    })
+}
+
+#[test]
+fn hsv_preserves_selected_rgb() {
+    for value in (0..=0xffffff)
+        .step_by(257)
+        .chain([0xff69b4, 0xff0088, 0xffffff, 0x000000])
+    {
+        let (h, s, v) = hsv(value);
+        assert_eq!(rgb(h, s, v), value);
+    }
 }

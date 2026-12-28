@@ -56,7 +56,7 @@ struct OldProfile {
     #[serde(default)]
     overrides: BTreeMap<String, i32>,
     #[serde(default)]
-    rule_sets: Vec<serde_json::Value>,
+    rule_sets: Vec<crate::routing::RuleSet>,
     #[serde(default)]
     groups: Vec<Pool>,
     #[serde(default)]
@@ -76,10 +76,6 @@ struct Pool {
 }
 
 fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
-    // Never quietly drop custom policies that the new profile cannot represent.
-    if !old.rule_sets.is_empty() {
-        return Err(());
-    }
     let mut config = links::convert(&old.config).unwrap_or(old.config);
     let mut doc: Value = serde_yaml::from_str(&config).map_err(|_| ())?;
     doc.apply_merge().map_err(|_| ())?;
@@ -138,7 +134,22 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
             choices.record(Request::Select(group.name.clone(), chosen.clone()));
         }
     }
-    let mut routes = Routes::default();
+    let mut routes = Routes {
+        rule_sets: old.rule_sets,
+        ..Default::default()
+    };
+    let mut unique = std::collections::HashSet::new();
+    for set in &routes.rule_sets {
+        if !unique.insert(&set.name)
+            || doc["rule-providers"].get(&set.name).is_some()
+            || !url::Url::parse(&set.url).is_ok_and(|url| url.scheme() == "https" && url.has_host())
+            || !crate::routing::FORMATS.contains(&set.format.as_str())
+            || !crate::routing::BEHAVIORS.contains(&set.behavior.as_str())
+            || (set.format == "mrs" && set.behavior == "classical")
+        {
+            return Err(());
+        }
+    }
     let mut destinations = BTreeMap::new();
     for group in old.groups {
         if group.id < 3
@@ -248,6 +259,10 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
                 let kind = match kind {
                     "host" => "DOMAIN",
                     "word" => "DOMAIN-KEYWORD",
+                    "set" if routes.rule_sets.iter().any(|set| set.name == value) => "RULE-SET",
+                    "port" => "DST-PORT",
+                    "network" => "NETWORK",
+                    "wild" => "DOMAIN-WILDCARD",
                     "v4" | "v6" => "IP-CIDR",
                     "geoip" => "GEOIP",
                     "geosite" => "GEOSITE",
@@ -389,6 +404,61 @@ mod tests {
             "stars":[0],"interval":60,"preset":1,"proxy":1,"smartApps":true,"auto":false,
             "config":"proxies:\n  - {name: JP, type: http, server: 127.0.0.1, port: 19181}\n  - {name: US, type: http, server: 127.0.0.1, port: 19182}\n",
             "url":"https://example.invalid/profile","routes":{"app:app.clashlite.qa.alpha":-1,"site:example.org":0}}]})
+    }
+
+    #[test]
+    fn migrates_authenticated_rule_set_sources_without_silent_fallback() {
+        let mut value = snapshot();
+        let p = &mut value["profiles"][0];
+        p["routes"] = serde_json::json!({"set:sample":-2});
+        let convert_profile = |p: &serde_json::Value| {
+            convert(
+                serde_json::from_value(p.clone()).unwrap(),
+                3,
+                ProxyMode::ALL[0],
+            )
+        };
+        assert!(convert_profile(p).is_err());
+        let set = serde_json::json!({"name":"sample","url":"https://example.invalid/set","behavior":"domain","format":"mrs"});
+        p["ruleSets"] = serde_json::json!([set]);
+        let converted = convert_profile(p).unwrap();
+        assert_eq!(converted.routes.rule_sets[0].name, "sample");
+        assert_eq!(converted.routes.custom[0].kind, "RULE-SET");
+        assert_eq!(converted.routes.custom[0].target, "US");
+        p["ruleSets"] = serde_json::json!([set, set]);
+        assert!(convert_profile(p).is_err());
+        p["ruleSets"] = serde_json::json!([set]);
+        p["ruleSets"][0]["url"] = "file:///test".into();
+        assert!(convert_profile(p).is_err());
+    }
+
+    #[test]
+    fn keeps_android_conditions_in_saved_order() {
+        let mut value = snapshot();
+        let p = &mut value["profiles"][0];
+        p["routes"] =
+            serde_json::json!({"port:80/443":-1, "network:udp":0, "wild:*.example.org":2});
+        p["routeOrder"] = serde_json::json!(["wild:*.example.org", "port:80/443", "network:udp"]);
+        let converted = convert(
+            serde_json::from_value(p.take()).unwrap(),
+            3,
+            ProxyMode::ALL[0],
+        )
+        .unwrap();
+        let lines: Vec<_> = converted
+            .routes
+            .custom
+            .iter()
+            .map(|c| (c.kind.as_str(), c.value.as_str(), c.target.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("DOMAIN-WILDCARD", "*.example.org", "REJECT"),
+                ("DST-PORT", "80/443", "JP"),
+                ("NETWORK", "udp", "DIRECT")
+            ]
+        );
     }
 
     #[test]

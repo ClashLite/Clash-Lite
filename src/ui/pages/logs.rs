@@ -848,6 +848,32 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
 }
 
 /// Saves every line of the chosen source, ignoring the level and search filters.
+#[cfg(target_os = "android")]
+pub(in crate::ui) fn diagnostic(i: Inputs, source: Option<bool>) {
+    let app = session::events();
+    let core = session::core_logs();
+    let mut entries: Vec<_> = app
+        .iter()
+        .filter(|_| source != Some(true))
+        .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str(), false))
+        .chain(
+            core.iter()
+                .filter(|_| source != Some(false))
+                .map(|e| (e.time, e.level.badge(), e.text.as_str(), true)),
+        )
+        .collect();
+    entries.sort_by_key(|e| e.0);
+    let count = entries.len();
+    let text = clashlite::logs::diagnostic(&session::status(), entries);
+    save_report(i, text, count);
+}
+
+#[cfg(target_os = "android")]
+fn export(i: Inputs, core: bool) {
+    diagnostic(i, Some(core))
+}
+
+#[cfg(not(target_os = "android"))]
 fn export(i: Inputs, core: bool) {
     let text = if core {
         let entries = session::core_logs();
@@ -865,6 +891,10 @@ fn export(i: Inputs, core: bool) {
         )
     };
     let count = text.lines().count();
+    save_report(i, text, count);
+}
+
+fn save_report(i: Inputs, text: String, count: usize) {
     let l = &t().logs;
     run_task(i.owner, async move {
         match crate::ui::platform_io::save_text_file(

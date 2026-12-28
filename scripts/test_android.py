@@ -39,7 +39,7 @@ class AndroidHelperTests(unittest.TestCase):
         for abi in matrix:
             target, _ = android.ABI_TARGETS[abi]
             self.assertIn(f'{abi}) echo "rust_target={target}"', workflow)
-            for command in ("prepare", "build-concord", "build"):
+            for command in ("prepare", "build-concord", "build", "inspect"):
                 with self.subTest(abi=abi, command=command):
                     args = [command, "--abi", abi]
                     if command == "build-concord":
@@ -48,6 +48,20 @@ class AndroidHelperTests(unittest.TestCase):
                         android.main(args)
                         self.assertEqual(run.call_args.args[0].abi, abi)
 
+    def test_apk_selection_rejects_stale_or_ambiguous_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = root / "z-old.apk"
+            old.touch()
+            previous = {old: old.stat().st_mtime_ns}
+            with self.assertRaises(SystemExit):
+                android.single_apk(root, previous)
+            new = root / "a-new.apk"
+            new.touch()
+            self.assertEqual(android.single_apk(root, previous), new)
+            with self.assertRaises(SystemExit):
+                android.single_apk(root)
+
     def test_upgrade_changes_only_permission_names_in_aar(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -55,6 +69,9 @@ class AndroidHelperTests(unittest.TestCase):
             fake.write_bytes(b"ELF")
             dev, upgrade = root / "dev.aar", root / "candidate.aar"
             android.package_concord_aar(fake, "arm64-v8a", dev, fake, fake)
+            with zipfile.ZipFile(dev) as zf:
+                self.assertIn("res/drawable/ic_qs_tile.xml", zf.namelist())
+                self.assertIn(b"int drawable ic_qs_tile ", zf.read("R.txt"))
             original = dev.read_bytes()
             android.upgrade_aar(dev, upgrade)
             self.assertEqual(dev.read_bytes(), original)
@@ -163,7 +180,9 @@ class AndroidHelperTests(unittest.TestCase):
             self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
             self.assertEqual(env["CMAKE_TOOLCHAIN_FILE_aarch64_linux_android"], str(toolchain))
             self.assertEqual(env["BORING_BSSL_RUST_CPPLIB"], "c++_static")
-            self.assertEqual(env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"], "-C link-arg=-lc++abi")
+            flags = env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"]
+            self.assertIn("-C link-arg=-lc++abi", flags)
+            self.assertIn("max-page-size=16384", flags)
             self.assertEqual(env["CFLAGS"], "-DNDEBUG")
             self.assertEqual(env["CXXFLAGS"], "-DNDEBUG")
             self.assertIn("--target=aarch64-linux-android26", env["BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android"])
@@ -175,6 +194,22 @@ class AndroidHelperTests(unittest.TestCase):
             self.assertIn('set(ANDROID_ABI "arm64-v8a")', cmake_text)
             self.assertIn('set(ANDROID_PLATFORM "android-26")', cmake_text)
             self.assertIn("android.toolchain.cmake", cmake_text)
+
+    def test_windows_toolchain_for_every_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ndk = root / "ndk"
+            host = ndk / "toolchains/llvm/prebuilt/windows-x86_64"
+            (host / "lib/clang/18/include").mkdir(parents=True)
+            for abi, (target, prefix) in android.ABI_TARGETS.items():
+                toolchain = root / (abi + ".cmake")
+                _, env = android.build_concord_env(root, ndk, abi, toolchain, base_env={})
+                key = target.replace("-", "_")
+                self.assertTrue(env["CC_" + key].endswith(prefix + "26-clang.cmd"))
+                self.assertTrue(env["CXX_" + key].endswith(prefix + "26-clang++.cmd"))
+                self.assertIn("--target=" + prefix + "26", env[f"CARGO_TARGET_{key.upper()}_RUSTFLAGS"])
+                self.assertIn("/lib/clang/18/include", env["BINDGEN_EXTRA_CLANG_ARGS_" + key])
+                self.assertNotIn(chr(92), toolchain.read_text(encoding="utf-8"))
 
     def test_validate_libnsh_jni_symbols_requires_entry_and_callbacks(self):
         ok_dynsym = "\n".join(

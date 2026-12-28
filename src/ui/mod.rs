@@ -206,6 +206,8 @@ struct Inputs {
     #[cfg(target_os = "android")]
     minimal_home: Signal<bool>,
     #[cfg(target_os = "android")]
+    accent_dialog: Signal<bool>,
+    #[cfg(target_os = "android")]
     mobile_width: Signal<f32>,
     #[cfg(target_os = "android")]
     node_grid: Signal<bool>,
@@ -432,6 +434,11 @@ pub fn App() -> impl IntoElement {
             inputs.on_window_hidden();
         }
         if !visible || page.get() != Page::Settings {
+            #[cfg(target_os = "android")]
+            {
+                inputs.accent_dialog.set(false);
+                inputs.dashboard.set(None);
+            }
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
         }
@@ -1574,6 +1581,8 @@ impl Inputs {
                 clashlite::platform::android::data_dir()
                     .is_some_and(|dir| dir.join("node-grid").is_file()),
             ),
+            #[cfg(target_os = "android")]
+            accent_dialog: signal(false),
             #[cfg(target_os = "android")]
             minimal_home: signal(
                 clashlite::platform::android::data_dir()

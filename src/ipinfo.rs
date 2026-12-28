@@ -91,6 +91,35 @@ impl Route {
     }
 }
 
+#[cfg(target_os = "android")]
+pub fn lookup(route: Route) -> Result<IpInfo, String> {
+    let errors = &crate::i18n::t().probes;
+    let proxy = match route {
+        Route::Local => None,
+        Route::Proxy(0) => return Err(errors.connect_failed.into()),
+        Route::Proxy(port) => Some(port),
+    };
+    let response = crate::platform::android::request(
+        "https://api.ipquery.io/?format=json",
+        proxy,
+        proxy.is_none(),
+        "ClashLite",
+        8,
+        65536,
+    )
+    .map_err(|_| errors.connect_failed)?;
+    match response.status {
+        200..=299 => {
+            let body =
+                std::fs::read_to_string(response.body.path()).map_err(|_| errors.no_response)?;
+            IpInfo::parse(&body).ok_or_else(|| errors.no_response.into())
+        }
+        -5 => Err(errors.timeout.into()),
+        _ => Err(errors.connect_failed.into()),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn lookup(route: Route) -> Result<IpInfo, String> {
     let t = crate::i18n::t();
     let (bypass, proxy) = match route {

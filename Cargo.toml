@@ -157,6 +157,8 @@ debug = 0
 debug = 0
 
 [dev-dependencies]
+# Run the Android vault regression tests on Windows with the same locked library.
+ring = "0.17"
 clashlite-migration = { path = "crates/clashlite-migration", features = ["test-support"] }
 nsh-testing = {git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features=false}
 nsh-engine = {git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features=false}

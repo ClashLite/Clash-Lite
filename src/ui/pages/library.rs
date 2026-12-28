@@ -115,11 +115,15 @@ pub(in crate::ui) fn header_controls(
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(global_enhance)
+            .when(!cfg!(target_os = "android"), |v| v.child(global_enhance))
             .when(s.library.cards.len() >= 2, |v| {
                 let open = e.merge_open.get();
                 v.child(
                     compact(f.merge_title, ready, move || {
+                        if open {
+                            e.merge_ids.set(Vec::new());
+                            e.merge_name.set(String::new());
+                        }
                         e.merge_open.set(!open);
                     })
                     .when(s.library.refreshing.is_some(), |b| b.opacity(1.)),
@@ -290,7 +294,11 @@ pub(in crate::ui) fn files(
     let link_input = view()
         .relative()
         .flex_1()
-        .min_w(px(200.))
+        .min_w(px(if cfg!(target_os = "android") {
+            0.
+        } else {
+            200.
+        }))
         .bind_motion(&url_shake)
         .child(dynamic(move || {
             let warned = i.feedback.is_field_warn("library-url");
@@ -535,6 +543,7 @@ pub(in crate::ui) fn files(
                             .child(action(t().common.cancel, true, move || {
                                 e.merge_open.set(false);
                                 e.merge_ids.set(Vec::new());
+                                e.merge_name.set(String::new());
                             }))
                             .child(primary_action(
                                 f.merge_action,

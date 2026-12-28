@@ -91,6 +91,7 @@ fn live_windows_diagnostic() {
 
 /// curl proxy arguments for a route: `Local` bypasses every proxy (including
 /// environment variables), `Proxy` forces the local mixed port.
+#[cfg(any(not(target_os = "android"), test))]
 fn proxy_args(route: clashlite::ipinfo::Route) -> (&'static str, String) {
     match route {
         clashlite::ipinfo::Route::Local => ("*", String::new()),
@@ -100,6 +101,26 @@ fn proxy_args(route: clashlite::ipinfo::Route) -> (&'static str, String) {
 fn probe(url: &str, route: clashlite::ipinfo::Route) -> Result<Measurement, String> {
     request(url, route, None).map(|(m, _)| m)
 }
+#[cfg(target_os = "android")]
+fn request(
+    url: &str,
+    route: clashlite::ipinfo::Route,
+    media: Option<&str>,
+) -> Result<(Measurement, Option<String>), String> {
+    let port = match route {
+        clashlite::ipinfo::Route::Local => None,
+        clashlite::ipinfo::Route::Proxy(port) => Some(port),
+    };
+    let metrics =
+        clashlite::platform::android::probe_http(url, port, media.is_some(), 0, &false.into())?;
+    let (text, effective) = metrics.split_once('\n').ok_or(t().probes.no_response)?;
+    Ok((
+        Measurement::parse(text)?,
+        media.and_then(|host| site_locale(host, effective)),
+    ))
+}
+
+#[cfg(not(target_os = "android"))]
 fn request(
     url: &str,
     route: clashlite::ipinfo::Route,

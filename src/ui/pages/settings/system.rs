@@ -134,6 +134,34 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
         }))
 }
 
+#[cfg(target_os = "android")]
+fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
+    let color = current.unwrap_or_else(accent_hex);
+    button()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(40.))
+        .accessibility_label(t().settings.custom_accent)
+        .on_press(move || {
+            i.accent_hex
+                .set(clashlite::preferences::format_accent_hex(color));
+            i.accent_dialog.set(true);
+        })
+        .child(
+            view()
+                .w(px(24.))
+                .h(px(24.))
+                .rounded_full()
+                .bg(fixed(color))
+                .border_1()
+                .border_color(edge()),
+        )
+        .child(text(clashlite::preferences::format_accent_hex(color)).text_color(ink()))
+        .child(symbol(ICON_CHEVRON, 16., muted()))
+}
+
+#[cfg(not(target_os = "android"))]
 fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let st = &t().settings.basic;
     let active_rgb = current.unwrap_or(clashlite::preferences::ACCENT_PRESETS[0]);
@@ -273,6 +301,36 @@ pub(super) fn appearance_section(
             None,
             language_control(s.prefs.language),
         ));
+    #[cfg(target_os = "android")]
+    let body = body
+        .child(dynamic(move || {
+            let active = i.minimal_home.get();
+            b4_toggle(t().settings.minimal_home, None, active, true, move || {
+                let saved = clashlite::platform::android::data_dir().is_some_and(|dir| {
+                    let path = dir.join("minimal-home");
+                    if active {
+                        std::fs::remove_file(path).is_ok()
+                    } else {
+                        std::fs::write(path, b"1").is_ok()
+                    }
+                });
+                if saved {
+                    i.minimal_home.set(!active);
+                    i.notify_success(t().shell.settings_saved);
+                } else {
+                    i.notify_error(t().shell.settings_save_failed);
+                }
+            })
+        }))
+        .child(b4_nav(t().shell.edit_cards, move || {
+            i.dashboard.set(Some(session::status().prefs.dashboard))
+        }))
+        .child(dynamic(move || {
+            view().when_some(i.dashboard.get(), |v, draft| {
+                v.child(crate::ui::dashboard::editor(i.dashboard, draft))
+            })
+        }))
+        .child(super::palette::dialog(i));
     split_section(
         ICON_APPEARANCE,
         st.section_appearance,
@@ -340,17 +398,19 @@ pub(super) fn startup_section(
 
     let mut body = view()
         .gap(px(2.))
+        .when(!cfg!(target_os = "android"), |v| {
+            v.child(b4_row(
+                if cfg!(windows) {
+                    st.startup.login_window_display
+                } else {
+                    st.startup.window_display
+                },
+                None,
+                mode_dropdown,
+            ))
+        })
         .child(b4_row(
-            if cfg!(windows) {
-                st.startup.login_window_display
-            } else {
-                st.startup.window_display
-            },
-            None,
-            mode_dropdown,
-        ))
-        .child(b4_row(
-            if silent {
+            if silent && !cfg!(target_os = "android") {
                 st.startup.when_window_opens
             } else {
                 st.startup.default_open
@@ -358,24 +418,26 @@ pub(super) fn startup_section(
             None,
             page_dropdown,
         ))
-        .child(b4_toggle(
-            sys.login,
-            None,
-            login.unwrap_or(false),
-            login.is_some(),
-            move || i.toggle_login(),
-        ))
-        .child(b4_toggle(
-            sys.startup_proxy,
-            Some(sys.startup_proxy_hint.into()),
-            s.prefs.startup_proxy,
-            clashlite::network::supported(),
-            || {
-                session::send(Message::Set(Change::StartupProxy(
-                    !session::status().prefs.startup_proxy,
-                )))
-            },
-        ));
+        .when(!cfg!(target_os = "android"), |v| {
+            v.child(b4_toggle(
+                sys.login,
+                None,
+                login.unwrap_or(false),
+                login.is_some(),
+                move || i.toggle_login(),
+            ))
+            .child(b4_toggle(
+                sys.startup_proxy,
+                Some(sys.startup_proxy_hint.into()),
+                s.prefs.startup_proxy,
+                clashlite::network::supported(),
+                || {
+                    session::send(Message::Set(Change::StartupProxy(
+                        !session::status().prefs.startup_proxy,
+                    )))
+                },
+            ))
+        });
 
     #[cfg(target_os = "macos")]
     {
@@ -688,7 +750,9 @@ pub(super) fn security_section(
                 .child(b4_toggle(
                     st.vault,
                     Some(
-                        if cfg!(target_os = "macos") {
+                        if cfg!(target_os = "android") {
+                            st.vault_android
+                        } else if cfg!(target_os = "macos") {
                             st.vault_mac
                         } else {
                             st.vault_linux
@@ -754,6 +818,11 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
             selected.set(Some(Tab::Migration))
         }));
 
+    #[cfg(target_os = "android")]
+    let backup_body = backup_body.child(b4_nav(t().logs.export_title, move || {
+        super::super::logs::diagnostic(i, None);
+    }));
+
     let mut folders_row = view()
         .flex_row()
         .flex_wrap()
@@ -798,14 +867,16 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
             narrow,
             backup_body.into_element(),
         ))
-        .child(split_section(
-            ICON_FOLDER,
-            t().settings.folders.title,
-            false,
-            false,
-            narrow,
-            folders_row.into_element(),
-        ))
+        .when(!cfg!(target_os = "android"), |v| {
+            v.child(split_section(
+                ICON_FOLDER,
+                t().settings.folders.title,
+                false,
+                false,
+                narrow,
+                folders_row.into_element(),
+            ))
+        })
         .into_element()
 }
 

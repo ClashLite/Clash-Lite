@@ -7,6 +7,8 @@ mod android_vpn;
 #[cfg(target_os = "android")]
 mod mobile;
 mod network;
+#[cfg(any(target_os = "android", test))]
+mod palette;
 mod system;
 
 const SETTINGS_MAX_W: f32 = 750.;
@@ -514,6 +516,41 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
     let st = &t().settings;
     let labels = tab_labels();
     let entries = [
+        #[cfg(target_os = "android")]
+        SearchEntry {
+            tab: 0,
+            section: st.section_appearance,
+            label: t().shell.edit_cards,
+            keywords: "",
+        },
+        #[cfg(target_os = "android")]
+        SearchEntry {
+            tab: 3,
+            section: t().files.backup.title,
+            label: t().logs.export_title,
+            keywords: "",
+        },
+        #[cfg(target_os = "android")]
+        SearchEntry {
+            tab: 0,
+            section: st.section_appearance,
+            label: st.minimal_home,
+            keywords: "",
+        },
+        #[cfg(target_os = "android")]
+        SearchEntry {
+            tab: 0,
+            section: st.startup.title,
+            label: st.startup.default_open,
+            keywords: "",
+        },
+        #[cfg(target_os = "android")]
+        SearchEntry {
+            tab: 1,
+            section: st.network.takeover,
+            label: st.android_vpn.boot_remind,
+            keywords: st.android_vpn.boot_remind_hint,
+        },
         SearchEntry {
             tab: 0,
             section: st.section_appearance,
@@ -532,18 +569,21 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             label: t().language.title,
             keywords: t().language.follow_system,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.startup.title,
             label: st.startup.window_display,
             keywords: st.startup.keywords,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.startup.title,
             label: st.system.login,
             keywords: st.startup.keywords,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.startup.title,
@@ -563,36 +603,42 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             label: st.system.auto_restart,
             keywords: st.system.auto_restart_hint,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.section_shortcuts,
             label: st.basic.shortcuts,
             keywords: st.basic.shortcuts_hint,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.section_shortcuts,
             label: st.shortcuts.show,
             keywords: st.basic.shortcuts,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.section_shortcuts,
             label: st.shortcuts.system,
             keywords: st.basic.shortcuts,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.section_shortcuts,
             label: st.shortcuts.tun,
             keywords: st.basic.shortcuts,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 0,
             section: st.section_shortcuts,
             label: st.shortcuts.next_mode,
             keywords: st.basic.shortcuts,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 1,
             section: st.network.takeover,
@@ -617,6 +663,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             label: st.network.fallback,
             keywords: st.network.fallback_hint,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 1,
             section: st.network.ports,
@@ -665,6 +712,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
             label: t().studio.migration,
             keywords: t().studio.migration_keywords,
         },
+        #[cfg(not(target_os = "android"))]
         SearchEntry {
             tab: 3,
             section: st.folders.title,

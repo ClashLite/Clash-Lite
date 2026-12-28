@@ -222,19 +222,40 @@ public final class AndroidBridge {
 
     public static String listInstalledApps(Context context) {
         JSONArray array = new JSONArray();
+        PackageManager pm = context.getPackageManager();
+        Map<String, ApplicationInfo> visible = new java.util.LinkedHashMap<>();
         try {
-            PackageManager pm = context.getPackageManager();
-            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
-            for (ApplicationInfo info : apps) {
+            for (ApplicationInfo info : pm.getInstalledApplications(0)) {
+                visible.put(info.packageName, info);
+            }
+        } catch (RuntimeException ignored) {
+            // Some devices restrict full package enumeration.
+        }
+        try {
+            Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            for (android.content.pm.ResolveInfo entry : pm.queryIntentActivities(launcher, 0)) {
+                ApplicationInfo info = entry.activityInfo == null ? null : entry.activityInfo.applicationInfo;
+                if (info != null) visible.putIfAbsent(info.packageName, info);
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the packages already reported by the system.
+        }
+        for (ApplicationInfo info : visible.values()) {
+            CharSequence label = null;
+            try {
+                label = pm.getApplicationLabel(info);
+            } catch (RuntimeException ignored) {
+                // A removed package or broken label must not truncate the remaining list.
+            }
+            try {
                 JSONObject item = new JSONObject();
                 item.put("package", info.packageName);
-                CharSequence label = pm.getApplicationLabel(info);
                 item.put("label", label == null ? info.packageName : label.toString());
                 item.put("system", (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
                 array.put(item);
+            } catch (org.json.JSONException ignored) {
+                // Skip only this entry.
             }
-        } catch (Exception ignored) {
-            // Return whatever was collected.
         }
         return array.toString();
     }
@@ -248,6 +269,10 @@ public final class AndroidBridge {
             });
     static {
         HTTP.allowCoreThreadTimeOut(true);
+    }
+
+    public static NetworkProbe newProbe(String url, int port, boolean follow, int bytes) {
+        return new NetworkProbe(HTTP, url, port, follow, bytes);
     }
 
     public static int httpGet(

@@ -2259,6 +2259,12 @@ fn serve_with_geo(
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
+                        #[cfg(target_os = "android")]
+                        Message::Set(Change::MixedPort(_)) if view.phase != Phase::Idle => {
+                            view.error = Some(t().settings.network.port_locked.into());
+                            publish(&view, pending.is_some(), &updater);
+                            continue;
+                        }
                         Message::Set(Change::Reset) => {
                             next.prefs.apply(Change::Reset);
                             next.dns = Default::default();

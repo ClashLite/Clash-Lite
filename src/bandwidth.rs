@@ -8,14 +8,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
 };
+
+#[cfg(not(target_os = "android"))]
+use std::process::Stdio;
+#[cfg(any(not(target_os = "android"), test))]
+use std::time::Duration;
 
 // Request an exact-size binary sample independent of release asset retention.
 const PROBE_HOST: &str = "speed.cloudflare.com";
@@ -61,6 +64,20 @@ fn rate(output: &[u8]) -> Option<u64> {
     let sec = fields.next()?.parse::<f64>().ok()?;
     (sec.is_finite() && sec > 0.).then_some((SIZE as f64 / sec) as u64)
 }
+#[cfg(target_os = "android")]
+fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
+    let output = crate::platform::android::probe_http(
+        &format!("https://{PROBE_HOST}/__down?bytes={SIZE}"),
+        Some(port),
+        false,
+        SIZE as i32,
+        cancel,
+    )
+    .ok()?;
+    rate(output.as_bytes())
+}
+
+#[cfg(not(target_os = "android"))]
 fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
     let mut child = subscriptions::curl()
         .ok()?

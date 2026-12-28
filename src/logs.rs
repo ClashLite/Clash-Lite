@@ -123,6 +123,98 @@ pub fn export<'a>(entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>) ->
     out
 }
 
+/// Diagnostic files are shared outside the app. Only write fixed tokens, never
+/// exception strings, provider URLs, process names or user-provided log text.
+pub fn diagnostic<'a>(
+    status: &crate::service::Status,
+    entries: impl IntoIterator<Item = (u64, &'a str, &'a str, bool)>,
+) -> String {
+    use std::fmt::Write;
+    let strings = crate::i18n::t();
+    let known = [
+        (strings.core.invalid_yaml, "parse.invalid_yaml"),
+        (strings.core.provider_local, "provider.local"),
+        (strings.core.provider_url, "provider.url"),
+        (strings.core.provider_type, "provider.type"),
+        (strings.core.missing_proxy_source, "provider.missing_proxy"),
+        (strings.core.missing_rule_source, "provider.missing_rules"),
+        (strings.core.geodata_corrupt, "geo.invalid"),
+        (strings.core.geodata_missing, "geo.missing"),
+        (strings.core.check_timeout, "validation.timeout"),
+        (strings.core.port_busy, "listener.busy"),
+        (strings.core.start_timeout, "startup.timeout"),
+        (strings.subscription.request_timeout, "subscription.timeout"),
+        (strings.subscription.invalid_link, "subscription.invalid"),
+        (strings.subscription.duplicate, "subscription.duplicate"),
+        (strings.subscription.unlock_failed, "vault.locked"),
+        (strings.service.android_upgrade_failed, "migration.failed"),
+        (strings.service.tun_reauth, "vpn.authorization"),
+        (strings.service.tun_auth_interrupted, "vpn.interrupted"),
+    ];
+    let classify = |text: &str| {
+        known
+            .iter()
+            .find(|(msg, _)| *msg == text)
+            .map(|(_, tag)| *tag)
+    };
+    let mut report = format!(
+        "ClashLite {} / {} / {}\nphase={:?}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        status.phase
+    );
+    for (stage, message) in [
+        (
+            "subscription",
+            status
+                .library
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().err()),
+        ),
+        ("vpn", status.network_error.as_ref()),
+        ("service", status.error.as_ref()),
+    ] {
+        if let Some(text) = message {
+            let _ = writeln!(report, "{stage}={}", classify(text).unwrap_or("failed"));
+        }
+    }
+    report.push_str("utc_seconds source level category\n");
+    for (time, level, text, core) in entries {
+        let level = match level.to_ascii_uppercase().as_str() {
+            "ERROR" | "ERR" => "ERROR",
+            "WARN" | "WARNING" => "WARN",
+            "INFO" => "INFO",
+            "DEBUG" => "DEBUG",
+            _ => "OTHER",
+        };
+        let source = if core { "core" } else { "app" };
+        let category = classify(text).unwrap_or("other");
+        let _ = writeln!(report, "{time} {source} {level} {category}");
+    }
+    report
+}
+
+#[test]
+fn diagnostic_omits_untrusted_values_even_in_levels_and_errors() {
+    let private = "https://example.invalid/key?secret=q node-private 192.0.2.1";
+    let mut status = crate::service::Status::default();
+    status.library.result = Some(Err(crate::i18n::t().core.invalid_yaml.into()));
+    status.network_error = Some(private.into());
+    let report = diagnostic(
+        &status,
+        [(42, private, private, true), (43, "warn", private, false)],
+    );
+    assert!(report.contains("subscription=parse.invalid_yaml"));
+    assert!(report.contains("vpn=failed"));
+    assert!(report.contains("42 core OTHER other"));
+    assert!(report.contains("43 app WARN other"));
+    for value in private.split_whitespace() {
+        assert!(!report.contains(value));
+    }
+}
+
 const MAX_LINE: usize = 4096;
 const FLUSH: Duration = Duration::from_millis(250);
 

@@ -4,7 +4,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use std::sync::{Arc, Mutex};
 
 type Id = [u8; 16];
-#[cfg(not(target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const SERVICE: &str = "app.clashlite.desktop.subscriptions";
 const PREFIX: &str = "vault:v1:";
 fn error() -> &'static str {
@@ -142,7 +142,7 @@ fn file_access(dir: &std::path::Path, id: &str, store: Option<&str>) -> Result<S
     Ok(trimmed)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(windows, test)))]
 fn access(id: &str, store: Option<&str>) -> Result<String> {
     let dir = ANDROID_DIR.get().ok_or_else(error)?;
     file_access(dir, id, store)
@@ -185,29 +185,52 @@ pub fn create(previous: Option<Id>) -> Result<Id> {
     Ok(id)
 }
 pub(crate) fn is_locked(files: &Files) -> bool {
-    files
-        .profiles
-        .items
-        .iter()
-        .any(|p| matches!(&p.source,Source::Remote(url) if locked(url)))
+    files.profiles.items.iter().any(|p| {
+        matches!(&p.source,Source::Remote(url) if locked(url))
+            || p.routes.rule_sets.iter().any(|set| locked(&set.url))
+    })
 }
+// Preserve the v1 subscription AAD. A rule set uses a distinct, name-bound
+// context so ciphertext cannot be swapped with another set or the subscription.
+fn visit_links(
+    profile: &mut super::Profile,
+    mut visit: impl FnMut(&mut String, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let id = profile.id.to_le_bytes();
+    if let Source::Remote(url) = &mut profile.source {
+        visit(url, &id)?;
+    }
+    #[cfg(any(target_os = "android", test))]
+    for set in &mut profile.routes.rule_sets {
+        let aad = [id.as_slice(), b"rule-set:", set.name.as_bytes()].concat();
+        visit(&mut set.url, &aad)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn sealed(files: &Files, id: Id) -> Result<Files> {
     let mut snapshot = files.clone();
     for p in &mut snapshot.profiles.items {
-        if let Source::Remote(url) = &mut p.source
-            && !locked(url)
-        {
+        visit_links(p, |url, aad| {
+            if locked(url) {
+                return Ok(());
+            }
+            // Ensure anything written can also be decoded within the vault limit.
+            if url.len() > 20_000 - 12 - 16 {
+                return Err(error());
+            }
             let key = cached(id).ok_or(error())?;
             let nonce = random::<12>()?;
             let mut data = url.as_bytes().to_vec();
             key.seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(p.id.to_le_bytes()),
+                Aad::from(aad),
                 &mut data,
             )
             .map_err(|_| error())?;
             *url = format!("{PREFIX}{}{}", hex(&nonce), hex(&data));
-        }
+            Ok(())
+        })?;
     }
     Ok(snapshot)
 }
@@ -225,20 +248,22 @@ pub(crate) fn unlock(files: &mut Files) -> Result<()> {
     };
     let mut next = files.profiles.clone();
     for p in &mut next.items {
-        if let Source::Remote(url) = &mut p.source
-            && let Some(payload) = url.strip_prefix(PREFIX)
-        {
+        visit_links(p, |url, aad| {
+            let Some(payload) = url.strip_prefix(PREFIX) else {
+                return Ok(());
+            };
             let mut data = decode(payload)?;
             let (nonce, cipher) = data.split_at_mut_checked(12).ok_or(error())?;
             let clear = key
                 .open_in_place(
                     Nonce::try_assume_unique_for_key(nonce).map_err(|_| error())?,
-                    Aad::from(p.id.to_le_bytes()),
+                    Aad::from(aad),
                     cipher,
                 )
                 .map_err(|_| error())?;
             *url = std::str::from_utf8(clear).map_err(|_| error())?.to_owned();
-        }
+            Ok(())
+        })?;
     }
     files.profiles = next;
     Ok(())
@@ -255,7 +280,22 @@ fn rejects_tampering_and_preserves_legacy() {
     let key = [42; 16];
     cache(key, &[99; 32]).unwrap();
     files.prefs.vault = Some(key);
+    let rule_url = "https://example.invalid/rules?token=fixture";
+    files.profiles.items[0]
+        .routes
+        .rule_sets
+        .push(crate::routing::RuleSet {
+            name: "fixture".into(),
+            url: rule_url.into(),
+            behavior: "domain".into(),
+            format: "text".into(),
+        });
     let mut stored = sealed(&files, key).unwrap();
+    assert!(!serde_json::to_string(&stored).unwrap().contains(rule_url));
+    let mut swapped = stored.clone();
+    swapped.profiles.items[0].routes.rule_sets[0].name = "other".into();
+    assert!(unlock(&mut swapped).is_err());
+    assert!(is_locked(&swapped));
     assert!(is_locked(&stored));
     stored.profiles.items[0].interval = Some(1);
     assert_eq!(stored.profiles.claim_due(u64::MAX), None);
@@ -265,6 +305,7 @@ fn rejects_tampering_and_preserves_legacy() {
     assert!(unlock(&mut altered).is_err() && is_locked(&altered));
     unlock(&mut stored).unwrap();
     assert_eq!(stored.profiles.link(1).as_deref(), Some(original));
+    assert_eq!(stored.profiles.items[0].routes.rule_sets[0].url, rule_url);
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

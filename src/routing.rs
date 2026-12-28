@@ -391,7 +391,7 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
 }
 
 /// Rule types a user can add on top of the profile.
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 11] = [
     "DOMAIN-SUFFIX",
     "DOMAIN",
     "DOMAIN-KEYWORD",
@@ -400,6 +400,9 @@ pub const KINDS: [&str; 8] = [
     "GEOIP",
     "PROCESS-NAME",
     "RULE-SET",
+    "DOMAIN-WILDCARD",
+    "DST-PORT",
+    "NETWORK",
 ];
 pub const GROUP_KINDS: [&str; 4] = ["select", "url-test", "fallback", "load-balance"];
 pub const BEHAVIORS: [&str; 3] = ["domain", "ipcidr", "classical"];
@@ -412,6 +415,20 @@ pub struct Custom {
     pub value: String,
     pub target: String,
 }
+fn port_ranges(value: &str) -> bool {
+    let port = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse::<u16>().ok())
+            .flatten()
+    };
+    value.len() <= 512
+        && value.split('/').all(|part| {
+            let (start, end) = part.split_once('-').unwrap_or((part, part));
+            matches!((port(start), port(end)), (Some(a), Some(b)) if a <= b)
+        })
+}
+
 impl Custom {
     fn line(&self, v: &Value) -> Result<String> {
         let value = self.value.trim();
@@ -430,6 +447,17 @@ impl Custom {
                 "GEOSITE" | "GEOIP" => value
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '!' | '@')),
+                "DOMAIN-WILDCARD" => {
+                    value.chars().count() <= 253
+                        && value.split('.').all(|part| {
+                            (1..=63).contains(&part.chars().count())
+                                && part.chars().all(|c| {
+                                    c.is_alphanumeric() || matches!(c, '-' | '_' | '*' | '?')
+                                })
+                        })
+                }
+                "NETWORK" => value.eq_ignore_ascii_case("tcp") || value.eq_ignore_ascii_case("udp"),
+                "DST-PORT" => port_ranges(value),
                 "PROCESS-NAME" => validate_process(value).is_ok(),
                 "RULE-SET" => v["rule-providers"].get(value).is_some(),
                 _ => false,
@@ -1411,6 +1439,36 @@ mod tests {
         routes.groups[0].members.remove(0);
         routes.retain_missing(&mut missing);
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn mobile_conditions_are_checked_before_rendering() {
+        for (kind, good, invalid) in [
+            ("NETWORK", "uDp", vec!["quic", "udp,tcp", ""]),
+            (
+                "DST-PORT",
+                "0/80/443/8000-8090/65535",
+                vec!["65536", "-1", "80/", "+3", "9-8", "1-2-3"],
+            ),
+            (
+                "DOMAIN-WILDCARD",
+                "*.a?.example",
+                vec!["*.a..com", "*./x", "a,b", ""],
+            ),
+        ] {
+            let render = |value: &str| {
+                Custom {
+                    kind: kind.into(),
+                    value: value.into(),
+                    target: "DIRECT".into(),
+                }
+                .line(&Value::Null)
+            };
+            assert_eq!(render(good).unwrap(), format!("{kind},{good},DIRECT"));
+            for value in invalid {
+                assert!(render(value).is_err(), "{kind} {value}");
+            }
+        }
     }
 
     #[test]

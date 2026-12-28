@@ -322,11 +322,14 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(view().w(px(1.)).h(px(48.)).bg(edge()))
             .child(panel(l.up_speed, rate.map(|r| r.up), mint_hex(), |s| s.1))
     });
+    let search = f.search(t().links.search);
+    #[cfg(target_os = "android")]
+    let search = view().w_full().flex_row().child(search);
     let tools = view()
-        .flex_row()
+        .when(!cfg!(target_os = "android"), |v| v.flex_row())
         .items_center()
         .gap_2()
-        .child(f.search(t().links.search))
+        .child(search)
         .child(dynamic(move || {
             let l = &t().links;
             let current = route_filter.get();

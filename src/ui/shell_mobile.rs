@@ -65,13 +65,39 @@ pub(super) fn shell_mobile(
             picker.set(false);
             return true;
         }
+        if inputs.dashboard.get_untracked().is_some() {
+            inputs.dashboard.set(None);
+            return true;
+        }
+        if inputs.accent_dialog.get_untracked() {
+            inputs.accent_dialog.set(false);
+            return true;
+        }
         if inputs.settings_search_open.get_untracked() && page.get_untracked() == Page::Settings {
             inputs.settings_search_open.set(false);
             inputs.settings_query.set(String::new());
             return true;
         }
+        if page.get_untracked() == Page::Links {
+            if inputs.links_close_confirm.get_untracked() {
+                inputs.links_close_confirm.set(false);
+                return true;
+            }
+            if inputs.flow_detail.get_untracked().is_some() {
+                inputs.flow_detail.set(None);
+                return true;
+            }
+        }
+        if page.get_untracked() == Page::Rules && inputs.route_open.get_untracked() {
+            inputs.route_open.set(false);
+            return true;
+        }
         if page.get_untracked() == Page::Files && inputs.files.is_dismissible() {
             inputs.files.dismiss();
+            return true;
+        }
+        if page.get_untracked() == Page::Files && sections[0].get_untracked().is_some() {
+            sections[0].set(None);
             return true;
         }
         if page.get_untracked() == Page::Proxy && inputs.proxy_modal.get_untracked().is_some() {

@@ -205,11 +205,15 @@ jobs:
         run: |
           CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
           python3 scripts/android.py prepare --abi "$ANDROID_ABI" --concord "$CONCORD_BIN"
-      - name: Package APK and inspect native libraries
+      - name: Package Dev APK with NSH
         run: |
           CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
           CONCORD_SHA="$(sha256sum "$CONCORD_BIN" | awk '{print $1}')"
-          NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi "$ANDROID_ABI" --concord-sha256 "$CONCORD_SHA"
+          NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi "$ANDROID_ABI" --concord-sha256 "$CONCORD_SHA" --package-only
+      - name: Inspect manifest, assets, JNI and ELF architecture
+        run: python3 scripts/android.py inspect --abi "$ANDROID_ABI"
+      - name: Compute verified APK checksum
+        run: |
           (cd .nsh/out && sha256sum *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:

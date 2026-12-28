@@ -418,6 +418,60 @@ mod jni_bridge {
         Ok(s)
     }
 
+    pub fn probe_http(
+        url: &str,
+        port: Option<u16>,
+        follow: bool,
+        bytes: i32,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, String> {
+        let errors = &crate::i18n::t().probes;
+        if port == Some(0) {
+            return Err(errors.connect_failed.into());
+        }
+        let result = with_bridge(|env, cls, _ctx| {
+            let url = env.new_string(url).map_err(|e| e.to_string())?;
+            let job = env
+                .call_static_method(
+                    cls,
+                    "newProbe",
+                    "(Ljava/lang/String;IZI)Lapp/clashlite/android/NetworkProbe;",
+                    &[
+                        JValue::Object(&url),
+                        JValue::Int(i32::from(port.unwrap_or(0))),
+                        JValue::Bool(follow.into()),
+                        JValue::Int(bytes),
+                    ],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| clear_err(env, e))?;
+            loop {
+                let stop = cancelled.load(std::sync::atomic::Ordering::Relaxed);
+                let value = env
+                    .call_method(
+                        &job,
+                        "poll",
+                        "(Z)Ljava/lang/String;",
+                        &[JValue::Bool(stop.into())],
+                    )
+                    .and_then(|v| v.l())
+                    .map_err(|e| clear_err(env, e))?;
+                if !value.is_null() {
+                    let text: String = env
+                        .get_string(&JString::from(value))
+                        .map_err(|e| e.to_string())?
+                        .into();
+                    return Ok(text);
+                }
+            }
+        });
+        match result.as_deref() {
+            Ok("timeout") => Err(errors.timeout.into()),
+            Ok("failed" | "cancelled") | Err(_) => Err(errors.connect_failed.into()),
+            _ => result,
+        }
+    }
+
     pub fn paths() -> Result<AndroidPaths, String> {
         with_bridge(|env, cls, ctx| {
             let data = get_string_result(env, cls, ctx, "getDataDir")?;
@@ -814,7 +868,7 @@ mod jni_bridge {
 pub use jni_bridge::{
     EmbeddedCore, create_document, extract_bundled_geo, http_get, init as init_bridge,
     installed_package, is_ignoring_battery_optimizations, legacy_snapshot, list_installed_apps,
-    open_document, open_url, paths, prepare_vpn_intent, read_clipboard_text,
+    open_document, open_url, paths, prepare_vpn_intent, probe_http, read_clipboard_text,
     request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
     start_vpn_service, stop_vpn_service, update_notification, vpn_prepared,
 };
